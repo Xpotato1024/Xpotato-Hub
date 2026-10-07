@@ -17,7 +17,7 @@
       <form id="quick-search" role="search"><label for="global-search" class="sr-only">全タスクを検索</label><input id="global-search" type="search" placeholder="タスク・プロジェクトを検索"><button type="submit" class="quiet">検索</button></form>
       <span id="access" class="access">ローカル</span>
     </div>
-    <nav class="main-nav" aria-label="主な画面"><a href="#focus">あなたの対応</a><a href="#projects">プロジェクト</a><a href="#all">全タスク</a></nav>
+    <nav class="main-nav" aria-label="主な画面"><a href="#focus">あなたの対応</a><a href="#projects">プロジェクト</a><a href="#all">全タスク</a><a href="#board">カンバン・実行台帳</a></nav>
   </header>
   <div class="shell">
     <div class="sync-line"><span>手入力 · 自動同期なし</span><span id="snapshot"></span><button id="reload" class="text-button">再読込</button></div>
@@ -50,6 +50,14 @@
       <p class="form-note" id="previous-check"></p>
       <p id="form-error" class="error" role="alert"></p>
       <div class="dialog-actions"><button type="button" id="cancel" class="quiet">キャンセル</button><button type="submit" id="save" class="primary">原本に保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="execution-editor" aria-labelledby="execution-title">
+    <form id="execution-form">
+      <div class="dialog-heading"><h2 id="execution-title">実行台帳</h2><button type="button" id="execution-close" class="quiet" aria-label="実行台帳の編集を閉じる">×</button></div>
+      <p id="execution-note" class="form-note"></p><div id="execution-fields" class="execution-form-fields"></div>
+      <p id="execution-error" class="error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" id="execution-cancel" class="quiet">キャンセル</button><button type="submit" id="execution-save" class="primary">台帳へ保存</button></div>
     </form>
   </dialog>
   <datalist id="project-options"></datalist>

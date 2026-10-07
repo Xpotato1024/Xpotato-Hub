@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { loadData, mutate } from './store.mjs';
+import { loadData, mutate, execute } from './store.mjs';
 const root = fileURLToPath(new URL('.', import.meta.url));
 export function createServer(dataPath = resolve(root, 'runtime/data/tasks.json')) {
   let writing = false;
@@ -16,14 +16,14 @@ export function createServer(dataPath = resolve(root, 'runtime/data/tasks.json')
     try {
       const url = new URL(req.url, `http://${host}`);
       if (url.pathname === '/api/tasks' && req.method === 'GET') return reply(200, JSON.stringify(await loadData(dataPath)));
-      if (url.pathname === '/api/tasks' && req.method === 'PUT') {
+      if (url.pathname === '/api/tasks' && req.method === 'PUT' || url.pathname === '/api/execution' && req.method === 'POST') {
         if (req.headers.origin !== `http://${host}` || !req.headers['content-type']?.startsWith('application/json')) return reply(403, '{"error":"同一originのJSON更新のみ許可"}');
         if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
         const chunks = []; let size = 0;
         for await (const chunk of req) { size += chunk.length; if (size > 100000) return reply(413, '{"error":"入力が大きすぎます"}'); chunks.push(chunk); }
         if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
         writing = true;
-        try { return reply(200, JSON.stringify(await mutate(dataPath, JSON.parse(Buffer.concat(chunks).toString('utf8'))))); } finally { writing = false; }
+        try { return reply(200, JSON.stringify(await (url.pathname === '/api/execution' ? execute : mutate)(dataPath, JSON.parse(Buffer.concat(chunks).toString('utf8'))))); } finally { writing = false; }
       }
       if (!['GET', 'HEAD'].includes(req.method)) return reply(405, '{"error":"不正なmethod"}');
       const files = { '/': ['index.html', 'text/html'], '/app.mjs': ['app.mjs', 'text/javascript'], '/model.mjs': ['model.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };

@@ -19,7 +19,7 @@ function parseRoute() {
   const hash = location.hash || '#focus';
   if (hash.startsWith('#task/')) return { type:'task', id:decodeURIComponent(hash.slice(6)), key:hash };
   if (hash.startsWith('#project/')) return { type:'project', project:decodeURIComponent(hash.slice(9)), key:hash };
-  return { type:hash === '#projects' ? 'projects' : hash === '#all' ? 'all' : 'focus', key:hash };
+  return { type:hash === '#board' ? 'board' : hash === '#projects' ? 'projects' : hash === '#all' ? 'all' : 'focus', key:hash };
 }
 function rememberPosition() { if (state.route) state.positions.set(state.route.key, { y:scrollY, focus:document.activeElement.id }); }
 function rerenderInPlace(focusId = null) { rememberPosition(); if (focusId) state.positions.get(state.route.key).focus = focusId; renderScreen(true); }
@@ -146,15 +146,15 @@ function taskScreen(id) {
   const edit=button(state.readOnly?'閲覧専用':'明示更新',()=>editTask(t),{class:'primary',id:'edit-task'});edit.disabled=state.readOnly;side.append(edit,element('p',{class:'muted'},state.readOnly?'更新はlocalhostの編集入口で行ってください。':'確認した内容だけ更新します。確認日時は明示操作で変更します。'));
   append(grid,info,side);root.append(grid);
   const projectTasks=state.data.tasks.filter(x=>x.project===t.project),context=element('section',{class:'related-project'});
-  append(context,element('h2',{},`${t.project} の状況`),stateCounts(projectTasks),routeLink('プロジェクトの全残件を確認',`#project/${encodeURIComponent(t.project)}`,{id:'project-detail',class:'section-link'}));root.append(context);return root;
+  append(context,element('h2',{},`${t.project} の状況`),stateCounts(projectTasks),routeLink('プロジェクトの全残件を確認',`#project/${encodeURIComponent(t.project)}`,{id:'project-detail',class:'section-link'}));root.append(context,executionDetails(t));return root;
 }
 function renderScreen(restore = false) {
   if(!state.data)return;
   const firstScreen = !state.route;
-  if($('#editor').open)closeEditor(false);
+  if($('#editor').open)closeEditor(false);if($('#execution-editor').open)closeExecution();
   state.route=parseRoute();const r=state.route;
-  let page=r.type==='focus'?homeScreen():r.type==='projects'?projectScreen():r.type==='task'?taskScreen(r.id):listScreen(r.project || '');
-  $('#main-content').replaceChildren(page);
+  let page=r.type==='board'?boardScreen():r.type==='focus'?homeScreen():r.type==='projects'?projectScreen():r.type==='task'?taskScreen(r.id):listScreen(r.project || '');
+  $('#main-content').replaceChildren(page);if(r.type==='board')updateBoard();rememberExecutionStages();
   if(r.type==='all'||r.type==='project')updateTaskResults(r.project?`project:${r.project}`:'all',r.project || '');
   const active=r.type==='task'?(history.state?.from?.startsWith('#all')?'#all':history.state?.from?.startsWith('#focus')?'#focus':'#projects'):r.type==='project'?'#projects':`#${r.type}`;
   for(const a of document.querySelectorAll('.main-nav a')){if(a.hash===active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
@@ -173,7 +173,7 @@ function updateDataInfo() {
   $('#revision').textContent=`r${d.revision}`;$('#history-count').textContent=`${d.history.length}件`;
   $('#data-note').textContent=`原本棚卸し ${format(d.seededAt,true)} JST。画面への読込 ${format(state.loadedAt,true)} JST は各項目の最終確認日時とは別です。${state.readOnly?'この入口はGET/HEADのみの閲覧専用です。更新はlocalhostで行ってください。':''}`;
   $('#source-note').textContent=d.sourceNote;
-  $('#history').replaceChildren(...[...d.history].reverse().slice(0,50).map(h=>append(element('div',{class:'history-entry'}),element('small',{},`r${h.revision} · ${format(h.at,true)} JST`),element('p',{},`${h.after?.title || h.before?.title || '原本'}：${h.before?.status || '新規'} → ${h.after?.status || 'なし'}`),element('p',{},h.reason))));
+  $('#history').replaceChildren(...[...d.history].reverse().slice(0,50).map(h=>append(element('div',{class:'history-entry'}),element('small',{},`r${h.revision} · ${format(h.at,true)} JST`),element('p',{},h.executionAfter?`${h.after.title}：実行 ${h.operation} (${h.executionBefore?.state || '未登録'} → ${h.executionAfter.state})`:`${h.after?.title || h.before?.title || '原本'}：${h.before?.status || '新規'} → ${h.after?.status || 'なし'}`),element('p',{},h.reason))));
   $('#export').disabled=false;
 }
 async function load() {
@@ -185,7 +185,7 @@ async function load() {
 function closeEditor(restore = true) { $('#editor').close();state.editing=null;if(restore && state.editorOpener)document.getElementById(state.editorOpener)?.focus({preventScroll:true}); }
 function editTask(t = null) {
   if(state.readOnly||!state.data)return;
-  state.editorOpener=document.activeElement.id;state.editing=t?structuredClone(t):null;state.revision=state.data.revision;
+  state.taskPending=null;state.editorOpener=document.activeElement.id;state.editing=t?structuredClone(t):null;state.revision=state.data.revision;
   const f=$('#edit-form');f.reset();$('#form-error').textContent='';
   const blank={id:`task-${Date.now().toString(36)}`,project:state.route?.project || '',title:'',status:'未確認',nextAction:'',owner:'未確認',notes:'',completionNote:'',sourceUrl:'',progressThread:''};
   for(const key of Object.keys(blank))f.elements.namedItem(key).value=t?.[key] || blank[key];
@@ -200,8 +200,9 @@ $('#edit-form').addEventListener('submit',async event=>{
   const creating = !state.editing;
   if(!value('deadlineKind')&&(value('deadlineDate')||value('deadlineLabel'))){$('#form-error').textContent='期限日・説明を保存するには期限の種類を選んでください。';return;}
   const now=new Date().toISOString(),task={id:value('id'),project:value('project'),title:value('title'),status:value('status'),nextAction:value('nextAction'),owner:value('owner'),deadline:value('deadlineKind')?{kind:value('deadlineKind'),date:value('deadlineDate')||null,label:value('deadlineLabel')}:null,updatedAt:now,verifiedAt:f.elements.confirm.checked?now:state.editing?.verifiedAt||null,sourceUrl:value('sourceUrl')||null,progressThread:value('progressThread')||null,progressRef:state.editing?.progressRef||null,notes:value('notes'),completionNote:value('completionNote')};
+  const taskBody={revision:state.revision,task,create:creating,confirm:f.elements.confirm.checked,reason:value('reason')};const identity=structuredClone(taskBody);delete identity.task.updatedAt;delete identity.task.verifiedAt;const taskKey=JSON.stringify(identity);if(state.taskPending?.key!==taskKey)state.taskPending={key:taskKey,id:crypto.randomUUID()};taskBody.commandId=state.taskPending.id;
   state.saving=true;$('#save').disabled=true;$('#form-error').textContent='';
-  try{const response=await fetch('/api/tasks',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:state.revision,task,create:creating,confirm:f.elements.confirm.checked,reason:value('reason')})});const data=await response.json();if(!response.ok)throw Error(data.error);state.data=data;state.loadedAt=new Date().toISOString();closeEditor();rememberPosition();updateDataInfo();if(creating)navigate(`#task/${encodeURIComponent(task.id)}`);else renderScreen(true);$('#notice').textContent='原本を保存しました。変更前後の履歴とバックアップを記録しました。';$('#notice').hidden=false;}
+  try{const response=await fetch('/api/tasks',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(taskBody)});const data=await response.json();if(!response.ok)throw Error(data.error);state.data=data;state.loadedAt=new Date().toISOString();closeEditor();rememberPosition();updateDataInfo();if(creating)navigate(`#task/${encodeURIComponent(task.id)}`);else renderScreen(true);$('#notice').textContent='原本を保存しました。変更前後の履歴とバックアップを記録しました。';$('#notice').hidden=false;}
   catch(error){$('#form-error').textContent=error.message;}
   finally{state.saving=false;$('#save').disabled=false;}
 });
@@ -221,4 +222,126 @@ for(const e of document.querySelectorAll('input:not([type=checkbox])')){e.classL
 for(const e of document.querySelectorAll('#edit-form [required]')){const label=e.closest('label');if(label)label.insertBefore(element('small',{class:'required-note'},'※必須'),e);}
 for(const status of statuses)$('#edit-form [name=status]').append(element('option',{value:status},status));
 $('#export').disabled=true;
+const executionLabels = { unregistered:'未登録', ready:'実行準備', claimed:'claim済', running:'実行中', waiting:'待ち', verification:'結果確認待ち', failed:'失敗・中止', recovery:'回復確認', accepted:'結果確認済' };
+const waitLabels = { approval:'承認待ち', connection:'接続待ち', verification:'検証待ち', other:'その他の待ち' };
+const renderedExecutionStages=new Map();
+let boardFilters = { q:'', project:'', state:'' }, pendingCommand = null, executionEditing = null;
+function executionItem(id) { return state.data.workflow?.items.find(i=>i.taskId===id) || null; }
+function executionStage(item) {
+  if(!item)return 'unregistered';const run=item.runs.at(-1);
+  return run && !run.result && !run.reconciledAt && Date.parse(run.leaseUntil)<=Date.now()?'recovery':item.state;
+}
+function executionCard(t) {
+  const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item),card=element('article',{class:'execution-card','data-execution-task':t.id});
+  append(card,append(element('div',{class:'execution-card-heading'}),text(t.project,'project-label'),badge(t),text(executionLabels[stage],'execution-badge')),
+    routeLink(item?.nextAction || t.nextAction,`#task/${encodeURIComponent(t.id)}`,{class:'execution-action'}),element('p',{class:'task-title'},t.title));
+  const facts=element('dl',{class:'execution-card-facts'});
+  for(const [key,value] of [['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['実行環境',item?.environment || '未設定'],['session',run?.sessionRef?.id || '未取得'],['台帳更新',item?`${format(item.updatedAt,true)} JST`:'未登録']])append(facts,element('dt',{},key),element('dd',{},value));
+  append(card,facts,element('p',{class:'waiting-note'},stage==='recovery'?'lease期限切れ。旧sessionの状態を本人が確認するまで再claim禁止':item?.waiting?`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`:item?'待ち理由なし':'実行履歴は未登録。業務状態から推測しません。'));
+  return card;
+}
+function boardScreen() {
+  const root=element('div',{class:'board-screen'});
+  append(root,pageHeading('カンバン・実行台帳','業務状態と実行状態を分けて確認。通知・claim・session終了だけでは業務完了にしません。'),element('p',{class:'integration-note'},'実行台帳は手入力。外部通知・委譲は未接続。登録・claimは台帳の記録です。'));
+  const controls=element('div',{class:'board-filters'});
+  const q=element('input',{id:'board-search',type:'search',class:'dads-input-text__input','data-size':'md',placeholder:'次の行動・担当・sessionを検索'});q.value=boardFilters.q;
+  const project=element('select',{id:'board-project'});project.append(element('option',{value:''},'すべて'));for(const p of new Set(state.data.tasks.map(t=>t.project)))project.append(element('option',{value:p},p));project.value=boardFilters.project;
+  const stage=element('select',{id:'board-state'});stage.append(element('option',{value:''},'すべて'));for(const [s,label]of Object.entries(executionLabels))stage.append(element('option',{value:s},label));stage.value=boardFilters.state;
+  for(const [label,input]of [['検索',q],['プロジェクト',project],['実行状態',stage]])controls.append(append(element('label'),text(label),input));
+  q.oninput=()=>{boardFilters.q=q.value;updateBoard()};project.onchange=()=>{boardFilters.project=project.value;updateBoard()};stage.onchange=()=>{boardFilters.state=stage.value;updateBoard()};
+  append(root,controls,element('p',{id:'board-count','aria-live':'polite'}),element('div',{id:'board-results'}));return root;
+}
+function updateBoard() {
+  const q=boardFilters.q.normalize('NFKC').toLowerCase(),tasks=state.data.tasks.filter(t=>{
+    const i=executionItem(t.id),r=i?.runs.at(-1);return(!boardFilters.project||t.project===boardFilters.project)&&(!boardFilters.state||executionStage(i)===boardFilters.state)&&`${t.title} ${t.nextAction} ${t.project} ${t.owner} ${i?.nextAction || ''} ${r?.actor.id || ''} ${r?.sessionRef?.id || ''}`.normalize('NFKC').toLowerCase().includes(q);
+  });
+  $('#board-count').textContent=`表示 ${tasks.length} / 全 ${state.data.tasks.length}件 · 実行登録 ${state.data.workflow?.items.length || 0}件`;
+  const host=$('#board-results');host.replaceChildren();if(!tasks.length){host.append(empty('検索語・プロジェクト・実行状態を確認してください。',()=>{boardFilters={q:'',project:'',state:''};rerenderInPlace('board-search')}));return;}
+  const registered=tasks.some(t=>executionItem(t.id));if(!registered)host.append(element('p',{class:'muted'},'実行登録はありません。未登録一覧からタスク詳細を開き、確認した範囲を明示登録できます。'));
+  const grid=element('div',{class:'kanban-grid'});
+  for(const [label,stages]of [['実行準備',['ready']],['実行中',['claimed','running']],['待ち',['waiting']],['結果確認待ち',['verification']],['回復・失敗',['recovery','failed']],['結果確認済',['accepted']]]){
+    if(!registered)break;const rows=tasks.filter(t=>stages.includes(executionStage(executionItem(t.id)))),lane=element('section',{class:'kanban-lane','aria-label':label});append(lane,element('h2',{},`${label} ${rows.length}`));for(const t of rows)lane.append(executionCard(t));if(!rows.length)lane.append(element('p',{class:'muted'},'該当なし'));grid.append(lane);
+  }
+  host.append(grid);
+  const legacy=tasks.filter(t=>!executionItem(t.id));if(legacy.length){const details=append(element('details',{class:'unregistered-lane'}),element('summary',{},`実行台帳に未登録 ${legacy.length}件（業務状態は原本どおり）`));for(const t of legacy)details.append(executionCard(t));host.append(details);}
+}
+function executionDetails(t) {
+  const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item),section=element('section',{class:'execution-detail','aria-labelledby':'execution-heading'});
+  append(section,element('h2',{id:'execution-heading'},'実行台帳'),element('p',{},`実行状態：${executionLabels[stage]} · 業務状態：${t.status}`));
+  const facts=element('dl',{class:'execution-facts'});
+  for(const [label,value]of [['task ID',t.id],['実行環境',item?.environment || '未設定'],['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['次action',item?.nextAction || t.nextAction],['待ち理由',stage==='recovery'?'lease期限切れ。旧sessionの停止を本人が確認するまで再実行しません':item?.waiting?`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`:'未登録または待ち理由なし'],['更新',item?`${format(item.updatedAt,true)} JST`:'実行履歴未登録'],['許可範囲',item?.scope || '未登録'],['許可根拠',item?.approvalRef || '未確認'],['実行許可',item?.executionApproved?'本人が台帳に記録済み。外部接続権限は別途確認。':'未確認'],['run',run?.id || '未取得'],['session',run?.sessionRef?.id || '未取得'],['lease',run?`${format(run.leaseUntil,true)} JST`:'未取得']])append(facts,element('dt',{},label),element('dd',{},value));
+  section.append(facts);if(run?.sessionRef?.url)section.append(externalLink('session参照（新しいタブ）',run.sessionRef.url));
+  const actions=element('div',{class:'execution-actions'});
+  if(!state.readOnly){
+    const add=(op,label)=>actions.append(button(label,()=>openExecution(t,op),{id:`execution-${op}`,class:op==='register'?'primary':'quiet'}));
+    if(!item)add('register','実行台帳へ明示登録');
+    else{
+      if(['ready','waiting'].includes(stage)&&(!run||run.result||run.reconciledAt))add('plan','実行計画を更新');
+      if(stage==='ready'&&item.authorizedKinds.includes('human'))add('claim','本人としてclaim');
+      if(run&&!run.result&&!run.reconciledAt&&stage!=='recovery'&&run.actor.id==='local-owner'&&run.actor.kind==='human'){add('progress','進捗・sessionを記録');add('result','結果を提出');}
+      if(['recovery','failed','claimed','running','waiting','verification'].includes(stage))add('reconcile','回復・再試行を本人確認');
+      if(stage==='verification')add('accept','提出結果を本人確認');
+    }
+  }
+  append(section,actions,element('p',{class:'muted'},state.readOnly?'閲覧専用。登録・実行更新はlocalhostで行ってください。':'登録・claimは台帳操作です。session起動・任意コード実行・通知送信は行いません。'));
+  if(item){
+    const history=append(element('details'),element('summary',{},`run履歴 ${item.runs.length}件`));
+    for(const r of [...item.runs].reverse()){
+      const record=append(element('div',{class:'run-record'}),element('h3',{},`${r.id} · fence ${r.fence}`),element('p',{},`${r.actor.id} · ${format(r.startedAt,true)} JST`));
+      for(const p of r.progress)record.append(element('p',{},`${format(p.at,true)} JST：${p.summary}`));
+      if(r.result){record.append(element('p',{},`${r.result.outcome}：${r.result.summary}`));for(const url of r.result.evidenceUrls)record.append(externalLink(url,url));}
+      if(r.reconciliation)record.append(element('p',{},`本人回復確認：${r.reconciliation.proof} · 再試行${r.reconciliation.retry?'許可':'保留'}`));if(r.review)record.append(element('p',{},`本人結果確認：${r.review.proof}`));history.append(record);
+    }section.append(history);
+  }
+  const events=(state.data.workflow?.events || []).filter(e=>e.data.taskId===t.id),log=append(element('details'),element('summary',{},`event log ${events.length}件`));for(const e of [...events].reverse())log.append(element('p',{class:'event-record'},`${format(e.timestamp,true)} JST · r${e.data.revision} · ${e.data.operation} · ${e.data.actorId} · ${e.eventId}`));section.append(log);return section;
+}
+function openExecution(task, operation) {
+  const labels={register:'実行台帳へ登録',plan:'実行計画を更新',claim:'本人としてclaim',progress:'進捗を記録',result:'結果を提出',reconcile:'回復・再試行を本人確認',accept:'提出結果を本人確認'};
+  const item=executionItem(task.id),form=$('#execution-form'),fields=$('#execution-fields');fields.replaceChildren();pendingCommand=null;
+  executionEditing={task,operation,revision:state.data.revision,opener:document.activeElement.id};$('#execution-title').textContent=labels[operation];$('#execution-error').textContent='';
+  function field(name,label,value='',type='text',required=true,options=null){
+    let control;if(options){control=element('select',{name});for(const [v,l]of options)control.append(element('option',{value:v},l));control.value=value;}else{control=element(type==='textarea'?'textarea':'input',{name,...(type==='textarea'?{rows:'3'}:{type}),maxlength:'2000'});if(type==='checkbox')control.checked=value;else control.value=value;}
+    control.required=required;fields.append(append(element('label'),text(label),control));return control;
+  }
+  if(['register','plan'].includes(operation)){
+    field('environment','実行環境',item?.environment || 'LLM-01','text',true,['LLM-01','cloud-existing','local-future'].map(v=>[v,v]));
+    field('actorKind','実行する担当種別',item?.authorizedKinds[0] || 'human','text',true,[['human','本人'],['dot','dot（接続未受入）'],['agent','将来のlocal agent（未接続）']]);
+    field('scope','許可する範囲（登録は権限を新設しません）',item?.scope || '','textarea');field('nextAction','次action',item?.nextAction || task.nextAction,'textarea');field('approvalRef','既存の実行許可の根拠',item?.approvalRef || '','text',false);field('executionApproved','許可範囲と接続先の承認を確認した',item?.executionApproved || false,'checkbox',false);
+  }
+  if(['plan','progress'].includes(operation)){
+    field('waitKind','待ちの種類',item?.waiting?.kind || '','text',false,[['','待ちなし'],...Object.entries(waitLabels)]);field('waitReason','待ち理由（待ちありの場合は必須）',item?.waiting?.reason || '','textarea',false);
+  }
+  if(operation==='progress'){field('summary','進捗','', 'textarea');field('sessionId','session参照ID',item?.runs.at(-1)?.sessionRef?.id || '','text',false);field('sessionUrl','確認済みsession URL',item?.runs.at(-1)?.sessionRef?.url || '','url',false);}
+  if(operation==='result'){field('outcome','結果','success','text',true,[['success','結果提出（本人確認待ち）'],['failed','失敗'],['cancelled','中止']]);field('summary','結果と残る条件','','textarea');field('evidenceUrls','根拠URL（1行1URL、未取得は空欄）','','textarea',false);field('nextAction','次action',item.nextAction,'textarea');}
+  if(operation==='reconcile'){field('proof','旧session停止・結果確認の根拠（未確認なら操作しない）','','textarea');field('retry','次のclaimを明示許可（処理を自動起動しません）',false,'checkbox',false);field('nextAction','次action',item.nextAction,'textarea');}
+  if(operation==='accept')field('proof','結果を検証した根拠（業務完了は別途更新）','','textarea');
+  field('reason','今回の更新理由','','textarea');
+  $('#execution-note').textContent=operation==='claim'?'台帳の所有権を5分間claimします。コードやcloud taskは実行しません。':'許可済みの事実だけ記録。秘密値・メール本文・内部memoryは入力しないでください。';
+  $('#execution-editor').showModal();fields.querySelector('input:not([type=checkbox]),select,textarea')?.focus();
+}
+function closeExecution(){const opener=executionEditing?.opener;$('#execution-editor').close();executionEditing=null;pendingCommand=null;document.getElementById(opener)?.focus({preventScroll:true});}
+$('#execution-close').onclick=$('#execution-cancel').onclick=closeExecution;
+$('#execution-editor').addEventListener('cancel',()=>{executionEditing=null;pendingCommand=null;});
+$('#execution-form').addEventListener('submit',async event=>{
+  event.preventDefault();if(state.readOnly||state.saving||!executionEditing)return;
+  const f=event.currentTarget,v=name=>f.elements.namedItem(name)?.value.trim() || '',checked=name=>f.elements.namedItem(name)?.checked || false;
+  const {task,operation,revision}=executionEditing,run=executionItem(task.id)?.runs.at(-1),body={taskId:task.id,operation,revision,reason:v('reason')};
+  if(['register','plan'].includes(operation))Object.assign(body,{environment:v('environment'),authorizedKinds:[v('actorKind')],scope:v('scope'),approvalRef:v('approvalRef')||null,executionApproved:checked('executionApproved'),nextAction:v('nextAction')});
+  if(['plan','progress'].includes(operation))body.waiting=v('waitKind')?{kind:v('waitKind'),reason:v('waitReason')}:null;
+  if(operation==='progress'){Object.assign(body,{runId:run.id,fence:run.fence,summary:v('summary')});if(v('sessionId'))body.sessionRef={id:v('sessionId'),url:v('sessionUrl')||null};else if(v('sessionUrl')){$('#execution-error').textContent='URLとともにsession参照IDを入力してください';return;}}
+  if(operation==='result')Object.assign(body,{runId:run.id,fence:run.fence,outcome:v('outcome'),summary:v('summary'),evidenceUrls:v('evidenceUrls')?v('evidenceUrls').split('\n').map(s=>s.trim()).filter(Boolean):[],nextAction:v('nextAction')});
+  if(['reconcile','accept'].includes(operation))body.proof=v('proof');if(operation==='reconcile')Object.assign(body,{retry:checked('retry'),nextAction:v('nextAction')});
+  const key=JSON.stringify(body);if(pendingCommand?.key!==key)pendingCommand={key,id:crypto.randomUUID()};body.commandId=pendingCommand.id;
+  state.saving=true;$('#execution-save').disabled=true;$('#execution-error').textContent='';
+  try{const response=await fetch('/api/execution',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw Error(result.error);state.data=result.data;state.loadedAt=new Date().toISOString();closeExecution();updateDataInfo();renderScreen(true);$('#notice').textContent=result.replay?'同じcommandの記録済み結果を返しました。重複更新はありません。':'実行台帳・履歴・eventを原本へ保存しました。業務状態は別の明示更新で確認します。';$('#notice').hidden=false;}
+  catch(error){$('#execution-error').textContent=`${error.message}。通信切断時は同じ入力で再送できます。競合は再読込後に内容を確認してください。`;}
+  finally{state.saving=false;$('#execution-save').disabled=false;}
+});
+
+function rememberExecutionStages(){for(const item of state.data?.workflow?.items || [])renderedExecutionStages.set(item.taskId,executionStage(item));}
+setInterval(()=>{
+  if(!state.data)return;const changed=(state.data.workflow?.items || []).filter(item=>renderedExecutionStages.get(item.taskId)!==executionStage(item));if(!changed.length)return;
+  if($('#execution-editor').open || $('#editor').open){$('#notice').textContent='lease期限が変わりました。入力は保持しています。期限切れrunは保存・再実行せず本人が回復確認してください。';$('#notice').hidden=false;return;}
+  if(state.route?.type==='board')updateBoard();else if(state.route?.type==='task'&&changed.some(i=>i.taskId===state.route.id))renderScreen(true);rememberExecutionStages();
+},1000);
 load();
