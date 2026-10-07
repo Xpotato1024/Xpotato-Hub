@@ -1,0 +1,13 @@
+/runtime/
+/data/
+/qa/
+/node_modules/
+/.env
+/.env.*
+*.log
+*.tmp
+*.pem
+*.key
+*.p12
+*.pfx
+config/*.local.json

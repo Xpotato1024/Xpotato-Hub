@@ -1,0 +1,33 @@
+# Xpotato-Hub
+
+個人の作業と暮らしの情報を集約するローカルアプリです。現在は日本語のタスク一覧を提供します。将来はカレンダーや部屋のスマートデバイスなどを統合できる拠点を目指します。今回、スマートデバイス機能の実装や接続は行っていません。
+
+保存場所は **D:\Xpotato-apps\xpotato-hub**。Node.js 22以上で動くHTML/CSS/JavaScript構成で、追加frameworkやパッケージは不要です。
+
+## 起動・停止
+
+```powershell
+Set-Location 'D:\Xpotato-apps\xpotato-hub'
+powershell -NoProfile -File scripts/run.ps1 start
+powershell -NoProfile -File scripts/run.ps1 status
+powershell -NoProfile -File scripts/run.ps1 stop
+```
+
+localhost:4317は編集用、Tailscale IPv4:4319は閲覧専用です。現在の正確なURLと起動processはGit対象外のruntime/processes.jsonに記録します。Tailscale入口のアクセス範囲は既存ACLに従い、本人アカウント照合はありません。LAN/wildcardにはbindせず、ACL/firewall/service永続化を変更しません。再起動後は手動で起動します。
+
+## 原本とGitの境界
+
+runtime/data/tasks.jsonが唯一の個人原本です。タスクと変更前後の履歴を保持し、更新時にruntime/data/backupsへsnapshotを保存します。手入力・明示更新方式で、自動同期はありません。未確認を完了扱いにしません。
+
+コード・架空テストfixture・一般的な運用文書だけをGit管理します。個人原本、履歴、ネットワーク設定、ログ、スクリーンショット、旧運用記録はruntime/に置き、Gitから除外します。架空のconfig例は設定値を実環境に合わせてruntime/configに保存して使用します。
+
+```powershell
+node --test
+node scripts/data.mjs validate
+node scripts/check-text.mjs
+node scripts/verify-direct-view.mjs
+```
+
+Git操作は親AGENTS.mdに従いWSLで行います。初回はfeature/bootstrap-hub branchのローカルcommitで、remoteは登録せずpushや公開をしません。WSLに既存author設定がなかったため、初回commitのrepo-local authorはCodex / codex@localhostです。global設定は変更しません。
+
+[更新手順](doc/更新手順.md)と[起動・移行・rollback](doc/運用.md)を参照してください。
