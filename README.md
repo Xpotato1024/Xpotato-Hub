@@ -31,3 +31,5 @@ node scripts/verify-direct-view.mjs
 Git操作は親AGENTS.mdに従いWSLで行います。初回はfeature/bootstrap-hub branchのローカルcommitで、remoteは登録せずpushや公開をしません。WSLに既存author設定がなかったため、初回commitのrepo-local authorはCodex / codex@localhostです。global設定は変更しません。
 
 [更新手順](doc/更新手順.md)と[起動・移行・rollback](doc/運用.md)を参照してください。
+
+画面はDADSの公式HTMLサンプルを部分採用しています。[採用元・license・設計判断・実測QA](DESIGN.md)を参照してください。個人データの写るQA画像はruntime/qaに保存し、Gitから除外します。

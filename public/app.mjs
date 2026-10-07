@@ -1,6 +1,10 @@
 import { statuses, stale, overdue, filterTasks, sortTasks } from './model.mjs';
 const $ = s => document.querySelector(s);
-const el = (tag, attrs = {}, text = '') => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else e.setAttribute(k, v); } if (text) e.textContent = text; return e; };
+function decorateButton(e) { e.classList.add('dads-button'); e.dataset.type = e.classList.contains('primary') ? 'solid-fill' : e.classList.contains('text-button') ? 'text' : 'outline'; e.dataset.size = e.classList.contains('open-details') ? 'sm' : 'md'; return e; }
+const el = (tag, attrs = {}, text = '') => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else e.setAttribute(k, v); } if (text) e.textContent = text; if (tag === 'button') decorateButton(e); return e; };
+document.querySelectorAll('button').forEach(decorateButton);
+document.querySelectorAll('input:not([type=checkbox])').forEach(e => { e.classList.add('dads-input-text__input'); e.dataset.size = 'md'; });
+document.querySelectorAll('#edit-form [required]').forEach(e => { const label = e.closest('label'); if (label) label.insertBefore(el('small', {class:'required-note'}, '※必須'), e); });
 const format = (value, full = false) => value ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit', ...(full ? { year: 'numeric', hour: '2-digit', minute: '2-digit' } : {}) }).format(new Date(value)) : '未確認';
 const state = { data: null, project: '', expanded: new Set(), editing: null, revision: null, loadedAt: null, readOnly: false };
 const statusClass = { '作業中': 'working', '本人待ち': 'owner', '判断待ち': 'decision', '準備済': 'ready', '完了': 'done', '稼働中': 'working' };
@@ -45,6 +49,7 @@ function taskRow(t) {
   const details = el('div', { class: 'task-details', id: `detail-${t.id}` }); details.hidden = !open;
   const button = el('button', { class: 'open-details', 'aria-expanded': String(open), 'aria-controls': details.id, 'aria-label': `${t.title}の詳細` }, open ? '閉' : '詳細');
   button.onclick = () => { if (state.expanded.has(t.id)) state.expanded.delete(t.id); else state.expanded.add(t.id); details.hidden = !state.expanded.has(t.id); button.setAttribute('aria-expanded', String(!details.hidden)); button.textContent = details.hidden ? '詳細' : '閉'; };
+  action.prepend(el('span', {class:'mobile-label'}, '次のaction')); deadline.prepend(el('span', {class:'mobile-label'}, '期限'));
   top.append(identity, status, action, deadline, dates, button);
   const grid = el('div', { class: 'detail-grid' });
   const info = el('div'); info.append(el('div', { class: 'detail-label' }, '補足 / 完了根拠'), el('p', {}, t.notes || '補足なし'));
@@ -123,6 +128,13 @@ $('#reset').onclick = reset;
 for (const btn of document.querySelectorAll('[data-summary]')) btn.onclick = () => { if (!state.data) return; reset(); const s = btn.dataset.summary; if (s === 'stale') $('#stale').checked = true; else if (s !== 'all') $('#status').value = s; renderList(); };
 $('#reload').onclick = load; $('#add').onclick = () => editTask();
 $('#close').onclick = $('#cancel').onclick = () => $('#editor').close();
+$('#editor').addEventListener('keydown', event => {
+  if (event.key !== 'Tab') return;
+  const controls = [...event.currentTarget.querySelectorAll('button, input, select, textarea, a[href]')].filter(e => !e.disabled && e.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
 $('#export').onclick = () => { if (!state.data) return; const url = URL.createObjectURL(new Blob([JSON.stringify(state.data, null, 2) + '\n'], { type: 'application/json' })); const a = el('a', { href: url, download: `task-desk-r${state.data.revision}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
 $('#add').disabled = true; $('#export').disabled = true;
 load();
