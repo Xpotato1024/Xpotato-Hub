@@ -33,3 +33,5 @@ Git操作は親AGENTS.mdに従いWSLで行います。初回はfeature/bootstrap
 [更新手順](doc/更新手順.md)と[起動・移行・rollback](doc/運用.md)を参照してください。
 
 画面はDADSの公式HTMLサンプルを部分採用しています。[採用元・license・設計判断・実測QA](DESIGN.md)を参照してください。個人データの写るQA画像はruntime/qaに保存し、Gitから除外します。
+
+画面の入口は「あなたの対応」です。「プロジェクト」で状態の内訳、「全タスク」で検索と絞込を確認できます。task詳細から戻ると元の条件と位置へ復帰します。[再設計の理由と検証](doc/再設計.md)に記録しています。比較画像はGit外のruntime/qa/redesign/report.htmlで閲覧できます。

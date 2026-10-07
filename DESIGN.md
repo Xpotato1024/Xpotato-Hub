@@ -38,3 +38,7 @@ Tab/Enterのskip linkと詳細展開、dialogの初期focus・Tab/Shift+Tab循�
 実際のcomputed styleから算出した文字contrastは測定対象の最小6.76:1、紫主色と白は9.49:1、検索欄の境界と白は5.74:1でした。今回データに表示されない完了・古い情報・期限超過は一時DOMのstyle sampleで確認し、原本には追加していません。黒4px＋Yellow-300 focus、label・必須表示・mobile dialogのoverflowも確認しました。
 
 node test 10件と実経路HTTP 19項目が成功。原本のrevision・件数・履歴数・SHA-256はDADS適用前後で一致しています。物理mobile機器・他Tailscale端末からのアクセス・全screen readerは未検証です。
+
+## 情報構造の再設計
+
+DADS適用だけで使いやすさを判断せず、利用目的から入口・project・全タスク・task詳細と戻る流れを作り直しました。[ADR-002と検証](doc/再設計.md)を参照してください。現行の私的QAはruntime/qa/redesign/に保存します。

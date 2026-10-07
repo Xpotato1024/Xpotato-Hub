@@ -59,3 +59,12 @@ export function sortTasks(tasks, by = 'priority') {
     return rank[a.status] - rank[b.status] || (a.deadline?.date || '9999').localeCompare(b.deadline?.date || '9999') || a.project.localeCompare(b.project, 'ja');
   });
 }
+
+// Project summaries describe the stored rows; no inferred project status or priority.
+export function projectSummaries(tasks) {
+  const projects = [...new Set(tasks.map(t => t.project))];
+  return projects.map(project => {
+    const rows = tasks.filter(t => t.project === project), open = rows.filter(t => t.status !== '完了');
+    return { project, total: rows.length, open: open.length, counts: Object.fromEntries(statuses.map(status => [status, rows.filter(t => t.status === status).length])), nextAction: open[0]?.nextAction || null };
+  });
+}
