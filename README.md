@@ -28,7 +28,9 @@ node scripts/check-text.mjs
 node scripts/verify-direct-view.mjs
 ```
 
-Git操作は親AGENTS.mdに従いWSLで行います。初回はfeature/bootstrap-hub branchのローカルcommitで、remoteは登録せずpushや公開をしません。WSLに既存author設定がなかったため、初回commitのrepo-local authorはCodex / codex@localhostです。global設定は変更しません。
+Git管理先は本人が作成したprivate repository [Xpotato1024/Xpotato-Hub](https://github.com/Xpotato1024/Xpotato-Hub)です。Git操作は親AGENTS.mdに従いWSLで行い、feature branchとPull Requestを使用します。GitHubの初期README・履歴を保持し、元のローカル実装履歴を残した別の送信用履歴で実接続先を一般化しています。ローカルcommitのauthorはrepo-localのCodex / codex@localhostで、global設定は変更しません。
+
+GitHubからcloneしたコードには個人task原本やruntime設定は含まれません。実データを使う場合は、本人が管理するローカル原本をGit対象外のruntime/data/tasks.jsonへ明示的に配置し、[更新手順](doc/更新手順.md)に従って検証します。自動同期・MCP接続・外部公開は未実施です。
 
 [更新手順](doc/更新手順.md)と[起動・移行・rollback](doc/運用.md)を参照してください。
 
