@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import http from 'node:http';
+import { createServer } from '../server.mjs';
+import { loadData, writeData, mutate } from '../store.mjs';
+import { validateData, validateTask, filterTasks, stale, overdue, sortTasks } from '../public/model.mjs';
+import { seed } from './fixture.mjs';
+const fixture = () => structuredClone(seed.tasks.find(t => t.id === 'demo-unknown'));
+test('原本: unknownは残件、正式/自主/年未確認の候補を保持', () => {
+  assert.deepEqual(validateData(seed), []);
+  assert.equal(seed.tasks.find(t => t.id === 'demo-unknown').status, '未確認');
+  assert.equal(seed.tasks.find(t => t.id === 'demo-formal').deadline.kind, '正式');
+  assert.equal(seed.tasks.find(t => t.id === 'demo-goal').deadline.kind, '自主目標');
+  assert.equal(seed.tasks.find(t => t.id === 'demo-candidate').deadline.date, null);
+  assert.ok(seed.tasks.filter(t => t.project === '計測').every(t => t.status !== '完了'));
+});
+test('schema: 完了根拠・安全なリンク・実在期限・ID重複を検証', () => {
+  const t = fixture(); t.status = '完了'; t.verifiedAt = null;
+  assert.ok(validateTask(t).some(e => e.includes('完了')));
+  t.status = '未確認'; t.sourceUrl = 'javascript:alert(1)'; assert.ok(validateTask(t).length);
+  t.sourceUrl = null; t.deadline = { kind: '正式', date: '2026-02-30', label: 'invalid' }; assert.ok(validateTask(t).length);
+  const d = structuredClone(seed); d.tasks.push(structuredClone(d.tasks[0])); assert.ok(validateData(d).some(e => e.includes('重複')));
+});
+test('filter / search / sort: 組合せと日本語検索', () => {
+  const result = filterTasks(seed.tasks, { project: '授業', q: '統計', status: '未確認' });
+  assert.deepEqual(result.map(t => t.id), ['demo-unknown']);
+  assert.ok(filterTasks(seed.tasks).every(t => t.status !== '完了'));
+  assert.ok(filterTasks(seed.tasks, { completed: true }).some(t => t.status === '完了'));
+  assert.equal(filterTasks(seed.tasks, { q: '存在しないタスク' }).length, 0);
+  const deadlines = sortTasks(seed.tasks.filter(t => t.deadline?.date), 'deadline');
+  assert.equal(deadlines[0].id, 'demo-goal');
+});
+test('鮮度と期限超過: 7日境界・確認なし・完了の除外', () => {
+  const t = fixture(), stamp = Date.parse(t.verifiedAt);
+  assert.equal(stale(t, stamp + 7 * 86400000 - 1), false);
+  assert.equal(stale(t, stamp + 7 * 86400000), true);
+  t.verifiedAt = null; assert.equal(stale(t), true);
+  t.deadline = { kind: '自主目標', date: '2026-10-09', label: 'goal' };
+  assert.equal(overdue(t, '2026-10-09'), false); assert.equal(overdue(t, '2026-10-10'), true);
+  t.status = '完了'; assert.equal(overdue(t, '2026-10-10'), false);
+});
+test('永続化: 変更前後の履歴・確認日の維持/明示更新・バックアップ・revision競合', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'task-desk-test-')); const path = join(dir, 'tasks.json');
+  try {
+    await writeData(path, seed);
+    const t = fixture(); t.nextAction = '提出先で履歴を確認'; t.verifiedAt = new Date().toISOString();
+    const first = await mutate(path, { revision: seed.revision, task: t, reason: '未確認の次actionを具体化', confirm: false });
+    assert.equal(first.tasks.find(x => x.id === t.id).verifiedAt, fixture().verifiedAt);
+    assert.equal(first.history.at(-1).before.nextAction, fixture().nextAction);
+    assert.equal(first.history.at(-1).after.nextAction, t.nextAction);
+    await assert.rejects(mutate(path, { revision: seed.revision, task: t, reason: '古い画面' }), e => e.status === 409);
+    const second = await mutate(path, { revision: first.revision, task: t, reason: '提出履歴の未確認状態を確認', confirm: true });
+    assert.ok(Date.parse(second.tasks.find(x => x.id === t.id).verifiedAt) > Date.parse(fixture().verifiedAt));
+    const loaded = await loadData(path); assert.equal(loaded.revision, seed.revision + 2);
+    assert.equal((await readdir(join(dir, 'backups'))).length, 2);
+    assert.equal(loaded.tasks.find(x => x.id === t.id).status, '未確認');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+test('HTTP: 読取・同一origin保存・作成・不正origin/Host・秘密ファイル非公開', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'task-desk-http-')), path = join(dir, 'tasks.json');
+  await writeData(path, seed);
+  const server = createServer(path); await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    let r = await fetch(`${origin}/api/tasks`); assert.equal(r.status, 200); assert.ok(r.headers.get('content-security-policy').includes("frame-ancestors 'none'"));
+    const initial = await r.json(); assert.equal(initial.tasks.length, seed.tasks.length);
+    r = await fetch(`${origin}/data/tasks.json`); assert.equal(r.status, 404);
+    const badHost = await new Promise((resolve, reject) => { const req = http.get(origin, { headers: { Host: 'evil.example' } }, res => { res.resume(); resolve(res.statusCode); }); req.on('error', reject); }); assert.equal(badHost, 403);
+    const task = fixture(); task.id = 'test-http-create'; task.verifiedAt = null;
+    const body = JSON.stringify({ revision: initial.revision, task, create: true, reason: 'test fixture', confirm: false });
+    r = await fetch(`${origin}/api/tasks`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body }); assert.equal(r.status, 403);
+    r = await fetch(`${origin}/api/tasks`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: origin }, body }); assert.equal(r.status, 200);
+    const saved = await r.json(); assert.equal(saved.tasks.find(t => t.id === task.id).verifiedAt, null);
+    assert.equal(saved.tasks.length, seed.tasks.length + 1);
+    r = await fetch(`${origin}/api/tasks`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: origin }, body }); assert.equal(r.status, 409);
+    const latest = await loadData(path); assert.equal(latest.tasks.length, seed.tasks.length + 1);
+    const request = { revision: latest.revision, task: { ...task, title: '日本語の更新' }, reason: 'UTF-8分割境界の確認' };
+    const payload = Buffer.from(JSON.stringify(request)); const split = payload.indexOf(Buffer.from('日')) + 1;
+    const fragmented = await new Promise((resolve, reject) => {
+      const req = http.request(`${origin}/api/tasks`, { method: 'PUT', headers: { Origin: origin, 'Content-Type': 'application/json' } }, res => {
+        const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+      });
+      req.on('error', reject); req.write(payload.subarray(0, split)); setImmediate(() => req.end(payload.subarray(split)));
+    });
+    assert.equal(fragmented.status, 200); assert.equal(fragmented.data.tasks.find(t => t.id === task.id).title, '日本語の更新');
+  } finally { await new Promise(r => server.close(r)); await rm(dir, { recursive: true, force: true }); }
+});

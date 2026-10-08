@@ -1,0 +1,15 @@
+{
+  "repository": "https://github.com/digital-go-jp/design-system-example-components-html",
+  "commit": "af8b6656c8d864a22ef444d088e5568f3416f6aa",
+  "documentationVersion": "DADS beta v2.18.0",
+  "license": "MIT",
+  "embedded": [
+    "src/components/button/button.css",
+    "src/components/input-text/input-text.css"
+  ],
+  "sourceSHA256": {
+    "button": "426b660f1da9df35b8ec2802c34a73a89b1e78d894482839548553d624c80cb8",
+    "input": "12857b1b7565e4a2ea6e0f163362dadcf39cc2e2fdd2d22f397a5846046bebfb",
+    "license": "ae61e7a436d5e708b3341beb7ca88fc467d4b0362b2c096c19e37afdb3be7f8f"
+  }
+}

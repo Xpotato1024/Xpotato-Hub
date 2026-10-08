@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="本人の対応とプロジェクトの現在地を確認するローカルHub">
+  <title>Xpotato-Hub</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">本文へ移動</a>
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="#focus">Xpotato-Hub</a>
+      <nav class="main-nav" aria-label="主な画面"><a href="#focus">あなたの対応</a><a href="#projects">プロジェクト</a><a href="#all">全タスク・検索</a><a href="#board">カンバン・実行台帳</a></nav>
+      <!-- 静的資産の無停止更新中も旧app.mjsが参照するIDを保持する。通常UIには表示しない。 -->
+      <form id="quick-search" hidden aria-hidden="true"><label for="global-search">全タスクを検索</label><input id="global-search" type="search"><button type="submit">検索</button></form>
+      <span id="access" class="access">ローカル</span>
+      <button id="reload" class="text-button">再読込</button>
+    </div>
+  </header>
+  <div class="shell">
+    <p id="notice" role="status" hidden></p>
+    <main id="main-content" tabindex="-1"><p class="loading">原本を読み込んでいます…</p></main>
+    <details class="data-section" id="data-section"><summary>データ・表示の説明と更新履歴 <span id="revision"></span></summary><div class="data-body"><p id="snapshot"></p><p>手入力・自動同期なし。最終確認が7日以上前／日時不明なら「古い情報」です。業務状態と実行状態は別に記録します。</p><p id="data-note"></p><p id="source-note"></p><div class="data-actions"><button id="export" class="quiet">原本JSONを保存</button></div><h2>更新履歴 <span id="history-count"></span></h2><div id="history"></div></div></details>
+    <footer>日時はJST</footer>
+  </div>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="edit-form">
+      <div class="dialog-heading"><h2 id="editor-title">タスクを更新</h2><button type="button" id="close" class="quiet" aria-label="編集を閉じる">×</button></div>
+      <p class="form-note">確認した内容だけを保存します。キャンセル・戻るで入力を破棄します。秘密値・メール本文・内部memoryは入力しないでください。</p>
+      <div class="form-grid">
+        <label>ID<span class="support-text">半角英小文字・数字・ハイフン、2〜80文字。登録後は編集不可。</span><input name="id" required pattern="[a-z0-9][a-z0-9-]{1,79}" maxlength="80"></label>
+        <label>プロジェクト<input name="project" required maxlength="2000" list="project-options"></label>
+        <label class="full">残件<input name="title" required maxlength="2000"></label>
+        <label>状態<select name="status"></select></label>
+        <label>owner（担当）<input name="owner" required maxlength="2000"></label>
+        <label class="full">次のaction<textarea name="nextAction" required maxlength="2000" rows="2"></textarea></label>
+        <label>期限の種類<select name="deadlineKind"><option value="">未設定</option><option>正式</option><option>自主目標</option><option>候補</option></select></label>
+        <label>期限日（年が未確認なら空欄）<input name="deadlineDate" type="date"></label>
+        <label class="full">期限の説明<input name="deadlineLabel" maxlength="200"></label>
+        <label class="full">根拠URL<span class="support-text">取得したhttp / httpsリンク。未取得なら空欄。</span><input name="sourceUrl" type="url" placeholder="https://…" maxlength="2000"></label>
+        <label class="full">進捗thread URL（実取得したリンク）<input name="progressThread" type="url" placeholder="未取得なら空欄" maxlength="2000"></label>
+        <label class="full">補足<textarea name="notes" maxlength="6000" rows="2"></textarea></label>
+        <label class="full">完了の根拠（完了時は必須）<textarea name="completionNote" maxlength="6000" rows="2"></textarea></label>
+        <label class="full">今回の更新理由<input name="reason" required maxlength="2000" placeholder="例：PRの受入結果を確認し、次のactionを変更"></label>
+      </div>
+      <label class="confirm-check"><input name="confirm" type="checkbox"> 今回、根拠を確認した（最終確認日時を今に更新）</label>
+      <p class="form-note" id="previous-check"></p>
+      <p id="form-error" class="error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" id="cancel" class="quiet">キャンセル</button><button type="submit" id="save" class="primary">原本に保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="execution-editor" aria-labelledby="execution-title">
+    <form id="execution-form">
+      <div class="dialog-heading"><h2 id="execution-title">実行台帳</h2><button type="button" id="execution-close" class="quiet" aria-label="実行台帳の編集を閉じる">×</button></div>
+      <p id="execution-note" class="form-note"></p><div id="execution-fields" class="execution-form-fields"></div>
+      <p id="execution-error" class="error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" id="execution-cancel" class="quiet">キャンセル</button><button type="submit" id="execution-save" class="primary">台帳へ保存</button></div>
+    </form>
+  </dialog>
+  <datalist id="project-options"></datalist>
+
+</body>
+</html>
