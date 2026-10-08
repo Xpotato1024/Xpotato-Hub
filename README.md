@@ -41,3 +41,7 @@ GitHubからcloneしたコードには個人task原本やruntime設定は含ま�
 カンバン・実行台帳では、実行登録・claim・進捗・session・結果・本人確認とevent logを業務状態から分けて管理します。既存44件の実行履歴は推測せず未登録と表示します。[台帳更新・回復・MCP準備と接続gate](doc/実行台帳.md)を参照してください。外部通知・dot接続・自動実行は未接続です。
 
 既存UIの説明整理とreflowの判断は[ADR-003](doc/adr/003-readable-ui.md)、架空fixtureによる実測と再現手順は[可読性QA](doc/ui-readability.md)に記録します。
+
+## 次期仕様（未実装）
+
+現行Node.js版の運用は維持します。[Go・SQLite・認証分離・移植性の次期仕様](doc/spec-v2/README.md)とADR-004〜008を設計の正本とします。文書のマージだけでは公開・サービス登録・DB移行を行いません。

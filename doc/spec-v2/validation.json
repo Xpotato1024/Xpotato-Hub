@@ -1,0 +1,342 @@
+{
+  "kind": "documentation_structure_only",
+  "checkedAt": "2026-10-08T01:02:24.731Z",
+  "requirements": 25,
+  "acceptanceScenarios": 56,
+  "applicationAcceptance": "not_run",
+  "checks": [
+    {
+      "name": "doc/spec-v2/acceptance.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/acceptance.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/domain-and-api.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/domain-and-api.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/operations.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/operations.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/requirements.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/requirements.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/sources.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/sources.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/004-collaboration-scope.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/004-collaboration-scope.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/005-go-sqlite.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/005-go-sqlite.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/006-access-portability.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/006-access-portability.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/007-execution-safety.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/007-execution-safety.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/008-migration-release.md encoding",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/008-migration-release.md heading",
+      "status": "pass"
+    },
+    {
+      "name": "13 design documents",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md -> sources.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> requirements.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> architecture.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> security.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> domain-and-api.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> operations.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> acceptance.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> sources.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> ../adr/004-collaboration-scope.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> ../adr/005-go-sqlite.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> ../adr/006-access-portability.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> ../adr/007-execution-safety.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> ../adr/008-migration-release.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/README.md -> ../adr/003-readable-ui.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/requirements.md -> ../ui-readability.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/requirements.md -> acceptance.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/004-collaboration-scope.md -> ../spec-v2/requirements.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/004-collaboration-scope.md -> ../spec-v2/architecture.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/005-go-sqlite.md -> ../spec-v2/architecture.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/005-go-sqlite.md -> ../spec-v2/domain-and-api.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/006-access-portability.md -> ../spec-v2/security.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/006-access-portability.md -> ../spec-v2/operations.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/007-execution-safety.md -> ../spec-v2/domain-and-api.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/007-execution-safety.md -> ../spec-v2/acceptance.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/008-migration-release.md -> 003-readable-ui.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/008-migration-release.md -> ../spec-v2/operations.md",
+      "status": "pass"
+    },
+    {
+      "name": "doc/adr/008-migration-release.md -> ../spec-v2/acceptance.md",
+      "status": "pass"
+    },
+    {
+      "name": "25 unique requirements",
+      "status": "pass"
+    },
+    {
+      "name": "56 unique acceptance cases",
+      "status": "pass"
+    },
+    {
+      "name": "contiguous acceptance case IDs",
+      "status": "pass"
+    },
+    {
+      "name": "requirements cover all acceptance cases",
+      "status": "pass"
+    },
+    {
+      "name": "application acceptance explicitly Not Run",
+      "status": "pass"
+    },
+    {
+      "name": "13 primary source groups",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md source S06",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md source S05",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md source S07,S08",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md source S01,S04",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md source S07",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/architecture.md source S02,S03,S09",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/domain-and-api.md source S09",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/domain-and-api.md source S03",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/operations.md source S11,S12",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/operations.md source S07",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/operations.md source S08",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/operations.md source S10",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md source S01,S02",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md source S01",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md source S04",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md source S09",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md source S03",
+      "status": "pass"
+    },
+    {
+      "name": "doc/spec-v2/security.md source S11",
+      "status": "pass"
+    }
+  ],
+  "sourceHashes": {
+    "doc/spec-v2/acceptance.md": "91f8507155133cbd69a68e13bcdb284763cf603a3dcfa2942b3cdc244c8fb1b1",
+    "doc/spec-v2/architecture.md": "6f8fe3c2a5d1d69be25f027f4edee723e0e1b2a54b2802230b57c6d4620304ef",
+    "doc/spec-v2/domain-and-api.md": "feba530b967f9ea58254b4de5b0c7fbb567abc037362c2e492e323d94d8a072c",
+    "doc/spec-v2/operations.md": "1143504736d26cb5a5d4aaaeb05f94e0a9dcf1031095d9aeab73dcf623ba7e70",
+    "doc/spec-v2/README.md": "56331aeb2ee8565e92c489e3d80e46538d846c514148e03cf596462617623225",
+    "doc/spec-v2/requirements.md": "0db38b24de5931a006fb8c662fd6abf57b048a7ded8bda7b6aed81a0e2a59550",
+    "doc/spec-v2/security.md": "0f3dfeb9b003dd68cffe8fae771da7f8d6ac5773d95d87ded3d821e7729c5eee",
+    "doc/spec-v2/sources.md": "a3e8bad0b10a566c601199663e7b9f4d6af796d60d3192e1d12a000c96a6d570",
+    "doc/adr/004-collaboration-scope.md": "ee36e50b5c49f15993829fa6a82d101d45582531084e60dd9ec78e763ee567d2",
+    "doc/adr/005-go-sqlite.md": "1b5892ebb71363ee2e278735631916593e94339297d8785c3d500881b8b1e6f0",
+    "doc/adr/006-access-portability.md": "f4abdd4513ad795f9a0467ec9187736695688ec87132f5e21b1603854b5c414e",
+    "doc/adr/007-execution-safety.md": "63008bfe91f01c0a016761bdf6bb36901c0b82127d4140d961c448b102955ab4",
+    "doc/adr/008-migration-release.md": "d525888f2dfc421f4a9e650f0156b070420b5259038541fa5bc5752720dc80d8"
+  },
+  "notTested": [
+    "Go implementation",
+    "actual OAuth/Cloudflare/Tunnel",
+    "Hermes/Dots end-to-end",
+    "production migration/restore"
+  ]
+}
