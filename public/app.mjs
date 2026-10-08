@@ -43,12 +43,12 @@ function deadline(t, includeLabel = false) {
 }
 function taskRow(t) {
   const row = element('article', { class:'task', 'data-task':t.id, role:'listitem' });
-  const context = append(element('div', { class:'task-context' }), text(t.project, 'project-label'), badge(t));
+  const context = append(element('div', { class:'task-context' }), text(t.project, 'project-label'));
   const open = button('', () => navigate(`#task/${encodeURIComponent(t.id)}`), { class:'task-open text-button', id:`open-${t.id}`, 'aria-label':`${t.project}、${t.title}。${t.nextAction}。詳細を開く` });
-  append(open, text(t.nextAction, 'next-action'), text(t.title, 'task-title'), text('詳細', 'detail-cue'));
-  const metadata = append(element('div', { class:'task-meta' }), deadline(t), text(`担当：${t.owner}`, 'owner'), text(`確認 ${format(t.verifiedAt)}`, 'verified'));
+  append(open, text(t.nextAction, 'next-action'), text(t.title, 'task-title'));
+  const metadata = append(element('div', { class:'task-meta' }), text(`担当：${t.owner}`, 'owner'), badge(t), deadline(t), text(`確認 ${format(t.verifiedAt)}`, 'verified'));
   if (stale(t)) metadata.append(text(t.verifiedAt ? '古い情報' : '確認日時なし', 'stale-badge'));
-  return append(row, context, open, metadata);
+  return append(row, open, context, metadata);
 }
 function taskList(tasks) { const list = element('div', { class:'task-list', role:'list', 'aria-label':'残件と次の行動' }); list.append(...tasks.map(taskRow)); return list; }
 function empty(message, onReset = null) { const panel = append(element('div', { class:'empty', role:'status' }), element('h2', {}, '該当するタスクはありません'), element('p', {}, message)); if (onReset) panel.append(button('条件をリセット', onReset, { class:'quiet' })); return panel; }
@@ -62,18 +62,17 @@ function stateCounts(tasks) { const node = element('div', { class:'state-counts'
 function homeScreen() {
   const root = element('div', { class:'home-screen' });
   const open = state.data.tasks.filter(t=>t.status!=='完了');
-  append(root, pageHeading('あなたの対応', `${open.length}件の残件。まず原本の状態から、必要な行動を確認します。`, true));
+  append(root, pageHeading('あなたの対応', `残件 ${open.length}件`, true));
   const tabs = element('div', { class:'action-tabs', role:'group', 'aria-label':'表示する状態' });
   for (const [index,status] of ['本人待ち','判断待ち','未確認'].entries()) tabs.append(button(`${status} ${open.filter(t=>t.status===status).length}`, () => { state.homeStatus=status; rerenderInPlace(`home-status-${index}`); }, { id:`home-status-${index}`, 'data-home-status':status, 'aria-pressed':String(state.homeStatus===status), class:state.homeStatus===status?'selected':'quiet' }));
   root.append(tabs);
   const content=element('div',{class:'home-columns'}), primary=element('section',{'aria-labelledby':'action-heading'});
-  const notes = { '本人待ち':'あなたの対応で次へ進める項目', '判断待ち':'方針・採用・受入の判断が必要な項目。担当は各行を確認。', '未確認':'状況が確定していない項目。完了扱いにはしません。' };
-  append(primary, element('h2',{id:'action-heading',class:'section-heading'},notes[state.homeStatus]));
+  append(primary, element('h2',{id:'action-heading',class:'sr-only'},`${state.homeStatus}の次の行動`));
   const tasks = sortTasks(open.filter(t=>t.status===state.homeStatus),'deadline');
   primary.append(tasks.length ? taskList(tasks) : empty('この状態の残件はありません。別の状態、または全タスクを確認できます。'));
   primary.append(routeLink('ほかの残件を全タスクで確認', '#all', { class:'section-link' }));
   const aside=element('aside',{class:'date-rail','aria-labelledby':'dates-heading'});
-  append(aside, element('h2',{id:'dates-heading'},'日付のある残件'), element('p',{class:'muted'},'正式な期限と自主目標を分けて表示。'));
+  append(aside, element('h2',{id:'dates-heading'},'日付のある残件'));
   const dated=sortTasks(open.filter(t=>t.deadline?.date),'deadline');
   for (const t of dated.slice(0,5)) { const item=element('div',{class:'dated-item'}); append(item, deadline(t), routeLink(`${t.project} / ${t.title}`,`#task/${encodeURIComponent(t.id)}`)); aside.append(item); }
   if (!dated.length) aside.append(element('p',{},'日付が確定した残件はありません。'));
@@ -83,13 +82,13 @@ function homeScreen() {
   append(content,primary,aside);root.append(content);return root;
 }
 function projectScreen() {
-  const root=element('div');append(root,pageHeading('プロジェクトの状況','残件数・状態の内訳・次の行動を横断して確認します。'));
+  const root=element('div');append(root,pageHeading('プロジェクトの状況',''));
   const summaries=projectSummaries(state.data.tasks), list=element('div',{class:'project-list',role:'list','aria-label':'プロジェクト一覧'});
   for (const p of summaries) {
     const row=element('article',{class:'project-row',role:'listitem','data-project':p.project});
-    const identity=append(element('div',{class:'project-identity'}),routeLink(p.project,`#project/${encodeURIComponent(p.project)}`,{class:'project-name'}),text(`残件 ${p.open} / 全 ${p.total}件`,'muted'));
+    const identity=append(element('div',{class:'project-identity'}),routeLink(p.project,`#project/${encodeURIComponent(p.project)}`,{class:'project-name',id:`project-open-${encodeURIComponent(p.project)}`}),text(`残件 ${p.open} / 全 ${p.total}件`,'muted'));
     const context=append(element('div',{class:'project-states'}),stateCounts(state.data.tasks.filter(t=>t.project===p.project)));
-    const action=append(element('div',{class:'project-preview'}),text('残件から1件表示','preview-label'),element('p',{},p.nextAction || '残件なし。完了の根拠は詳細で確認できます。'));
+    const action=append(element('div',{class:'project-preview'}),element('p',{},p.nextAction || '残件なし。完了の根拠は詳細で確認できます。'));
     append(row,identity,context,action);list.append(row);
   }
   root.append(list);return root;
@@ -120,7 +119,7 @@ function updateTaskResults(scope,project) {
 function listScreen(project = '') {
   const scope=project?`project:${project}`:'all', root=element('div');
   if(project)root.append(routeLink('プロジェクト一覧へ','#projects',{class:'breadcrumb'}));
-  append(root,pageHeading(project || '全タスク',project?'このプロジェクトの全状態を確認。ほかの画面の絞込は引き継ぎません。':'全プロジェクトを検索・絞込で確認します。',true));
+  append(root,pageHeading(project || '全タスク','',true));
   if(project){const tasks=state.data.tasks.filter(t=>t.project===project);root.append(stateCounts(tasks));}
   append(root,filterControls(scope,project),append(element('div',{class:'results-heading'}),element('h2',{class:'section-heading'},'残件と次の行動'),element('span',{id:'result-count','aria-live':'polite'})),element('p',{id:'filter-description',class:'filter-description'}),element('div',{id:'task-results'}));
   return root;
@@ -136,15 +135,16 @@ function taskScreen(id) {
   const grid=element('div',{class:'detail-columns'}), info=element('section',{'aria-labelledby':'evidence-heading'}),side=element('aside',{class:'detail-facts'});
   append(info,element('h2',{id:'evidence-heading'},'根拠と進捗'));
   const links=element('div',{class:'evidence-links'});
-  for(const [label,url] of [['根拠URL',t.sourceUrl],['進捗thread',t.progressThread]]) { const box=element('div');box.append(element('h3',{},label));if(url)box.append(externalLink('リンクを開く（新しいタブ）',url),element('p',{class:'source-url'},url));else box.append(element('p',{class:'muted'},'リンク未取得。確認済みのURLを明示更新で登録してください。'));links.append(box); }
+  for(const [label,url] of [['根拠URL',t.sourceUrl],['進捗thread',t.progressThread]]) { const box=element('div');box.append(element('h3',{},label));if(url)box.append(externalLink('リンクを開く（新しいタブ）',url),append(element('details'),element('summary',{},'URLを確認'),element('p',{class:'source-url'},url)));else box.append(element('p',{class:'muted'},'リンク未取得'));links.append(box); }
   info.append(links);
   if(t.notes)append(info,element('h2',{},'補足・残っている条件'),element('p',{class:'notes'},t.notes));
   if(t.completionNote)append(info,element('h2',{},'完了の根拠'),element('p',{class:'notes'},t.completionNote));
   if(t.progressRef){const p=t.progressRef;info.append(append(element('details',{class:'reference-ids'}),element('summary',{},'参照ID（permalink未取得）'),element('p',{class:'ref-id'},`Codex ${p.taskLabel}：${p.taskId}\nSlack：${p.slackWorkspace} / ${p.slackChannel}\nroot：${p.slackRoot}`)));}
   const facts=element('dl');for(const [label,value] of [['担当',t.owner],['期限',null],['最終確認',`${format(t.verifiedAt,true)}${t.verifiedAt?' JST':''}`],['更新',`${format(t.updatedAt,true)} JST`]])append(facts,element('dt',{},label),value?element('dd',{},value):append(element('dd'),deadline(t,true)));
-  append(side,element('h2',{},'この項目の情報'),facts);
-  const edit=button(state.readOnly?'閲覧専用':'明示更新',()=>editTask(t),{class:'primary',id:'edit-task'});edit.disabled=state.readOnly;side.append(edit,element('p',{class:'muted'},state.readOnly?'更新はlocalhostの編集入口で行ってください。':'確認した内容だけ更新します。確認日時は明示操作で変更します。'));
-  append(grid,info,side);root.append(grid);
+  append(side,element('h2',{},'担当と期限'),facts);
+  const edit=button(state.readOnly?'閲覧専用':'明示更新',()=>editTask(t),{class:'primary',id:'edit-task'});edit.disabled=state.readOnly;side.append(edit);
+  if(state.readOnly)side.append(element('p',{class:'muted read-only-help'},'更新はlocalhostの編集入口で行ってください。'));
+  append(grid,side,info);root.append(grid);
   const projectTasks=state.data.tasks.filter(x=>x.project===t.project),context=element('section',{class:'related-project'});
   append(context,element('h2',{},`${t.project} の状況`),stateCounts(projectTasks),routeLink('プロジェクトの全残件を確認',`#project/${encodeURIComponent(t.project)}`,{id:'project-detail',class:'section-link'}));root.append(context,executionDetails(t));return root;
 }
@@ -156,7 +156,7 @@ function renderScreen(restore = false) {
   let page=r.type==='board'?boardScreen():r.type==='focus'?homeScreen():r.type==='projects'?projectScreen():r.type==='task'?taskScreen(r.id):listScreen(r.project || '');
   $('#main-content').replaceChildren(page);if(r.type==='board')updateBoard();rememberExecutionStages();
   if(r.type==='all'||r.type==='project')updateTaskResults(r.project?`project:${r.project}`:'all',r.project || '');
-  const active=r.type==='task'?(history.state?.from?.startsWith('#all')?'#all':history.state?.from?.startsWith('#focus')?'#focus':'#projects'):r.type==='project'?'#projects':`#${r.type}`;
+  const active=r.type==='task'?(history.state?.from?.startsWith('#all')?'#all':history.state?.from?.startsWith('#focus')?'#focus':history.state?.from?.startsWith('#board')?'#board':'#projects'):r.type==='project'?'#projects':`#${r.type}`;
   for(const a of document.querySelectorAll('.main-nav a')){if(a.hash===active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
   document.title=`${$('#main-content h1')?.textContent || 'タスク'} · Xpotato-Hub`;
   requestAnimationFrame(()=>{
@@ -208,9 +208,12 @@ $('#edit-form').addEventListener('submit',async event=>{
 });
 $('#edit-form [name=status]').addEventListener('change',event=>{$('#edit-form [name=completionNote]').required=event.target.value==='完了';});
 $('#close').onclick=$('#cancel').onclick=()=>closeEditor();
-$('#editor').addEventListener('cancel',()=>{state.editing=null;});
-$('#editor').addEventListener('keydown',event=>{if(event.key!=='Tab')return;const controls=[...event.currentTarget.querySelectorAll('button,input,select,textarea,a[href]')].filter(e=>!e.disabled&&e.getClientRects().length);if(event.shiftKey&&document.activeElement===controls[0]){event.preventDefault();controls.at(-1).focus();}else if(!event.shiftKey&&document.activeElement===controls.at(-1)){event.preventDefault();controls[0].focus();}});
-$('#quick-search').onsubmit=event=>{event.preventDefault();filtersFor('all').q=$('#global-search').value;if(location.hash==='#all')rerenderInPlace('search');else {navigate('#all');requestAnimationFrame(()=>$('#search')?.focus());}};
+$('#editor').addEventListener('cancel',event=>{event.preventDefault();closeEditor();});
+function containDialogTab(event) { if(event.key!=='Tab')return;const controls=[...event.currentTarget.querySelectorAll('button,input,select,textarea,a[href]')].filter(e=>!e.disabled&&e.getClientRects().length);if(event.shiftKey&&document.activeElement===controls[0]){event.preventDefault();controls.at(-1).focus();}else if(!event.shiftKey&&document.activeElement===controls.at(-1)){event.preventDefault();controls[0].focus();} }
+for(const dialog of document.querySelectorAll('dialog'))dialog.addEventListener('keydown',containDialogTab);
+// 旧HTMLとの短い混在期間も共通検索を利用できるようにする。
+const legacySearch=$('#quick-search');
+if(legacySearch)legacySearch.onsubmit=event=>{event.preventDefault();filtersFor('all').q=$('#global-search').value;if(location.hash==='#all')rerenderInPlace('search');else {navigate('#all');requestAnimationFrame(()=>$('#search')?.focus());}};
 $('.skip-link').onclick=event=>{event.preventDefault();$('#main-content').focus();$('#main-content').scrollIntoView();};
 $('#reload').onclick=load;
 $('#export').onclick=()=>{if(!state.data)return;const url=URL.createObjectURL(new Blob([JSON.stringify(state.data,null,2)+'\n'],{type:'application/json'}));const link=element('a',{href:url,download:`xpotato-hub-r${state.data.revision}.json`});link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
@@ -234,15 +237,18 @@ function executionStage(item) {
 function executionCard(t) {
   const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item),card=element('article',{class:'execution-card','data-execution-task':t.id});
   append(card,append(element('div',{class:'execution-card-heading'}),text(t.project,'project-label'),badge(t),text(executionLabels[stage],'execution-badge')),
-    routeLink(item?.nextAction || t.nextAction,`#task/${encodeURIComponent(t.id)}`,{class:'execution-action'}),element('p',{class:'task-title'},t.title));
+    routeLink(item?.nextAction || t.nextAction,`#task/${encodeURIComponent(t.id)}`,{class:'execution-action',id:`execution-open-${t.id}`}),element('p',{class:'task-title'},t.title));
   const facts=element('dl',{class:'execution-card-facts'});
-  for(const [key,value] of [['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['実行環境',item?.environment || '未設定'],['session',run?.sessionRef?.id || '未取得'],['台帳更新',item?`${format(item.updatedAt,true)} JST`:'未登録']])append(facts,element('dt',{},key),element('dd',{},value));
-  append(card,facts,element('p',{class:'waiting-note'},stage==='recovery'?'lease期限切れ。旧sessionの状態を本人が確認するまで再claim禁止':item?.waiting?`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`:item?'待ち理由なし':'実行履歴は未登録。業務状態から推測しません。'));
+  for(const [key,value] of [['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['期限',null],['最終確認',`${format(t.verifiedAt)}${stale(t)?' · 古い情報':''}`]])append(facts,element('dt',{},key),value?element('dd',{},value):append(element('dd'),deadline(t)));
+  card.append(facts);
+  if(stage==='recovery'||item?.waiting)card.append(element('p',{class:'waiting-note'},stage==='recovery'?'lease期限切れ。旧sessionの状態を本人が確認するまで再claim禁止':`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`));
+  if(item){const technical=append(element('details',{class:'execution-card-technical'}),element('summary',{},'実行環境・session・台帳更新'));const more=element('dl',{class:'execution-card-facts'});for(const [key,value]of [['実行環境',item.environment],['session',run?.sessionRef?.id || '未取得'],['台帳更新',`${format(item.updatedAt,true)} JST`]])append(more,element('dt',{},key),element('dd',{},value));technical.append(more);card.append(technical);}
   return card;
 }
 function boardScreen() {
   const root=element('div',{class:'board-screen'});
-  append(root,pageHeading('カンバン・実行台帳','業務状態と実行状態を分けて確認。通知・claim・session終了だけでは業務完了にしません。'),element('p',{class:'integration-note'},'実行台帳は手入力。外部通知・委譲は未接続。登録・claimは台帳の記録です。'));
+  append(root,pageHeading('カンバン・実行台帳',''),element('p',{class:'integration-note'},'外部通知・委譲は未接続。登録・claimは台帳の記録です。'));
+  root.append(append(element('details',{class:'board-help'}),element('summary',{},'実行台帳の見方'),element('p',{class:'static-note'},'手入力の台帳です。業務状態と実行状態は別に管理し、通知・claim・session終了だけでは業務完了にしません。未登録の実行履歴は業務状態から推測しません。')));
   const controls=element('div',{class:'board-filters'});
   const q=element('input',{id:'board-search',type:'search',class:'dads-input-text__input','data-size':'md',placeholder:'次の行動・担当・sessionを検索'});q.value=boardFilters.q;
   const project=element('select',{id:'board-project'});project.append(element('option',{value:''},'すべて'));for(const p of new Set(state.data.tasks.map(t=>t.project)))project.append(element('option',{value:p},p));project.value=boardFilters.project;
@@ -263,13 +269,13 @@ function updateBoard() {
     if(!registered)break;const rows=tasks.filter(t=>stages.includes(executionStage(executionItem(t.id)))),lane=element('section',{class:'kanban-lane','aria-label':label});append(lane,element('h2',{},`${label} ${rows.length}`));for(const t of rows)lane.append(executionCard(t));if(!rows.length)lane.append(element('p',{class:'muted'},'該当なし'));grid.append(lane);
   }
   host.append(grid);
-  const legacy=tasks.filter(t=>!executionItem(t.id));if(legacy.length){const details=append(element('details',{class:'unregistered-lane'}),element('summary',{},`実行台帳に未登録 ${legacy.length}件（業務状態は原本どおり）`));for(const t of legacy)details.append(executionCard(t));host.append(details);}
+   const legacy=tasks.filter(t=>!executionItem(t.id));if(legacy.length){const details=append(element('details',{class:'unregistered-lane'}),element('summary',{},`実行台帳に未登録 ${legacy.length}件（業務状態は原本どおり）`));details.append(taskList(legacy));host.append(details);}
 }
 function executionDetails(t) {
   const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item),section=element('section',{class:'execution-detail','aria-labelledby':'execution-heading'});
   append(section,element('h2',{id:'execution-heading'},'実行台帳'),element('p',{},`実行状態：${executionLabels[stage]} · 業務状態：${t.status}`));
   const facts=element('dl',{class:'execution-facts'});
-  for(const [label,value]of [['task ID',t.id],['実行環境',item?.environment || '未設定'],['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['次action',item?.nextAction || t.nextAction],['待ち理由',stage==='recovery'?'lease期限切れ。旧sessionの停止を本人が確認するまで再実行しません':item?.waiting?`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`:'未登録または待ち理由なし'],['更新',item?`${format(item.updatedAt,true)} JST`:'実行履歴未登録'],['許可範囲',item?.scope || '未登録'],['許可根拠',item?.approvalRef || '未確認'],['実行許可',item?.executionApproved?'本人が台帳に記録済み。外部接続権限は別途確認。':'未確認'],['run',run?.id || '未取得'],['session',run?.sessionRef?.id || '未取得'],['lease',run?`${format(run.leaseUntil,true)} JST`:'未取得']])append(facts,element('dt',{},label),element('dd',{},value));
+  for(const [label,value]of [['実行環境',item?.environment || '未設定'],['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['次action',item?.nextAction || t.nextAction],['待ち理由',stage==='recovery'?'lease期限切れ。旧sessionの停止を本人が確認するまで再実行しません':item?.waiting?`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`:'未登録または待ち理由なし'],['許可範囲',item?.scope || '未登録'],['許可根拠',item?.approvalRef || '未確認'],['実行許可',item?.executionApproved?'本人が台帳に記録済み。外部接続権限は別途確認。':'未確認']])append(facts,element('dt',{},label),element('dd',{},value));
   section.append(facts);if(run?.sessionRef?.url)section.append(externalLink('session参照（新しいタブ）',run.sessionRef.url));
   const actions=element('div',{class:'execution-actions'});
   if(!state.readOnly){
@@ -284,6 +290,7 @@ function executionDetails(t) {
     }
   }
   append(section,actions,element('p',{class:'muted'},state.readOnly?'閲覧専用。登録・実行更新はlocalhostで行ってください。':'登録・claimは台帳操作です。session起動・任意コード実行・通知送信は行いません。'));
+  const technical=append(element('details'),element('summary',{},'参照ID・lease・台帳更新'));const refs=element('dl',{class:'execution-facts'});for(const [label,value]of [['task ID',t.id],['run',run?.id || '未取得'],['session',run?.sessionRef?.id || '未取得'],['lease',run?`${format(run.leaseUntil,true)} JST`:'未取得'],['更新',item?`${format(item.updatedAt,true)} JST`:'実行履歴未登録']])append(refs,element('dt',{},label),element('dd',{},value));technical.append(refs);section.append(technical);
   if(item){
     const history=append(element('details'),element('summary',{},`run履歴 ${item.runs.length}件`));
     for(const r of [...item.runs].reverse()){
@@ -301,6 +308,7 @@ function openExecution(task, operation) {
   executionEditing={task,operation,revision:state.data.revision,opener:document.activeElement.id};$('#execution-title').textContent=labels[operation];$('#execution-error').textContent='';
   function field(name,label,value='',type='text',required=true,options=null){
     let control;if(options){control=element('select',{name});for(const [v,l]of options)control.append(element('option',{value:v},l));control.value=value;}else{control=element(type==='textarea'?'textarea':'input',{name,...(type==='textarea'?{rows:'3'}:{type}),maxlength:'2000'});if(type==='checkbox')control.checked=value;else control.value=value;}
+    if(control.tagName==='INPUT'&&type!=='checkbox'){control.classList.add('dads-input-text__input');control.dataset.size='md';}
     control.required=required;fields.append(append(element('label'),text(label),control));return control;
   }
   if(['register','plan'].includes(operation)){
@@ -321,7 +329,7 @@ function openExecution(task, operation) {
 }
 function closeExecution(){const opener=executionEditing?.opener;$('#execution-editor').close();executionEditing=null;pendingCommand=null;document.getElementById(opener)?.focus({preventScroll:true});}
 $('#execution-close').onclick=$('#execution-cancel').onclick=closeExecution;
-$('#execution-editor').addEventListener('cancel',()=>{executionEditing=null;pendingCommand=null;});
+$('#execution-editor').addEventListener('cancel',event=>{event.preventDefault();closeExecution();});
 $('#execution-form').addEventListener('submit',async event=>{
   event.preventDefault();if(state.readOnly||state.saving||!executionEditing)return;
   const f=event.currentTarget,v=name=>f.elements.namedItem(name)?.value.trim() || '',checked=name=>f.elements.namedItem(name)?.checked || false;

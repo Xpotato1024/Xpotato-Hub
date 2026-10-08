@@ -39,3 +39,5 @@ GitHubからcloneしたコードには個人task原本やruntime設定は含ま�
 画面の入口は「あなたの対応」です。「プロジェクト」で状態の内訳、「全タスク」で検索と絞込を確認できます。task詳細から戻ると元の条件と位置へ復帰します。[再設計の理由と検証](doc/再設計.md)に記録しています。比較画像はGit外のruntime/qa/redesign/report.htmlで閲覧できます。
 
 カンバン・実行台帳では、実行登録・claim・進捗・session・結果・本人確認とevent logを業務状態から分けて管理します。既存44件の実行履歴は推測せず未登録と表示します。[台帳更新・回復・MCP準備と接続gate](doc/実行台帳.md)を参照してください。外部通知・dot接続・自動実行は未接続です。
+
+既存UIの説明整理とreflowの判断は[ADR-003](doc/adr/003-readable-ui.md)、架空fixtureによる実測と再現手順は[可読性QA](doc/ui-readability.md)に記録します。

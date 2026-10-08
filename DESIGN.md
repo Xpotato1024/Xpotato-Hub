@@ -42,3 +42,5 @@ node test 10件と実経路HTTP 19項目が成功。原本のrevision・件数�
 ## 情報構造の再設計
 
 DADS適用だけで使いやすさを判断せず、利用目的から入口・project・全タスク・task詳細と戻る流れを作り直しました。[ADR-002と検証](doc/再設計.md)を参照してください。現行の私的QAはruntime/qa/redesign/に保存します。
+
+2026-10-08の表示層改修では本文16px・補足14pxを維持し、重複検索・定型注釈・技術IDの常設表示を整理しました。[ADR-003](doc/adr/003-readable-ui.md)と[架空fixtureでの可読性QA](doc/ui-readability.md)を参照してください。元の埋込DADS CSSとlicenseを保持し、今回の測定を過去の実データQAや実Tailnetの受入と混同しません。

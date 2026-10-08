@@ -14,17 +14,18 @@
   <header class="app-header">
     <div class="header-inner">
       <a class="brand" href="#focus">Xpotato-Hub</a>
-      <form id="quick-search" role="search"><label for="global-search" class="sr-only">全タスクを検索</label><input id="global-search" type="search" placeholder="タスク・プロジェクトを検索"><button type="submit" class="quiet">検索</button></form>
+      <nav class="main-nav" aria-label="主な画面"><a href="#focus">あなたの対応</a><a href="#projects">プロジェクト</a><a href="#all">全タスク・検索</a><a href="#board">カンバン・実行台帳</a></nav>
+      <!-- 静的資産の無停止更新中も旧app.mjsが参照するIDを保持する。通常UIには表示しない。 -->
+      <form id="quick-search" hidden aria-hidden="true"><label for="global-search">全タスクを検索</label><input id="global-search" type="search"><button type="submit">検索</button></form>
       <span id="access" class="access">ローカル</span>
+      <button id="reload" class="text-button">再読込</button>
     </div>
-    <nav class="main-nav" aria-label="主な画面"><a href="#focus">あなたの対応</a><a href="#projects">プロジェクト</a><a href="#all">全タスク</a><a href="#board">カンバン・実行台帳</a></nav>
   </header>
   <div class="shell">
-    <div class="sync-line"><span>手入力 · 自動同期なし</span><span id="snapshot"></span><button id="reload" class="text-button">再読込</button></div>
     <p id="notice" role="status" hidden></p>
     <main id="main-content" tabindex="-1"><p class="loading">原本を読み込んでいます…</p></main>
-    <details class="data-section" id="data-section"><summary>データと更新履歴 <span id="revision"></span></summary><div class="data-body"><p id="data-note"></p><p id="source-note"></p><div class="data-actions"><button id="export" class="quiet">原本JSONを保存</button></div><h2>更新履歴 <span id="history-count"></span></h2><div id="history"></div></div></details>
-    <footer>LLM-01 · 日時はJST · 最終確認が7日以上前／日時不明なら「古い情報」</footer>
+    <details class="data-section" id="data-section"><summary>データ・表示の説明と更新履歴 <span id="revision"></span></summary><div class="data-body"><p id="snapshot"></p><p>手入力・自動同期なし。最終確認が7日以上前／日時不明なら「古い情報」です。業務状態と実行状態は別に記録します。</p><p id="data-note"></p><p id="source-note"></p><div class="data-actions"><button id="export" class="quiet">原本JSONを保存</button></div><h2>更新履歴 <span id="history-count"></span></h2><div id="history"></div></div></details>
+    <footer>日時はJST</footer>
   </div>
   <dialog id="editor" aria-labelledby="editor-title">
     <form id="edit-form">

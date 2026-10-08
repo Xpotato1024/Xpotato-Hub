@@ -1,0 +1,1167 @@
+{
+  "baseline": "1c4d72babbad2e6139da0c19f5410f6f4424e015",
+  "checkedAt": "2026-10-08T00:55:50.975Z",
+  "fixtureSha256": "084c193903b845fda55cc5c106f43ace992055747ee66ef9c21df2fb96ef3c45",
+  "clock": "2026-10-08T00:00:00.000Z",
+  "browser": "Chrome/154.0.8037.58",
+  "node": "v24.14.0",
+  "sourceSnapshot": {
+    "public/index.html": "0329daf3db191008e4db918e46fbcecb83ad4fc115999c36f48e33d1cbe4733c",
+    "public/app.mjs": "cf57f0bd4c17732554f33601729205f3c303d88998fda49afa937651a6580468",
+    "public/style.css": "a8a95e76127db571a7c1b84426e6c0cf37f32cf5dd5e4cdbc78583c3509bf92e",
+    "public/model.mjs": "6829f1c0c5056b3e21f35813230e6f163e61166f9ec202fe4c7093b3eb7da498",
+    "scripts/qa-readability.mjs": "d75b4e719a24a2c93c52c28cb026e81c00209d8fc053bfbbff032506e9d40d24",
+    "scripts/readability-browser.mjs": "165fc60a84824caa77b85206562f6858f988f8dd9e8903a78ffb1bd302bd386b",
+    "scripts/readability-fixture.mjs": "04a98ddff47fa6c6257f47dbac1d4af47aaf716f7d16dfee2471e5dd6fae4f71"
+  },
+  "normalScreens": 42,
+  "textScaleScreens": 14,
+  "interactionGroups": 17,
+  "checks": [
+    {
+      "name": "42画面・6幅: overflow/label/44px/本文16px",
+      "pass": true
+    },
+    {
+      "name": "200%テキスト拡大: 7画面×1280/320幅",
+      "pass": true
+    },
+    {
+      "name": "検索・絞込・空結果・reset",
+      "pass": true
+    },
+    {
+      "name": "hash戻る・条件・scroll・focus復帰",
+      "pass": true
+    },
+    {
+      "name": "skip link・native dialog初期focus・Tab循環・Esc復帰",
+      "pass": true
+    },
+    {
+      "name": "dialog未入力保存拒否・320幅・44px・label",
+      "pass": true
+    },
+    {
+      "name": "両dialogの200%文字拡大・320幅",
+      "pass": true
+    },
+    {
+      "name": "追加・明示更新・根拠確認の契約を架空DBで保持",
+      "pass": true
+    },
+    {
+      "name": "実行dialog Tab/Shift+Tab/Esc・戻る・focus復帰",
+      "pass": true
+    },
+    {
+      "name": "register→claim→progress→result→accept（業務完了にしない）",
+      "pass": true
+    },
+    {
+      "name": "通信失敗・前回表示保持・復旧再読込",
+      "pass": true
+    },
+    {
+      "name": "実行状態・承認/接続待ち・回復警告・未登録compact一覧",
+      "pass": true
+    },
+    {
+      "name": "カンバンとproject入口の戻るfocus・現在ナビ",
+      "pass": true
+    },
+    {
+      "name": "readonly表示・追加更新なし・HTTP書込拒否・DB不変",
+      "pass": true
+    },
+    {
+      "name": "全体空状態と初回読込error",
+      "pass": true
+    },
+    {
+      "name": "320幅: details展開後も必須事実/URL/参照ID/履歴はreflow",
+      "pass": true
+    },
+    {
+      "name": "色以外の状態label・実測contrast・focusリング",
+      "pass": true
+    }
+  ],
+  "staticCompatibility": [
+    {
+      "html": "old",
+      "js": "old",
+      "css": "old",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    },
+    {
+      "html": "new",
+      "js": "old",
+      "css": "old",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    },
+    {
+      "html": "old",
+      "js": "new",
+      "css": "old",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    },
+    {
+      "html": "new",
+      "js": "new",
+      "css": "old",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    },
+    {
+      "html": "old",
+      "js": "old",
+      "css": "new",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    },
+    {
+      "html": "new",
+      "js": "old",
+      "css": "new",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    },
+    {
+      "html": "old",
+      "js": "new",
+      "css": "new",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    },
+    {
+      "html": "new",
+      "js": "new",
+      "css": "new",
+      "startup": true,
+      "legacySearch": true,
+      "board": true,
+      "task": true,
+      "editor": true
+    }
+  ],
+  "comparison": [
+    {
+      "name": "focus",
+      "width": 1280,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 360,
+        "after": 211
+      },
+      "fullyVisibleRows": {
+        "before": 4,
+        "after": 6
+      },
+      "staticVisibleCharacters": {
+        "before": 107,
+        "after": 11
+      },
+      "firstTopReductionPercent": 41.4,
+      "staticReductionPercent": 89.7,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "projects",
+      "width": 1280,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 267,
+        "after": 129
+      },
+      "fullyVisibleRows": {
+        "before": 4,
+        "after": 4
+      },
+      "staticVisibleCharacters": {
+        "before": 104,
+        "after": 6
+      },
+      "firstTopReductionPercent": 51.7,
+      "staticReductionPercent": 94.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "project",
+      "width": 1280,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 584,
+        "after": 421
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 4
+      },
+      "staticVisibleCharacters": {
+        "before": 80,
+        "after": 6
+      },
+      "firstTopReductionPercent": 27.9,
+      "staticReductionPercent": 92.5,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "all",
+      "width": 1280,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 500,
+        "after": 340
+      },
+      "fullyVisibleRows": {
+        "before": 3,
+        "after": 5
+      },
+      "staticVisibleCharacters": {
+        "before": 67,
+        "after": 6
+      },
+      "firstTopReductionPercent": 32,
+      "staticReductionPercent": 91,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "board",
+      "width": 1280,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 521,
+        "after": 374
+      },
+      "fullyVisibleRows": {
+        "before": 3,
+        "after": 4
+      },
+      "staticVisibleCharacters": {
+        "before": 119,
+        "after": 6
+      },
+      "firstTopReductionPercent": 28.2,
+      "staticReductionPercent": 95,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "task",
+      "width": 1280,
+      "height": 900,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "long",
+      "width": 1280,
+      "height": 900,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "focus",
+      "width": 1440,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 360,
+        "after": 211
+      },
+      "fullyVisibleRows": {
+        "before": 4,
+        "after": 6
+      },
+      "staticVisibleCharacters": {
+        "before": 107,
+        "after": 11
+      },
+      "firstTopReductionPercent": 41.4,
+      "staticReductionPercent": 89.7,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "projects",
+      "width": 1440,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 267,
+        "after": 129
+      },
+      "fullyVisibleRows": {
+        "before": 4,
+        "after": 4
+      },
+      "staticVisibleCharacters": {
+        "before": 104,
+        "after": 6
+      },
+      "firstTopReductionPercent": 51.7,
+      "staticReductionPercent": 94.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "project",
+      "width": 1440,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 584,
+        "after": 421
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 4
+      },
+      "staticVisibleCharacters": {
+        "before": 80,
+        "after": 6
+      },
+      "firstTopReductionPercent": 27.9,
+      "staticReductionPercent": 92.5,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "all",
+      "width": 1440,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 500,
+        "after": 340
+      },
+      "fullyVisibleRows": {
+        "before": 3,
+        "after": 5
+      },
+      "staticVisibleCharacters": {
+        "before": 67,
+        "after": 6
+      },
+      "firstTopReductionPercent": 32,
+      "staticReductionPercent": 91,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "board",
+      "width": 1440,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 521,
+        "after": 374
+      },
+      "fullyVisibleRows": {
+        "before": 3,
+        "after": 4
+      },
+      "staticVisibleCharacters": {
+        "before": 119,
+        "after": 6
+      },
+      "firstTopReductionPercent": 28.2,
+      "staticReductionPercent": 95,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "task",
+      "width": 1440,
+      "height": 900,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "long",
+      "width": 1440,
+      "height": 900,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "focus",
+      "width": 390,
+      "height": 844,
+      "firstTaskTop": {
+        "before": 403,
+        "after": 282
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 3
+      },
+      "staticVisibleCharacters": {
+        "before": 107,
+        "after": 11
+      },
+      "firstTopReductionPercent": 30,
+      "staticReductionPercent": 89.7,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "projects",
+      "width": 390,
+      "height": 844,
+      "firstTaskTop": {
+        "before": 298,
+        "after": 204
+      },
+      "fullyVisibleRows": {
+        "before": 1,
+        "after": 2
+      },
+      "staticVisibleCharacters": {
+        "before": 104,
+        "after": 6
+      },
+      "firstTopReductionPercent": 31.5,
+      "staticReductionPercent": 94.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "project",
+      "width": 390,
+      "height": 844,
+      "firstTaskTop": {
+        "before": 759,
+        "after": 628
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 80,
+        "after": 6
+      },
+      "firstTopReductionPercent": 17.3,
+      "staticReductionPercent": 92.5,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "all",
+      "width": 390,
+      "height": 844,
+      "firstTaskTop": {
+        "before": 655,
+        "after": 547
+      },
+      "fullyVisibleRows": {
+        "before": 1,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 67,
+        "after": 6
+      },
+      "firstTopReductionPercent": 16.5,
+      "staticReductionPercent": 91,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "board",
+      "width": 390,
+      "height": 844,
+      "firstTaskTop": {
+        "before": 686,
+        "after": 554
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 119,
+        "after": 6
+      },
+      "firstTopReductionPercent": 19.2,
+      "staticReductionPercent": 95,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "task",
+      "width": 390,
+      "height": 844,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "long",
+      "width": 390,
+      "height": 844,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "focus",
+      "width": 360,
+      "height": 800,
+      "firstTaskTop": {
+        "before": 403,
+        "after": 282
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 2
+      },
+      "staticVisibleCharacters": {
+        "before": 107,
+        "after": 11
+      },
+      "firstTopReductionPercent": 30,
+      "staticReductionPercent": 89.7,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "projects",
+      "width": 360,
+      "height": 800,
+      "firstTaskTop": {
+        "before": 298,
+        "after": 204
+      },
+      "fullyVisibleRows": {
+        "before": 1,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 104,
+        "after": 6
+      },
+      "firstTopReductionPercent": 31.5,
+      "staticReductionPercent": 94.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "project",
+      "width": 360,
+      "height": 800,
+      "firstTaskTop": {
+        "before": 759,
+        "after": 628
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 80,
+        "after": 6
+      },
+      "firstTopReductionPercent": 17.3,
+      "staticReductionPercent": 92.5,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "all",
+      "width": 360,
+      "height": 800,
+      "firstTaskTop": {
+        "before": 675,
+        "after": 547
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 67,
+        "after": 6
+      },
+      "firstTopReductionPercent": 19,
+      "staticReductionPercent": 91,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "board",
+      "width": 360,
+      "height": 800,
+      "firstTaskTop": {
+        "before": 686,
+        "after": 554
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 119,
+        "after": 6
+      },
+      "firstTopReductionPercent": 19.2,
+      "staticReductionPercent": 95,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "task",
+      "width": 360,
+      "height": 800,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "long",
+      "width": 360,
+      "height": 800,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "focus",
+      "width": 320,
+      "height": 780,
+      "firstTaskTop": {
+        "before": 403,
+        "after": 282
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 2
+      },
+      "staticVisibleCharacters": {
+        "before": 107,
+        "after": 11
+      },
+      "firstTopReductionPercent": 30,
+      "staticReductionPercent": 89.7,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "projects",
+      "width": 320,
+      "height": 780,
+      "firstTaskTop": {
+        "before": 317,
+        "after": 204
+      },
+      "fullyVisibleRows": {
+        "before": 1,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 104,
+        "after": 6
+      },
+      "firstTopReductionPercent": 35.6,
+      "staticReductionPercent": 94.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "project",
+      "width": 320,
+      "height": 780,
+      "firstTaskTop": {
+        "before": 778,
+        "after": 628
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 80,
+        "after": 6
+      },
+      "firstTopReductionPercent": 19.3,
+      "staticReductionPercent": 92.5,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "all",
+      "width": 320,
+      "height": 780,
+      "firstTaskTop": {
+        "before": 675,
+        "after": 547
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 67,
+        "after": 6
+      },
+      "firstTopReductionPercent": 19,
+      "staticReductionPercent": 91,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "board",
+      "width": 320,
+      "height": 780,
+      "firstTaskTop": {
+        "before": 727,
+        "after": 554
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 119,
+        "after": 6
+      },
+      "firstTopReductionPercent": 23.8,
+      "staticReductionPercent": 95,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "task",
+      "width": 320,
+      "height": 780,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "long",
+      "width": 320,
+      "height": 780,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "focus",
+      "width": 768,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 360,
+        "after": 263
+      },
+      "fullyVisibleRows": {
+        "before": 3,
+        "after": 5
+      },
+      "staticVisibleCharacters": {
+        "before": 107,
+        "after": 11
+      },
+      "firstTopReductionPercent": 26.9,
+      "staticReductionPercent": 89.7,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "projects",
+      "width": 768,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 267,
+        "after": 181
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 3
+      },
+      "staticVisibleCharacters": {
+        "before": 104,
+        "after": 6
+      },
+      "firstTopReductionPercent": 32.2,
+      "staticReductionPercent": 94.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "project",
+      "width": 768,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 584,
+        "after": 473
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 3
+      },
+      "staticVisibleCharacters": {
+        "before": 80,
+        "after": 6
+      },
+      "firstTopReductionPercent": 19,
+      "staticReductionPercent": 92.5,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "all",
+      "width": 768,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 500,
+        "after": 392
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 4
+      },
+      "staticVisibleCharacters": {
+        "before": 67,
+        "after": 6
+      },
+      "firstTopReductionPercent": 21.6,
+      "staticReductionPercent": 91,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "board",
+      "width": 768,
+      "height": 900,
+      "firstTaskTop": {
+        "before": 521,
+        "after": 426
+      },
+      "fullyVisibleRows": {
+        "before": 2,
+        "after": 1
+      },
+      "staticVisibleCharacters": {
+        "before": 119,
+        "after": 6
+      },
+      "firstTopReductionPercent": 18.2,
+      "staticReductionPercent": 95,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "task",
+      "width": 768,
+      "height": 900,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    },
+    {
+      "name": "long",
+      "width": 768,
+      "height": 900,
+      "firstTaskTop": {
+        "before": null,
+        "after": null
+      },
+      "fullyVisibleRows": {
+        "before": 0,
+        "after": 0
+      },
+      "staticVisibleCharacters": {
+        "before": 77,
+        "after": 6
+      },
+      "firstTopReductionPercent": null,
+      "staticReductionPercent": 92.2,
+      "horizontalOverflow": 0,
+      "unlabeled": 0,
+      "primaryTargetMin": 44
+    }
+  ],
+  "firstTopTargetUnmet": [
+    {
+      "screen": "project",
+      "width": 390,
+      "percent": 17.3
+    },
+    {
+      "screen": "all",
+      "width": 390,
+      "percent": 16.5
+    },
+    {
+      "screen": "board",
+      "width": 390,
+      "percent": 19.2
+    },
+    {
+      "screen": "project",
+      "width": 360,
+      "percent": 17.3
+    },
+    {
+      "screen": "all",
+      "width": 360,
+      "percent": 19
+    },
+    {
+      "screen": "board",
+      "width": 360,
+      "percent": 19.2
+    },
+    {
+      "screen": "project",
+      "width": 320,
+      "percent": 19.3
+    },
+    {
+      "screen": "all",
+      "width": 320,
+      "percent": 19
+    },
+    {
+      "screen": "project",
+      "width": 768,
+      "percent": 19
+    },
+    {
+      "screen": "board",
+      "width": 768,
+      "percent": 18.2
+    }
+  ],
+  "browserErrors": 0,
+  "browserClosed": true,
+  "serverClosed": true,
+  "finalBrowserSandboxDisabled": false,
+  "notRun": [
+    "physical iOS/Android",
+    "screen readers",
+    "device/browser 200% zoom",
+    "other Tailnet device",
+    "user study/eye tracking",
+    "live MCP/Dots execution"
+  ],
+  "measurement": {
+    "staticSelectors": ".page-description, #action-heading, .date-rail > p, .preview-label, .sync-line > span:first-child, footer, .detail-facts > p, .waiting-note, .static-note",
+    "definition": "閉じたdetailsを除くrender済み説明文字を画面全体で数える。空白・タスク本文・データ値・状態label・必須警告・実際の待ち理由は除外。スクロール下の説明も含む。",
+    "rows": ".task, .project-row, .execution-card の完全表示。先頭位置はdocument座標。inline linkとcheckbox本体は主要target測定から除外し、checkbox labelの領域を測る。"
+  }
+}
