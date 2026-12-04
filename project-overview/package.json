@@ -1,0 +1,15 @@
+{
+  "name": "xpotato-hub-project-overview",
+  "private": true,
+  "scripts": {
+    "test": "node --test --test-isolation=none model.test.mjs view.test.mjs server.test.mjs",
+    "test:source": "node --test --test-isolation=none model.test.mjs view.test.mjs",
+    "test:http": "node --test --test-isolation=none server.test.mjs",
+    "build:css": "tailwindcss -i ./tailwind.css -o ./styles.css",
+    "check:css": "node ./build-styles.mjs --check"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

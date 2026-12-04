@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="合成データでプロジェクトの作業状況と依存関係をたどる、読み取り専用のデモ。">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <style>
+    .identity { min-width: 0; flex-wrap: wrap; }
+  </style>
+  <script type="module" src="./app.mjs"></script>
+  <title>進捗 · Xpotato Hub</title>
+</head>
+<body>
+  <a class="skip" href="#main">本文へ移動</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <div class="identity">
+        <span class="brand"><span class="brand-mark" aria-hidden="true">X</span><span>Xpotato <b>Hub</b></span></span>
+        <span class="demo-label">合成デモ</span>
+      </div>
+      <label class="project-control">
+        <span class="project-label">プロジェクト</span>
+        <span class="select-wrap"><select id="project" aria-label="プロジェクト"></select></span>
+      </label>
+    </div>
+    <nav aria-label="画面切替"><div class="nav-inner" id="nav"></div></nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="page-title">
+      <h1 id="page-name" tabindex="-1">進捗</h1>
+      <div class="clock">
+        <div><span class="clock-label" id="clock-label">デモ時刻</span>
+          <span class="clock-value"><time id="clock-time">09:00:00</time> <abbr title="日本標準時">JST</abbr></span>
+        </div>
+        <button class="clock-toggle" id="clock-toggle" aria-label="デモ時計を一時停止" type="button"></button>
+      </div>
+    </div>
+    <section id="progress" aria-label="進捗">
+      <div id="summary" class="summary" aria-label="状態別の件数"></div>
+      <div class="workspace">
+        <section class="task-region" aria-labelledby="tasks-heading">
+          <div class="section-title"><h2 id="tasks-heading">タスク一覧</h2><span class="count" id="task-count"></span><span class="section-repo" id="list-repo"></span></div>
+          <div id="task-list" class="editorial-list"></div>
+        </section>
+        <aside class="path-preview" aria-labelledby="preview-heading">
+          <div class="section-title"><h2 id="preview-heading">依存関係</h2><button class="text-button" type="button" id="path-open">詳しく見る <span aria-hidden="true">↗</span></button></div>
+          <div id="preview"></div>
+        </aside>
+      </div>
+    </section>
+    <section id="relations" aria-labelledby="page-name" hidden>
+      <label class="task-picker">対象タスク <span class="select-wrap"><select id="path-task"></select></span></label>
+      <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの詳細と依存関係" tabindex="0"></div>
+    </section>
+    <section id="history" aria-labelledby="page-name" hidden>
+      <div class="section-title"><h2>PR・CI の観測履歴</h2><span class="count" id="history-count"></span></div>
+      <p class="history-note">各タスクで最後に観測した GitHub の記録です。</p>
+      <div id="review-list" class="editorial-list"></div>
+    </section>
+    <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
+  </main>
+  <footer><span class="footer-line"><span class="footer-mark" aria-hidden="true">X</span> Xpotato Hub</span><span>合成データのみ · 閲覧専用</span></footer>
+</body>
+</html>
