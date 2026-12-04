@@ -72,7 +72,8 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
     assert.match(root.body, /合成デモ/);
 
     for (const pathname of ["/index.html", "/styles.css", "/app.mjs", "/views.mjs", "/demo.mjs", "/model.mjs", "/layout-check.html", "/layout-check.mjs",
-      "/application/progress.mjs", "/domain/activity.mjs", "/domain/graph.mjs", "/adapters/synthetic.mjs",
+      "/application/progress.mjs", "/application/map-route.mjs", "/overview-check.html", "/overview-check.mjs",
+      "/domain/activity.mjs", "/domain/graph.mjs", "/adapters/synthetic.mjs",
       "/ui/progress.css", "/ui/views.mjs", "/ui/graph.mjs", "/ui/panel.mjs"]) {
       const response = await request(origin, pathname);
       assert.equal(response.status, 200, pathname);
@@ -91,7 +92,8 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
 
 test("map, review and browser fixtures load their transitive assets from loopback", async () => {
   await withServer(async origin => {
-    const pending = new Set(["/index.html", "/review.html", "/integration-check.html", "/layout-check.html", "/branch-check.html"]);
+    const pending = new Set(["/index.html", "/review.html", "/integration-check.html", "/layout-check.html",
+      "/branch-check.html", "/overview-check.html"]);
     for (const pathname of pending) {
       const {status, headers, body} = await request(origin, pathname);
       assert.equal(status, 200, pathname);

@@ -30,12 +30,13 @@ const ASSETS = new Map([
   ["/ui/progress.css", ["ui/progress.css", "text/css; charset=utf-8"]],
   ["/ui/branch.css", ["ui/branch.css", "text/css; charset=utf-8"]],
   ["/branch-check.html", ["branch-check.html", "text/html; charset=utf-8"]],
+  ["/overview-check.html", ["overview-check.html", "text/html; charset=utf-8"]],
 ]);
 for (const module of [
   "domain/activity.mjs", "domain/graph.mjs", "adapters/synthetic.mjs",
-  "application/progress.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
+  "application/progress.mjs", "application/map-route.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
   "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs",
-  "ui/branch-layout.mjs", "ui/branch-diagram.mjs", "branch-check.mjs",
+  "ui/branch-layout.mjs", "ui/branch-diagram.mjs", "branch-check.mjs", "overview-check.mjs",
   "review.mjs", "simulation/application.mjs", "simulation/domain.mjs", "simulation/session.mjs",
   "simulation/ui/lab.mjs", "simulation/ui/labels.mjs",
 ]) ASSETS.set("/" + module, [module, "text/javascript; charset=utf-8"]);

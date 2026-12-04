@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <link rel="icon" href="data:,">
+  <title>Project Overview Browser Acceptance</title>
+  <style>
+    body { margin: 1rem; color: #172033; font: 16px/1.5 system-ui, sans-serif; }
+    iframe { display: block; margin: 0 0 1rem; background: white; }
+    pre { max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .running { color: #5b4800; }
+    .pass { color: #075b3b; }
+    .fail { color: #9b1c1c; }
+  </style>
+  <script type="module" src="./overview-check.mjs"></script>
+</head>
+<body>
+  <h1>Project Overview Browser Acceptance</h1>
+  <p>Loads the same-origin app at mobile and desktop widths with 100% and 200% root text.</p>
+  <pre id="result" class="running" role="status" aria-live="polite">Running overview route checks...</pre>
+</body>
+</html>

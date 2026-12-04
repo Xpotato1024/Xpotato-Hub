@@ -54,7 +54,7 @@ async function runCase(width, scale) {
     iframe.addEventListener("load", resolve, { once: true });
     iframe.addEventListener("error", reject, { once: true });
   });
-  iframe.src = "./index.html";
+  iframe.src = "./index.html?view=progress";
   document.body.append(iframe);
   try {
     await loaded;
@@ -75,7 +75,7 @@ async function runCase(width, scale) {
     const afterTick = activity(tick.state, liveTask, tick.now).runs.length;
     record(afterTick > beforeTick, `${width}px deterministic demo tick did not add a run`);
 
-      const metrics = all("#summary .metric").map(rect), nav = all("#nav button").map(rect);
+      const metrics = all("#summary .metric").map(rect), nav = all('#nav a[data-page]').map(rect);
       const rows = all("#task-list .editorial-row").map(rect);
       sameSize(metrics, `${width}/${scale} metrics`); noOverlap(metrics, `${width}/${scale} metrics`);
       sameSize(nav, `${width}/${scale} navigation`); noOverlap(nav, `${width}/${scale} navigation`);
@@ -148,13 +148,13 @@ async function runCase(width, scale) {
       record(one("#path-task").value === "HUB-025" && doc.activeElement?.classList.contains("selected-node"),
         `${width}/${scale} successor focus route failed`);
       record(Boolean(one('#full-path [data-focus-task="HUB-026"]')), `${width}/${scale} missing second leg of join`);
-      const tab = one("#nav button"); tab?.click(); await paint(win);
-      one('#nav [data-page="history"]')?.click(); await paint(win);
+      const tab = one('#nav [data-page="progress"]'); tab?.click(); await paint(win);
+      one('#secondary-nav [data-page="history"]')?.click(); await paint(win);
       const history = all(".history-row").map(rect);
       record(history.length > 0, `${width}/${scale} PR history rows missing`);
       sameSize(history, `${width}/${scale} PR rows`); noOverlap(history, `${width}/${scale} PR rows`);
       record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} history page overflows horizontally`);
-      all("#nav button")[0]?.click(); await paint(win);
+      one('#nav [data-page="progress"]')?.click(); await paint(win);
 
       const first = all("#task-list .editorial-row")[0], second = all("#task-list .editorial-row")[1];
       const firstTask = tasks.find(task => task.id === first?.dataset.task) || tasks[0];
@@ -191,7 +191,7 @@ async function runCase(width, scale) {
         activity(activeTwo.state, short, base.now).runs.length === 2 &&
         activity(staleOne.state, short, base.now).kind === "stale", `${width}/${scale} controlled model states are invalid`);
       record(doc.activeElement === first, `${width}/${scale} update moved keyboard focus`);
-      const targets = [...all("#nav button"), ...all("#task-list .editorial-row"), one("#project"), one("#clock-toggle")]
+      const targets = [...all('#nav a[data-page]'), ...all("#task-list .editorial-row"), one("#project"), one("#clock-toggle")]
         .filter(el => el && !el.hidden && el.getClientRects().length).map(rect);
       targets.forEach(box => record(box.width >= 44 && box.height >= 44, `${width}/${scale} action target under 44px`));
       record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} updated rows overflow horizontally`);
@@ -209,7 +209,7 @@ async function checkDesktopPreview() {
   const iframe = document.createElement("iframe");
   iframe.style.cssText = "border:0;width:960px;height:800px";
   const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
-  iframe.src = "./index.html";
+  iframe.src = "./index.html?view=progress";
   document.body.append(iframe);
   try {
     await loaded;

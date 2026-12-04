@@ -40,17 +40,34 @@ async function waitFor(test, label, timeoutMs = 5_000) {
 
 function navigateByClick(iframe, element, label, messages) {
   const expected = new URL(element.href, iframe.contentWindow.location.href);
+  const previousDocument = iframe.contentDocument;
+  const previousURL = new URL(iframe.contentWindow.location.href);
   const targetMarker = expected.pathname.endsWith("/review.html") ? "#review-context" : "#main";
+  const returnFocusId = expected.pathname.endsWith("/index.html") ? expected.hash.slice(1) : "";
+  const sameRoute = () => {
+    const actual = new URL(iframe.contentWindow.location.href);
+    return actual.origin === expected.origin && actual.pathname === expected.pathname && actual.search === expected.search &&
+      (!previousURL.pathname.endsWith("/review.html") || !expected.pathname.endsWith("/index.html") ||
+        iframe.contentDocument !== previousDocument);
+  };
   const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, { once: true }));
   element.click();
   return Promise.race([
     loaded,
-    waitFor(() => iframe.contentDocument?.URL === expected.href &&
-      iframe.contentDocument.querySelector(targetMarker), label),
+    waitFor(() => sameRoute() && iframe.contentDocument?.querySelector(targetMarker), label),
   ]).then(() => waitFor(() => {
     const doc = iframe.contentDocument;
-    return doc?.readyState === "complete" && doc.URL === expected.href && doc.querySelector(targetMarker);
-  }, `${label} document`)).then(() => {
+    const current = new URL(iframe.contentWindow.location.href);
+    const activePage = expected.searchParams.get("view") === "progress" && expected.searchParams.get("mode") === "branch"
+      ? "overview" : expected.searchParams.get("view");
+    const mounted = !expected.pathname.endsWith("/index.html") ||
+      (doc.querySelector('nav [data-page][aria-current="page"]')?.dataset.page === activePage &&
+        doc.querySelector("#path-task")?.value === expected.searchParams.get("task"));
+    const focusedReturn = !returnFocusId || doc.activeElement?.id === returnFocusId;
+    return doc?.readyState === "complete" && current.origin === expected.origin &&
+      current.pathname === expected.pathname && current.search === expected.search && doc.querySelector(targetMarker) &&
+      mounted && focusedReturn;
+  }, `${label} exact route and document`)).then(() => {
     checkNoExternalResources(iframe.contentWindow, label, messages);
     return expected;
   });
@@ -66,6 +83,9 @@ function setTextScale(iframe, scale) {
 
 async function openMap(iframe, width, scale, messages) {
   const url = new URL("./index.html", location.href);
+  // Preserve the review workflow's original task-list entry point while the
+  // application now defaults to the overview branch route.
+  url.searchParams.set("view", "progress");
   const loaded = new Promise((resolve, reject) => {
     iframe.addEventListener("load", resolve, { once: true });
     iframe.addEventListener("error", reject, { once: true });
@@ -587,6 +607,7 @@ async function runCase(width, scale) {
   }
   cases.push({ width, textPercent: scale, outcome: messages.length ? "FAIL" : "PASS", failures: messages });
   failures.push(...messages);
+  result.textContent = JSON.stringify({outcome:"RUNNING", cases, failures}, null, 2);
 }
 
 for (const width of [320, 390, 960]) {

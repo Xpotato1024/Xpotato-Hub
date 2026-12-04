@@ -79,8 +79,8 @@ function setSelect(doc, win, selector, value) {
 }
 
 async function selectFromVisibleList(doc, win, id, localFailures, label) {
-  if (doc.querySelector("#mode-list")?.getAttribute("aria-pressed") !== "true") {
-    doc.querySelector("#mode-list")?.click();
+  if (doc.querySelector("#list-view")?.hidden) {
+    doc.querySelector('#nav [data-page="progress"]')?.click();
     await paint(win);
   }
   const row = doc.querySelector(`#task-list [data-task="${CSS.escape(id)}"]`);
@@ -88,10 +88,6 @@ async function selectFromVisibleList(doc, win, id, localFailures, label) {
   if (!row) return false;
   row.click();
   await paint(win);
-  if (!doc.querySelector("#relations")?.hidden) {
-    doc.querySelector('#nav [data-page="progress"]')?.click();
-    await paint(win);
-  }
   return doc.querySelector("#path-task")?.value === id;
 }
 
@@ -240,7 +236,8 @@ async function openApp(iframe, width, scale) {
     iframe.addEventListener("load", resolve, {once: true});
     iframe.addEventListener("error", reject, {once: true});
   });
-  iframe.src = "./index.html";
+  // Start on the explicit list route so the original list-to-branch flow remains covered.
+  iframe.src = "./index.html?view=progress";
   document.body.append(iframe);
   await loaded;
   const doc = iframe.contentDocument, win = iframe.contentWindow;
@@ -272,6 +269,7 @@ async function followAndReturnReview(iframe, expectedTask, method, localFailures
   reportCheck(localFailures, Boolean(review && visible(review) && review.href), `${label}: branch review link is unavailable`);
   if (!review || !review.href) return;
   const expectedReview = new URL(review.href, app.URL);
+  const reviewDocument = iframe.contentDocument;
   const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once: true}));
   review.click();
   await Promise.race([loaded, waitFor(() => iframe.contentDocument?.URL === expectedReview.href, `${label} review navigation`)]);
@@ -288,14 +286,22 @@ async function followAndReturnReview(iframe, expectedTask, method, localFailures
     const backURL = link && new URL(link.href, iframe.contentDocument.URL);
     const back = new Promise(resolve => iframe.addEventListener("load", resolve, {once: true}));
     link?.click();
-    await Promise.race([back, waitFor(() => backURL && iframe.contentDocument?.URL === backURL.href, `${label} explicit return`)]);
+    await back;
+    await waitFor(() => {
+      const actual = new URL(iframe.contentWindow.location.href);
+      const doc = iframe.contentDocument;
+      return backURL && actual.origin === backURL.origin && actual.pathname === backURL.pathname &&
+        actual.search === backURL.search && doc !== reviewDocument && doc?.readyState === "complete" &&
+        doc.querySelector('#nav [data-page="overview"][aria-current="page"]') && selectedNode(doc, expectedTask);
+    }, `${label} explicit return route`);
   }
   await waitFor(() => iframe.contentDocument?.readyState === "complete" &&
-    iframe.contentDocument?.querySelector("#branch-view"), `${label} restored map`);
+    iframe.contentDocument?.querySelector('#nav [data-page="overview"][aria-current="page"]') &&
+    selectedNode(iframe.contentDocument, expectedTask), `${label} restored overview and selection`);
   await paint(iframe.contentWindow);
   const returned = iframe.contentDocument;
-  reportCheck(localFailures, returned.querySelector("#mode-branch")?.getAttribute("aria-pressed") === "true",
-    `${label}: return did not restore branch mode`);
+  reportCheck(localFailures, returned.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page",
+    `${label}: return did not restore the overview route`);
   reportCheck(localFailures, returned.querySelector("#path-task")?.value === expectedTask &&
     Boolean(selectedNode(returned, expectedTask) && markedSelected(selectedNode(returned, expectedTask))),
     `${label}: return did not restore the selected branch task`);
@@ -318,19 +324,20 @@ async function runCase(width, scale) {
 
     const listView = doc.querySelector("#list-view"), branchView = doc.querySelector("#branch-view");
     const taskList = doc.querySelector("#task-list"), taskRows = [...doc.querySelectorAll("#task-list [data-task]")];
-    reportCheck(localFailures, visible(listView) && doc.querySelector("#mode-list")?.getAttribute("aria-pressed") === "true",
-      `${label}: list mode is not usable as the default`);
+    reportCheck(localFailures, visible(listView) && doc.querySelector('#nav [data-page="progress"]')?.getAttribute("aria-current") === "page",
+      `${label}: explicit progress/list route is not usable`);
     reportCheck(localFailures, Boolean(taskList && taskRows.length), `${label}: task list is empty`);
-    reportCheck(localFailures, Boolean(branchView && doc.querySelector("#mode-branch")), `${label}: branch mode controls are missing`);
+    reportCheck(localFailures, Boolean(branchView && doc.querySelector('#nav [data-page="overview"]')),
+      `${label}: overview branch route is missing`);
 
     reportCheck(localFailures, await selectFromVisibleList(doc, win, "HUB-024", localFailures, label),
       `${label}: visible task-list selection failed`);
-    doc.querySelector("#mode-branch")?.click();
+    doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
-    reportCheck(localFailures, visible(branchView) && doc.querySelector("#mode-branch")?.getAttribute("aria-pressed") === "true",
-      `${label}: branch view did not open from list mode`);
+    reportCheck(localFailures, visible(branchView) && doc.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page",
+      `${label}: overview branch view did not open from the list route`);
     reportCheck(localFailures, doc.querySelector("#path-task")?.value === "HUB-024",
-      `${label}: switching to branch mode lost task selection`);
+      `${label}: switching to overview lost task selection`);
     reportCheck(localFailures, Boolean(doc.querySelector("#branch-detail .selected-node")),
       `${label}: branch detail does not contain pathHTML selected details`);
 
@@ -377,25 +384,25 @@ async function runCase(width, scale) {
     reportCheck(localFailures, doc.activeElement === selected024,
       `${label}: current graph tap did not move keyboard focus to HUB-024`);
 
-    doc.querySelector("#mode-list")?.click();
+    doc.querySelector('#nav [data-page="progress"]')?.click();
     await paint(win);
     reportCheck(localFailures, visible(listView) && doc.querySelector("#path-task")?.value === "HUB-024",
-      `${label}: returning to list mode lost selected task`);
-    doc.querySelector("#mode-branch")?.click();
+      `${label}: returning to project progress lost selected task`);
+    doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
     reportCheck(localFailures, visible(branchView) && markedSelected(selectedNode(doc, "HUB-024")),
-      `${label}: returning to branch mode lost selected task`);
+      `${label}: returning to overview lost selected task`);
 
     const scrollViewport = findScrollViewport(plot, selectedNode(doc, "HUB-025"), win);
     scrollViewport.scrollLeft = 0;
     reportCheck(localFailures, await selectFromVisibleList(doc, win, "HUB-025", localFailures, label),
       `${label}: selecting a task from the visible list failed`);
-    doc.querySelector("#mode-branch")?.click();
+    doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
     const hub025 = selectedNode(doc, "HUB-025");
     reportCheck(localFailures, Boolean(hub025 && markedSelected(hub025) &&
       normalizedText(detail).includes(taskById.get("HUB-025").title)),
-      `${label}: selected task did not persist while returning to branch mode`);
+      `${label}: selected task did not persist while returning to overview`);
     reportCheck(localFailures, fullyVisibleWithin(hub025, scrollViewport),
       `${label}: selected task was not revealed inside the plot viewport`);
     hub025?.focus();
@@ -415,7 +422,7 @@ async function runCase(width, scale) {
     checkUniqueGraph(doc, `${label} viewer`, localFailures);
     reportCheck(localFailures, await selectFromVisibleList(doc, win, candidateTo, localFailures, label),
       `${label}: selecting the viewer task from the visible list failed`);
-    doc.querySelector("#mode-branch")?.click();
+    doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
     reportCheck(localFailures, doc.querySelector("#path-task")?.value === candidateTo,
       `${label}: mode switch lost the viewer selection`);
@@ -431,7 +438,7 @@ async function runCase(width, scale) {
 
     reportCheck(localFailures, await selectFromVisibleList(doc, win, "HUB-028", localFailures, label),
       `${label}: selecting the unknown-dependency task from the visible list failed`);
-    doc.querySelector("#mode-branch")?.click();
+    doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
     const unknownPaths = [...doc.querySelectorAll('#branch-plot svg path[data-from][data-to]')]
       .filter(path => path.dataset.to === "HUB-028");
@@ -445,7 +452,7 @@ async function runCase(width, scale) {
 
     reportCheck(localFailures, await selectFromVisibleList(doc, win, "HUB-024", localFailures, label),
       `${label}: HUB-024 could not be restored through the visible task list`);
-    doc.querySelector("#mode-branch")?.click();
+    doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
     doc.querySelector('#nav [data-page="agents"]')?.click();
     await paint(win);
@@ -475,10 +482,10 @@ async function runCase(width, scale) {
     const staleExpected = expectedRuns.some(run => run.freshness !== "fresh");
     if (staleExpected) reportCheck(localFailures, hubEntries.some(entry => /更新途絶|接続途絶|更新待ち|最終観測/.test(normalizedText(entry))),
       `${label}: stale agent state was not preserved`);
-    doc.querySelector('#nav [data-page="progress"]')?.click();
+    doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
     reportCheck(localFailures, visible(branchView) && doc.querySelector("#path-task")?.value === "HUB-024",
-      `${label}: returning from agent view lost branch selection`);
+      `${label}: returning from agent view lost overview selection`);
 
     await checkDirectRenderer(doc, width, scale, localFailures, measurement);
 

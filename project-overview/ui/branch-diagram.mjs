@@ -355,10 +355,25 @@ export function createBranchDiagram(plot, onSelect) {
     // Resolve router-reserved canvas offsets before revealing so the padding
     // cannot shift the selected card just outside the plot after scrolling.
     updateEdgeGeometry(true);
-    if (focus) record.button.focus();
+    if (focus) record.button.focus({preventScroll:true});
     scrollPlotToNode(record.button);
     scheduleRoutes();
     return true;
+  }
+
+  function restorePosition(id, left, top, focus) {
+    updateEdgeGeometry(true);
+    plot.scrollLeft = left;
+    plot.scrollTop = top;
+    if (!focus) return;
+    // Panning away from the selected task is intentional. Focusing the
+    // scroll region lets the reader continue exploring the visible branch.
+    const button = nodes.get(id)?.button;
+    const box = button?.getBoundingClientRect();
+    const bounds = plot.getBoundingClientRect();
+    const visible = box && box.width > 0 && box.height > 0 &&
+      box.right > bounds.left && box.left < bounds.right && box.bottom > bounds.top && box.top < bounds.bottom;
+    (visible ? button : plot).focus({preventScroll:true});
   }
 
   function dispose() {
@@ -376,5 +391,5 @@ export function createBranchDiagram(plot, onSelect) {
     edgePaths.clear();
   }
 
-  return {setGraph, update, reveal, dispose};
+  return {setGraph, update, reveal, restorePosition, dispose};
 }

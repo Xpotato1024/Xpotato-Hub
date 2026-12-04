@@ -9,8 +9,13 @@ export function showReviewContext(doc, search) {
   const origin = entry.source && readTask(frame, entry.source).review;
   const originLabel = origin ? repository(origin.repositoryId) + " " + origin.pr : "";
   const back = doc.getElementById("back-to-map");
-  back.href = entry.back;
-  back.textContent = originLabel ? originLabel + " のマップへ戻る" : "進捗マップへ戻る";
+  const params = new URLSearchParams(search);
+  const view = params.get("view");
+  const overview = view === "overview" || (view === "progress" && params.get("mode") === "branch");
+  const originView = overview ? "概要" : view === "relations" ? "依存関係" : "進捗一覧";
+  const linkId = overview ? "branch-review" : view === "relations" ? "selected-review" : "preview-review";
+  back.href = entry.source ? entry.back + "#" + linkId : entry.back;
+  back.textContent = originLabel ? originLabel + " の" + originView + "へ戻る" : "概要へ戻る";
   const context = doc.getElementById("review-context");
   if (entry.target) {
     const pr = repository(entry.target.repositoryId) + " #" + entry.target.prNumber;

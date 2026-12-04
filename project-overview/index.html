@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="./ui/progress.css">
   <link rel="stylesheet" href="./ui/branch.css">
   <script type="module" src="./app.mjs"></script>
-  <title>進捗 · Xpotato Hub</title>
+  <title>概要 · Xpotato Hub</title>
 </head>
 <body>
   <a class="skip" href="#main">本文へ移動</a>
@@ -25,11 +25,12 @@
         <span class="select-wrap"><select id="project" aria-label="プロジェクト"></select></span>
       </label>
     </div>
-    <nav aria-label="画面切替"><div class="nav-inner" id="nav"></div></nav>
+    <nav aria-label="メイン"><div class="nav-inner" id="nav"></div></nav>
+    <nav class="secondary-nav" id="secondary-nav" aria-label="関連ページ"></nav>
   </header>
   <main id="main" tabindex="-1">
     <div class="page-title">
-      <h1 id="page-name" tabindex="-1">進捗</h1>
+      <h1 id="page-name" tabindex="-1">概要</h1>
       <div class="clock">
         <div><span class="clock-label" id="clock-label">デモ時刻</span>
           <span class="clock-value"><time id="clock-time">09:00:00</time> <abbr title="日本標準時">JST</abbr></span>
@@ -37,13 +38,36 @@
         <button class="clock-toggle" id="clock-toggle" aria-label="デモ時計を一時停止" type="button"></button>
       </div>
     </div>
-    <section id="progress" aria-label="進捗">
-      <div class="progress-modes" role="group" aria-label="進捗の表示方法">
-        <button type="button" id="mode-list" aria-controls="list-view" aria-pressed="true">一覧</button>
-        <button type="button" id="mode-branch" aria-controls="branch-view" aria-pressed="false">分岐図</button>
-      </div>
-      <div id="summary" class="summary" aria-label="状態別の件数"></div>
-      <div class="workspace" id="list-view">
+    <div id="scope-control" class="scope-control" hidden>
+      <label for="detail-scope">表示範囲</label>
+      <span class="select-wrap"><select id="detail-scope" aria-label="表示範囲">
+        <option value="project" selected>全タスク</option>
+        <option id="scope-task-option" value="task">タスク別</option>
+      </select></span>
+      <span id="scope-selection" class="scope-selection" hidden></span>
+    </div>
+    <section id="progress" aria-labelledby="page-name">
+      <section id="branch-view" aria-labelledby="branch-heading">
+        <p id="overview-context" class="overview-context"></p>
+        <div class="branch-heading">
+          <h2 id="branch-heading">タスクの分岐と合流</h2>
+          <a href="#branch-selection">選択中のタスクへ</a>
+        </div>
+        <p id="branch-guide">矢印は先行タスクから後続へ向かいます。図を横にスクロールして担当を確認できます。</p>
+        <div class="branch-key" aria-label="線の種類"><span>確定</span><span>候補・未確認</span></div>
+        <div id="branch-plot" role="region" aria-labelledby="branch-heading" aria-describedby="branch-guide" tabindex="0"></div>
+        <div class="branch-heading">
+          <h2 id="branch-selection" tabindex="-1">選択中のタスク</h2>
+          <nav class="task-links" aria-label="選択中タスクの表示先">
+            <a id="task-progress" href="#progress">進捗を見る</a>
+            <a id="task-agents" href="#agents">担当を見る</a>
+          </nav>
+          <a id="branch-review" class="review-link" hidden></a>
+        </div>
+        <div id="branch-detail" class="full-path" role="region" aria-labelledby="branch-selection" tabindex="0"></div>
+      </section>
+      <div id="summary" class="summary" aria-label="状態別の件数" hidden></div>
+      <div class="workspace" id="list-view" hidden>
         <section class="task-region" aria-labelledby="tasks-heading">
           <div class="section-title"><h2 id="tasks-heading">タスク一覧</h2><span class="count" id="task-count"></span><span class="section-repo" id="list-repo"></span></div>
           <div id="task-list" class="editorial-list"></div>
@@ -54,20 +78,6 @@
           <div id="preview" tabindex="-1"></div>
         </aside>
       </div>
-      <section id="branch-view" aria-labelledby="branch-heading" hidden>
-        <div class="branch-heading">
-          <h2 id="branch-heading">タスクの分岐と合流</h2>
-          <a href="#branch-selection">選択中の詳細へ</a>
-        </div>
-        <p id="branch-guide">矢印は先行タスクから後続へ向かいます。同じ列のタスクは同じ段階です。図を横にスクロールし、タスクを選ぶと担当と依存関係の詳細を読めます。</p>
-        <div class="branch-key" aria-label="線の種類"><span>確定</span><span>候補・未確認</span></div>
-        <div id="branch-plot" role="region" aria-labelledby="branch-heading" aria-describedby="branch-guide" tabindex="0"></div>
-        <div class="branch-heading">
-          <h2 id="branch-selection" tabindex="-1">選択中のタスク</h2>
-          <a id="branch-review" class="review-link" hidden></a>
-        </div>
-        <div id="branch-detail" class="full-path" role="region" aria-labelledby="branch-selection" tabindex="0"></div>
-      </section>
     </section>
     <section id="relations" aria-labelledby="page-name" hidden>
       <label class="task-picker">対象タスク <span class="select-wrap"><select id="path-task"></select></span></label>
