@@ -21,11 +21,6 @@ function element(doc, name, className, text) {
   return node;
 }
 
-function activityOf(frame, task) {
-  if (!frame || !task) return {kind:"unknown", runs:[]};
-  return readTask(frame, task).activity || {kind:"unknown", runs:[]};
-}
-
 function runSignature(run) {
   return [run.alias, run.provider, run.tool, run.location, run.runner, run.status,
     run.freshness, run.connection, run.phase].map(value => value ?? null);
@@ -177,13 +172,19 @@ export function createBranchDiagram(plot, onSelect) {
   }
 
   function updateNode(record, frame, activeId) {
-    const activity = activityOf(frame, record.task);
-    const kind = activity.kind || "unknown";
-    record.status.textContent = taskStatusLabel(kind);
-    record.status.dataset.status = kind;
+    const facts = frame ? readTask(frame, record.task) : null;
+    const kind = facts?.activity?.kind || "unknown";
+    const working = kind === "active";
+    const checking = facts?.actions?.status === "running";
+    const activityLabel = taskStatusLabel(kind);
+    const ciLabel = "CI検証中";
+    record.button.dataset.cardState = checking ? "ci" : working ? "working" : "neutral";
+    record.status.textContent = checking ? ciLabel : activityLabel;
+    record.status.dataset.status = checking ? "ci" : kind;
+    record.signalHeading.textContent = checking && working ? "担当は作業中" : "エージェント状況";
     record.button.setAttribute("aria-pressed", String(record.task.id === activeId));
 
-    const runs = Array.isArray(activity.runs) ? activity.runs : [];
+    const runs = facts?.activity?.runs || [];
     const more = runs.length > 2 ? `ほか ${runs.length - 2} 件` : "";
     if (record.signalCount.textContent !== more) record.signalCount.textContent = more;
     record.signalCount.dataset.visible = String(Boolean(more));
@@ -198,7 +199,8 @@ export function createBranchDiagram(plot, onSelect) {
     }
     const agentDetails = runs.map(agentAccessibleText).join("。") || "実行記録なし";
     const structureText = record.structure.textContent ? `。${record.structure.textContent}` : "";
-    record.button.setAttribute("aria-label", `${record.identity}。${record.task.title || "タイトル不明"}。タスク状態: ${taskStatusLabel(kind)}${structureText}。エージェント: ${agentDetails}`);
+    const statusText = checking ? `${activityLabel}。${ciLabel}` : activityLabel;
+    record.button.setAttribute("aria-label", `${record.identity}。${record.task.title || "タイトル不明"}。タスク状態: ${statusText}${structureText}。エージェント: ${agentDetails}`);
   }
 
   function updateStructureCounts() {
