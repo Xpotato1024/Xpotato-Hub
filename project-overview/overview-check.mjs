@@ -495,8 +495,6 @@ async function runCase(width, scale) {
     } else {
       record(false, `${width}/${scale}: compact related Device #122 control is missing`, messages);
     }
-    record(Boolean(doc.querySelector('#branch-view a[href="#branch-selection"]')),
-      `${width}/${scale}: overview lost the selected-task focus jump`, messages);
     const branchReview = doc.querySelector("#branch-review");
     const branchDetail = doc.querySelector("#branch-detail");
     const relatedControls = [...(branchDetail?.querySelectorAll("[data-focus-task]") || [])];
@@ -510,8 +508,9 @@ async function runCase(width, scale) {
     record(graphTaskLinks.length === 1 && graphTaskLinks[0]?.id === "open-task",
       `${width}/${scale}: graph has competing full-task destinations`, messages);
     const openTask = doc.querySelector("#open-task");
-    record(Boolean(openTask?.localName === "a" && visible(openTask)),
-      `${width}/${scale}: graph selection has no single task-detail link`, messages);
+    record(openTask?.matches(".branch-heading a[href]") && visible(openTask) &&
+      normalizedText(openTask) === "タスク詳細" && !doc.querySelector('#branch-view a[href="#branch-selection"]'),
+      `${width}/${scale}: expected a direct task-detail link at the graph heading`, messages);
     if (openTask?.href) {
       const graphURL = currentURL(iframe);
       const graphPosition = {left: revealPlot?.scrollLeft ?? 0, top: revealPlot?.scrollTop ?? 0, y: win.scrollY};

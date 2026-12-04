@@ -113,7 +113,7 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
   attach("main", "task-breadcrumb");
   attach("task-breadcrumb", "task-overview", "task-code");
   attach("progress", "branch-view", "list-view");
-  attach("branch-view", "branch-plot", "branch-selection", "open-task", "branch-detail");
+  attach("branch-view", "open-task", "branch-plot", "branch-selection", "branch-detail");
   attach("list-view", "summary", "task-list");
   attach("task-detail", "task-context", "task-back", "task-review", "full-path");
   attach("agents", "agent-map");
@@ -256,6 +256,54 @@ function reviewBackHref(reviewHref) {
   showReviewContext(doc, new URL(reviewHref, "http://localhost/").search);
   return controls.get("back-to-map").href;
 }
+
+test("the graph heading links directly to detail and old selection bookmarks still focus the summary", () => {
+  const overview = shell.match(/<section id="branch-view"[^>]*>([\s\S]*?)<\/section>/)[1];
+  assert.equal((overview.match(/<a\b/g) ?? []).length, 1);
+  assert.match(overview, /<div class="branch-heading">\s*<h2[^>]*>[^<]+<\/h2>\s*<a id="open-task"[^>]*>タスク詳細<\/a>/);
+  assert.doesNotMatch(overview, /branch-guide|href="#branch-selection"/);
+  assert.match(overview, /id="branch-plot"[^>]*aria-labelledby="branch-heading"[^>]*tabindex="0"/);
+
+  const map = openView(true, "?project=hub&view=overview&task=HUB-024&mode=branch#branch-selection");
+  try {
+    assert.equal(map.doc.activeElement, map.get("branch-selection"));
+    const link = map.get("open-task");
+    assert.equal(link.href, mapLocation("HUB-024", "hub", "overview", "task"));
+    const sourceURL = map.win.location.href;
+    link.fire("click");
+    assert.equal(map.win.history.length, 2);
+    assert.equal(map.get("task-detail").hidden, false);
+    assert.equal(map.doc.activeElement, map.get("page-name"));
+    map.win.history.back();
+    assert.equal(map.win.location.href, sourceURL);
+    assert.equal(map.doc.activeElement, link);
+  } finally {
+    map.stop();
+  }
+});
+
+test("switching to an empty project clears the detail link until a task is selected again", t => {
+  projects.push({id:"empty", name:"空のプロジェクト"});
+  t.after(() => projects.pop());
+  const map = openView(false, "?project=hub&task=HUB-024");
+  t.after(map.stop);
+  const link = map.get("open-task");
+  assert.equal(link.hidden, false);
+  assert.equal(link.href, mapLocation("HUB-024", "hub", "overview", "task"));
+  const picker = map.get("project");
+  picker.value = "empty";
+  picker.fire("change");
+  assert.equal(link.hidden, true);
+  assert.equal(link.getAttribute("href"), null);
+  const entryCount = map.win.history.length;
+  link.fire("click");
+  assert.equal(map.win.history.length, entryCount);
+  assert.equal(map.get("branch-view").hidden, false);
+  picker.value = "hub";
+  picker.fire("change");
+  assert.equal(link.hidden, false);
+  assert.equal(link.href, mapLocation("HUB-024", "hub", "overview", "task"));
+});
 
 test("graph selection stays in place and opens the selected task in its overview detail", () => {
   const {get, doc, at, stop, win} = openView(true);

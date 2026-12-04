@@ -16,6 +16,7 @@ const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos}
 
 export function mount(doc, win) {
   const el = id => doc.getElementById(id);
+  const openTask = el("open-task");
   const readLocation = () => readMapRoute(new URLSearchParams(win.location.search), displayOrder, projects);
   let route = readLocation();
   const href = (destination = route) =>
@@ -170,8 +171,9 @@ export function mount(doc, win) {
       else link.removeAttribute("aria-current");
     }
 
-    el("open-task").hidden = !selected;
-    if (selected) el("open-task").href = href(taskDestination());
+    openTask.hidden = !selected;
+    if (selected) openTask.href = href(taskDestination());
+    else openTask.removeAttribute("href");
     el("overview-context").textContent = (projectNames.get(project) ?? "すべてのプロジェクト") + " · タスク " + scoped.length + " 件";
     const heading = detail ? selected.code + " " + selected.title : pageNames[view];
     el("page-name").textContent = heading;
@@ -301,7 +303,9 @@ export function mount(doc, win) {
     el(primary ? "nav" : "secondary-nav").append(link);
     navLinks.set(page, link);
   }
-  connect(el("open-task"), () => go(taskDestination(), "heading", el("open-task")));
+  connect(openTask, () => {
+    if (!openTask.hidden) go(taskDestination(), "heading", openTask);
+  });
   connect(el("task-overview"), () => go(destination("overview"), "overview", el("task-overview")));
   connect(el("task-back"), () => {
     if (!source) return;
