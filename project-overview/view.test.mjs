@@ -5,6 +5,10 @@ import {mount} from "./app.mjs";
 import {tasks, edges, repositories, demoFrame} from "./demo.mjs";
 import {rowHTML, rowLabel, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
+import {reviewEntry} from "./application/review-route.mjs";
+import {showReviewContext} from "./ui/review-context.mjs";
+import {openReviewPage} from "./review.mjs";
+import {createHost, findAction, findAnyAction, findAncestorTag} from "./simulation/ui/fake-dom.mjs";
 import {updatePanel} from "./ui/panel.mjs";
 
 const shell = readFileSync(new URL("./index.html", import.meta.url), "utf8");
@@ -35,7 +39,7 @@ class Element extends EventTarget {
   fire(type) { this.dispatchEvent(new Event(type)); }
 }
 
-function openView(mobile = false) {
+function openView(mobile = false, search = "") {
   const doc = new EventTarget();
   const elements = new Map(Array.from(shell.matchAll(/ id="([^"]+)"/g), ([,id]) => [id, new Element(doc)]));
   const get = id => elements.get(id);
@@ -45,12 +49,131 @@ function openView(mobile = false) {
   let now = 0;
   let interval;
   const win = {
+    location:{search}, history:{replaceState:(_state, _title, href) => { win.location.search = new URL(href, "http://localhost/").search; }},
     performance:{now:() => now}, matchMedia:() => ({matches:mobile}),
     setInterval:fn => { interval = fn; return 1; }, clearInterval:() => { interval = undefined; },
   };
   const stop = mount(doc, win);
-  return {doc, get, stop, at(s) { now = s * 1000; interval?.(); }};
+  return {doc, get, stop, win, at(s) { now = s * 1000; interval?.(); }};
 }
+
+test("map links encode the selected canonical PR and restore the originating view and focus", () => {
+  for (const mobile of [false, true]) {
+    const map = openView(mobile);
+    const project = map.get("project");
+    project.value = "*";
+    project.fire("change");
+    const id = "task:viewer:device:pr:122";
+    map.get("task-list").children.find(button => button.dataset.task === id).fire("click");
+    const linkId = mobile ? "selected-review" : "preview-review";
+    const link = map.get(linkId);
+    const destination = new URL(link.attributes.get("href"), "http://localhost/");
+    assert.equal(destination.pathname, "/review.html");
+    assert.equal(destination.searchParams.get("repo"), "repo:viewer:device");
+    assert.equal(destination.searchParams.get("pr"), "122");
+    assert.equal(destination.searchParams.get("task"), id);
+    link.fire("click");
+    const returned = openView(mobile, map.win.location.search);
+    assert.equal(returned.get("project").value, "*");
+    assert.equal(returned.get("path-task").value, id);
+    assert.equal(returned.doc.activeElement, returned.get(linkId));
+    assert.equal(returned.get(mobile ? "relations" : "progress").hidden, false);
+    returned.stop();
+    map.stop();
+  }
+});
+
+test("unsupported and mismatched bookmarks require an explicit independent example", () => {
+  const query = new URLSearchParams({task: "VIEW-012", project: "viewer", view: "relations",
+    repo: "repo-viewer", pr: "122"});
+  const resolve = params => reviewEntry(params, tasks, item => readTask(frame, item).review);
+  const fallback = resolve(query);
+  assert.equal(fallback.target, null);
+  assert.equal(fallback.route.repositoryId, "repo-viewer");
+  const example = resolve(new URL(fallback.sampleHref, "http://localhost/").searchParams);
+  assert.equal(example.target.repositoryId, "repo:viewer:sim");
+  assert.equal(example.example, true);
+  assert.equal(example.back, fallback.back);
+  const controls = new Map(["back-to-map", "review-context", "sample-link"].map(id => [id, {hidden: true}]));
+  const doc = {getElementById: id => controls.get(id)};
+  assert.equal(showReviewContext(doc, query.toString()), null);
+  assert.match(controls.get("review-context").textContent, /record-viewer #122/);
+  assert.equal(controls.get("sample-link").hidden, false);
+  const sample = new URL(controls.get("sample-link").href, "http://localhost/");
+  assert.equal(showReviewContext(doc, sample.search).repositoryId, "repo:viewer:sim");
+  assert.match(controls.get("review-context").textContent, /独立した公開サンプル/);
+  assert.equal(controls.get("back-to-map").href, fallback.back);
+  query.set("repo", "repo:viewer:sim");
+  assert.equal(resolve(query).target, null);
+  assert.equal(resolve(query).route, null);
+});
+
+test("the selected map PR completes a revision through the mounted review page and returns to the map", () => {
+  const map = openView(true);
+  const project = map.get("project");
+  project.value = "viewer";
+  project.fire("change");
+  const taskId = "task:viewer:sim:pr:122";
+  map.get("task-list").children.find(row => row.dataset.task === taskId).fire("click");
+  const href = map.get("selected-review").attributes.get("href");
+  const {doc, host} = createHost();
+  const controls = new Map(["review-context", "review-fallback", "sample-link", "back-to-map"]
+    .map(id => [id, doc.createElement("div")]));
+  controls.set("review-lab", host);
+  doc.getElementById = id => controls.get(id);
+  const lab = openReviewPage(doc, new URL(href, "http://localhost/").search);
+  const click = key => {
+    const action = findAction(host, key);
+    assert.ok(action && !action.disabled, "expected enabled " + key);
+    action.focus();
+    action.click();
+  };
+  const open = key => {
+    const disclosure = findAncestorTag(findAnyAction(host, key), "details");
+    assert.ok(disclosure, key + " disclosure");
+    disclosure.open = true;
+  };
+  const completeOutputs = () => {
+    assert.ok(findAction(host, "join").disabled);
+    click("publish-codex");
+    assert.ok(findAction(host, "join").disabled);
+    click("publish-claude");
+    click("join");
+  };
+  assert.ok(lab);
+  completeOutputs();
+  click("send");
+  assert.match(host.textContent, /送信直後 · 未達/);
+  click("ack");
+  assert.match(host.textContent, /模擬受領済み/);
+  click("changes");
+  click("revise");
+  assert.ok(findAction(host, "approve").disabled);
+  click("refresh");
+  click("review");
+  open("ci-pass");
+  click("ci-pass");
+  click("approve");
+  completeOutputs();
+  open("merge");
+  assert.ok(findAction(host, "merge").disabled);
+  click("permit");
+  click("merge");
+  assert.match(host.textContent, /r2 のレビュー演習が完了/);
+  click("back");
+  assert.match(host.textContent, /履歴を再生中/);
+  click("latest");
+  click("reset");
+  assert.ok(findAction(host, "send"));
+  assert.match(host.textContent, /Sim #122 · 表示 r1/);
+  lab.unmount();
+  const returnUrl = controls.get("back-to-map").href;
+  const returned = openView(true, new URL(returnUrl, "http://localhost/").search);
+  assert.equal(returned.get("path-task").value, taskId);
+  assert.equal(returned.doc.activeElement, returned.get("selected-review"));
+  returned.stop();
+  map.stop();
+});
 
 test("document opens in Japanese with a permanent demo label, nearby progress and dependency views", () => {
   assert.match(shell, /<html lang="ja">/);

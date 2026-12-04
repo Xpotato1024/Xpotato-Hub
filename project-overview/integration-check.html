@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <link rel="icon" href="data:,">
+  <title>Xpotato Hub 統合ブラウザー確認</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; }
+    body { margin: 1rem; color: #172033; }
+    iframe { display: block; margin: 0 0 1rem; background: white; }
+    pre { max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .running { color: #5b4800; }
+    .pass { color: #075b3b; }
+    .fail { color: #9b1c1c; }
+  </style>
+  <script type="module" src="./integration-check.mjs"></script>
+</head>
+<body>
+  <h1>Xpotato Hub 統合ブラウザー確認</h1>
+  <p>ローカルの進捗画面と合成レビュー画面を同一オリジンで操作します。</p>
+  <pre id="result" class="running" role="status" aria-live="polite">ブラウザー確認を実行中…</pre>
+</body>
+</html>

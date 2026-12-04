@@ -20,11 +20,21 @@ const ASSETS = new Map([
   ["/model.mjs", ["model.mjs", "text/javascript; charset=utf-8"]],
   ["/layout-check.html", ["layout-check.html", "text/html; charset=utf-8"]],
   ["/layout-check.mjs", ["layout-check.mjs", "text/javascript; charset=utf-8"]],
+  ["/integration-check.html", ["integration-check.html", "text/html; charset=utf-8"]],
+  ["/integration-check.mjs", ["integration-check.mjs", "text/javascript; charset=utf-8"]],
+  ["/review.html", ["review.html", "text/html; charset=utf-8"]],
+  ["/simulation/ui/index.html", ["simulation/ui/index.html", "text/html; charset=utf-8"]],
+  ["/simulation/ui/layout-check.html", ["simulation/ui/layout-check.html", "text/html; charset=utf-8"]],
+  ["/simulation/ui/layout-check.js", ["simulation/ui/layout-check.js", "text/javascript; charset=utf-8"]],
+  ["/simulation/ui/lab.css", ["simulation/ui/lab.css", "text/css; charset=utf-8"]],
   ["/ui/progress.css", ["ui/progress.css", "text/css; charset=utf-8"]],
 ]);
 for (const module of [
   "domain/activity.mjs", "domain/graph.mjs", "adapters/synthetic.mjs",
-  "application/progress.mjs", "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs",
+  "application/progress.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
+  "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs",
+  "review.mjs", "simulation/application.mjs", "simulation/domain.mjs", "simulation/session.mjs",
+  "simulation/ui/lab.mjs", "simulation/ui/labels.mjs",
 ]) ASSETS.set("/" + module, [module, "text/javascript; charset=utf-8"]);
 
 function responseBytes(value) {
@@ -43,12 +53,17 @@ function matchesEtag(header, etag) {
   });
 }
 
-function writeResponse(req, res, status, body, contentType, { etag, allow, cacheControl = "no-cache", close = false } = {}) {
+function writeResponse(req, res, status, body, contentType, { etag, allow, cacheControl = "no-cache", close = false, standalone = false } = {}) {
   const bytes = responseBytes(body);
   res.statusCode = status;
   res.setHeader("Content-Type", contentType);
   res.setHeader("Cache-Control", cacheControl);
   res.setHeader("X-Content-Type-Options", "nosniff");
+  // The standalone document carries its import map and modules in the HTML.
+  const scripts = standalone ? "'unsafe-inline' data:" : "'self'";
+  res.setHeader("Content-Security-Policy",
+    "default-src 'none'; script-src " + scripts + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+    "frame-src 'self'; frame-ancestors 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'");
   if (etag) res.setHeader("ETag", etag);
   if (allow) res.setHeader("Allow", allow);
   if (close) res.setHeader("Connection", "close");
@@ -128,11 +143,12 @@ async function handleRequest(req, res, server, startedAt, clock) {
     return;
   }
   const etag = etagFor(body);
+  const options = {etag, standalone: pathname === "/simulation/ui/index.html"};
   if (matchesEtag(req.headers["if-none-match"], etag)) {
-    writeResponse(req, res, 304, Buffer.alloc(0), asset[1], { etag });
+    writeResponse(req, res, 304, Buffer.alloc(0), asset[1], options);
     return;
   }
-  writeResponse(req, res, 200, body, asset[1], { etag });
+  writeResponse(req, res, 200, body, asset[1], options);
 }
 
 /** Create an unbound server. Callers choose the listener port; CLI startup binds only to 127.0.0.1. */

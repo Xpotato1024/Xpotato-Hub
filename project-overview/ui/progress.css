@@ -1,5 +1,22 @@
 /* Screen-specific components share the compiled Tailwind theme and cascade layer. */
 @layer components {
+  .review-link:not([hidden]) {
+    display: inline-flex; align-items: center; margin-block-start: .5rem;
+    min-height: var(--spacing-target); max-width: 100%; box-sizing: border-box;
+    padding: .4rem .8rem; border-radius: var(--radius-control);
+    background: var(--color-accent); color: white; font-size: .86rem;
+    font-weight: 650; text-decoration: none; overflow-wrap: anywhere;
+  }
+  .review-link:focus-visible { outline: 3px solid var(--color-ink); outline-offset: 2px; }
+  .review-origin {
+    max-width: var(--container-shell); margin-inline: auto; min-width: 0;
+    padding: .65rem var(--spacing-gutter); overflow-wrap: anywhere;
+  }
+  .review-origin p { margin-block: .25rem; color: var(--color-muted); font-size: .86rem; }
+  .review-return {
+    display: inline-flex; align-items: center; min-height: var(--spacing-target);
+    color: var(--color-accent); font-weight: 650; text-decoration: underline;
+  }
   .identity { min-width: 0; flex-wrap: wrap; }
   .nav-inner { grid-template-columns: repeat(4, minmax(0, 8.5rem)); }
   .status.approval { color: var(--color-warning); }

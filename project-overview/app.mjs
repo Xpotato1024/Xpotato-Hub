@@ -1,6 +1,7 @@
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
+import {mapLocation, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {icon, time, rowHTML, rowLabel, summaryHTML, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 
 const pages = {progress:"進捗", relations:"依存関係", agents:"エージェント", history:"履歴"};
@@ -14,9 +15,12 @@ const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos}
 
 export function mount(doc, win) {
   const el = id => doc.getElementById(id);
-  let page = "progress";
-  let projectId = "hub";
-  let selectedId;
+  const query = new URLSearchParams(win.location?.search);
+  const requested = catalog.byId.get(query.get("task"));
+  const restored = requested && [requested.projectId, "*"].includes(query.get("project"));
+  let page = restored && query.get("view") === "relations" ? "relations" : "progress";
+  let projectId = restored ? query.get("project") : "hub";
+  let selectedId = restored ? requested.id : undefined;
   let scoped = [];
   let buttons = [];
   const remembered = new Map();
@@ -37,6 +41,18 @@ export function mount(doc, win) {
       option.textContent = label;
       return option;
     }));
+  }
+
+  function updateReviewLink(link, task, view) {
+    const route = task && reviewRoute(task, readTask(frame, task).review);
+    link.hidden = !route;
+    if (!route) {
+      link.removeAttribute("href");
+      return;
+    }
+    const pr = (repos.get(route.repositoryId)?.name || route.repositoryId) + " #" + route.prNumber;
+    link.setAttribute("href", reviewLocation(route, task.id, projectId, view));
+    link.textContent = route.fixture ? pr + " を模擬レビュー" : pr + " の模擬レビュー案内";
   }
 
   function update(clockTick = false) {
@@ -61,7 +77,9 @@ export function mount(doc, win) {
         htmlIfChanged(button, rowHTML(task, frame, repos.get(task.repositoryId)?.name, projectId === "*" ? projectNames.get(task.projectId) : ""));
       }
       updatePanel(el("preview"), pathHTML(selected, frame, catalog, true));
+      updateReviewLink(el("preview-review"), selected, page);
     } else if (page === "relations") {
+      updateReviewLink(el("selected-review"), selected, page);
       updatePanel(el("full-path"), pathHTML(selected, frame, catalog));
     } else if (page === "agents") {
       updatePanel(el("agent-map"), agentMapHTML(scoped, frame, catalog));
@@ -157,6 +175,12 @@ export function mount(doc, win) {
     update();
   });
   el("path-open").addEventListener("click", () => navigate("relations", true));
+  // Browser Back can reconstruct the selected map even after a full reload.
+  for (const id of ["preview-review", "selected-review"]) {
+    el(id).addEventListener("click", () => {
+      win.history.replaceState(null, "", mapLocation(selectedId, projectId, page));
+    });
+  }
   function schedule() {
     win.clearInterval(timer);
     if (!doc.hidden && playingFrom !== null) timer = win.setInterval(() => update(true), 1000);
@@ -188,6 +212,14 @@ export function mount(doc, win) {
   doc.addEventListener("visibilitychange", visibility);
   selectProject();
   navigate(page);
+  if (restored) {
+    const link = el(page === "relations" ? "selected-review" : "preview-review");
+    if (page === "progress" && win.matchMedia("(max-width: 47.99rem)").matches) {
+      buttons.find(button => button.dataset.task === selectedId)?.focus();
+    } else {
+      (link.hidden ? el("page-name") : link).focus();
+    }
+  }
   schedule();
   return () => {
     win.clearInterval(timer);

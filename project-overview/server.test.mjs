@@ -89,6 +89,46 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
   });
 });
 
+test("map, review and browser fixtures load their transitive assets from loopback", async () => {
+  await withServer(async origin => {
+    const pending = new Set(["/index.html", "/review.html", "/integration-check.html", "/layout-check.html"]);
+    for (const pathname of pending) {
+      const {status, headers, body} = await request(origin, pathname);
+      assert.equal(status, 200, pathname);
+      assert.match(headers["content-security-policy"], /connect-src 'none'/, pathname);
+      const refs = pathname.endsWith(".html")
+        ? body.matchAll(/<(?:link|script)\b[^>]+?(?:src|href)=["']([^"']+)["']/g)
+        : body.matchAll(/\b(?:import|export)\s+(?:(?:[^"'();]+?)\s+from\s+)?["']([^"']+)["']/g);
+      for (const [,ref] of refs) {
+        if (ref === "data:,") continue;
+        const url = new URL(ref, origin + pathname);
+        assert.equal(url.origin, origin, ref);
+        pending.add(url.pathname);
+      }
+    }
+  });
+});
+
+test("serves the standalone browser fixture and its embedded page with compatible local policies", async () => {
+  await withServer(async origin => {
+    const page = "/simulation/ui/index.html";
+    const fixture = await request(origin, "/simulation/ui/layout-check.html");
+    const script = await request(origin, "/simulation/ui/layout-check.js");
+    const standalone = await request(origin, page);
+    for (const response of [fixture, script, standalone]) {
+      assert.equal(response.status, 200);
+      assert.match(response.headers["content-security-policy"], /connect-src 'none'/);
+    }
+    assert.match(fixture.body, /<script[^>]*src="\.\/layout-check\.js"/);
+    assert.match(fixture.headers["content-security-policy"], /script-src 'self';/);
+    assert.match(standalone.body, /<script type="importmap">/);
+    assert.match(standalone.headers["content-security-policy"], /script-src 'unsafe-inline' data:;/);
+    const cached = await request(origin, page, {headers: {"if-none-match": standalone.headers.etag}});
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers["content-security-policy"], standalone.headers["content-security-policy"]);
+  });
+});
+
 test("rejects unlisted paths, invalid Host values, and methods beyond GET/HEAD", async () => {
   await withServer(async (origin) => {
     for (const pathname of ["/ADR.md", "/server.mjs", "/brief.txt", "/api/private", "/../ADR.md"]) {
