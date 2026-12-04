@@ -57,6 +57,11 @@ class Element extends EventTarget {
   }
   replaceChildren(...items) { this.children = []; this.append(...items); }
   append(...items) { for (const item of items) { this.children.push(item); item.parentNode = this; } }
+  before(item) {
+    const siblings = this.parentNode.children;
+    siblings.splice(siblings.indexOf(this), 0, item);
+    item.parentNode = this.parentNode;
+  }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(item => item !== this); }
   getBoundingClientRect() { return {left:0, top:0, right:100, bottom:40, width:100, height:40}; }
   contains(item) { return this === item || this.children.some(child => child.contains(item)); }
@@ -152,6 +157,7 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
   };
   const events = new EventTarget();
   const win = {
+    getComputedStyle:() => ({paddingLeft:"0", paddingRight:"0", paddingTop:"0", paddingBottom:"0"}),
     addEventListener:events.addEventListener.bind(events),
     removeEventListener:events.removeEventListener.bind(events),
     dispatchEvent:events.dispatchEvent.bind(events),
@@ -221,6 +227,7 @@ test("branch nodes select canonical tasks, retain focus on ticks, and share sele
   get("nav").children.find(link => link.dataset.page === "overview").fire("click");
   assert.equal(get("branch-view").hidden, false);
   assert.equal(get("list-view").hidden, true);
+  const zoomButton = (view, action) => descendants(view("branch-view")).find(button => button.dataset.zoom === action);
   const node = find("HUB-026");
   node.fire("click");
   const active = find("HUB-024");
@@ -249,6 +256,10 @@ test("branch nodes select canonical tasks, retain focus on ticks, and share sele
   assert.equal(destination.get("repo"), "repo:viewer:device");
   assert.equal(destination.get("view"), "overview");
   assert.equal(destination.get("mode"), "branch");
+  zoomButton(get, "in").fire("click");
+  assert.equal(zoomButton(get, "reset").textContent, "125%");
+  at(85);
+  assert.equal(zoomButton(get, "reset").textContent, "125%");
   get("branch-review").fire("click");
   const backHref = reviewBackHref(href);
   const back = openView(true, backHref, {sessionStorage});
@@ -256,8 +267,10 @@ test("branch nodes select canonical tasks, retain focus on ticks, and share sele
   assert.equal(back.get("path-task").value, device);
   assert.equal(back.get("branch-view").hidden, false);
   assert.equal(back.doc.activeElement, back.get("branch-review"));
+  assert.equal(zoomButton(back.get, "reset").textContent, "125%");
   project.value = "hub";
   project.fire("change");
+  assert.equal(zoomButton(get, "reset").textContent, "100%");
   assert.equal(get("path-task").value, "HUB-026");
   const paths = descendants(get("branch-plot")).filter(node => node.dataset.to);
   assert.deepEqual(paths.map(path => [path.dataset.from, path.dataset.to]).sort(), edges

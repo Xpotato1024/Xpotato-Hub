@@ -198,6 +198,7 @@ export function mount(doc, win) {
   function position(focusId = doc.activeElement?.id) {
     const plot = el("branch-plot");
     return {route:href(), y:win.scrollY, left:plot.scrollLeft, top:plot.scrollTop,
+      zoom:route.view === "overview" ? diagram?.zoomState() : undefined,
       detail:el("branch-detail").scrollTop, path:el("full-path").scrollTop, focusId,
       focusKey:doc.activeElement?.dataset?.focusKey};
   }
@@ -231,7 +232,7 @@ export function mount(doc, win) {
     const backToAction = intent === "history" && ["task-agents", "task-progress"].includes(snapshot?.focusId);
     if (snapshot && overview) {
       const focusPlot = !backToAction && intent !== "review" && snapshot.focusId !== reviewId;
-      diagram.restorePosition(route.task, snapshot.left, snapshot.top, focusPlot);
+      diagram.restorePosition(route.task, snapshot.left, snapshot.top, focusPlot, snapshot.zoom);
       el("branch-detail").scrollTop = snapshot.detail;
     }
     if (intent === "review" || (reviewId && snapshot?.focusId === reviewId)) {

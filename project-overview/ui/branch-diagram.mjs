@@ -1,5 +1,6 @@
 import {readTask} from "../application/progress.mjs";
 import {branchLayout, routeBranchEdges} from "./branch-layout.mjs";
+import {createBranchZoom} from "./branch-zoom.mjs";
 import {
   taskStatusLabel,
   agentProviderLabel,
@@ -105,7 +106,7 @@ export function createBranchDiagram(plot, onSelect) {
   defs.append(marker);
   svg.append(defs);
   canvas.append(svg);
-  plot.replaceChildren(canvas);
+  const zoom = createBranchZoom(plot, canvas);
 
   let catalog = null;
   let layout = null;
@@ -224,16 +225,21 @@ export function createBranchDiagram(plot, onSelect) {
     for (const [id, record] of nodes) {
       const rect = record.button.getBoundingClientRect();
       geometry.set(id, {
-        x: rect.left - canvasRect.left - leftPadding,
-        y: rect.top - canvasRect.top - padding,
-        width: rect.width,
-        height: rect.height,
+        x: (rect.left - canvasRect.left) / zoom.scale - leftPadding,
+        y: (rect.top - canvasRect.top) / zoom.scale - padding,
+        width: rect.width / zoom.scale,
+        height: rect.height / zoom.scale,
       });
     }
     return {canvasRect, geometry};
   }
 
-  function updateEdgeGeometry(synchronousPadding = false) {
+  function updateEdgeGeometry() {
+    routeEdges();
+    zoom.measure();
+  }
+
+  function routeEdges() {
     if (!layout || !layout.edges?.length || !nodes.size) return;
     const initial = nodeGeometry(routePadding, routeLeftPadding);
     if (initial.canvasRect.width <= 0 || initial.canvasRect.height <= 0) return;
@@ -250,17 +256,13 @@ export function createBranchDiagram(plot, onSelect) {
       routeLeftPadding = nextLeftPadding;
       canvas.style.paddingBlockStart = `${routePadding}px`;
       canvas.style.paddingInlineStart = `${routeLeftPadding}px`;
-      if (!synchronousPadding) {
-        scheduleRoutes();
-        return;
-      }
     }
 
     const measured = routePadding || routeLeftPadding ? nodeGeometry(routePadding, routeLeftPadding) : initial;
     const finalRoutes = routePadding || routeLeftPadding ? routeBranchEdges(layout, measured.geometry) : routed;
     if (!finalRoutes || finalRoutes.ok === false) return;
     const rect = canvas.getBoundingClientRect();
-    svg.setAttribute("viewBox", `0 0 ${Math.max(1, rect.width)} ${Math.max(1, rect.height)}`);
+    svg.setAttribute("viewBox", `0 0 ${rect.width / zoom.scale} ${rect.height / zoom.scale}`);
     for (const edge of finalRoutes.edges || []) {
       const path = edgePaths.get(String(edge.id));
       if (path) path.setAttribute("d", typeof edge.path === "string" ? edge.path : "");
@@ -300,7 +302,11 @@ export function createBranchDiagram(plot, onSelect) {
     canvas.style.paddingInlineStart = "0px";
     nodes.clear();
     edgePaths.clear();
-    if (resizeObserver) resizeObserver.disconnect();
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver.observe(plot);
+      resizeObserver.observe(canvas);
+    }
     svg.replaceChildren(defs);
     canvas.replaceChildren(svg);
 
@@ -313,6 +319,7 @@ export function createBranchDiagram(plot, onSelect) {
     if (!entries.length) {
       const message = layout.ok === false ? "依存関係を表示できません" : "表示できるタスクはありません";
       canvas.append(element(doc, "p", "branch-empty", message));
+      zoom.restore();
       return;
     }
 
@@ -333,13 +340,13 @@ export function createBranchDiagram(plot, onSelect) {
       edgePaths.set(String(edge.id), path);
     }
 
+    zoom.restore();
     plot.scrollLeft = priorScrollLeft;
     plot.scrollTop = priorScrollTop;
     if (focusedId && nodes.has(focusedId)) {
       nodes.get(focusedId).button.focus({preventScroll:true});
     }
     if (currentFrame) update(currentFrame, selectedId);
-    if (resizeObserver) resizeObserver.observe(canvas);
     scheduleRoutes();
   }
 
@@ -354,15 +361,16 @@ export function createBranchDiagram(plot, onSelect) {
     if (!record) return false;
     // Resolve router-reserved canvas offsets before revealing so the padding
     // cannot shift the selected card just outside the plot after scrolling.
-    updateEdgeGeometry(true);
+    updateEdgeGeometry();
     if (focus) record.button.focus({preventScroll:true});
     scrollPlotToNode(record.button);
     scheduleRoutes();
     return true;
   }
 
-  function restorePosition(id, left, top, focus) {
-    updateEdgeGeometry(true);
+  function restorePosition(id, left, top, focus, zoomState) {
+    updateEdgeGeometry();
+    zoom.restore(zoomState);
     plot.scrollLeft = left;
     plot.scrollTop = top;
     if (!focus) return;
@@ -385,11 +393,11 @@ export function createBranchDiagram(plot, onSelect) {
       else win?.clearTimeout(scheduledFrame);
       scheduledFrame = null;
     }
-    canvas.remove();
+    zoom.dispose();
     if (addedPlotClass) plot.classList.remove("branch-plot");
     nodes.clear();
     edgePaths.clear();
   }
 
-  return {setGraph, update, reveal, restorePosition, dispose};
+  return {setGraph, update, reveal, restorePosition, zoomState:zoom.snapshot, dispose};
 }
