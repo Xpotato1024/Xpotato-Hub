@@ -119,6 +119,15 @@ function location(run) {
   return run.location || run.runner || "実行先不明";
 }
 
+// Shared labels for the branch diagram and the task-specific agent map.
+export const taskStatusLabel = kind => kinds[safeKinds.has(kind) ? kind : "unknown"];
+export const agentProviderLabel = providerLabel;
+export const agentRunStatusLabel = runStatus;
+export const agentFreshnessLabel = freshness;
+export const agentConnectionLabel = connection;
+export const agentPhaseLabel = phase;
+export const agentLocationLabel = location;
+
 function planLabel(plan) {
   if (!plan) return "予定の記録はありません";
   if (plan.status === "waiting") return "待機";

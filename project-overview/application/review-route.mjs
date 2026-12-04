@@ -14,14 +14,21 @@ export function reviewRoute(task, record) {
   return {repositoryId, prNumber, fixture: fixture ?? null};
 }
 
-export function mapLocation(taskId, project, view) {
-  return "./index.html?" + new URLSearchParams({project, task: taskId, view});
+function mapQuery(taskId, project, view, mode) {
+  const query = new URLSearchParams({project, task: taskId, view});
+  if (mode === "branch") query.set("mode", mode);
+  return query;
 }
 
-export function reviewLocation(route, taskId, project, view) {
-  return "./review.html?" + new URLSearchParams({
-    repo: route.repositoryId, pr: String(route.prNumber), project, task: taskId, view,
-  });
+export function mapLocation(taskId, project, view, mode) {
+  return "./index.html?" + mapQuery(taskId, project, view, mode);
+}
+
+export function reviewLocation(route, taskId, project, view, mode) {
+  const query = mapQuery(taskId, project, view, mode);
+  query.set("repo", route.repositoryId);
+  query.set("pr", String(route.prNumber));
+  return "./review.html?" + query;
 }
 
 /** Resolve bookmarks against the same map observation used to build the link. */
@@ -31,15 +38,16 @@ export function reviewEntry(query, tasks, readRecord) {
   const view = query.get("view");
   const source = task && (project === "*" || task.projectId === project) &&
     (view === "progress" || view === "relations") ? task : null;
-  const back = source ? mapLocation(source.id, project, view) : "./index.html";
+  const mode = query.get("mode");
+  const back = source ? mapLocation(source.id, project, view, mode) : "./index.html";
   const route = source && reviewRoute(source, readRecord(source));
   const matches = route && query.get("repo") === route.repositoryId && query.get("pr") === String(route.prNumber);
   const sample = query.get("sample");
   // An example requires an explicit sample link. Never substitute another PR.
   const example = sample === "sim" && !query.has("repo") && !query.has("pr");
   const fixture = example ? "sim" : (matches && !sample ? route.fixture : null);
-  const sampleQuery = new URLSearchParams({sample: "sim"});
-  if (source) for (const field of ["project", "view", "task"]) sampleQuery.set(field, query.get(field));
+  const sampleQuery = source ? mapQuery(source.id, project, view, mode) : new URLSearchParams();
+  sampleQuery.set("sample", "sim");
   return {source, back, route: matches ? route : null, example,
     target: fixture ? reviewFixtures[fixture] : null, sampleHref: "./review.html?" + sampleQuery};
 }

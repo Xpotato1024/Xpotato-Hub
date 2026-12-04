@@ -5,7 +5,7 @@ import {mount} from "./app.mjs";
 import {tasks, edges, repositories, demoFrame} from "./demo.mjs";
 import {rowHTML, rowLabel, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
-import {reviewEntry} from "./application/review-route.mjs";
+import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
 import {openReviewPage} from "./review.mjs";
 import {createHost, findAction, findAnyAction, findAncestorTag} from "./simulation/ui/fake-dom.mjs";
@@ -25,13 +25,22 @@ class Element extends EventTarget {
     this.children = [];
     this.attributes = new Map();
     this.dataset = {};
+    this.style = {setProperty(name, value) { this[name] = value; }};
+    const classes = new Set();
+    this.classList = {
+      add: name => classes.add(name),
+      contains: name => classes.has(name),
+      remove: name => classes.delete(name),
+    };
     this.innerHTML = "";
     this.value = "";
   }
   setAttribute(name, value) { this.attributes.set(name, value); }
   removeAttribute(name) { this.attributes.delete(name); }
-  replaceChildren(...items) { this.children = items; }
-  append(item) { this.children.push(item); }
+  replaceChildren(...items) { this.children = []; this.append(...items); }
+  append(...items) { for (const item of items) { this.children.push(item); item.parentNode = this; } }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(item => item !== this); }
+  getBoundingClientRect() { return {left:0, top:0, right:0, bottom:0, width:0, height:0}; }
   contains(item) { return this === item || this.children.some(child => child.contains(item)); }
   querySelectorAll() { return []; }
   querySelector() { return null; }
@@ -44,6 +53,7 @@ function openView(mobile = false, search = "") {
   const elements = new Map(Array.from(shell.matchAll(/ id="([^"]+)"/g), ([,id]) => [id, new Element(doc)]));
   const get = id => elements.get(id);
   doc.createElement = () => new Element(doc);
+  doc.createElementNS = () => new Element(doc);
   doc.getElementById = get;
   doc.hidden = false;
   let now = 0;
@@ -56,6 +66,57 @@ function openView(mobile = false, search = "") {
   const stop = mount(doc, win);
   return {doc, get, stop, win, at(s) { now = s * 1000; interval?.(); }};
 }
+
+test("branch nodes select canonical tasks, retain focus on ticks, and share selection with list and review", () => {
+  const {get, doc, at, stop, win} = openView(true);
+  const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);
+  const find = id => descendants(get("branch-plot")).find(node => node.dataset.branchTask === id);
+  const project = get("project");
+  get("mode-branch").fire("click");
+  assert.equal(get("branch-view").hidden, false);
+  assert.equal(get("list-view").hidden, true);
+  const node = find("HUB-026");
+  node.fire("click");
+  const active = find("HUB-024");
+  assert.match(active.attributes.get("aria-label"), /Codex.*LLM-01/s);
+  assert.match(active.attributes.get("aria-label"), /Claude.*WS-01/s);
+  at(30);
+  assert.match(active.attributes.get("aria-label"), /作業中/);
+  assert.match(active.attributes.get("aria-label"), /接続途絶|切断/);
+  at(80);
+  assert.match(active.attributes.get("aria-label"), /Gemini.*クラウド/s);
+  assert.match(active.attributes.get("aria-label"), /Claude/);
+  assert.equal(find("HUB-026"), node);
+  assert.equal(doc.activeElement, node);
+  assert.equal(node.attributes.get("aria-pressed"), "true");
+  assert.match(get("branch-detail").innerHTML, /HUB-021/);
+  get("mode-list").fire("click");
+  assert.equal(get("task-list").children.find(row => row.dataset.task === "HUB-026").attributes.get("aria-pressed"), "true");
+  get("mode-branch").fire("click");
+  project.value = "viewer";
+  project.fire("change");
+  const device = "task:viewer:device:pr:122";
+  find(device).fire("click");
+  assert.equal(find("HUB-026"), undefined);
+  const href = get("branch-review").attributes.get("href");
+  const destination = new URL(href, "http://localhost").searchParams;
+  assert.equal(destination.get("repo"), "repo:viewer:device");
+  assert.equal(destination.get("mode"), "branch");
+  get("branch-review").fire("click");
+  const back = openView(true, win.location.search);
+  assert.equal(back.get("project").value, "viewer");
+  assert.equal(back.get("path-task").value, device);
+  assert.equal(back.get("branch-view").hidden, false);
+  assert.equal(back.doc.activeElement, back.get("branch-review"));
+  project.value = "hub";
+  project.fire("change");
+  assert.equal(get("path-task").value, "HUB-026");
+  const paths = descendants(get("branch-plot")).filter(node => node.dataset.to);
+  assert.deepEqual(paths.map(path => [path.dataset.from, path.dataset.to]).sort(), edges
+    .filter(edge => edge.to.startsWith("HUB-")).map(edge => [edge.from ?? "", edge.to]).sort());
+  back.stop();
+  stop();
+});
 
 test("map links encode the selected canonical PR and restore the originating view and focus", () => {
   for (const mobile of [false, true]) {
@@ -106,6 +167,26 @@ test("unsupported and mismatched bookmarks require an explicit independent examp
   query.set("repo", "repo:viewer:sim");
   assert.equal(resolve(query).target, null);
   assert.equal(resolve(query).route, null);
+});
+
+test("branch review and independent example preserve the chosen map without changing PR identity", () => {
+  for (const id of ["task:viewer:sim:pr:122", "task:viewer:device:pr:122", "VIEW-012"]) {
+    const selected = task(id);
+    const record = item => readTask(frame, item).review;
+    const route = reviewRoute(selected, record(selected));
+    const query = new URL(reviewLocation(route, id, "*", "progress", "branch"), "http://localhost").searchParams;
+    const entry = reviewEntry(query, tasks, record);
+    assert.equal(entry.source.id, id);
+    assert.equal(entry.route.repositoryId, selected.repositoryId);
+    assert.equal(entry.back, mapLocation(id, "*", "progress", "branch"));
+    assert.equal(new URL(entry.back, "http://localhost").searchParams.get("mode"), "branch");
+    if (!route.fixture) {
+      assert.equal(entry.target, null);
+      const sample = reviewEntry(new URL(entry.sampleHref, "http://localhost").searchParams, tasks, record);
+      assert.equal(sample.back, entry.back);
+      assert.equal(sample.example, true);
+    }
+  }
 });
 
 test("the selected map PR completes a revision through the mounted review page and returns to the map", () => {
@@ -182,6 +263,9 @@ test("document opens in Japanese with a permanent demo label, nearby progress an
   const {get, stop} = openView();
   assert.equal(get("page-name").textContent, "進捗");
   assert.equal(get("progress").hidden, false);
+  assert.equal(get("list-view").hidden, false);
+  assert.equal(get("branch-view").hidden, true);
+  assert.equal(get("mode-list").attributes.get("aria-pressed"), "true");
   assert.equal(get("nav").children[0].attributes.get("aria-current"), "page");
   assert.match(get("nav").children[1].innerHTML, /依存関係/);
   const first = get("task-list").children[0];

@@ -1,5 +1,29 @@
 /* Screen-specific components share the compiled Tailwind theme and cascade layer. */
 @layer components {
+  .progress-modes {
+    display: inline-grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 100%; margin-block-end: 1rem; padding: .18rem;
+    background: var(--color-canvas); border: 1px solid var(--color-rule); border-radius: .55rem;
+  }
+  .progress-modes button {
+    min-height: max(44px, 2.6rem); padding: .3rem .95rem;
+    color: var(--color-muted); font-size: .875rem; font-weight: 650; border-radius: .35rem;
+  }
+  .progress-modes [aria-pressed="true"] { background: var(--color-accent); color: white; }
+  #branch-view { min-width: 0; }
+  .branch-heading {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: .3rem .8rem;
+  }
+  .branch-heading a { display: inline-flex; align-items: center; min-height: 44px; color: var(--color-accent); font-size: .85rem; }
+  #branch-guide, .branch-key { color: var(--color-muted); font-size: .8rem; }
+  .branch-key { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin-block: .45rem .65rem; }
+  .branch-key span { display: inline-flex; align-items: center; gap: .35rem; }
+  .branch-key span::before { content: ""; width: 1.4rem; border-top: 2px solid currentColor; }
+  .branch-key span + span::before { border-top-style: dashed; }
+  #branch-plot + .branch-heading { margin-block-start: 1.1rem; }
+  #branch-selection { scroll-margin-top: 9rem; }
+  #branch-detail { margin-top: .5rem; }
   .review-link:not([hidden]) {
     display: inline-flex; align-items: center; margin-block-start: .5rem;
     min-height: var(--spacing-target); max-width: 100%; box-sizing: border-box;

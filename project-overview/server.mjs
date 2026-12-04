@@ -28,11 +28,14 @@ const ASSETS = new Map([
   ["/simulation/ui/layout-check.js", ["simulation/ui/layout-check.js", "text/javascript; charset=utf-8"]],
   ["/simulation/ui/lab.css", ["simulation/ui/lab.css", "text/css; charset=utf-8"]],
   ["/ui/progress.css", ["ui/progress.css", "text/css; charset=utf-8"]],
+  ["/ui/branch.css", ["ui/branch.css", "text/css; charset=utf-8"]],
+  ["/branch-check.html", ["branch-check.html", "text/html; charset=utf-8"]],
 ]);
 for (const module of [
   "domain/activity.mjs", "domain/graph.mjs", "adapters/synthetic.mjs",
   "application/progress.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
   "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs",
+  "ui/branch-layout.mjs", "ui/branch-diagram.mjs", "branch-check.mjs",
   "review.mjs", "simulation/application.mjs", "simulation/domain.mjs", "simulation/session.mjs",
   "simulation/ui/lab.mjs", "simulation/ui/labels.mjs",
 ]) ASSETS.set("/" + module, [module, "text/javascript; charset=utf-8"]);

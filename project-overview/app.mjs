@@ -1,4 +1,5 @@
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
+import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 import {mapLocation, reviewLocation, reviewRoute} from "./application/review-route.mjs";
@@ -19,10 +20,13 @@ export function mount(doc, win) {
   const requested = catalog.byId.get(query.get("task"));
   const restored = requested && [requested.projectId, "*"].includes(query.get("project"));
   let page = restored && query.get("view") === "relations" ? "relations" : "progress";
+  let mode = restored && query.get("mode") === "branch" ? "branch" : "list";
   let projectId = restored ? query.get("project") : "hub";
   let selectedId = restored ? requested.id : undefined;
   let scoped = [];
   let buttons = [];
+  let diagram;
+  let diagramScope;
   const remembered = new Map();
   let elapsed = 0;
   let playingFrom = win.performance.now();
@@ -51,7 +55,7 @@ export function mount(doc, win) {
       return;
     }
     const pr = (repos.get(route.repositoryId)?.name || route.repositoryId) + " #" + route.prNumber;
-    link.setAttribute("href", reviewLocation(route, task.id, projectId, view));
+    link.setAttribute("href", reviewLocation(route, task.id, projectId, view, mode));
     link.textContent = route.fixture ? pr + " を模擬レビュー" : pr + " の模擬レビュー案内";
   }
 
@@ -69,6 +73,21 @@ export function mount(doc, win) {
     el("clock-time").dateTime = new Date(clockTime).toISOString();
     if (clockTick && !frameChanged) return;
     if (page === "progress") {
+      if (mode === "branch") {
+        diagram ??= createBranchDiagram(el("branch-plot"), id => {
+          selectTask(id);
+          update();
+        });
+        if (diagramScope !== scoped) {
+          diagram.setGraph(catalog, scoped);
+          diagramScope = scoped;
+        }
+        diagram.update(frame, selectedId);
+        el("branch-selection").textContent = selected ? "選択中 · " + selected.code + " " + selected.title : "選択中のタスク";
+        updatePanel(el("branch-detail"), pathHTML(selected, frame, catalog));
+        updateReviewLink(el("branch-review"), selected, page);
+        return;
+      }
       htmlIfChanged(el("summary"), summaryHTML(scoped, frame));
       for (const [index, task] of scoped.entries()) {
         const button = buttons[index];
@@ -101,11 +120,15 @@ export function mount(doc, win) {
     el("page-name").textContent = pages[page];
     doc.title = pages[page] + " · Xpotato Hub";
     update();
+    if (page === "progress" && mode === "branch") diagram.reveal(selectedId);
     if (moveFocus) el("page-name").focus();
   }
 
   function selectTask(id) {
-    if (id !== selectedId) el("full-path").scrollTop = 0;
+    if (id !== selectedId) {
+      el("full-path").scrollTop = 0;
+      el("branch-detail").scrollTop = 0;
+    }
     selectedId = id;
     remembered.set(projectId, id);
     el("path-task").value = id;
@@ -120,11 +143,32 @@ export function mount(doc, win) {
       selectProject();
     }
     selectTask(id);
+    if (event.currentTarget === el("branch-detail")) {
+      update();
+      diagram.reveal(id, true);
+      return;
+    }
     navigate("relations");
     const target = el("full-path").querySelector(".selected-node");
     (target || el("page-name")).focus();
   }
-  for (const id of ["full-path", "preview", "agent-map", "review-list"]) el(id).addEventListener("click", followTask);
+  for (const id of ["full-path", "preview", "agent-map", "review-list", "branch-detail"]) el(id).addEventListener("click", followTask);
+
+  function showMode() {
+    el("summary").hidden = mode === "branch";
+    for (const kind of ["list", "branch"]) {
+      el(kind + "-view").hidden = mode !== kind;
+      el("mode-" + kind).setAttribute("aria-pressed", String(mode === kind));
+    }
+  }
+  for (const kind of ["list", "branch"]) {
+    el("mode-" + kind).addEventListener("click", () => {
+      mode = kind;
+      showMode();
+      update();
+      if (mode === "branch") diagram.reveal(selectedId);
+    });
+  }
 
   function selectProject() {
     scoped = displayOrder.filter(task => projectId === "*" || task.projectId === projectId);
@@ -151,6 +195,7 @@ export function mount(doc, win) {
     el('list-repo').textContent = listRepositories.join(' · ');
     el('list-repo').title = listRepositories.join(' · ');
     update();
+    if (page === "progress" && mode === "branch") diagram.reveal(selectedId);
   }
 
   const navButtons = new Map();
@@ -176,9 +221,9 @@ export function mount(doc, win) {
   });
   el("path-open").addEventListener("click", () => navigate("relations", true));
   // Browser Back can reconstruct the selected map even after a full reload.
-  for (const id of ["preview-review", "selected-review"]) {
+  for (const id of ["preview-review", "selected-review", "branch-review"]) {
     el(id).addEventListener("click", () => {
-      win.history.replaceState(null, "", mapLocation(selectedId, projectId, page));
+      win.history.replaceState(null, "", mapLocation(selectedId, projectId, page, mode));
     });
   }
   function schedule() {
@@ -210,11 +255,12 @@ export function mount(doc, win) {
   });
   clockButton.title = "デモ時計を一時停止";
   doc.addEventListener("visibilitychange", visibility);
+  showMode();
   selectProject();
   navigate(page);
   if (restored) {
-    const link = el(page === "relations" ? "selected-review" : "preview-review");
-    if (page === "progress" && win.matchMedia("(max-width: 47.99rem)").matches) {
+    const link = el(page === "relations" ? "selected-review" : mode === "branch" ? "branch-review" : "preview-review");
+    if (page === "progress" && mode === "list" && win.matchMedia("(max-width: 47.99rem)").matches) {
       buttons.find(button => button.dataset.task === selectedId)?.focus();
     } else {
       (link.hidden ? el("page-name") : link).focus();
@@ -222,6 +268,7 @@ export function mount(doc, win) {
   }
   schedule();
   return () => {
+    diagram?.dispose();
     win.clearInterval(timer);
     doc.removeEventListener("visibilitychange", visibility);
   };

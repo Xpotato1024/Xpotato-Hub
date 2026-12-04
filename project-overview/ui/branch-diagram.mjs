@@ -1,0 +1,380 @@
+import {readTask} from "../application/progress.mjs";
+import {branchLayout, routeBranchEdges} from "./branch-layout.mjs";
+import {
+  taskStatusLabel,
+  agentProviderLabel,
+  agentRunStatusLabel,
+  agentFreshnessLabel,
+  agentConnectionLabel,
+  agentPhaseLabel,
+  agentLocationLabel,
+} from "./views.mjs";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+let nextDiagramId = 0;
+
+function element(doc, name, className, text) {
+  const node = doc.createElement(name);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function activityOf(frame, task) {
+  if (!frame || !task) return {kind:"unknown", runs:[]};
+  return readTask(frame, task).activity || {kind:"unknown", runs:[]};
+}
+
+function runSignature(run) {
+  return [run.alias, run.provider, run.tool, run.location, run.runner, run.status,
+    run.freshness, run.connection, run.phase].map(value => value ?? null);
+}
+
+function agentSignalText(run) {
+  const connection = run.freshness === "fresh" && run.connection !== "connected"
+    ? ` · ${agentConnectionLabel(run)}` : "";
+  const status = run.freshness === "fresh" ? agentRunStatusLabel(run) : "";
+  return `${agentProviderLabel(run.provider)} · ${agentLocationLabel(run)} / ${status || compactFreshnessLabel(run)}${connection}`;
+}
+
+function compactFreshnessLabel(run) {
+  if (run.freshness === "disconnected") return "接続途絶";
+  if (run.freshness === "expired") return "更新途絶";
+  if (run.freshness === "awaiting-heartbeat") return "更新待ち";
+  return agentFreshnessLabel(run);
+}
+
+function agentSignal(doc, run) {
+  const signal = element(doc, "span", "branch-agent-line", agentSignalText(run));
+  signal.dataset.freshness = run.freshness || "unknown";
+  return signal;
+}
+
+function agentAccessibleText(run) {
+  return [
+    agentProviderLabel(run.provider),
+    run.alias,
+    run.tool || "ツール不明",
+    agentLocationLabel(run),
+    agentRunStatusLabel(run),
+    agentFreshnessLabel(run),
+    agentConnectionLabel(run),
+    agentPhaseLabel(run),
+  ].filter(Boolean).join("、");
+}
+
+function edgeCertainty(edge) {
+  return edge?.certainty === "confirmed" || edge?.certainty === "candidate" ? edge.certainty : "unknown";
+}
+
+/**
+ * Render the full prerequisite DAG into a bounded scroll region. The plot owns
+ * its contents; task buttons are kept stable between clock-frame updates.
+ */
+export function createBranchDiagram(plot, onSelect) {
+  if (!plot || typeof plot.append !== "function") throw new TypeError("Expected a branch plot element");
+  const doc = plot.ownerDocument;
+  const win = doc.defaultView;
+  const canvas = element(doc, "div", "branch-canvas");
+  const addedPlotClass = !plot.classList.contains("branch-plot");
+  plot.classList.add("branch-plot");
+  canvas.setAttribute("role", "group");
+  canvas.setAttribute("aria-label", "タスクの依存関係図");
+
+  const diagramId = ++nextDiagramId;
+  const arrowId = `branch-arrow-${diagramId}`;
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.classList.add("branch-edges");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("preserveAspectRatio", "none");
+  const defs = doc.createElementNS(SVG_NS, "defs");
+  const marker = doc.createElementNS(SVG_NS, "marker");
+  marker.setAttribute("id", arrowId);
+  marker.setAttribute("viewBox", "0 0 10 10");
+  marker.setAttribute("refX", "8");
+  marker.setAttribute("refY", "5");
+  marker.setAttribute("markerWidth", "7");
+  marker.setAttribute("markerHeight", "7");
+  marker.setAttribute("markerUnits", "userSpaceOnUse");
+  marker.setAttribute("orient", "auto");
+  const arrow = doc.createElementNS(SVG_NS, "path");
+  arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+  arrow.setAttribute("fill", "#6b6574");
+  marker.append(arrow);
+  defs.append(marker);
+  svg.append(defs);
+  canvas.append(svg);
+  plot.replaceChildren(canvas);
+
+  let catalog = null;
+  let layout = null;
+  let currentFrame = null;
+  let selectedId = null;
+  let routePadding = 0;
+  let routeLeftPadding = 0;
+  let scheduledFrame = null;
+  let disposed = false;
+  const nodes = new Map();
+  const edgePaths = new Map();
+  const resizeObserver = win?.ResizeObserver ? new win.ResizeObserver(() => scheduleRoutes()) : null;
+
+  const scheduleRoutes = () => {
+    if (disposed || scheduledFrame !== null) return;
+    if (win?.requestAnimationFrame) {
+      scheduledFrame = win.requestAnimationFrame(() => {
+        scheduledFrame = null;
+        updateEdgeGeometry();
+      });
+    } else {
+      scheduledFrame = win?.setTimeout(() => {
+        scheduledFrame = null;
+        updateEdgeGeometry();
+      }, 16) ?? null;
+    }
+  };
+
+  function makeNode(entry, task) {
+    const button = element(doc, "button", "branch-node");
+    button.type = "button";
+    button.dataset.branchTask = String(task.id);
+    button.setAttribute("aria-pressed", "false");
+    const column = Number.isSafeInteger(entry.column) && entry.column >= 0 ? entry.column : 0;
+    const row = Number.isSafeInteger(entry.row) && entry.row >= 0 ? entry.row : nodes.size;
+    button.style.gridColumn = String(column + 1);
+    button.style.gridRow = String(row + 1);
+
+    const heading = element(doc, "span", "branch-node-heading");
+    const repository = catalog?.repos?.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
+    const code = element(doc, "span", "branch-node-code", `${repository} / ${task.code || task.id}`);
+    const status = element(doc, "span", "branch-task-status");
+    const structure = element(doc, "span", "branch-node-structure");
+    const title = element(doc, "strong", "branch-node-title", task.title || "タイトル不明");
+    structure.setAttribute("aria-hidden", "true");
+    heading.append(code, status, structure);
+
+    const signalGroup = element(doc, "span", "branch-agent-group");
+    const signalHeadingRow = element(doc, "span", "branch-agent-heading-row");
+    const signalHeading = element(doc, "span", "branch-agent-heading", "エージェント状況");
+    const signalCount = element(doc, "span", "branch-agent-more");
+    signalCount.setAttribute("aria-hidden", "true");
+    const signalList = element(doc, "span", "branch-agent-list");
+    signalHeadingRow.append(signalHeading, signalCount);
+    signalGroup.append(signalHeadingRow, signalList);
+    button.append(heading, title, signalGroup);
+    button.addEventListener("click", () => {
+      // Explicit focus keeps touch activation and keyboard selection aligned.
+      reveal(task.id, true);
+      onSelect?.(task.id);
+    });
+
+    const record = {entry, task, button, status, structure, signalHeading, signalCount, signalList, signalSignature: null,
+      identity: `${repository} / ${task.code || task.id}`};
+    nodes.set(task.id, record);
+    if (resizeObserver) resizeObserver.observe(button);
+    return button;
+  }
+
+  function updateNode(record, frame, activeId) {
+    const activity = activityOf(frame, record.task);
+    const kind = activity.kind || "unknown";
+    record.status.textContent = taskStatusLabel(kind);
+    record.status.dataset.status = kind;
+    record.button.setAttribute("aria-pressed", String(record.task.id === activeId));
+
+    const runs = Array.isArray(activity.runs) ? activity.runs : [];
+    const more = runs.length > 2 ? `ほか ${runs.length - 2} 件` : "";
+    if (record.signalCount.textContent !== more) record.signalCount.textContent = more;
+    record.signalCount.dataset.visible = String(Boolean(more));
+    const signature = JSON.stringify([kind, runs.map(runSignature)]);
+    if (signature !== record.signalSignature) {
+      record.signalSignature = signature;
+      if (!runs.length) {
+        record.signalList.replaceChildren(element(doc, "span", "branch-agent-empty", "実行記録なし"));
+      } else {
+        record.signalList.replaceChildren(...runs.slice(0, 2).map(run => agentSignal(doc, run)));
+      }
+    }
+    const agentDetails = runs.map(agentAccessibleText).join("。") || "実行記録なし";
+    const structureText = record.structure.textContent ? `。${record.structure.textContent}` : "";
+    record.button.setAttribute("aria-label", `${record.identity}。${record.task.title || "タイトル不明"}。タスク状態: ${taskStatusLabel(kind)}${structureText}。エージェント: ${agentDetails}`);
+  }
+
+  function updateStructureCounts() {
+    const incoming = new Map([...nodes.keys()].map(id => [id, 0]));
+    const outgoing = new Map([...nodes.keys()].map(id => [id, 0]));
+    for (const edge of layout?.edges || []) {
+      if (edge.certainty !== "confirmed" || edge.from === null || edge.from === undefined ||
+          !nodes.has(edge.from) || !nodes.has(edge.to)) continue;
+      outgoing.set(edge.from, outgoing.get(edge.from) + 1);
+      incoming.set(edge.to, incoming.get(edge.to) + 1);
+    }
+    for (const [id, record] of nodes) {
+      const labels = [];
+      if (outgoing.get(id) >= 2) labels.push(`${outgoing.get(id)}件に分岐`);
+      if (incoming.get(id) >= 2) labels.push(`${incoming.get(id)}件が合流`);
+      record.structure.textContent = labels.join(" · ");
+      record.structure.hidden = labels.length === 0;
+    }
+  }
+
+  function nodeGeometry(padding = routePadding, leftPadding = routeLeftPadding) {
+    const canvasRect = canvas.getBoundingClientRect();
+    const geometry = new Map();
+    for (const [id, record] of nodes) {
+      const rect = record.button.getBoundingClientRect();
+      geometry.set(id, {
+        x: rect.left - canvasRect.left - leftPadding,
+        y: rect.top - canvasRect.top - padding,
+        width: rect.width,
+        height: rect.height,
+      });
+    }
+    return {canvasRect, geometry};
+  }
+
+  function updateEdgeGeometry(synchronousPadding = false) {
+    if (!layout || !layout.edges?.length || !nodes.size) return;
+    const initial = nodeGeometry(routePadding, routeLeftPadding);
+    if (initial.canvasRect.width <= 0 || initial.canvasRect.height <= 0) return;
+    const routed = routeBranchEdges(layout, initial.geometry);
+    if (!routed || routed.ok === false) {
+      for (const path of edgePaths.values()) path.removeAttribute("d");
+      return;
+    }
+
+    const nextPadding = Number.isFinite(routed.topPadding) ? Math.max(0, routed.topPadding) : 0;
+    const nextLeftPadding = Number.isFinite(routed.leftPadding) ? Math.max(0, routed.leftPadding) : 0;
+    if (Math.abs(nextPadding - routePadding) > 0.5 || Math.abs(nextLeftPadding - routeLeftPadding) > 0.5) {
+      routePadding = nextPadding;
+      routeLeftPadding = nextLeftPadding;
+      canvas.style.paddingBlockStart = `${routePadding}px`;
+      canvas.style.paddingInlineStart = `${routeLeftPadding}px`;
+      if (!synchronousPadding) {
+        scheduleRoutes();
+        return;
+      }
+    }
+
+    const measured = routePadding || routeLeftPadding ? nodeGeometry(routePadding, routeLeftPadding) : initial;
+    const finalRoutes = routePadding || routeLeftPadding ? routeBranchEdges(layout, measured.geometry) : routed;
+    if (!finalRoutes || finalRoutes.ok === false) return;
+    const rect = canvas.getBoundingClientRect();
+    svg.setAttribute("viewBox", `0 0 ${Math.max(1, rect.width)} ${Math.max(1, rect.height)}`);
+    for (const edge of finalRoutes.edges || []) {
+      const path = edgePaths.get(String(edge.id));
+      if (path) path.setAttribute("d", typeof edge.path === "string" ? edge.path : "");
+    }
+  }
+
+  function scrollPlotToNode(button) {
+    const nodeRect = button.getBoundingClientRect();
+    const plotRect = plot.getBoundingClientRect();
+    const left = plotRect.left + plot.clientLeft;
+    const top = plotRect.top + plot.clientTop;
+    const right = left + plot.clientWidth;
+    const bottom = top + plot.clientHeight;
+    if (nodeRect.width > plot.clientWidth) plot.scrollLeft += nodeRect.left - left;
+    else if (nodeRect.left < left) plot.scrollLeft -= left - nodeRect.left;
+    else if (nodeRect.right > right) plot.scrollLeft += nodeRect.right - right;
+    if (nodeRect.height > plot.clientHeight) plot.scrollTop += nodeRect.top - top;
+    else if (nodeRect.top < top) plot.scrollTop -= top - nodeRect.top;
+    else if (nodeRect.bottom > bottom) plot.scrollTop += nodeRect.bottom - bottom;
+  }
+
+  function setGraph(nextCatalog, scoped) {
+    const focusedId = doc.activeElement?.dataset?.branchTask;
+    const priorScrollLeft = plot.scrollLeft;
+    const priorScrollTop = plot.scrollTop;
+    catalog = nextCatalog;
+    let nextLayout;
+    try {
+      nextLayout = branchLayout(catalog, scoped);
+    } catch (_error) {
+      nextLayout = {ok:false, nodes:[], edges:[], columns:0, rows:0};
+    }
+    layout = nextLayout || {ok:false, nodes:[], edges:[], columns:0, rows:0};
+    routePadding = 0;
+    routeLeftPadding = 0;
+    canvas.style.paddingBlockStart = "0px";
+    canvas.style.paddingInlineStart = "0px";
+    nodes.clear();
+    edgePaths.clear();
+    if (resizeObserver) resizeObserver.disconnect();
+    svg.replaceChildren(defs);
+    canvas.replaceChildren(svg);
+
+    const entries = layout.ok === false ? [] : (Array.isArray(layout.nodes) ? layout.nodes : []);
+    const columns = Math.max(1, Number.isSafeInteger(layout.columns) ? layout.columns : 1);
+    const rows = Math.max(1, Number.isSafeInteger(layout.rows) ? layout.rows : entries.length);
+    canvas.style.gridTemplateColumns = `repeat(${columns}, var(--branch-node-width))`;
+    canvas.style.gridTemplateRows = `repeat(${rows}, minmax(var(--branch-row-min), 1fr))`;
+
+    if (!entries.length) {
+      const message = layout.ok === false ? "依存関係を表示できません" : "表示できるタスクはありません";
+      canvas.append(element(doc, "p", "branch-empty", message));
+      return;
+    }
+
+    for (const entry of entries) {
+      const task = entry.task || catalog?.byId?.get(entry.id);
+      if (!task || task.id === undefined || nodes.has(task.id)) continue;
+      canvas.append(makeNode(entry, task));
+    }
+    updateStructureCounts();
+    for (const edge of layout.edges || []) {
+      const path = doc.createElementNS(SVG_NS, "path");
+      path.classList.add("branch-edge");
+      path.dataset.from = edge.from === null || edge.from === undefined ? "" : String(edge.from);
+      path.dataset.to = edge.to === null || edge.to === undefined ? "" : String(edge.to);
+      path.dataset.certainty = edgeCertainty(edge);
+      path.setAttribute("marker-end", `url(#${arrowId})`);
+      svg.append(path);
+      edgePaths.set(String(edge.id), path);
+    }
+
+    plot.scrollLeft = priorScrollLeft;
+    plot.scrollTop = priorScrollTop;
+    if (focusedId && nodes.has(focusedId)) {
+      nodes.get(focusedId).button.focus({preventScroll:true});
+    }
+    if (currentFrame) update(currentFrame, selectedId);
+    if (resizeObserver) resizeObserver.observe(canvas);
+    scheduleRoutes();
+  }
+
+  function update(frame, id) {
+    currentFrame = frame;
+    selectedId = id ?? null;
+    for (const record of nodes.values()) updateNode(record, frame, selectedId);
+  }
+
+  function reveal(id, focus = false) {
+    const record = nodes.get(id);
+    if (!record) return false;
+    // Resolve router-reserved canvas offsets before revealing so the padding
+    // cannot shift the selected card just outside the plot after scrolling.
+    updateEdgeGeometry(true);
+    if (focus) record.button.focus();
+    scrollPlotToNode(record.button);
+    scheduleRoutes();
+    return true;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    if (resizeObserver) resizeObserver.disconnect();
+    if (scheduledFrame !== null) {
+      if (win?.cancelAnimationFrame) win.cancelAnimationFrame(scheduledFrame);
+      else win?.clearTimeout(scheduledFrame);
+      scheduledFrame = null;
+    }
+    canvas.remove();
+    if (addedPlotClass) plot.classList.remove("branch-plot");
+    nodes.clear();
+    edgePaths.clear();
+  }
+
+  return {setGraph, update, reveal, dispose};
+}
