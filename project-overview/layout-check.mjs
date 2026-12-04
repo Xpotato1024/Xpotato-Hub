@@ -1,6 +1,7 @@
 import { demoFrame, edges, tasks } from "./demo.mjs";
 import { activity } from "./model.mjs";
-import { pathHTML, rowHTML, rowLabel } from "./views.mjs";
+import { agentMapHTML, pathHTML, rowHTML, rowLabel } from "./views.mjs";
+import { updatePanel } from "./ui/panel.mjs";
 
 const output = document.getElementById("result");
 const failures = [];
@@ -66,7 +67,7 @@ async function runCase(width, scale) {
     await paint(win);
     const viewport = doc.documentElement.clientWidth;
     record(viewport === width, `${width}px viewport mismatch`);
-    record(taskRows.length >= 2 && all("#summary .metric").length === 4, `${width}px app hooks missing`);
+    record(taskRows.length >= 2 && all("#summary .metric").length === 5, `${width}px app hooks missing`);
     one("#clock-toggle")?.click();
 
     const base = demoFrame(0), tick = demoFrame(60), liveTask = tasks.find(task => task.id === "HUB-024");
@@ -100,12 +101,18 @@ async function runCase(width, scale) {
         `${width}/${scale} detail region has no accessible name`);
       const neighborBoxes = all("#full-path .neighbor").map(rect);
       noOverlap(neighborBoxes, `${width}/${scale} detail nodes`);
+      for (const target of all("#full-path [data-focus-task]")) {
+        const box = rect(target);
+        record(box.height >= 44 && box.width >= 44, `${width}/${scale} graph target under 44px`);
+      }
       const shortTitleHeight = selectedTitle ? rect(selectedTitle).height : 0;
       if (fullPath && liveTask) {
         const detailStyle = win.getComputedStyle(fullPath);
         record(detailStyle.overflowY === "auto" || detailStyle.overflowY === "scroll",
           `${width}/${scale} details do not provide a scrollable region`);
-        fullPath.innerHTML = pathHTML({ ...liveTask, title: longTitle }, fixtureFrame(liveTask, base.now, 1), catalog);
+        const longTask = { ...liveTask, title: longTitle };
+        const longCatalog = { ...catalog, byId: new Map(catalog.byId).set(longTask.id, longTask) };
+        fullPath.innerHTML = pathHTML(longTask, fixtureFrame(longTask, base.now, 1), longCatalog);
         await paint(win);
         const longDetail = one("#full-path .selected-node");
         record(longDetail?.querySelector("strong")?.textContent === longTitle,
@@ -115,8 +122,34 @@ async function runCase(width, scale) {
         record(fullPath.scrollWidth <= fullPath.clientWidth + 1, `${width}/${scale} details overflow horizontally`);
         record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} detail page overflows horizontally`);
       }
+      one('#nav [data-page="agents"]').click(); await paint(win);
+      const map = one("#agent-map");
+      const mapRows = all("#agent-map .agent-row").map(rect);
+      record(mapRows.length >= 3, `${width}/${scale} agent rows missing`);
+      sameSize(mapRows, `${width}/${scale} collapsed agent cards`);
+      noOverlap(mapRows, `${width}/${scale} agent cards`);
+      const disclosure = map.querySelector("details");
+      const toggle = disclosure.querySelector("summary");
+      const focusKey = toggle.dataset.focusKey;
+      const closedCard = rect(toggle);
+      toggle.click(); toggle.focus();
+      sameSize([closedCard, rect(toggle)], `${width}/${scale} expanded agent touch target`);
+      const hubTasks = tasks.filter(task => task.projectId === "hub");
+      updatePanel(map, agentMapHTML(hubTasks, tick, catalog));
+      const refreshed = doc.activeElement;
+      record(refreshed?.dataset.focusKey === focusKey && refreshed.closest("details")?.open,
+        `${width}/${scale} refresh lost open agent or keyboard focus`);
+      record(map.scrollWidth <= map.clientWidth + 1 && doc.documentElement.scrollWidth <= viewport + 1,
+        `${width}/${scale} expanded agent map overflows`);
+      map.querySelector('[data-focus-task="HUB-024"]')?.click(); await paint(win);
+      record(doc.activeElement?.classList.contains("selected-node") && one("#path-task").value === "HUB-024",
+        `${width}/${scale} map focus route failed`);
+      one('#full-path [data-focus-task="HUB-025"]')?.click(); await paint(win);
+      record(one("#path-task").value === "HUB-025" && doc.activeElement?.classList.contains("selected-node"),
+        `${width}/${scale} successor focus route failed`);
+      record(Boolean(one('#full-path [data-focus-task="HUB-026"]')), `${width}/${scale} missing second leg of join`);
       const tab = one("#nav button"); tab?.click(); await paint(win);
-      const historyTab = all("#nav button").at(-1); historyTab?.click(); await paint(win);
+      one('#nav [data-page="history"]')?.click(); await paint(win);
       const history = all(".history-row").map(rect);
       record(history.length > 0, `${width}/${scale} PR history rows missing`);
       sameSize(history, `${width}/${scale} PR rows`); noOverlap(history, `${width}/${scale} PR rows`);
@@ -164,7 +197,7 @@ async function runCase(width, scale) {
       record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} updated rows overflow horizontally`);
       measurements.push({ width, textPercent: scale, metrics, navigation: nav, taskRows: rows,
         shortTitle: shortBox, longTitle: longBox, oneRunner: shortBox, twoRunners: twoBox, stale: staleBox,
-        historyRows: history, demoTick: { before: beforeTick, after: afterTick }, focusPreserved: doc.activeElement === first });
+        historyRows: history, agentRows: mapRows, demoTick: { before: beforeTick, after: afterTick }, focusPreserved: doc.activeElement === first });
   } catch (error) {
     failures.push(`${width}/${scale}: ${error?.stack || error}`);
   } finally {
@@ -172,7 +205,31 @@ async function runCase(width, scale) {
   }
 }
 
+async function checkDesktopPreview() {
+  const iframe = document.createElement("iframe");
+  iframe.style.cssText = "border:0;width:960px;height:800px";
+  const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
+  iframe.src = "./index.html";
+  document.body.append(iframe);
+  try {
+    await loaded;
+    await paint(iframe.contentWindow);
+    const preview = iframe.contentDocument.querySelector("#preview");
+    const rows = [...preview.querySelectorAll(".neighbor")];
+    record(rows.length > 0 && rect(preview).width > 0, "960px preview is empty or hidden");
+    for (const row of rows) {
+      const slots = [".node-code", ".certainty-state", ".edge-state", ":scope > strong", ".provenance"];
+      noOverlap(slots.map(selector => rect(row.querySelector(selector))), "960px preview fields");
+    }
+  } catch (error) {
+    failures.push("960px preview: " + error);
+  } finally {
+    iframe.remove();
+  }
+}
+
 for (const width of [320, 390]) for (const scale of [100, 200]) await runCase(width, scale);
+await checkDesktopPreview();
 output.dataset.outcome = failures.length ? "FAIL" : "PASS";
 output.textContent = JSON.stringify({ outcome: output.dataset.outcome,
   source: "project-overview/index.html, demo.mjs, model.mjs, views.mjs",

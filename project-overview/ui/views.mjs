@@ -1,0 +1,390 @@
+import { readTask } from "../application/progress.mjs";
+import { pathHTML as renderPath } from "./graph.mjs";
+
+export const kinds = {
+  active: "作業中",
+  approval: "承認待ち",
+  waiting: "予定",
+  stale: "更新途絶",
+  unknown: "不明",
+};
+
+const paths = {
+  progress: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  relations: '<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M6 9v6a3 3 0 0 0 3 3h6"/>',
+  agents: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0m1-8a3 3 0 1 0 0-6m1 8a5 5 0 0 1 4 5"/>',
+  history: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10m12 0v-6a5 5 0 0 0-5-5h-2m3-3-3 3 3 3"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
+  runner: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  phase: '<path d="m4 12 8-8 8 8-8 8z"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  pause: '<path d="M9 5v14m6-14v14" stroke-width="3"/>',
+  play: '<path d="m8 5 11 7-11 7z" fill="currentColor" stroke="none"/>',
+};
+
+const providerNames = {
+  codex: "OpenAI Codex",
+  claude: "Anthropic Claude",
+  gemini: "Google Gemini",
+};
+
+const runStates = {
+  active: "実行中",
+  "waiting-approval": "承認待ち",
+  approval: "承認待ち",
+  completed: "完了",
+};
+
+const freshnessLabels = {
+  fresh: "更新あり",
+  disconnected: "接続途絶",
+  expired: "更新途絶",
+  "awaiting-heartbeat": "再接続後の更新待ち",
+};
+
+const connectionLabels = {
+  connected: "接続中",
+  disconnected: "切断",
+  unknown: "接続不明",
+};
+
+const ciLabels = {
+  running: "実行中",
+  queued: "待機中",
+  success: "成功",
+  failure: "失敗",
+  cancelled: "中止",
+  unknown: "不明",
+};
+
+const safeKinds = new Set(Object.keys(kinds));
+const clockFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", hourCycle:"h23", hour:"2-digit", minute:"2-digit", second:"2-digit"});
+const dayFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", month:"2-digit", day:"2-digit"});
+
+export const icon = name => '<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (paths[name] || "") + "</svg>";
+export const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+export const time = ms => clockFormatter.format(ms);
+
+function observed(ms, now) {
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return "未確認";
+  const day = dayFormatter.format(ms);
+  const prefix = Number.isFinite(now) && day !== dayFormatter.format(now) ? day + " " : "";
+  const date = new Date(ms);
+  const title = date.toLocaleString("ja-JP", {timeZone:"Asia/Tokyo"}) + " JST";
+  return '<time datetime="' + date.toISOString() + '" title="' + esc(title) + '">' + prefix + time(ms) + '</time>';
+}
+
+export const status = kind => {
+  const safe = safeKinds.has(kind) ? kind : "unknown";
+  return '<span class="status ' + safe + '"><span class="status-dot" aria-hidden="true"></span>' + kinds[safe] + '</span>';
+};
+
+function identity(task, catalog) {
+  if (!task) return "不明なタスク";
+  const repository = catalog?.repos?.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
+  return repository + " / " + (task.code || task.id);
+}
+
+function providerLabel(provider) {
+  if (typeof provider !== "string" || !provider.trim()) return "エージェント不明";
+  return providerNames[provider.toLowerCase()] || provider;
+}
+
+function agentName(run) {
+  const provider = providerLabel(run.provider);
+  const tool = typeof run.tool === "string" && run.tool.trim() ? run.tool : "ツール不明";
+  return provider + " / " + tool;
+}
+
+function runStatus(run) {
+  if (run.freshness !== "fresh") {
+    return run.status === "waiting-approval" ? "最終観測は承認待ち" : "最終観測は実行中";
+  }
+  return runStates[run.status] || "状態不明";
+}
+
+function freshness(run) {
+  return freshnessLabels[run.freshness] || "鮮度不明";
+}
+
+function connection(run) {
+  return connectionLabels[run.connection] || "接続不明";
+}
+
+function phase(run) {
+  return typeof run.phase === "string" && run.phase.trim() ? run.phase : "未確認";
+}
+
+function location(run) {
+  return run.location || run.runner || "実行先不明";
+}
+
+function planLabel(plan) {
+  if (!plan) return "予定の記録はありません";
+  if (plan.status === "waiting") return "待機";
+  if (plan.status === "planned") return "予定";
+  return "予定状態不明";
+}
+
+function field(label, value, className = "") {
+  return '<span class="run-fact' + (className ? " " + className : "") + '"><span class="field-label">' + label +
+    '</span><span class="field-value">' + value + '</span></span>';
+}
+
+function runSummary(run, _now, slot) {
+  const alias = run.alias || providerLabel(run.provider);
+  const stalePrefix = run.freshness === "fresh" ? "" : '<span class="run-freshness">' + esc(freshness(run)) + '</span>';
+  const approval = run.status === "waiting-approval" && run.freshness === "fresh"
+    ? '<span class="run-state">承認待ち</span>' : "";
+  return '<span class="run-card" data-run-card="' + slot + '"><span class="run-agent-line">' + stalePrefix +
+    '<strong class="run-agent-name">' + esc(alias) + '</strong>' + approval + '</span>' +
+    '<span class="run-meta-line"><span class="run-phase"><span class="field-label">段階</span>' + esc(phase(run)) + '</span>' +
+    '<span class="run-location"><span class="field-label">実行先</span>' + esc(location(run)) + '</span></span></span>';
+}
+
+function planSummary(plan, _now) {
+  return '<span class="plan-summary"><strong>' + esc(planLabel(plan)) + '</strong>' +
+    (plan.phase ? field("内容", esc(plan.phase), "plan-phase") : '') + '</span>';
+}
+
+function actionLabel(record) {
+  return ciLabels[record?.status] || ciLabels.unknown;
+}
+
+function actionHTML(record, now, detail = false) {
+  if (!record || (!detail && record.status !== "running" && record.status !== "queued")) return "";
+  const source = record.source || "GitHub Actions";
+  const check = record.checkName || record.check || "CI チェック";
+  const label = actionLabel(record);
+  if (!detail) return '<span class="ci-latest"><span class="field-label">CI</span><strong>' + esc(label) + '</strong></span>';
+  return '<dl class="ci-latest ci-columns"><div><dt>出典</dt><dd>' + esc(source) + '</dd></div>' +
+    '<div><dt>チェック</dt><dd>' + esc(check) + '</dd></div><div><dt>状態</dt><dd>' + esc(label) + '</dd></div>' +
+    '<div><dt>リポジトリ</dt><dd>' + esc(record.repositoryId || "未確認") + '</dd></div>' +
+    '<div><dt>最終確認</dt><dd>' + observed(record.observedAt, now) + '</dd></div></dl>';
+}
+
+function reviewHTML(record, now) {
+  if (!record) return "";
+  const status = (record.ci || actionLabel({status:record.ciStatus})).replace(/^CI\s+/i, "");
+  return '<span class="pr-history-item"><span class="field-label">最新PR記録</span>' +
+    '<strong>PR ' + esc(record.pr) + '</strong><span class="pr-ci">CI ' + esc(status) + '</span>' +
+    '<span class="pr-observed"><span class="field-label">最終確認</span>' + observed(record.observedAt, now) + '</span></span>';
+}
+
+function taskRuns(task, frame) {
+  return readTask(frame, task).activity;
+}
+
+export function rowLabel(task, frame, catalog) {
+  const {activity, actions:latestCI} = readTask(frame, task);
+  const label = [identity(task, catalog), task.title, kinds[activity.kind] || kinds.unknown];
+  for (const run of activity.runs || []) {
+    label.push([agentName(run), run.alias && "別名 " + run.alias, runStatus(run), "段階 " + phase(run),
+      "実行先 " + location(run), freshness(run), connection(run), "最終確認 " +
+      (Number.isFinite(run.observedAt) ? time(run.observedAt) : "未確認")].filter(Boolean).join("、"));
+  }
+  if (activity.plan) label.push(planLabel(activity.plan) + "、" + (activity.plan.phase || "段階未確認"));
+  const ci = actionHTML(latestCI, frame.now);
+  if (ci) label.push("最新CI " + actionLabel(latestCI));
+  return label.join("。 ");
+}
+
+export function rowHTML(task, frame, repository, projectName) {
+  const {activity, actions:latestCI} = readTask(frame, task);
+  const context = [projectName, repository].filter(Boolean).join(" / ");
+  const runs = activity.runs || [];
+  const slots = runs.slice(0, 2).map((run, index) => runSummary(run, frame.now, index + 1));
+  if (!slots.length) slots.push(activity.plan ? planSummary(activity.plan, frame.now) : '<span class="run-empty">' +
+    esc(kinds[activity.kind] || "実行記録なし") + '</span>');
+  if (runs.length > 2) slots[1] += '<span class="run-overflow">ほか' + (runs.length - 2) + '件は詳細に表示</span>';
+  const runSlots = [0, 1].map(index => '<span class="run-slot" data-run-slot="' + (index + 1) + '"' +
+    (slots[index] ? '>' + slots[index] : ' aria-hidden="true">&nbsp;') + '</span>').join("");
+  const ci = actionHTML(latestCI, frame.now);
+  return '<span class="row-body"><span class="row-topline">' + status(activity.kind) +
+    '<span class="row-id">' + esc(task.code || task.id) + '</span><span class="row-repo">' +
+    esc(context || "リポジトリ不明") + '</span></span><strong class="row-title">' + esc(task.title) +
+    '</strong><span class="row-facts">' + runSlots + '</span><span class="ci-slot ci-signal"' +
+    (ci ? ' data-ci="' + esc(latestCI.status) + '"' : ' aria-hidden="true"') + '>' + ci +
+    '</span></span><span class="row-open-icon">' + icon("chevron") + '</span>';
+}
+
+export function summaryHTML(tasks, frame) {
+  const counts = {active:0, approval:0, waiting:0, stale:0, unknown:0};
+  for (const task of tasks) {
+    const kind = taskRuns(task, frame).kind;
+    counts[kind in counts ? kind : "unknown"]++;
+  }
+  return Object.entries(counts).map(([kind, count]) =>
+    '<div class="metric">' + status(kind) + '<strong>' + count + '<small>件</small></strong></div>').join("");
+}
+
+function datum(label, value) {
+  return '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>';
+}
+
+function technicalFields(run, now) {
+  const fields = [
+    datum("提供元", esc(providerLabel(run.provider))),
+    datum("ツール", esc(run.tool || "未確認")),
+    datum("鮮度", freshness(run)),
+    datum("接続", connection(run)),
+    datum("最終観測", observed(run.observedAt, now)),
+    datum("セッション", esc(run.sessionId || "未登録")),
+    datum("実行キー", esc(run.runKey || run.runId)),
+  ];
+  if (run.parentAlias) fields.push(datum("親エージェント", esc(run.parentAlias)));
+  return '<dl>' + fields.join("") + '</dl>';
+}
+
+function runDisclosure(run, key, now) {
+  return '<details class="technical-details" data-detail-key="' + esc(key) +
+    '"><summary data-focus-key="' + esc(key + ":summary") + '">実行の詳細</summary>' + technicalFields(run, now) + '</details>';
+}
+
+function selectedRunDetails(run, task, now) {
+  const key = "task:" + task.id + ":run:" + stableRunToken(task, run);
+  return '<article class="run-detail"><div class="run-detail-head"><strong>' +
+    esc(run.alias || providerLabel(run.provider)) + '</strong><span class="run-state">' + runStatus(run) +
+    '</span></div><dl class="run-facts">' +
+    datum("段階", esc(phase(run))) + datum("実行先", esc(location(run))) +
+    datum("鮮度", freshness(run)) + datum("接続", connection(run)) +
+    '</dl><p class="run-last-seen">最終観測 ' + observed(run.observedAt, now) + '</p>' +
+    runDisclosure(run, key + ":technical", now) + '</article>';
+}
+
+function selectedTechnicalDetails(task) {
+  const branch = typeof task.gitBranch === "string" ? task.gitBranch.trim() : "";
+  if (!branch) return "";
+  const key = "task:" + task.id + ":technical";
+  return '<details class="technical-details task-technical" data-detail-key="' + esc(key) + '"><summary data-focus-key="' +
+    esc(key + ":summary") + '">Git ブランチ</summary><dl><div><dt>ブランチ名</dt><dd>' + esc(branch) +
+    '</dd></div></dl></details>';
+}
+
+function previewRun(run) {
+  const stale = run.freshness === "fresh" ? "" : esc(freshness(run)) + " · ";
+  const approval = run.status === "waiting-approval" && run.freshness === "fresh" ? " · 承認待ち" : "";
+  return '<p class="preview-run">' + stale + '<strong>' + esc(run.alias || providerLabel(run.provider)) +
+    '</strong> · ' + esc(phase(run)) + ' · ' + esc(location(run)) + approval + '</p>';
+}
+
+function selectedNodeHTML(task, frame, catalog, compact) {
+  if (!task) return '<p class="empty">対象タスクはありません。</p>';
+  const {activity, actions:latestCI, review:latestPR} = readTask(frame, task);
+  const runs = activity.runs || [];
+  const selectedKey = "selected-node:" + task.id;
+  const head = '<article class="selected-node" data-detail-key="task:' + esc(task.id) + ':selected" data-focus-key="' +
+    esc(selectedKey) + '" tabindex="-1"><div class="node-line"><span class="node-code">' + esc(identity(task, catalog)) +
+    '</span>' + status(activity.kind) + '</div><strong class="selected-title" data-focus-key="selected-title:' +
+    esc(task.id) + '">' + esc(task.title) + '</strong>';
+  if (compact) {
+    const firstRun = runs[0] ? previewRun(runs[0]) : "";
+    const moreRuns = runs.length > 1 ? '<span class="preview-run-count">ほか' + (runs.length - 1) + '件</span>' : "";
+    const plan = !runs.length && activity.plan ? '<p class="preview-plan">' + esc(planLabel(activity.plan)) +
+      ' · ' + esc(activity.plan.phase || "段階未確認") + '</p>' : "";
+    return head + '<div class="task-summary">' + firstRun + moreRuns + plan + '</div></article>';
+  }
+  const runDetails = runs.map(run => selectedRunDetails(run, task, frame.now));
+  const plan = activity.plan ? '<section class="detail-section plan-detail" data-detail-key="task:' + esc(task.id) + ':plan"><h3>予定</h3>' +
+    (activity.plan.phase ? '<p>' + esc(activity.plan.phase) + '</p>' : '<p>予定あり</p>') +
+    (Number.isFinite(activity.plan.observedAt) ? '<span class="plan-observed">計画の更新 ' +
+      observed(activity.plan.observedAt, frame.now) + '</span>' : '') + '</section>' :
+    '<section class="detail-section plan-detail" data-detail-key="task:' + esc(task.id) + ':plan"><h3>予定</h3><p class="detail-empty">予定の記録はありません。</p></section>';
+  const ci = '<section class="detail-section ci-detail" data-detail-key="task:' + esc(task.id) + ':ci"><h3>最新CI</h3>' +
+    (latestCI ? actionHTML(latestCI, frame.now, true) : '<p class="detail-empty">CIの記録はありません。</p>') + '</section>';
+  const pr = '<section class="detail-section pr-history" data-detail-key="task:' + esc(task.id) + ':pr-history"><h3>PR履歴</h3>' +
+    (latestPR ? reviewHTML(latestPR, frame.now) : '<p class="detail-empty">PR履歴はありません。</p>') + '</section>';
+  const shownRuns = '<section class="detail-section" data-detail-key="task:' + esc(task.id) + ':runs"><h3>実行状況</h3>' +
+    (runDetails.join("") || '<p class="detail-empty">進行中の実行記録はありません。</p>') + '</section>';
+  return head + '<div class="task-summary"><span class="task-summary-count">実行 ' + runs.length + '件</span></div>' +
+    shownRuns + plan + ci + pr + selectedTechnicalDetails(task) + '</article>';
+}
+
+export function pathHTML(selected, frame, catalog, compact = false) {
+  return renderPath(selected, frame, catalog, compact, task => selectedNodeHTML(task, frame, catalog, compact));
+}
+
+function stableRunToken(task, run) {
+  const source = String(run.runKey || run.runId || run.sessionId || run.alias || "unknown");
+  const value = task.id + "\u0000" + source;
+  let first = 2166136261;
+  let second = 2246822519;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second ^ code, 3266489917);
+  }
+  return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
+}
+
+function agentRow(run, task, now) {
+  const key = "agent:" + task.id + ":" + stableRunToken(task, run);
+  const state = run.freshness !== "fresh" ? freshness(run) :
+    run.status === "waiting-approval" ? "承認待ち" : "稼働中";
+  const fact = (label, value) => '<span class="agent-fact"><span class="field-label">' + label +
+    '</span><span class="field-value">' + esc(value) + '</span></span>';
+  return '<details class="agent-entry" data-detail-key="' + esc(key) +
+    '"><summary class="agent-row" data-focus-key="' + esc(key + ":summary") + '">' +
+    '<span class="agent-row-head"><strong class="agent-identity">' + esc(run.alias || providerLabel(run.provider)) +
+    '</strong><span class="agent-run-state">' + state + '</span></span>' +
+    '<span class="agent-row-facts">' + fact("段階", phase(run)) + fact("実行先", location(run)) + '</span>' +
+    '</summary><div class="agent-expanded">' + technicalFields(run, now) + '</div></details>';
+}
+
+export function agentMapHTML(scoped, frame, catalog) {
+  const groups = [];
+  let totalRuns = 0;
+  let activeRuns = 0;
+  let staleRuns = 0;
+  let approvalRuns = 0;
+  for (const task of scoped) {
+    const {activity} = readTask(frame, task);
+    const runs = activity.runs || [];
+    if (!runs.length) continue;
+    totalRuns += runs.length;
+    staleRuns += runs.filter(run => run.freshness !== "fresh").length;
+    activeRuns += runs.filter(run => run.status === "active" && run.freshness === "fresh").length;
+    approvalRuns += runs.filter(run => run.status === "waiting-approval" && run.freshness === "fresh").length;
+    const repo = catalog?.repos?.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
+    const taskButtonKey = "agent-map-task:" + task.id;
+    groups.push('<article class="agent-task-group" data-task-id="' + esc(task.id) + '"><header class="agent-task-head">' +
+      '<div class="agent-task-heading"><span class="node-code">' + esc(repo + " / " + (task.code || task.id)) +
+      '</span><strong>' + esc(task.title) + '</strong><span class="agent-task-state">' + esc(kinds[activity.kind] || kinds.unknown) +
+      '</span></div><button type="button" class="agent-task-focus" data-focus-task="' + esc(task.id) +
+      '" data-focus-key="' + esc(taskButtonKey) + '">タスクを開く</button></header><div class="agent-run-list">' +
+      runs.map(run => agentRow(run, task, frame.now)).join("") + '</div></article>');
+  }
+  if (!groups.length) return '<section class="agent-map"><p class="agent-empty">登録済みの実行はありません。</p></section>';
+  const stats = '稼働中 ' + activeRuns + '件 · 承認待ち ' + approvalRuns + '件 · 更新途絶 ' + staleRuns + '件 · 合計 ' + totalRuns + '件';
+  return '<section class="agent-map" aria-label="エージェント実行マップ"><p class="agent-map-count">' + esc(stats) +
+    '</p><div class="agent-task-groups">' + groups.join("") + '</div></section>';
+}
+
+function historyCILine(record, now) {
+  if (!record) return '<p class="history-ci-line"><span class="field-label">最新CI</span>記録なし</p>';
+  const source = record.source || "GitHub Actions";
+  const check = record.checkName || record.check || "CIチェック";
+  return '<p class="history-ci-line"><span class="field-label">最新CI</span>' + esc(source) + ' · ' +
+    esc(check) + ' · ' + esc(actionLabel(record)) + ' · ' + observed(record.observedAt, now) + '</p>';
+}
+
+function historyPRLine(record, now) {
+  if (!record) return '<p class="history-pr-line"><span class="field-label">PR履歴</span>記録なし</p>';
+  const ci = (record.ci || actionLabel({status:record.ciStatus})).replace(/^CI\s+/i, "");
+  return '<p class="history-pr-line"><span class="field-label">PR履歴</span>PR ' + esc(record.pr) +
+    ' · CI ' + esc(ci) + ' · ' + observed(record.observedAt, now) + '</p>';
+}
+
+export function historyHTML(tasks, frame, repositories) {
+  const rows = [];
+  for (const task of tasks) {
+    const {actions:latestCI, review:latestPR} = readTask(frame, task);
+    if (!latestCI && !latestPR) continue;
+    const repo = repositories.get(task.repositoryId)?.name || task.repositoryId;
+    rows.push('<article class="history-row" data-detail-key="task:' + esc(task.id) + ':history"><div class="history-title">' +
+      '<span class="node-code">' + esc(repo + " / " + (task.code || task.id)) + '</span>' +
+      '<h3 title="' + esc(task.title) + '">' + esc(task.title) + '</h3></div><div class="history-events">' +
+      historyPRLine(latestPR, frame.now) + historyCILine(latestCI, frame.now) + '</div></article>');
+  }
+  return {count: rows.length, html: rows.join("") || '<p class="empty">この範囲にPR・CIの記録はありません。</p>'};
+}

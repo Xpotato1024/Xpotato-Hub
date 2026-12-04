@@ -7,9 +7,7 @@
   <meta name="description" content="合成データでプロジェクトの作業状況と依存関係をたどる、読み取り専用のデモ。">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
-  <style>
-    .identity { min-width: 0; flex-wrap: wrap; }
-  </style>
+  <link rel="stylesheet" href="./ui/progress.css">
   <script type="module" src="./app.mjs"></script>
   <title>進捗 · Xpotato Hub</title>
 </head>
@@ -47,7 +45,7 @@
         </section>
         <aside class="path-preview" aria-labelledby="preview-heading">
           <div class="section-title"><h2 id="preview-heading">依存関係</h2><button class="text-button" type="button" id="path-open">詳しく見る <span aria-hidden="true">↗</span></button></div>
-          <div id="preview"></div>
+          <div id="preview" tabindex="-1"></div>
         </aside>
       </div>
     </section>
@@ -55,10 +53,13 @@
       <label class="task-picker">対象タスク <span class="select-wrap"><select id="path-task"></select></span></label>
       <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの詳細と依存関係" tabindex="0"></div>
     </section>
+    <section id="agents" aria-labelledby="page-name" hidden>
+      <div class="section-title"><h2>タスク別の担当</h2><span class="map-interval" id="map-interval">5 秒ごとに更新</span></div>
+      <div id="agent-map" tabindex="-1"></div>
+    </section>
     <section id="history" aria-labelledby="page-name" hidden>
       <div class="section-title"><h2>PR・CI の観測履歴</h2><span class="count" id="history-count"></span></div>
-      <p class="history-note">各タスクで最後に観測した GitHub の記録です。</p>
-      <div id="review-list" class="editorial-list"></div>
+      <div id="review-list" class="editorial-list" tabindex="-1"></div>
     </section>
     <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
   </main>

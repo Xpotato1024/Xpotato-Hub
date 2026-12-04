@@ -4,12 +4,12 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoFrame, edges, projects, repositories, tasks } from "./demo.mjs";
-import { actions, activity, review } from "./model.mjs";
+import { overviewSnapshot } from "./application/progress.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 4173;
 const TICK_MS = 5_000;
-const DEMO_LABEL = "合成データの読み取り専用デモ";
+const catalog = {projects, repositories, tasks, edges};
 
 const ASSETS = new Map([
   ["/index.html", ["index.html", "text/html; charset=utf-8"]],
@@ -20,127 +20,12 @@ const ASSETS = new Map([
   ["/model.mjs", ["model.mjs", "text/javascript; charset=utf-8"]],
   ["/layout-check.html", ["layout-check.html", "text/html; charset=utf-8"]],
   ["/layout-check.mjs", ["layout-check.mjs", "text/javascript; charset=utf-8"]],
+  ["/ui/progress.css", ["ui/progress.css", "text/css; charset=utf-8"]],
 ]);
-
-const ACTIVITY_KINDS = new Set(["active", "waiting", "stale", "unknown"]);
-const PLAN_STATUSES = new Set(["planned", "waiting"]);
-const RUN_FRESHNESSES = new Set(["fresh", "disconnected", "expired", "awaiting-heartbeat"]);
-const RUNNER_LABELS = new Set(["LLM-01", "WS-01", "クラウド"]);
-const ACTION_STATUSES = new Set(["running", "queued", "success", "failure", "cancelled", "unknown"]);
-const ENTITY_FIELDS = {
-  project: ["id", "name"],
-  repository: ["id", "projectId", "name"],
-  task: ["id", "projectId", "repositoryId", "code", "title", "edgesKnown"],
-};
-
-function safeId(value) {
-  if (typeof value === "string" && value.length > 0 && value.length <= 128) return value;
-  if (Number.isSafeInteger(value)) return value;
-  return null;
-}
-
-function safeText(value) {
-  return typeof value === "string" && value.length <= 500 ? value : null;
-}
-
-function safeTimestamp(value) {
-  return Number.isSafeInteger(value) && Math.abs(value) <= 8.64e15 ? value : null;
-}
-
-function pickEntity(entity, type) {
-  const fields = ENTITY_FIELDS[type];
-  const result = {};
-  for (const field of fields) {
-    const value = entity?.[field];
-    if (field === "id" || field === "projectId" || field === "repositoryId") {
-      result[field] = safeId(value);
-    } else if (field === "edgesKnown") {
-      result[field] = value === true;
-    } else {
-      result[field] = safeText(value);
-    }
-  }
-  return result;
-}
-
-function projectActivity(current) {
-  const plan = current?.plan;
-  const projectedPlan = plan && PLAN_STATUSES.has(plan.status) ? {
-    status: plan.status,
-    phase: safeText(plan.phase),
-    observedAt: safeTimestamp(plan.observedAt),
-  } : null;
-  const runs = Array.isArray(current?.runs) ? current.runs.slice(0, 100).flatMap((run) => {
-    if (!run || !safeId(run.runId) || !RUN_FRESHNESSES.has(run.freshness)) return [];
-    const observedAt = safeTimestamp(run.observedAt);
-    if (observedAt === null) return [];
-    return [{
-      runId: safeId(run.runId),
-      phase: safeText(run.phase),
-      runner: RUNNER_LABELS.has(run.runner) ? run.runner : null,
-      freshness: run.freshness,
-      observedAt,
-    }];
-  }) : [];
-
-  return {
-    kind: ACTIVITY_KINDS.has(current?.kind) ? current.kind : "unknown",
-    plan: projectedPlan,
-    runs,
-  };
-}
-
-function projectSnapshot(elapsedSeconds) {
-  const frame = demoFrame(elapsedSeconds);
-  const now = safeTimestamp(frame?.now);
-  if (now === null) throw new TypeError("Demo frame must provide an epoch-millisecond now value.");
-
-  const projectRows = projects.map((project) => pickEntity(project, "project"));
-  const repositoryRows = repositories.map((repository) => pickEntity(repository, "repository"));
-  const taskRows = tasks.map((task) => {
-    const entity = pickEntity(task, "task");
-    const current = activity(frame.state, task, now) ?? {};
-    const record = review(frame.state, task);
-    const action = actions(frame.state, task);
-
-    return {
-      ...entity,
-      activity: projectActivity(current),
-      review: record && typeof record === "object" ? {
-        repositoryId: safeId(record.repositoryId),
-        pr: safeText(record.pr),
-        ciStatus: safeText(record.ciStatus),
-        ci: safeText(record.ci),
-        observedAt: safeTimestamp(record.observedAt),
-      } : null,
-      actions: action && typeof action === "object" && ACTION_STATUSES.has(action.status) ? {
-        repositoryId: safeId(action.repositoryId),
-        status: action.status,
-        observedAt: safeTimestamp(action.observedAt),
-        pr: safeText(action.pr),
-      } : null,
-    };
-  });
-
-  const edgeRows = edges.map((edge) => ({
-    id: safeId(edge.id),
-    from: safeId(edge.from),
-    to: safeId(edge.to),
-    satisfied: typeof edge.satisfied === "boolean" ? edge.satisfied : null,
-    source: safeText(edge.source),
-    reason: safeText(edge.reason),
-  }));
-
-  return {
-    demo: true,
-    label: DEMO_LABEL,
-    now,
-    projects: projectRows,
-    repositories: repositoryRows,
-    tasks: taskRows,
-    edges: edgeRows,
-  };
-}
+for (const module of [
+  "domain/activity.mjs", "domain/graph.mjs", "adapters/synthetic.mjs",
+  "application/progress.mjs", "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs",
+]) ASSETS.set("/" + module, [module, "text/javascript; charset=utf-8"]);
 
 function responseBytes(value) {
   return Buffer.isBuffer(value) ? value : Buffer.from(value, "utf8");
@@ -219,7 +104,7 @@ async function handleRequest(req, res, server, startedAt, clock) {
 
   if (pathname === "/api/demo.json") {
     const elapsedSeconds = Math.floor(Math.max(0, clock() - startedAt) / TICK_MS) * (TICK_MS / 1_000);
-    const body = responseBytes(JSON.stringify(projectSnapshot(elapsedSeconds)));
+    const body = responseBytes(JSON.stringify(overviewSnapshot(demoFrame(elapsedSeconds), catalog)));
     const etag = etagFor(body);
     if (matchesEtag(req.headers["if-none-match"], etag)) {
       writeResponse(req, res, 304, Buffer.alloc(0), "application/json; charset=utf-8", { etag });

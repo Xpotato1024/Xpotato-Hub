@@ -1,21 +1,16 @@
+import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
-import {activity} from "./model.mjs";
-import {icon, time, rowHTML, rowLabel, summaryHTML, pathHTML, historyHTML} from "./views.mjs";
+import {prepareFrame, readTask} from "./application/progress.mjs";
+import {icon, time, rowHTML, rowLabel, summaryHTML, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 
-const pages = {progress:"進捗", relations:"依存関係", history:"レビュー履歴"};
-const rank = {active:0, waiting:1, stale:2, unknown:3};
-const initial = demoFrame(0);
-const initialRank = task => rank[activity(initial.state, task, initial.now).kind];
+const pages = {progress:"進捗", relations:"依存関係", agents:"エージェント", history:"履歴"};
+const rank = {active:0, approval:1, waiting:1, stale:2, unknown:3};
+const initial = prepareFrame(demoFrame(0), tasks);
+const initialRank = task => rank[readTask(initial, task).activity.kind];
 const displayOrder = [...tasks].sort((a,b) => initialRank(a) - initialRank(b));
 const repos = new Map(repositories.map(repo => [repo.id, repo]));
 const projectNames = new Map(projects.map(project => [project.id, project.name]));
 const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos};
-
-function htmlIfChanged(el, html) {
-  if (el.lastMarkup === html) return;
-  el.innerHTML = html;
-  el.lastMarkup = html;
-}
 
 export function mount(doc, win) {
   const el = id => doc.getElementById(id);
@@ -29,6 +24,7 @@ export function mount(doc, win) {
   let playingFrom = win.performance.now();
   let timer;
   let frame = initial;
+  let displayedBucket = 0;
   function seconds() {
     const running = playingFrom === null ? 0 : (win.performance.now() - playingFrom) / 1000;
     return Math.floor(elapsed + running);
@@ -43,11 +39,19 @@ export function mount(doc, win) {
     }));
   }
 
-  function update() {
-    frame = demoFrame(seconds());
+  function update(clockTick = false) {
+    const elapsedSeconds = seconds();
+    const bucket = Math.floor(elapsedSeconds / 5) * 5;
+    const frameChanged = bucket !== displayedBucket;
+    if (frameChanged) {
+      frame = prepareFrame(demoFrame(bucket), tasks);
+      displayedBucket = bucket;
+    }
     const selected = catalog.byId.get(selectedId);
-    el("clock-time").textContent = time(frame.now);
-    el("clock-time").dateTime = new Date(frame.now).toISOString();
+    const clockTime = initial.now + elapsedSeconds * 1000;
+    el("clock-time").textContent = time(clockTime);
+    el("clock-time").dateTime = new Date(clockTime).toISOString();
+    if (clockTick && !frameChanged) return;
     if (page === "progress") {
       htmlIfChanged(el("summary"), summaryHTML(scoped, frame));
       for (const [index, task] of scoped.entries()) {
@@ -56,13 +60,15 @@ export function mount(doc, win) {
         button.setAttribute("aria-label", rowLabel(task, frame, catalog));
         htmlIfChanged(button, rowHTML(task, frame, repos.get(task.repositoryId)?.name, projectId === "*" ? projectNames.get(task.projectId) : ""));
       }
-      htmlIfChanged(el("preview"), pathHTML(selected, frame, catalog, true));
+      updatePanel(el("preview"), pathHTML(selected, frame, catalog, true));
     } else if (page === "relations") {
-      htmlIfChanged(el("full-path"), pathHTML(selected, frame, catalog));
+      updatePanel(el("full-path"), pathHTML(selected, frame, catalog));
+    } else if (page === "agents") {
+      updatePanel(el("agent-map"), agentMapHTML(scoped, frame, catalog));
     } else {
       const history = historyHTML(scoped, frame, repos);
       el("history-count").textContent = history.count + " 件";
-      htmlIfChanged(el("review-list"), history.html);
+      updatePanel(el("review-list"), history.html);
     }
   }
 
@@ -81,10 +87,26 @@ export function mount(doc, win) {
   }
 
   function selectTask(id) {
+    if (id !== selectedId) el("full-path").scrollTop = 0;
     selectedId = id;
     remembered.set(projectId, id);
     el("path-task").value = id;
   }
+
+  function followTask(event) {
+    const id = event.target.closest?.("[data-focus-task]")?.dataset.focusTask;
+    if (!id || !catalog.byId.has(id)) return;
+    if (!scoped.some(task => task.id === id)) {
+      projectId = catalog.byId.get(id).projectId;
+      el("project").value = projectId;
+      selectProject();
+    }
+    selectTask(id);
+    navigate("relations");
+    const target = el("full-path").querySelector(".selected-node");
+    (target || el("page-name")).focus();
+  }
+  for (const id of ["full-path", "preview", "agent-map", "review-list"]) el(id).addEventListener("click", followTask);
 
   function selectProject() {
     scoped = displayOrder.filter(task => projectId === "*" || task.projectId === projectId);
@@ -97,6 +119,7 @@ export function mount(doc, win) {
       button.type = "button";
       button.className = "editorial-row";
       button.dataset.task = task.id;
+      button.dataset.focusKey = "task-row:" + task.id;
       button.addEventListener("click", () => {
         selectTask(task.id);
         if (win.matchMedia("(max-width: 47.99rem)").matches) navigate("relations", true);
@@ -116,6 +139,7 @@ export function mount(doc, win) {
   for (const [key, label] of Object.entries(pages)) {
     const tab = doc.createElement("button");
     tab.type = "button";
+    tab.dataset.page = key;
     tab.innerHTML = icon(key) + label;
     tab.addEventListener("click", () => navigate(key));
     el("nav").append(tab);
@@ -135,7 +159,7 @@ export function mount(doc, win) {
   el("path-open").addEventListener("click", () => navigate("relations", true));
   function schedule() {
     win.clearInterval(timer);
-    if (!doc.hidden && playingFrom !== null) timer = win.setInterval(update, 1000);
+    if (!doc.hidden && playingFrom !== null) timer = win.setInterval(() => update(true), 1000);
   }
   function visibility() {
     if (!doc.hidden) update();
@@ -156,6 +180,7 @@ export function mount(doc, win) {
     clockButton.title = label;
     clockButton.innerHTML = icon(paused ? "play" : "pause");
     el("clock-label").textContent = paused ? "デモ時刻 · 一時停止" : "デモ時刻";
+    el("map-interval").textContent = paused ? "更新を一時停止中" : "5 秒ごとに更新";
     update();
     schedule();
   });
