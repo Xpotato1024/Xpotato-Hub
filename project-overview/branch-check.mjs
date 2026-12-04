@@ -13,6 +13,7 @@ const rect = element => {
 };
 const visible = element => Boolean(element && !element.hidden && element.getClientRects().length);
 const nodeSelector = id => `#branch-plot button[data-branch-task="${CSS.escape(id)}"]`;
+const currentTask = doc => new URL(doc.URL).searchParams.get("task");
 const mapNodes = doc => [...doc.querySelectorAll("#branch-plot button[data-branch-task]")];
 const selectedNode = (doc, id) => doc.querySelector(nodeSelector(id));
 const normalizedText = element => (element?.innerText || element?.textContent || "").replace(/\s+/g, " ").trim();
@@ -88,7 +89,7 @@ async function selectFromVisibleList(doc, win, id, localFailures, label) {
   if (!row) return false;
   row.click();
   await paint(win);
-  return doc.querySelector("#path-task")?.value === id;
+  return currentTask(doc) === id;
 }
 
 function checkUniqueGraph(doc, label, localFailures) {
@@ -247,67 +248,30 @@ async function openApp(iframe, width, scale) {
   return {doc, win};
 }
 
-function checkReviewRoute(iframe, expectedMode, expectedTask, localFailures, label) {
-  const doc = iframe.contentDocument;
-  const page = doc.querySelector("#review-context");
-  reportCheck(localFailures, Boolean(page), `${label}: review page did not load`);
-  const back = doc.querySelector("#back-to-map");
-  reportCheck(localFailures, Boolean(back), `${label}: explicit map return link is missing`);
-  if (back) {
-    const target = new URL(back.href, doc.URL);
-    reportCheck(localFailures, target.pathname.endsWith("/index.html") && target.searchParams.get("task") === expectedTask,
-      `${label}: review return link lost the selected task`);
-    reportCheck(localFailures, target.searchParams.get("mode") === expectedMode,
-      `${label}: review return link lost branch mode`);
-  }
-}
-
-async function followAndReturnReview(iframe, expectedTask, method, localFailures) {
-  const label = `960/100 review ${method}`;
+async function followAndReturnReview(iframe, expectedTask, method, failures) {
+  const label = "review " + method;
   const app = iframe.contentDocument;
-  const review = app.querySelector("#branch-review");
-  reportCheck(localFailures, Boolean(review && visible(review) && review.href), `${label}: branch review link is unavailable`);
-  if (!review || !review.href) return;
-  const expectedReview = new URL(review.href, app.URL);
-  const reviewDocument = iframe.contentDocument;
-  const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once: true}));
+  app.querySelector("#open-task").click();
+  const review = app.querySelector("#task-review");
+  reportCheck(failures, visible(review), label + ": detail has no visible review link");
+  if (!visible(review)) return;
   review.click();
-  await Promise.race([loaded, waitFor(() => iframe.contentDocument?.URL === expectedReview.href, `${label} review navigation`)]);
-  await waitFor(() => iframe.contentDocument?.readyState === "complete" && iframe.contentDocument.URL === expectedReview.href,
-    `${label} review document`);
-  checkReviewRoute(iframe, "branch", expectedTask, localFailures, label);
-  if (method === "history.back") {
-    const back = new Promise(resolve => iframe.addEventListener("load", resolve, {once: true}));
-    iframe.contentWindow.history.back();
-    await Promise.race([back, waitFor(() => iframe.contentDocument?.URL.includes("/index.html?") &&
-      iframe.contentDocument?.URL.includes("mode=branch"), `${label} browser back`)]);
-  } else {
-    const link = iframe.contentDocument.querySelector("#back-to-map");
-    const backURL = link && new URL(link.href, iframe.contentDocument.URL);
-    const back = new Promise(resolve => iframe.addEventListener("load", resolve, {once: true}));
-    link?.click();
-    await back;
-    await waitFor(() => {
-      const actual = new URL(iframe.contentWindow.location.href);
-      const doc = iframe.contentDocument;
-      return backURL && actual.origin === backURL.origin && actual.pathname === backURL.pathname &&
-        actual.search === backURL.search && doc !== reviewDocument && doc?.readyState === "complete" &&
-        doc.querySelector('#nav [data-page="overview"][aria-current="page"]') && selectedNode(doc, expectedTask);
-    }, `${label} explicit return route`);
-  }
-  await waitFor(() => iframe.contentDocument?.readyState === "complete" &&
-    iframe.contentDocument?.querySelector('#nav [data-page="overview"][aria-current="page"]') &&
-    selectedNode(iframe.contentDocument, expectedTask), `${label} restored overview and selection`);
-  await paint(iframe.contentWindow);
+  await waitFor(() => iframe.contentDocument?.querySelector("#back-to-map")?.getAttribute("href") &&
+    iframe.contentDocument.readyState === "complete", label + " load");
+  const back = iframe.contentDocument.querySelector("#back-to-map");
+  const expected = new URL(back.href);
+  reportCheck(failures, expected.searchParams.get("task") === expectedTask &&
+    expected.searchParams.get("mode") === "task" && expected.hash === "#task-review",
+    label + ": incorrect return address");
+  if (method === "history.back") iframe.contentWindow.history.back();
+  else back.click();
+  await waitFor(() => visible(iframe.contentDocument?.querySelector("#task-detail")) &&
+    iframe.contentDocument.activeElement?.id === "task-review", label + " detail return");
   const returned = iframe.contentDocument;
-  reportCheck(localFailures, returned.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page",
-    `${label}: return did not restore the overview route`);
-  reportCheck(localFailures, returned.querySelector("#path-task")?.value === expectedTask &&
-    Boolean(selectedNode(returned, expectedTask) && markedSelected(selectedNode(returned, expectedTask))),
-    `${label}: return did not restore the selected branch task`);
-  const selectedTitle = taskById.get(expectedTask)?.title;
-  reportCheck(localFailures, normalizedText(returned.querySelector("#branch-detail")).includes(selectedTitle || ""),
-    `${label}: return did not restore selected task details`);
+  reportCheck(failures, currentTask(returned) === expectedTask, label + ": incorrect review task");
+  returned.querySelector("#task-back").click();
+  await waitFor(() => visible(iframe.contentDocument?.querySelector("#branch-view")) &&
+    markedSelected(selectedNode(iframe.contentDocument, expectedTask)), label + " graph return");
 }
 
 async function runCase(width, scale) {
@@ -336,10 +300,10 @@ async function runCase(width, scale) {
     await paint(win);
     reportCheck(localFailures, visible(branchView) && doc.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page",
       `${label}: overview branch view did not open from the list route`);
-    reportCheck(localFailures, doc.querySelector("#path-task")?.value === "HUB-024",
+    reportCheck(localFailures, currentTask(doc) === "HUB-024",
       `${label}: switching to overview lost task selection`);
-    reportCheck(localFailures, Boolean(doc.querySelector("#branch-detail .selected-node")),
-      `${label}: branch detail does not contain pathHTML selected details`);
+    reportCheck(localFailures, Boolean(doc.querySelector("#branch-detail .focus-pr") && doc.querySelector("#branch-detail .focus-ci")),
+      `${label}: selected graph panel omits observed PR/CI rows`);
 
     const plot = doc.querySelector("#branch-plot"), detail = doc.querySelector("#branch-detail");
     reportCheck(localFailures, Boolean(plot && detail && rect(detail).top >= rect(plot).bottom - 1),
@@ -379,14 +343,14 @@ async function runCase(width, scale) {
     await paint(win);
     const selected024 = selectedNode(doc, "HUB-024");
     reportCheck(localFailures, Boolean(selected024 && markedSelected(selected024)), `${label}: clicking a graph node did not select HUB-024`);
-    reportCheck(localFailures, normalizedText(detail).includes(taskById.get("HUB-024").title),
+    reportCheck(localFailures, normalizedText(doc.querySelector("#branch-selection")).includes(taskById.get("HUB-024").title),
       `${label}: selecting a graph node did not update selected details`);
     reportCheck(localFailures, doc.activeElement === selected024,
       `${label}: current graph tap did not move keyboard focus to HUB-024`);
 
     doc.querySelector('#nav [data-page="progress"]')?.click();
     await paint(win);
-    reportCheck(localFailures, visible(listView) && doc.querySelector("#path-task")?.value === "HUB-024",
+    reportCheck(localFailures, visible(listView) && currentTask(doc) === "HUB-024",
       `${label}: returning to project progress lost selected task`);
     doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
@@ -401,7 +365,7 @@ async function runCase(width, scale) {
     await paint(win);
     const hub025 = selectedNode(doc, "HUB-025");
     reportCheck(localFailures, Boolean(hub025 && markedSelected(hub025) &&
-      normalizedText(detail).includes(taskById.get("HUB-025").title)),
+      normalizedText(doc.querySelector("#branch-selection")).includes(taskById.get("HUB-025").title)),
       `${label}: selected task did not persist while returning to overview`);
     reportCheck(localFailures, fullyVisibleWithin(hub025, scrollViewport),
       `${label}: selected task was not revealed inside the plot viewport`);
@@ -411,7 +375,7 @@ async function runCase(width, scale) {
 
     reportCheck(localFailures, setSelect(doc, win, "#project", "viewer"), `${label}: project selector is unavailable`);
     await paint(win);
-    const viewerSelected = doc.querySelector("#path-task")?.value;
+    const viewerSelected = currentTask(doc);
     reportCheck(localFailures, Boolean(viewerSelected && selectedNode(doc, viewerSelected) && markedSelected(selectedNode(doc, viewerSelected))),
       `${label}: changing project did not select a task in the new graph`);
     const candidateFrom = "task:viewer:device:pr:122", candidateTo = "task:viewer:paper:pr:126";
@@ -424,16 +388,16 @@ async function runCase(width, scale) {
       `${label}: selecting the viewer task from the visible list failed`);
     doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
-    reportCheck(localFailures, doc.querySelector("#path-task")?.value === candidateTo,
+    reportCheck(localFailures, currentTask(doc) === candidateTo,
       `${label}: mode switch lost the viewer selection`);
     reportCheck(localFailures, setSelect(doc, win, "#project", "*"), `${label}: all-project view is unavailable`);
     await paint(win);
-    reportCheck(localFailures, doc.querySelector("#path-task")?.value === candidateTo,
+    reportCheck(localFailures, currentTask(doc) === candidateTo,
       `${label}: switching to all projects lost the selected viewer task`);
     reportCheck(localFailures, setSelect(doc, win, "#project", "hub"), `${label}: returning to hub project failed`);
     await paint(win);
     checkUniqueGraph(doc, `${label} hub return`, localFailures);
-    reportCheck(localFailures, doc.querySelector("#path-task")?.value === "HUB-025" &&
+    reportCheck(localFailures, currentTask(doc) === "HUB-025" &&
       Boolean(markedSelected(selectedNode(doc, "HUB-025"))), `${label}: switching back to the hub lost its prior selection`);
 
     reportCheck(localFailures, await selectFromVisibleList(doc, win, "HUB-028", localFailures, label),
@@ -484,7 +448,7 @@ async function runCase(width, scale) {
       `${label}: stale agent state was not preserved`);
     doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
-    reportCheck(localFailures, visible(branchView) && doc.querySelector("#path-task")?.value === "HUB-024",
+    reportCheck(localFailures, visible(branchView) && currentTask(doc) === "HUB-024",
       `${label}: returning from agent view lost overview selection`);
 
     await checkDirectRenderer(doc, width, scale, localFailures, measurement);
@@ -501,7 +465,7 @@ async function runCase(width, scale) {
     reportCheck(localFailures, finalDoc.querySelector("#branch-detail").scrollWidth <=
       finalDoc.querySelector("#branch-detail").clientWidth + 1, `${label}: selected detail overflows horizontally`);
     measurement.finalProject = finalDoc.querySelector("#project")?.value;
-    measurement.finalSelection = finalDoc.querySelector("#path-task")?.value;
+    measurement.finalSelection = currentTask(finalDoc);
     measurement.failures = localFailures;
   } catch (error) {
     localFailures.push(`${width}/${scale}: ${error?.stack || error}`);

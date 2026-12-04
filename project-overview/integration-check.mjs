@@ -58,11 +58,10 @@ function navigateByClick(iframe, element, label, messages) {
   ]).then(() => waitFor(() => {
     const doc = iframe.contentDocument;
     const current = new URL(iframe.contentWindow.location.href);
-    const activePage = expected.searchParams.get("view") === "progress" && expected.searchParams.get("mode") === "branch"
-      ? "overview" : expected.searchParams.get("view");
     const mounted = !expected.pathname.endsWith("/index.html") ||
-      (doc.querySelector('nav [data-page][aria-current="page"]')?.dataset.page === activePage &&
-        doc.querySelector("#path-task")?.value === expected.searchParams.get("task"));
+      (visible(doc.querySelector("#task-detail")) &&
+        doc.querySelector('#nav [aria-current="page"]')?.dataset.page === "overview" &&
+        current.searchParams.get("mode") === "task");
     const focusedReturn = !returnFocusId || doc.activeElement?.id === returnFocusId;
     return doc?.readyState === "complete" && current.origin === expected.origin &&
       current.pathname === expected.pathname && current.search === expected.search && doc.querySelector(targetMarker) &&
@@ -125,10 +124,9 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   row.click();
   await paint(iframe.contentWindow);
   doc = iframe.contentDocument;
-  const reviewLink = [doc.querySelector("#preview-review"), doc.querySelector("#selected-review")]
-    .find(visible);
-  record(Boolean(reviewLink), `${target.label}: selected map task has no review route`, messages);
-  if (!reviewLink) return;
+  const reviewLink = doc.querySelector("#task-review");
+  record(visible(reviewLink), `${target.label}: selected task has no visible review route`, messages);
+  if (!visible(reviewLink)) return;
 
   const route = new URL(reviewLink.href, iframe.contentWindow.location.href);
   record(route.pathname.endsWith("/review.html"), `${target.label}: map did not use review.html`, messages);
@@ -136,7 +134,8 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   record(route.searchParams.get("pr") === "122", `${target.label}: PR number was lost`, messages);
   record(route.searchParams.get("task") === target.task, `${target.label}: task selection was lost`, messages);
   record(route.searchParams.get("project") === "viewer", `${target.label}: project selection was lost`, messages);
-  record(["progress", "relations"].includes(route.searchParams.get("view")), `${target.label}: map view was not preserved`, messages);
+  record(route.searchParams.get("view") === "overview" && route.searchParams.get("mode") === "task",
+    `${target.label}: task detail was not preserved`, messages);
 
   await navigateByClick(iframe, reviewLink, `${target.label} review navigation`, messages);
   setTextScale(iframe, scale);
@@ -167,11 +166,9 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   record(restored.searchParams.get("task") === target.task, `${target.label}: return lost selected task`, messages);
   record(restored.searchParams.get("project") === "viewer", `${target.label}: return lost selected project`, messages);
   record(restored.searchParams.get("view") === route.searchParams.get("view"), `${target.label}: return lost map view`, messages);
-  record(selectByTask(doc, target.task)?.getAttribute("aria-pressed") === "true" ||
-    doc.querySelector("#path-task")?.value === target.task,
-  `${target.label}: returned map did not restore selection`, messages);
-  record(doc.activeElement?.id === "preview-review" || doc.activeElement?.id === "selected-review" ||
-    doc.activeElement?.id === "page-name", `${target.label}: return focus was not restored to the selected map context`, messages);
+  record(visible(doc.querySelector("#task-detail")) && doc.querySelector("#task-context").textContent.includes(target.label),
+    `${target.label}: return did not restore the detail for this repository`, messages);
+  record(doc.activeElement?.id === "task-review", `${target.label}: return did not focus the review link`, messages);
 }
 
 async function checkFallback(iframe, width, scale, messages) {
@@ -182,10 +179,9 @@ async function checkFallback(iframe, width, scale, messages) {
   row.click();
   await paint(iframe.contentWindow);
   const current = iframe.contentDocument;
-  const reviewLink = [current.querySelector("#preview-review"), current.querySelector("#selected-review")]
-    .find(visible);
-  record(Boolean(reviewLink), "fallback: unmatched map PR has no review route", messages);
-  if (!reviewLink) return;
+  const reviewLink = current.querySelector("#task-review");
+  record(visible(reviewLink), "fallback: unmatched PR has no visible review route", messages);
+  if (!visible(reviewLink)) return;
   const route = new URL(reviewLink.href, iframe.contentWindow.location.href);
   record(route.searchParams.get("repo") === "repo-viewer" && route.searchParams.get("pr") === "122",
     "fallback: unmatched PR identity is not scoped to record-viewer #122", messages);
@@ -248,9 +244,9 @@ async function checkFallback(iframe, width, scale, messages) {
     record(restored.pathname.endsWith("/index.html") && restored.searchParams.get("task") === "VIEW-012" &&
       restored.searchParams.get("project") === "viewer" && restored.searchParams.get("view") === fallbackUrl.searchParams.get("view"),
     "fallback: independent sample return did not restore the original VIEW-012 map selection", messages);
-    record(selectByTask(iframe.contentDocument, "VIEW-012")?.getAttribute("aria-pressed") === "true" ||
-      iframe.contentDocument.querySelector("#path-task")?.value === "VIEW-012",
-    "fallback: returned map did not show VIEW-012 as selected", messages);
+    record(visible(iframe.contentDocument.querySelector("#task-detail")) &&
+      iframe.contentDocument.querySelector("#task-code").textContent === "VIEW-012",
+      "fallback: return did not show the VIEW-012 detail", messages);
   }
 }
 
@@ -369,9 +365,9 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   row.click();
   await paint(iframe.contentWindow);
   doc = iframe.contentDocument;
-  const selectedLink = [doc.querySelector("#preview-review"), doc.querySelector("#selected-review")].find(visible);
-  record(Boolean(selectedLink), "workflow: selected Sim #122 has no review link", messages);
-  if (!selectedLink) return;
+  const selectedLink = doc.querySelector("#task-review");
+  record(visible(selectedLink), "workflow: selected Sim #122 has no visible review link", messages);
+  if (!visible(selectedLink)) return;
   await navigateByClick(iframe, selectedLink, "workflow review navigation", messages);
   setTextScale(iframe, scale);
   await paint(iframe.contentWindow);

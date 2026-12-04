@@ -16,8 +16,8 @@ export function reviewRoute(task, record) {
   return {repositoryId, prNumber, fixture: fixture ?? null};
 }
 
-export function reviewLocation(route, taskId, project, view, mode, scope) {
-  const query = mapQuery(taskId, project, view, mode, scope);
+export function reviewLocation(route, taskId, project) {
+  const query = mapQuery(taskId, project, "overview", "task");
   query.set("repo", route.repositoryId);
   query.set("pr", String(route.prNumber));
   return "./review.html?" + query;
@@ -29,17 +29,16 @@ export function reviewEntry(query, tasks, readRecord) {
   const project = query.get("project");
   const view = query.get("view");
   const source = task && (project === "*" || task.projectId === project) &&
-    (view === "overview" || view === "progress" || view === "relations") ? task : null;
-  const mode = query.get("mode");
-  const scope = query.get("scope");
-  const back = source ? mapLocation(source.id, project, view, mode, scope) : "./index.html";
+    (view === "overview" || view === "progress" || view === "relations" ||
+      (view === "agents" && query.get("scope") === "task")) ? task : null;
+  const back = source ? mapLocation(source.id, project, "overview", "task") : "./index.html";
   const route = source && reviewRoute(source, readRecord(source));
   const matches = route && query.get("repo") === route.repositoryId && query.get("pr") === String(route.prNumber);
   const sample = query.get("sample");
   // An example requires an explicit sample link. Never substitute another PR.
   const example = sample === "sim" && !query.has("repo") && !query.has("pr");
   const fixture = example ? "sim" : (matches && !sample ? route.fixture : null);
-  const sampleQuery = source ? mapQuery(source.id, project, view, mode, scope) : new URLSearchParams();
+  const sampleQuery = source ? mapQuery(source.id, project, "overview", "task") : new URLSearchParams();
   sampleQuery.set("sample", "sim");
   return {source, back, route: matches ? route : null, example,
     target: fixture ? reviewFixtures[fixture] : null, sampleHref: "./review.html?" + sampleQuery};

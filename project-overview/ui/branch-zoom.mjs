@@ -1,6 +1,24 @@
 import {bindBranchPinch} from "./branch-pinch.mjs";
 import {fitScale, boundedScale, graphPoint, scrollCorrection} from "./branch-scale.mjs";
 
+function fitIcon(doc) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("stroke-linecap", "round");
+  const path = doc.createElementNS(ns, "path");
+  // Four corners around a small content rectangle.
+  path.setAttribute("d", "M8 3H3v5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5 M8 9h8v6H8z");
+  svg.append(path);
+  return svg;
+}
+
 export function createBranchZoom(plot, canvas) {
   const doc = plot.ownerDocument;
   const stage = doc.createElement("div");
@@ -34,8 +52,14 @@ export function createBranchZoom(plot, canvas) {
   const out = button("out", "−", "図を縮小", () => zoomAtCenter(scale / 1.25));
   const reset = button("reset", "100%", "図を100%に戻す", () => zoomAtCenter(1));
   const enlarge = button("in", "＋", "図を拡大", () => zoomAtCenter(scale * 1.25));
-  const fitButton = button("fit", "全体表示", "図を全体表示", () => restore({fitting:true}));
-  plot.before(controls);
+  const fitButton = button("fit", "", "図を全体表示", () => restore({fitting:true}));
+  fitButton.append(fitIcon(doc));
+
+  // Keep the toolbar in the frame and the native scrollport dedicated to the graph.
+  const frame = doc.createElement("div");
+  frame.className = "branch-diagram-frame";
+  plot.before(frame);
+  frame.append(controls, plot);
 
   function apply(next) {
     scale = boundedScale(next, fit);
@@ -106,8 +130,9 @@ export function createBranchZoom(plot, canvas) {
 
   function dispose() {
     releasePinch();
-    controls.remove();
     stage.remove();
+    frame.before(plot);
+    frame.remove();
   }
   return {measure, restore, dispose, get scale() { return scale; }, snapshot:() => ({scale, fitting})};
 }

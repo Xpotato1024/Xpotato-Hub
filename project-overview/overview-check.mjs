@@ -10,17 +10,60 @@ const viewerTasks = new Set([
 ]);
 const paperTask = "task:viewer:paper:pr:126";
 const simTask = "task:viewer:sim:pr:122";
+const deviceTask = "task:viewer:device:pr:122";
 const pageSelectors = {
   overview: "#branch-view",
   progress: "#list-view",
   agents: "#agents",
-  relations: "#relations",
   history: "#history",
+  task: "#task-detail",
   review: "#review-context",
 };
 const record = (ok, message, target = failures) => { if (!ok) target.push(message); };
 const visible = element => Boolean(element && !element.hidden && element.getClientRects().length);
 const normalizedText = element => (element?.innerText || element?.textContent || "").replace(/\s+/g, " ").trim();
+function panelEvidence(panel) {
+  if (!panel) return "";
+  const copy = panel.cloneNode(true);
+  copy.querySelectorAll("[data-focus-task]").forEach(control => control.remove());
+  return normalizedText(copy);
+}
+function checkFocusHistory(doc, {repositoryId, repositoryName, pr, ciText, ciStatus}, label, messages) {
+  const panel = doc.querySelector("#branch-detail");
+  const prRow = panel?.querySelector(".focus-pr"), ciRow = panel?.querySelector(".focus-ci");
+  record(Boolean(visible(panel) && visible(prRow) && visible(ciRow)),
+    `${label}: focused-task PR/CI rows are missing`, messages);
+  for (const [row, kind] of [[prRow, "PR"], [ciRow, "CI"]]) {
+    if (!row || row.classList.contains("focus-history-empty")) continue;
+    const repo = normalizedText(row.querySelector(".focus-history-repository")) ||
+      row.dataset.repositoryId || row.getAttribute("data-repository-id");
+    record(repo ? repo === repositoryName || repo === repositoryId : false,
+      `${label}: ${kind} row lost repository identity`, messages);
+    const time = row.querySelector("time"), timeText = normalizedText(time || row.querySelector(".focus-history-time"));
+    record(Boolean(timeText && (time ? time.dateTime || timeText : !/未観測|未確認/.test(timeText))),
+      `${label}: ${kind} row has no observed time`, messages);
+  }
+  const prText = normalizedText(prRow), ci = normalizedText(ciRow);
+  if (pr) {
+    record(normalizedText(prRow?.querySelector(".focus-history-identity")).includes(`PR #${pr}`),
+      `${label}: exact PR identity is missing`, messages);
+  } else {
+    record(/記録なし|履歴なし|観測なし|ありません/.test(prText) &&
+      !prRow?.querySelector("time, .focus-history-time"),
+      `${label}: missing PR history is not identified`, messages);
+  }
+  if (ciText) {
+    record(normalizedText(ciRow?.querySelector(".focus-history-identity")).includes(ciText),
+      `${label}: exact CI record is missing`, messages);
+  } else if (ciStatus) {
+    record(normalizedText(ciRow?.querySelector(".focus-history-status")).includes(ciStatus),
+      `${label}: exact CI status is missing`, messages);
+  } else {
+    record(/記録なし|履歴なし|観測なし|ありません/.test(ci) &&
+      !ciRow?.querySelector("time, .focus-history-time"),
+      `${label}: missing CI history is not identified`, messages);
+  }
+}
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 
 function currentURL(iframe) {
@@ -56,12 +99,13 @@ function setRootText(iframe, scale) {
   doc.documentElement.style.fontSize = `${16 * scale / 100}px`;
 }
 
-async function loadDirect(iframe, target, scale, label) {
-  const expected = new URL(target, location.href);
+async function loadDirect(iframe, target, scale, label, expectedTarget = target) {
+  const requested = new URL(target, location.href);
+  const expected = new URL(expectedTarget, location.href);
   const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once: true}));
-  iframe.src = expected.href;
+  iframe.src = requested.href;
   await loaded;
-  await waitFor(() => sameDocumentURL(currentURL(iframe), expected), `${label} full URL`);
+  await waitFor(() => sameRoute(currentURL(iframe), expected), `${label} canonical route`);
   await waitFor(() => {
     try {
       return iframe.contentDocument?.readyState === "complete" &&
@@ -166,8 +210,9 @@ function selectedNode(doc, task) {
 function assertPage(doc, page, label, messages) {
   const selector = pageSelectors[page] || page;
   record(visible(doc.querySelector(selector)), `${label}: ${page} page is not visible`, messages);
-  const link = doc.querySelector(`#${page === "relations" || page === "history" ? "secondary-nav" : "nav"} [data-page="${page}"]`);
-  record(link?.getAttribute("aria-current") === "page", `${label}: ${page} navigation state is missing`, messages);
+  const navPage = page === "task" ? "overview" : page;
+  const link = doc.querySelector(`#${page === "history" ? "secondary-nav" : "nav"} [data-page="${navPage}"]`);
+  record(link?.getAttribute("aria-current") === "page", `${label}: ${navPage} navigation state is missing`, messages);
 }
 
 function checkGeometry(iframe, width, scale, label, messages, measurement) {
@@ -211,6 +256,54 @@ async function reloadFrame(iframe, scale, label) {
   await paint(iframe.contentWindow);
 }
 
+async function followTaskReview(iframe, task, repository, repositoryName, scale, label, messages) {
+  const doc = iframe.contentDocument;
+  const reviewLink = doc.querySelector("#task-review");
+  record(Boolean(reviewLink?.localName === "a" && visible(reviewLink) && reviewLink.href),
+    `${label}: task review link is missing`, messages);
+  if (!reviewLink?.href) return null;
+  const reviewURL = new URL(reviewLink.href, doc.URL);
+  checkQuery(reviewURL, {project: "viewer", task, view: "overview", mode: "task", repo: repository, pr: "122"},
+    `${label} review route`, messages);
+  record(reviewURL.pathname.endsWith("/review.html"), `${label}: task review link did not open review.html`, messages);
+  const reviewDoc = await followLink(iframe, reviewLink, "review", `${label} review`, messages);
+  if (!reviewDoc) return null;
+  const context = reviewDoc.querySelector("#review-context");
+  record(Boolean(visible(context) && normalizedText(context).includes("#122") &&
+    normalizedText(context).includes(repositoryName)),
+  `${label}: review context lost the repository-specific #122 identity`, messages);
+  const back = reviewDoc.querySelector("#back-to-map");
+  const backURL = back?.href && new URL(back.href, reviewDoc.URL);
+  record(Boolean(back && visible(back) && backURL?.hash === "#task-review" &&
+    backURL.pathname.endsWith("/index.html") && backURL.searchParams.get("project") === "viewer" &&
+    backURL.searchParams.get("view") === "overview" && backURL.searchParams.get("mode") === "task" &&
+    backURL.searchParams.get("task") === task),
+  `${label}: review return link did not target the canonical task detail`, messages);
+  if (!back) return {repository: reviewURL.searchParams.get("repo"), backURL};
+  const expectedReturn = backURL && new URL(backURL.href);
+  if (expectedReturn) expectedReturn.hash = "";
+  const reviewDocument = iframe.contentDocument;
+  back.focus({preventScroll: true});
+  back.click();
+  try {
+    await waitFor(() => currentURL(iframe)?.href === expectedReturn?.href &&
+      iframe.contentDocument !== reviewDocument && visible(iframe.contentDocument?.querySelector("#task-detail")),
+    `${label} canonical task review return`);
+  } catch (error) {
+    record(false, `${label}: ${error.message}`, messages);
+  }
+  const restored = iframe.contentDocument;
+  if (restored !== reviewDocument) {
+    setRootText(iframe, scale);
+    await paint(iframe.contentWindow);
+    const actual = currentURL(iframe);
+    record(Boolean(visible(restored.querySelector("#task-detail")) && actual?.href === expectedReturn?.href &&
+      restored.activeElement?.id === "task-review"),
+    `${label}: review return did not restore and focus the selected task`, messages);
+  }
+  return {repository: reviewURL.searchParams.get("repo"), backURL};
+}
+
 async function runCase(width, scale) {
   const messages = [];
   const measurement = {width, textScalePercent: scale};
@@ -226,8 +319,8 @@ async function runCase(width, scale) {
     const secondary = [...doc.querySelectorAll("#secondary-nav a[data-page]")].map(link => link.dataset.page);
     record(JSON.stringify(primary) === JSON.stringify(["overview", "progress", "agents"]),
       `${width}/${scale}: expected three primary navigation links`, messages);
-    record(JSON.stringify(secondary) === JSON.stringify(["relations", "history"]),
-      `${width}/${scale}: expected two secondary navigation links`, messages);
+    record(JSON.stringify(secondary) === JSON.stringify(["history"]),
+      `${width}/${scale}: expected secondary navigation links`, messages);
     assertPage(doc, "overview", `${width}/${scale} default`, messages);
     record(visible(doc.querySelector("#progress")) && visible(doc.querySelector("#branch-view")) &&
       doc.querySelector("#list-view")?.hidden, `${width}/${scale}: default is not the overview branch`, messages);
@@ -240,15 +333,8 @@ async function runCase(width, scale) {
     const progressURL = new URL(doc.querySelector('#nav [data-page="progress"]')?.href || base.href);
     checkQuery(progressURL, {view: "progress"}, `${width}/${scale} project progress link`, messages);
     checkOmitted(progressURL, ["scope", "mode"], `${width}/${scale} project progress link`, messages);
-    const initialSelectedId = doc.querySelector('#branch-plot [aria-pressed="true"]')?.dataset.branchTask;
-    const initialTaskProgress = doc.querySelector("#task-progress"), initialTaskAgents = doc.querySelector("#task-agents");
-    for (const [link, view] of [[initialTaskProgress, "progress"], [initialTaskAgents, "agents"]]) {
-      const target = link && new URL(link.href, win.location.href);
-      record(Boolean(link && link.localName === "a" && target?.searchParams.get("scope") === "task" &&
-        target.searchParams.get("task") === initialSelectedId &&
-        target.searchParams.get("view") === view),
-      `${width}/${scale}: #task-${view} is not a real selected-task link`, messages);
-    }
+    record(!visible(doc.querySelector("#scope-control")),
+      `${width}/${scale}: overview exposes the removed task-scope selector`, messages);
 
     doc = await followLink(iframe, doc.querySelector('#nav [data-page="progress"]'), "progress",
       `${width}/${scale} global progress`, messages) || doc;
@@ -272,52 +358,80 @@ async function runCase(width, scale) {
     url = currentURL(iframe);
     checkQuery(url, {view: "progress", project: "viewer"}, `${width}/${scale} selected project`, messages);
     checkOmitted(url, ["scope"], `${width}/${scale} selected project`, messages);
-    const detailScope = doc.querySelector("#detail-scope"), scopeControl = doc.querySelector("#scope-control");
-    record(visible(scopeControl) && detailScope?.localName === "select", `${width}/${scale}: project/task scope control is missing`, messages);
-    record(JSON.stringify([...detailScope.options].map(option => option.value)) === JSON.stringify(["project", "task"]),
-      `${width}/${scale}: scope options are not project/task`, messages);
-    const taskOption = doc.querySelector("#scope-task-option");
-    record(Boolean(taskOption && taskOption.value === "task" && !taskOption.hidden && !taskOption.disabled),
-      `${width}/${scale}: selected-task scope option is unavailable`, messages);
-    const selectedProjectTask = url.searchParams.get("task");
-    if (detailScope) {
-      detailScope.value = "task";
-      detailScope.dispatchEvent(new win.Event("change", {bubbles: true}));
-      await waitFor(() => currentURL(iframe)?.searchParams.get("scope") === "task" &&
-        taskRows(iframe.contentDocument).length === 1, `${width}/${scale} task scope`);
+    const list = doc.querySelector("#task-list"), summary = doc.querySelector("#summary");
+    const summaryDisclosure = summary?.closest("details") || summary?.querySelector("details");
+    const summaryFollowsList = Boolean(list && summary &&
+      (list.compareDocumentPosition(summary) & win.Node.DOCUMENT_POSITION_FOLLOWING));
+    record(Boolean(summaryFollowsList && (summary.hidden || summaryDisclosure && !summaryDisclosure.open)),
+      `${width}/${scale}: project summary is not collapsed below the task list`, messages);
+    record(taskRows(doc).every(row => row.localName === "a" && row.href),
+      `${width}/${scale}: task rows are not direct, linkable task controls`, messages);
+    record(!visible(doc.querySelector("#scope-control")),
+      `${width}/${scale}: progress list still shows the task-scope selector`, messages);
+    record(taskRows(doc).every(row => viewerTasks.has(row.dataset.task)),
+      `${width}/${scale}: project list contains a task from another project`, messages);
+
+    const simRow = taskRows(doc).find(row => row.dataset.task === simTask);
+    record(Boolean(simRow), `${width}/${scale}: Sim #122 task row is missing`, messages);
+    if (simRow) {
+      simRow.scrollIntoView({block: "center"});
       await paint(win);
+      const sourceListURL = currentURL(iframe);
+      const sourcePosition = {y: win.scrollY, rowTop: simRow.getBoundingClientRect().top};
+      const rowURL = new URL(simRow.href, win.location.href);
+      checkQuery(rowURL, {view: "overview", mode: "task", project: "viewer", task: simTask},
+        `${width}/${scale} mobile task row`, messages);
+      doc = await followLink(iframe, simRow, "task", `${width}/${scale} mobile task row`, messages) || doc;
+      const detailURL = currentURL(iframe);
+      checkQuery(detailURL, {view: "overview", mode: "task", project: "viewer", task: simTask},
+        `${width}/${scale} task detail`, messages);
+      checkOmitted(detailURL, ["scope"], `${width}/${scale} task detail`, messages);
+      assertPage(doc, "task", `${width}/${scale} task detail`, messages);
+      const title = doc.querySelector("#page-name"), path = doc.querySelector("#full-path");
+      const context = doc.querySelector("#task-context");
+      record(Boolean(visible(title) && normalizedText(title).includes("#122") &&
+        normalizedText(title).includes("Codex作業の引継ぎ")),
+      `${width}/${scale}: task heading omits the PR code or title`, messages);
+      record(Boolean(visible(context) && normalizedText(context).includes("Sim") &&
+        normalizedText(context).includes("#122")),
+        `${width}/${scale}: selected task repository identity is missing`, messages);
+      record(Boolean(visible(path) && normalizedText(path).length > 0),
+        `${width}/${scale}: task dependency detail is missing`, messages);
+      record(Boolean(doc.querySelector("#task-review")?.localName === "a" && visible(doc.querySelector("#task-review"))),
+        `${width}/${scale}: task detail has no review link`, messages);
+      const graphLink = doc.querySelector("#task-overview");
+      record(Boolean(graphLink?.localName === "a" && visible(graphLink)),
+        `${width}/${scale}: task detail has no overview graph breadcrumb`, messages);
+      if (graphLink?.href) checkQuery(new URL(graphLink.href, doc.URL),
+        {view: "overview", mode: "branch", project: "viewer", task: simTask},
+        `${width}/${scale} task graph breadcrumb`, messages);
+      const sourceLink = doc.querySelector("#task-back");
+      const sourceURL = sourceLink?.href && new URL(sourceLink.href, doc.URL);
+      record(Boolean(sourceLink && sourceURL && visible(sourceLink) &&
+        sourceURL.pathname === sourceListURL.pathname && sourceURL.searchParams.get("view") === "progress" &&
+        sourceURL.searchParams.get("project") === "viewer" &&
+        sourceURL.searchParams.get("task") === sourceListURL.searchParams.get("task")),
+      `${width}/${scale}: task detail does not name the actual source list`, messages);
+      record(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1 &&
+        doc.body.scrollWidth <= doc.documentElement.clientWidth + 1,
+      `${width}/${scale}: task detail overflows horizontally`, messages);
+
+      await waitForHistory(iframe, "back", sourceListURL, "progress",
+        `${width}/${scale} browser Back to source list`, messages);
       doc = iframe.contentDocument;
-      const scopedURL = currentURL(iframe);
-      checkQuery(scopedURL, {view: "progress", project: "viewer", scope: "task", task: selectedProjectTask},
-        `${width}/${scale} task scope`, messages);
-      record(doc.querySelector("#detail-scope")?.value === "task" &&
-        doc.querySelector("#scope-task-option")?.selected && visible(doc.querySelector("#scope-selection")),
-        `${width}/${scale}: selected task scope is not reflected in the control`, messages);
-      const scopeLabel = doc.querySelector('#scope-control label[for="detail-scope"]');
-      const scopeSelection = doc.querySelector("#scope-selection");
-      record(Boolean(visible(scopeLabel) && normalizedText(scopeLabel) && visible(scopeSelection)),
-        `${width}/${scale}: visible scope labels are missing`, messages);
-      for (const [element, name] of [[scopeLabel, "control label"], [scopeSelection, "selected task label"]]) {
-        if (!element) continue;
-        const box = element.getBoundingClientRect(), parent = scopeControl.getBoundingClientRect();
-        const sample = {name, width: box.width, height: box.height, scrollWidth: element.scrollWidth,
-          clientWidth: element.clientWidth, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight};
-        (measurement.scopeLabels ||= []).push(sample);
-        record(box.width > 0 && box.height > 0 && box.left >= parent.left - 1 && box.right <= parent.right + 1 &&
-          element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1,
-        `${width}/${scale}: ${name} is clipped or extends beyond #scope-control`, messages);
-      }
-      record(taskRows(doc)[0]?.dataset.task === selectedProjectTask,
-        `${width}/${scale}: task scope shows a different task`, messages);
-      doc.querySelector('#nav [data-page="progress"]')?.focus({preventScroll: true});
-      doc.querySelector('#nav [data-page="progress"]')?.click();
-      await waitFor(() => currentURL(iframe)?.searchParams.get("scope") !== "task" &&
-        taskRows(iframe.contentDocument).length === viewerTasks.size, `${width}/${scale} scope reset`);
-      await paint(win);
+      const restoredRow = taskRows(doc).find(row => row.dataset.task === simTask);
+      record(sameDocumentURL(currentURL(iframe), sourceListURL),
+        `${width}/${scale}: browser Back changed the source list URL`, messages);
+      record(doc.activeElement === restoredRow || doc.activeElement?.dataset.task === simTask,
+        `${width}/${scale}: browser Back did not focus the clicked task row`, messages);
+      record(Math.abs(win.scrollY - sourcePosition.y) <= 1 &&
+        Math.abs((restoredRow?.getBoundingClientRect().top ?? Infinity) - sourcePosition.rowTop) <= 2,
+      `${width}/${scale}: browser Back did not restore the source list position`, messages);
+      await waitForHistory(iframe, "forward", detailURL, "task",
+        `${width}/${scale} browser Forward to task detail`, messages);
       doc = iframe.contentDocument;
-      checkOmitted(currentURL(iframe), ["scope"], `${width}/${scale} scope reset`, messages);
-      record(taskRows(doc).every(row => viewerTasks.has(row.dataset.task)),
-        `${width}/${scale}: project scope contains a task from another project`, messages);
+      record(sameDocumentURL(currentURL(iframe), detailURL) && doc.activeElement?.id === "page-name",
+        `${width}/${scale}: browser Forward did not reopen and focus task detail`, messages);
     }
 
     doc = await followLink(iframe, doc.querySelector('#nav [data-page="overview"]'), "overview",
@@ -334,6 +448,13 @@ async function runCase(width, scale) {
     await paint(win);
     doc = iframe.contentDocument;
     const revealedSim = selectedNode(doc, simTask), revealPlot = doc.querySelector("#branch-plot");
+    checkFocusHistory(doc, {
+      repositoryId: "repo:viewer:sim", repositoryName: "Sim", pr: 122,
+    }, `${width}/${scale} focused Sim #122`, messages);
+    record(normalizedText(doc.querySelector("#branch-selection")).includes("Codex作業の引継ぎ") &&
+      panelEvidence(doc.querySelector("#branch-detail")).includes("Sim") &&
+      !panelEvidence(doc.querySelector("#branch-detail")).includes("別環境の実行を確認"),
+    `${width}/${scale}: Sim focused panel includes the other repository's task`, messages);
     if (revealedSim && revealPlot) {
       const nodeBox = revealedSim.getBoundingClientRect(), plotBox = revealPlot.getBoundingClientRect();
       record(doc.activeElement === revealedSim && nodeBox.left >= plotBox.left - 1 && nodeBox.right <= plotBox.right + 1,
@@ -341,34 +462,79 @@ async function runCase(width, scale) {
       measurement.intentionalReveal = {task: simTask, plotScrollLeft: revealPlot.scrollLeft,
         selectedNode: {left: nodeBox.left, right: nodeBox.right, width: nodeBox.width}};
     }
-    const scopedProgress = doc.querySelector("#task-progress"), scopedAgents = doc.querySelector("#task-agents");
-    for (const [link, view] of [[scopedProgress, "progress"], [scopedAgents, "agents"]]) {
-      const target = link && new URL(link.href, win.location.href);
-      record(Boolean(link && target?.searchParams.get("view") === view && target.searchParams.get("scope") === "task" &&
-        target.searchParams.get("project") === "viewer" && target.searchParams.get("task") === simTask),
-      `${width}/${scale}: task-scoped ${view} URL is not canonical`, messages);
+    record(normalizedText(doc.querySelector("#branch-selection")).includes("#122") &&
+      normalizedText(doc.querySelector("#branch-selection")).includes("Codex作業の引継ぎ"),
+    `${width}/${scale}: graph selection preview is not compact task context`, messages);
+    const relatedDevice = doc.querySelector(`#branch-detail .focus-related[data-focus-task="${CSS.escape(deviceTask)}"]`);
+    if (relatedDevice) {
+      const pageYBeforeRelated = win.scrollY;
+      relatedDevice.click();
+      await waitFor(() => currentURL(iframe)?.searchParams.get("task") === deviceTask &&
+        currentURL(iframe)?.searchParams.get("mode") === "branch" &&
+        selectedNode(iframe.contentDocument, deviceTask)?.getAttribute("aria-pressed") === "true",
+      `${width}/${scale} compact related-task selection`);
+      await paint(win);
+      doc = iframe.contentDocument;
+      record(visible(doc.querySelector("#branch-view")) && !visible(doc.querySelector("#task-detail")) &&
+        Math.abs(win.scrollY - pageYBeforeRelated) <= 1 && doc.activeElement?.dataset.branchTask === deviceTask,
+      `${width}/${scale}: related-task selection left graph context, moved the page, or failed to focus its node`, messages);
+      checkFocusHistory(doc, {
+        repositoryId: "repo:viewer:device", repositoryName: "Device", pr: 122, ciStatus: "成功",
+      }, `${width}/${scale} focused Device #122`, messages);
+      record(normalizedText(doc.querySelector("#branch-selection")).includes("別環境の実行を確認") &&
+        panelEvidence(doc.querySelector("#branch-detail")).includes("Device") &&
+        !panelEvidence(doc.querySelector("#branch-detail")).includes("Codex作業の引継ぎ"),
+      `${width}/${scale}: Device focused panel includes Sim's PR #122`, messages);
+      const simAgain = selectedNode(doc, simTask);
+      simAgain?.click();
+      await waitFor(() => currentURL(iframe)?.searchParams.get("task") === simTask &&
+        selectedNode(iframe.contentDocument, simTask)?.getAttribute("aria-pressed") === "true",
+      `${width}/${scale} return graph focus to Sim`);
+      await paint(win);
+      doc = iframe.contentDocument;
+    } else {
+      record(false, `${width}/${scale}: compact related Device #122 control is missing`, messages);
     }
-
-    scopedProgress?.focus({preventScroll: true});
-    doc = await followLink(iframe, scopedProgress, "progress", `${width}/${scale} scoped task progress`, messages) || doc;
-    url = currentURL(iframe);
-    checkQuery(url, {view: "progress", project: "viewer", task: simTask, scope: "task"},
-      `${width}/${scale} scoped task progress`, messages);
-    record(taskRows(doc).length === 1 && taskRows(doc)[0]?.dataset.task === simTask,
-      `${width}/${scale}: scoped task progress contains more than the selected task`, messages);
-    const progressOrigin = new URL("./index.html", location.href);
-    progressOrigin.searchParams.set("project", "viewer");
-    progressOrigin.searchParams.set("task", simTask);
-    progressOrigin.searchParams.set("view", "overview");
-    progressOrigin.searchParams.set("mode", "branch");
-    const originLinkId = "task-progress";
-    await waitForHistory(iframe, "back", progressOrigin, "overview", `${width}/${scale} back from scoped progress`, messages);
-    doc = iframe.contentDocument;
-    record(doc.activeElement?.id === originLinkId,
-      `${width}/${scale}: browser Back did not focus the launching task-progress link`, messages);
-    const selectedAfterBack = selectedNode(doc, simTask);
-    record(Boolean(selectedAfterBack && selectedAfterBack.getAttribute("aria-pressed") === "true"),
-      `${width}/${scale}: browser Back lost the overview selection`, messages);
+    record(Boolean(doc.querySelector('#branch-view a[href="#branch-selection"]')),
+      `${width}/${scale}: overview lost the selected-task focus jump`, messages);
+    const branchReview = doc.querySelector("#branch-review");
+    const branchDetail = doc.querySelector("#branch-detail");
+    const relatedControls = [...(branchDetail?.querySelectorAll("[data-focus-task]") || [])];
+    record(Boolean(visible(branchDetail) && relatedControls.length &&
+      relatedControls.every(control => control.localName === "button")),
+    `${width}/${scale}: focused-task panel is missing compact related-task controls`, messages);
+    record(!visible(branchReview) && !branchDetail?.querySelector(".selected-node") &&
+      !branchDetail?.querySelector("ol.path, .full-path"),
+    `${width}/${scale}: graph renders a competing review or full dependency path`, messages);
+    const graphTaskLinks = [...doc.querySelectorAll('#branch-view a[href*="mode=task"]')];
+    record(graphTaskLinks.length === 1 && graphTaskLinks[0]?.id === "open-task",
+      `${width}/${scale}: graph has competing full-task destinations`, messages);
+    const openTask = doc.querySelector("#open-task");
+    record(Boolean(openTask?.localName === "a" && visible(openTask)),
+      `${width}/${scale}: graph selection has no single task-detail link`, messages);
+    if (openTask?.href) {
+      const graphURL = currentURL(iframe);
+      const graphPosition = {left: revealPlot?.scrollLeft ?? 0, top: revealPlot?.scrollTop ?? 0, y: win.scrollY};
+      const openTaskURL = new URL(openTask.href, win.location.href);
+      checkQuery(openTaskURL, {view: "overview", mode: "task", project: "viewer", task: simTask},
+        `${width}/${scale} graph task link`, messages);
+      doc = await followLink(iframe, openTask, "task", `${width}/${scale} graph task link`, messages) || doc;
+      const taskBack = doc.querySelector("#task-back");
+      const backURL = taskBack?.href && new URL(taskBack.href, doc.URL);
+      record(Boolean(backURL && backURL.pathname === graphURL.pathname &&
+        backURL.searchParams.get("view") === "overview" && backURL.searchParams.get("mode") === "branch" &&
+        backURL.searchParams.get("task") === simTask && backURL.searchParams.get("project") === "viewer"),
+      `${width}/${scale}: task detail does not name the source graph`, messages);
+      await waitForHistory(iframe, "back", graphURL, "overview", `${width}/${scale} browser Back to graph`, messages);
+      doc = iframe.contentDocument;
+      const restoredPlot = doc.querySelector("#branch-plot");
+      record(doc.activeElement?.id === "open-task" && restoredPlot?.scrollLeft === graphPosition.left &&
+        restoredPlot?.scrollTop === graphPosition.top && win.scrollY === graphPosition.y,
+      `${width}/${scale}: browser Back did not restore graph focus and position`, messages);
+      await waitForHistory(iframe, "forward", openTaskURL, "task", `${width}/${scale} browser Forward to detail`, messages);
+      doc = iframe.contentDocument;
+      record(doc.activeElement?.id === "page-name", `${width}/${scale}: Forward did not focus task detail`, messages);
+    }
 
     doc = await followLink(iframe, doc.querySelector('#nav [data-page="progress"]'), "progress",
       `${width}/${scale} global project progress`, messages) || doc;
@@ -384,52 +550,79 @@ async function runCase(width, scale) {
         `${width}/${scale}: overview return did not reveal the selected node`, messages);
     }
 
+    const graphProject = doc.querySelector("#project");
+    if (graphProject) {
+      graphProject.value = "hub";
+      graphProject.dispatchEvent(new win.Event("change", {bubbles: true}));
+      await waitFor(() => currentURL(iframe)?.searchParams.get("project") === "hub" &&
+        visible(iframe.contentDocument.querySelector("#branch-view")), `${width}/${scale} Hub graph project`);
+      const hub024 = selectedNode(iframe.contentDocument, "HUB-024");
+      hub024?.click();
+      await waitFor(() => currentURL(iframe)?.searchParams.get("task") === "HUB-024" &&
+        selectedNode(iframe.contentDocument, "HUB-024")?.getAttribute("aria-pressed") === "true",
+      `${width}/${scale} focused HUB-024`);
+      await paint(win);
+      doc = iframe.contentDocument;
+      checkFocusHistory(doc, {
+        repositoryId: "repo-hub", repositoryName: "project-overview", pr: 24,
+        ciText: "overview-tests", ciStatus: "実行中",
+      }, `${width}/${scale} focused HUB-024 history`, messages);
+      const hub026 = selectedNode(doc, "HUB-026");
+      hub026?.click();
+      await waitFor(() => currentURL(iframe)?.searchParams.get("task") === "HUB-026" &&
+        selectedNode(iframe.contentDocument, "HUB-026")?.getAttribute("aria-pressed") === "true",
+      `${width}/${scale} focused HUB-026`);
+      await paint(win);
+      doc = iframe.contentDocument;
+      checkFocusHistory(doc, {
+        repositoryId: "repo-hub", repositoryName: "project-overview",
+      }, `${width}/${scale} HUB-026 missing history`, messages);
+
+      graphProject.value = "viewer";
+      graphProject.dispatchEvent(new win.Event("change", {bubbles: true}));
+      await waitFor(() => currentURL(iframe)?.searchParams.get("project") === "viewer" &&
+        visible(iframe.contentDocument.querySelector("#branch-view")), `${width}/${scale} restore viewer graph`);
+      doc = iframe.contentDocument;
+      const restoreSim = selectedNode(doc, simTask);
+      restoreSim?.click();
+      await waitFor(() => currentURL(iframe)?.searchParams.get("task") === simTask &&
+        selectedNode(iframe.contentDocument, simTask)?.getAttribute("aria-pressed") === "true",
+      `${width}/${scale} restore Sim graph selection`);
+      await paint(win);
+      doc = iframe.contentDocument;
+    }
+
     const paperNode = selectedNode(doc, paperTask);
     record(Boolean(paperNode), `${width}/${scale}: viewer Paper node is missing`, messages);
     paperNode?.click();
-    await waitFor(() => currentURL(iframe)?.searchParams.get("task") === paperTask,
-      `${width}/${scale} selected empty-agent task`);
+    await waitFor(() => currentURL(iframe)?.searchParams.get("task") === paperTask &&
+      currentURL(iframe)?.searchParams.get("mode") === "branch",
+    `${width}/${scale} selected Paper graph task`);
     await paint(win);
     doc = iframe.contentDocument;
-    const taskAgents = doc.querySelector("#task-agents");
     const currentPlot = doc.querySelector("#branch-plot");
-    if (currentPlot && currentPlot.scrollWidth > currentPlot.clientWidth + 1) {
-      currentPlot.scrollLeft = 0;
-      await paint(win);
-      measurement.pannedBeforeAgents = {left: currentPlot.scrollLeft, selectedNodeVisible: (() => {
-        const node = selectedNode(doc, paperTask), box = node?.getBoundingClientRect(), view = currentPlot.getBoundingClientRect();
-        return Boolean(box && box.left >= view.left - 1 && box.right <= view.right + 1);
-      })()};
-    }
-    const beforeAgents = currentPlot ? {left: currentPlot.scrollLeft, top: currentPlot.scrollTop, y: win.scrollY} : null;
-    taskAgents?.focus({preventScroll: true});
-    doc = await followLink(iframe, taskAgents, "agents", `${width}/${scale} scoped empty agents`, messages) || doc;
-    url = currentURL(iframe);
-    checkQuery(url, {view: "agents", project: "viewer", task: paperTask, scope: "task"},
-      `${width}/${scale} scoped empty agents`, messages);
-    record(agentGroups(doc).length === 0 && visible(doc.querySelector("#agent-map .agent-empty")) &&
-      Boolean(normalizedText(doc.querySelector("#agent-map .agent-empty"))),
-      `${width}/${scale}: an agentless task has no empty-state message`, messages);
-    const overviewFromAgents = new URL("./index.html", location.href);
-    overviewFromAgents.searchParams.set("project", "viewer");
-    overviewFromAgents.searchParams.set("task", paperTask);
-    overviewFromAgents.searchParams.set("view", "overview");
-    overviewFromAgents.searchParams.set("mode", "branch");
-    await waitForHistory(iframe, "back", overviewFromAgents, "overview", `${width}/${scale} back from scoped agents`, messages);
-    doc = iframe.contentDocument;
-    record(doc.activeElement?.id === "task-agents",
-      `${width}/${scale}: browser Back did not focus the launching task-agents link`, messages);
-    if (beforeAgents && doc.querySelector("#branch-plot")) {
+    record(normalizedText(doc.querySelector("#branch-selection")).includes("#126") &&
+      normalizedText(doc.querySelector("#branch-selection")).includes("Simの結果を反映"),
+    `${width}/${scale}: selecting a graph node did not update its compact preview`, messages);
+    const paperOpen = doc.querySelector("#open-task"), paperGraphURL = currentURL(iframe);
+    const paperGraphPosition = currentPlot ? {left: currentPlot.scrollLeft, top: currentPlot.scrollTop, y: win.scrollY} : null;
+    record(Boolean(paperOpen?.localName === "a" && visible(paperOpen)),
+      `${width}/${scale}: selected Paper task has no single detail link`, messages);
+    if (paperOpen?.href) {
+      const paperTaskURL = new URL(paperOpen.href, win.location.href);
+      checkQuery(paperTaskURL, {view: "overview", mode: "task", project: "viewer", task: paperTask},
+        `${width}/${scale} Paper task link`, messages);
+      doc = await followLink(iframe, paperOpen, "task", `${width}/${scale} Paper task link`, messages) || doc;
+      record(visible(doc.querySelector("#task-detail")) &&
+        normalizedText(doc.querySelector("#page-name")).includes("#126"),
+      `${width}/${scale}: Paper did not open its Overview-owned task detail`, messages);
+      await waitForHistory(iframe, "back", paperGraphURL, "overview", `${width}/${scale} Back to Paper graph`, messages);
+      doc = iframe.contentDocument;
       const restoredPlot = doc.querySelector("#branch-plot");
-      record(restoredPlot.scrollLeft === beforeAgents.left && restoredPlot.scrollTop === beforeAgents.top &&
-        win.scrollY === beforeAgents.y, `${width}/${scale}: browser Back did not restore overview scroll`, messages);
-      const selected = selectedNode(doc, paperTask);
-      if (measurement.pannedBeforeAgents?.selectedNodeVisible === false) {
-        const box = selected?.getBoundingClientRect(), view = restoredPlot.getBoundingClientRect();
-        record(restoredPlot.scrollLeft === measurement.pannedBeforeAgents.left && Boolean(box &&
-          (box.left < view.left - 1 || box.right > view.right + 1)),
-        `${width}/${scale}: overview Back did not preserve the deliberately panned plot`, messages);
-      }
+      record(Boolean(selectedNode(doc, paperTask)?.getAttribute("aria-pressed") === "true" && paperGraphPosition &&
+        restoredPlot?.scrollLeft === paperGraphPosition.left && restoredPlot?.scrollTop === paperGraphPosition.top &&
+        win.scrollY === paperGraphPosition.y),
+      `${width}/${scale}: Back did not restore the selected Paper graph and position`, messages);
     }
 
     doc = await followLink(iframe, doc.querySelector('#nav [data-page="agents"]'), "agents",
@@ -439,6 +632,27 @@ async function runCase(width, scale) {
     checkOmitted(url, ["scope"], `${width}/${scale} global project agents`, messages);
     record(agentGroups(doc).length > 0 && agentGroups(doc).every(group => viewerTasks.has(group.dataset.taskId)),
       `${width}/${scale}: global agents did not show the selected project's agent groups`, messages);
+    const agentsSourceURL = currentURL(iframe);
+    const agentTaskLink = doc.querySelector(`#agent-map [data-task-id="${CSS.escape(simTask)}"] [data-focus-task]`);
+    record(Boolean(agentTaskLink && visible(agentTaskLink)),
+      `${width}/${scale}: project agent map has no task-detail control`, messages);
+    if (agentTaskLink) {
+      agentTaskLink.click();
+      await waitForRoute(iframe, makeURL("./index.html", {
+        view: "overview", mode: "task", project: "viewer", task: simTask,
+      }), "task", `${width}/${scale} agent task link`, messages);
+      doc = iframe.contentDocument;
+      record(visible(doc.querySelector("#task-detail")),
+        `${width}/${scale}: agent task link did not open Overview detail`, messages);
+      const source = doc.querySelector("#task-back");
+      record(Boolean(source?.href && new URL(source.href, doc.URL).searchParams.get("view") === "agents"),
+        `${width}/${scale}: agent task detail did not expose its source`, messages);
+      await waitForHistory(iframe, "back", agentsSourceURL, "agents",
+        `${width}/${scale} Back to project agents`, messages);
+      doc = iframe.contentDocument;
+      record(doc.activeElement?.dataset.focusTask === simTask,
+        `${width}/${scale}: Back did not focus the originating agent task control`, messages);
+    }
 
     doc = await followLink(iframe, doc.querySelector('#secondary-nav [data-page="history"]'), "history",
       `${width}/${scale} history route`, messages) || doc;
@@ -447,16 +661,10 @@ async function runCase(width, scale) {
     checkOmitted(url, ["scope"], `${width}/${scale} history route`, messages);
     record(doc.querySelectorAll("#review-list .history-row").length > 0,
       `${width}/${scale}: project history has no review rows`, messages);
-    const agentsURL = new URL("./index.html", location.href);
-    agentsURL.searchParams.set("project", "viewer");
-    agentsURL.searchParams.set("task", paperTask);
-    agentsURL.searchParams.set("view", "agents");
+    const agentsURL = makeURL("./index.html", {project: "viewer", view: "agents"});
     await waitForHistory(iframe, "back", agentsURL, "agents", `${width}/${scale} browser Back from history`, messages);
     doc = iframe.contentDocument;
-    const historyURL = new URL("./index.html", location.href);
-    historyURL.searchParams.set("project", "viewer");
-    historyURL.searchParams.set("task", paperTask);
-    historyURL.searchParams.set("view", "history");
+    const historyURL = makeURL("./index.html", {project: "viewer", view: "history"});
     await waitForHistory(iframe, "forward", historyURL, "history", `${width}/${scale} browser Forward to history`, messages);
 
     const historyDirect = makeURL("./index.html", {view: "history", project: "viewer"});
@@ -475,25 +683,81 @@ async function runCase(width, scale) {
       `${width}/${scale} bare default after stored history`, messages);
     record(iframe.contentWindow.scrollY === 0, `${width}/${scale}: bare default inherited a previous scroll position`, messages);
 
-    const directTaskAgents = makeURL("./index.html", {view: "agents", project: "viewer", task: paperTask, scope: "task"});
-    doc = await loadDirect(iframe, directTaskAgents, scale, `${width}/${scale} direct task agents`);
-    assertPage(doc, "agents", `${width}/${scale} direct task agents`, messages);
-    record(currentURL(iframe)?.searchParams.get("scope") === "task" && agentGroups(doc).length === 0 &&
-      visible(doc.querySelector("#agent-map .agent-empty")), `${width}/${scale}: direct task-agent link did not survive`, messages);
-    await reloadFrame(iframe, scale, `${width}/${scale} direct task agents`);
-    record(agentGroups(iframe.contentDocument).length === 0 &&
-      visible(iframe.contentDocument.querySelector("#agent-map .agent-empty")),
-      `${width}/${scale}: reload lost task-scoped empty agents`, messages);
-
-    const directRelations = makeURL("./index.html", {view: "relations", project: "viewer", task: "VIEW-012"});
-    doc = await loadDirect(iframe, directRelations, scale, `${width}/${scale} direct relations`);
-    assertPage(doc, "relations", `${width}/${scale} direct relations`, messages);
-    record(doc.querySelector("#path-task")?.value === "VIEW-012" &&
+    const directSimTask = makeURL("./index.html", {
+      view: "overview", mode: "task", project: "viewer", task: simTask,
+    });
+    doc = await loadDirect(iframe, directSimTask, scale, `${width}/${scale} direct Sim task`);
+    assertPage(doc, "task", `${width}/${scale} direct Sim task`, messages);
+    checkQuery(currentURL(iframe), {view: "overview", mode: "task", project: "viewer", task: simTask},
+      `${width}/${scale} direct Sim task`, messages);
+    record(doc.activeElement?.id === "page-name",
+      `${width}/${scale}: direct task deep link did not focus its heading`, messages);
+    record(visible(doc.querySelector("#task-context")) && normalizedText(doc.querySelector("#task-context")).includes("Sim") &&
       normalizedText(doc.querySelector("#full-path")).length > 0,
-      `${width}/${scale}: direct relation link lost the selected task`, messages);
+      `${width}/${scale}: Sim detail does not retain repository identity and related tasks`, messages);
+
+    const related = doc.querySelector(`#full-path [data-focus-task="${CSS.escape(deviceTask)}"]`);
+    record(Boolean(related && visible(related)), `${width}/${scale}: related Device #122 task is missing`, messages);
+    if (related) {
+      related.click();
+      await waitForRoute(iframe, makeURL("./index.html", {
+        view: "overview", mode: "task", project: "viewer", task: deviceTask,
+      }), "task", `${width}/${scale} related Device task`, messages);
+      doc = iframe.contentDocument;
+      record(normalizedText(doc.querySelector("#page-name")).includes("#122") &&
+        normalizedText(doc.querySelector("#page-name")).includes("別環境の実行を確認") &&
+        normalizedText(doc.querySelector("#task-context")).includes("Device"),
+      `${width}/${scale}: related task did not preserve the distinct Device #122 identity`, messages);
+      await waitForHistory(iframe, "back", directSimTask, "task", `${width}/${scale} Back from related task`, messages);
+      doc = iframe.contentDocument;
+      record(doc.querySelector("#page-name")?.textContent.includes("Codex作業の引継ぎ"),
+        `${width}/${scale}: Back from related task did not restore the source detail`, messages);
+    }
+
+    const simReview = await followTaskReview(iframe, simTask, "repo:viewer:sim", "Sim", scale,
+      `${width}/${scale} Sim #122`, messages);
+    const directDeviceTask = makeURL("./index.html", {
+      view: "overview", mode: "task", project: "viewer", task: deviceTask,
+    });
+    doc = await loadDirect(iframe, directDeviceTask, scale, `${width}/${scale} direct Device task`);
+    record(normalizedText(doc.querySelector("#page-name")).includes("別環境の実行を確認") &&
+      normalizedText(doc.querySelector("#task-context")).includes("Device"),
+    `${width}/${scale}: direct Device detail was confused with Sim #122`, messages);
+    const deviceReview = await followTaskReview(iframe, deviceTask, "repo:viewer:device", "Device", scale,
+      `${width}/${scale} Device #122`, messages);
+    record(Boolean(simReview && deviceReview && simReview.repository !== deviceReview.repository),
+      `${width}/${scale}: duplicate PR #122 review routes share repository identity`, messages);
+
+    const legacyTaskProgress = makeURL("./index.html", {
+      view: "progress", project: "viewer", task: simTask, scope: "task",
+    });
+    doc = await loadDirect(iframe, legacyTaskProgress, scale, `${width}/${scale} legacy task progress`, directSimTask);
+    assertPage(doc, "task", `${width}/${scale} legacy task progress`, messages);
+    checkOmitted(currentURL(iframe), ["scope"], `${width}/${scale} legacy task progress`, messages);
+    const legacyTaskAgents = makeURL("./index.html", {
+      view: "agents", project: "viewer", task: paperTask, scope: "task",
+    });
+    const directPaperTask = makeURL("./index.html", {
+      view: "overview", mode: "task", project: "viewer", task: paperTask,
+    });
+    doc = await loadDirect(iframe, legacyTaskAgents, scale, `${width}/${scale} legacy task agents`, directPaperTask);
+    assertPage(doc, "task", `${width}/${scale} legacy task agents`, messages);
+    checkOmitted(currentURL(iframe), ["scope"], `${width}/${scale} legacy task agents`, messages);
+    await reloadFrame(iframe, scale, `${width}/${scale} legacy task agents`);
+    assertPage(iframe.contentDocument, "task", `${width}/${scale} reloaded legacy task agents`, messages);
+
+    const legacyRelations = makeURL("./index.html", {view: "relations", project: "viewer", task: "VIEW-012"});
+    const directViewerTask = makeURL("./index.html", {
+      view: "overview", mode: "task", project: "viewer", task: "VIEW-012",
+    });
+    doc = await loadDirect(iframe, legacyRelations, scale, `${width}/${scale} legacy relations`, directViewerTask);
+    assertPage(doc, "task", `${width}/${scale} legacy relations`, messages);
+    record(visible(doc.querySelector("#full-path")) && normalizedText(doc.querySelector("#full-path")).length > 0,
+      `${width}/${scale}: legacy relations did not open task detail`, messages);
 
     const legacyBranch = makeURL("./index.html", {view: "progress", mode: "branch", project: "viewer", task: simTask});
-    doc = await loadDirect(iframe, legacyBranch, scale, `${width}/${scale} legacy branch route`);
+    const canonicalBranch = makeURL("./index.html", {view: "overview", mode: "branch", project: "viewer", task: simTask});
+    doc = await loadDirect(iframe, legacyBranch, scale, `${width}/${scale} legacy branch route`, canonicalBranch);
     record(visible(doc.querySelector("#branch-view")) &&
       doc.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page" &&
       selectedNode(doc, simTask)?.getAttribute("aria-pressed") === "true",
@@ -502,44 +766,6 @@ async function runCase(width, scale) {
     record(visible(iframe.contentDocument.querySelector("#branch-view")) &&
       selectedNode(iframe.contentDocument, simTask)?.getAttribute("aria-pressed") === "true",
       `${width}/${scale}: reload lost the legacy branch route`, messages);
-
-    const reviewRoute = makeURL("./index.html", {view: "overview", mode: "branch", project: "viewer", task: simTask});
-    doc = await loadDirect(iframe, reviewRoute, scale, `${width}/${scale} review origin`);
-    const reviewLink = doc.querySelector("#branch-review");
-    record(visible(reviewLink) && Boolean(reviewLink?.href), `${width}/${scale}: overview review link is missing`, messages);
-    if (reviewLink?.href) {
-      const reviewURL = new URL(reviewLink.href, win.location.href);
-      await followLink(iframe, reviewLink, "review", `${width}/${scale} review page`, messages);
-      const reviewDoc = iframe.contentDocument;
-      record(reviewURL.pathname.endsWith("/review.html") && visible(reviewDoc.querySelector("#review-context")),
-        `${width}/${scale}: selected task review route did not load`, messages);
-      const backToMap = reviewDoc.querySelector("#back-to-map");
-      const backURL = backToMap?.href && new URL(backToMap.href, reviewDoc.URL);
-      record(Boolean(backURL && backURL.hash === "#branch-review" && backURL.searchParams.get("view") === "overview" &&
-        backURL.searchParams.get("mode") === "branch" && backURL.searchParams.get("task") === simTask),
-        `${width}/${scale}: review return link did not preserve the overview route`, messages);
-      if (backToMap && backURL) {
-        const expectedMapURL = new URL(backURL.href);
-        expectedMapURL.hash = "";
-        const reviewDocument = reviewDoc;
-        const mapLoaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once: true}));
-        backToMap.click();
-        await mapLoaded;
-        await waitFor(() => currentURL(iframe)?.href === expectedMapURL.href &&
-          iframe.contentDocument !== reviewDocument && iframe.contentDocument?.readyState === "complete" &&
-          visible(iframe.contentDocument.querySelector("#branch-view")), `${width}/${scale} review return full route`);
-        doc = iframe.contentDocument;
-        record(doc.activeElement?.id === "branch-review",
-          `${width}/${scale}: review return did not focus the originating review link`, messages);
-        record(doc.querySelector("#path-task")?.value === simTask &&
-          selectedNode(doc, simTask)?.getAttribute("aria-pressed") === "true" &&
-          doc.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page",
-          `${width}/${scale}: review return lost the selected overview route`, messages);
-        setRootText(iframe, scale);
-        await paint(iframe.contentWindow);
-        doc = iframe.contentDocument;
-      }
-    }
 
     checkNoExternalResources(iframe, `${width}/${scale} final`, messages);
     checkGeometry(iframe, width, scale, `${width}/${scale} final`, messages, measurement);
@@ -566,13 +792,12 @@ result.textContent = JSON.stringify({
   viewports: [320, 390, 960],
   rootTextScalePercent: [100, 200],
   verified: [
-    "default overview and canonical primary/secondary navigation",
-    "project selector, project scope, selected-task scope, and reversal",
-    "scoped task-progress and task-agents links versus project navigation",
-    "empty task agents and project agent groups",
-    "browser back/forward focus and scroll restoration",
-    "direct project-only, scoped, relations, history, and legacy routes with reload",
-    "review return, selected-node focus, and branch plot geometry",
+    "default overview graph, project task list, and single-task detail route",
+    "mobile row anchors, collapsed summary, actual source URL, and Back/Forward position",
+    "focused-task related controls and exact PR/CI history, including missing records",
+    "repository-specific Sim and Device #122 details and review returns",
+    "project-scoped progress, agents, and history; legacy task and relations routes",
+    "200% reflow, selected-node focus, and branch plot geometry",
   ],
   cases,
   measurements,

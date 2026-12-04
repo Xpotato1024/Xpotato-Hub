@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tasks, edges, repositories } from "./demo.mjs";
+import { tasks, edges, repositories, demoFrame } from "./demo.mjs";
+import { focusedTaskHTML } from "./views.mjs";
 import { buildPrerequisiteGraph } from "./domain/graph.mjs";
 import { pathHTML } from "./ui/graph.mjs";
 
@@ -14,6 +15,32 @@ const frame = { now: Date.parse("2026-12-05T09:00:00+09:00"), state: {} };
 const renderSelected = (selected, _frame, _catalog, compact) =>
   '<div class="selected-node" data-compact="' + String(compact) + '"><span>' + selected.code +
   "</span> " + selected.title + "</div>";
+
+test("the map selection shows immediate neighbors and only that task's observed PR and CI", () => {
+  const panel = id => focusedTaskHTML(task(id), demoFrame(0), catalog);
+  const current = panel("HUB-024");
+  assert.match(current, /data-focus-task="HUB-021"/);
+  assert.match(current, /data-focus-task="HUB-025"/);
+  assert.doesNotMatch(current, /data-focus-task="HUB-026"/);
+  assert.match(current, /#24/);
+  assert.match(current, /overview-tests/);
+  assert.match(current, /08:58:45/);
+  assert.match(current, /08:59:30/);
+
+  const missing = panel("HUB-026");
+  assert.match(missing, /data-focus-task="HUB-021"/);
+  assert.doesNotMatch(missing, /<time\b|overview-tests|#24/);
+  assert.match(missing, /記録なし|記録はありません|未観測/);
+
+  const sim = panel("task:viewer:sim:pr:122");
+  const device = panel("task:viewer:device:pr:122");
+  assert.match(sim, /#122/);
+  assert.match(device, /#122/);
+  assert.match(sim, /08:59:30/);
+  assert.doesNotMatch(sim, /08:59:40/);
+  assert.match(device, /08:59:40/);
+  assert.doesNotMatch(device, /08:59:30/);
+});
 
 test("selected Hub task keeps its direct predecessor and successor routes", () => {
   const result = buildPrerequisiteGraph(catalog, task("HUB-024"));

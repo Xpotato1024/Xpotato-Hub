@@ -102,3 +102,21 @@ export function pathHTML(selected, frame, catalog, compact = false, renderSelect
   return '<ol class="path">' + stage("before", "前の作業", before) +
     stage("current", "選択中", selectedMarkup) + stage("after", "後続", after) + "</ol>";
 }
+
+/** Render a task-first detail page while keeping relationship data fail-closed. */
+export function detailPathHTML(selected, frame, catalog, renderSelected) {
+  if (!selected) return '<p class="empty">対象タスクはありません。</p>';
+  if (typeof renderSelected !== "function") return failClosed("selected-renderer");
+  if (!frame || typeof frame !== "object") return failClosed("renderer-or-frame");
+  const selectedMarkup = renderSelected(selected, frame, catalog, false);
+  if (typeof selectedMarkup !== "string" || !selectedMarkup.trim()) return failClosed("selected-renderer");
+  const current = '<section class="task-current" aria-label="選択中のタスク">' + selectedMarkup + "</section>";
+  const graph = buildPrerequisiteGraph(catalog, selected);
+  if (!graph.ok) return current + '<section class="detail-section relationship-section"><h2>依存関係</h2>' +
+    failClosed(graph.code) + '<p class="path-empty graph-invalid">依存関係を検証できないため、先行・後続タスクを表示しません。</p></section>';
+  const before = '<section class="detail-section relationship-section"><h2>先行タスク</h2>' +
+    neighborStage("before", graph.before, graph.counts.before, graph.selected, catalog) + "</section>";
+  const after = '<section class="detail-section relationship-section"><h2>後続タスク</h2>' +
+    neighborStage("after", graph.after, graph.counts.after, graph.selected, catalog) + "</section>";
+  return current + before + after;
+}

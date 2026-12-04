@@ -1,6 +1,6 @@
 import { demoFrame, edges, tasks } from "./demo.mjs";
 import { activity } from "./model.mjs";
-import { agentMapHTML, pathHTML, rowHTML, rowLabel } from "./views.mjs";
+import { agentMapHTML, taskDetailHTML, rowHTML, rowLabel } from "./views.mjs";
 import { updatePanel } from "./ui/panel.mjs";
 
 const output = document.getElementById("result");
@@ -75,7 +75,13 @@ async function runCase(width, scale) {
     const afterTick = activity(tick.state, liveTask, tick.now).runs.length;
     record(afterTick > beforeTick, `${width}px deterministic demo tick did not add a run`);
 
+      const summary = one("#summary").closest("details");
+      record(!summary.open && Boolean(taskRows.at(-1).compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING),
+        `${width}/${scale} task rows should precede collapsed counts`);
+      summary.open = true;
       const metrics = all("#summary .metric").map(rect), nav = all('#nav a[data-page]').map(rect);
+      record(metrics.every(box => box.height > 0 && box.width > 0), `${width}/${scale} expanded counts are hidden`);
+      summary.open = false;
       const rows = all("#task-list .editorial-row").map(rect);
       sameSize(metrics, `${width}/${scale} metrics`); noOverlap(metrics, `${width}/${scale} metrics`);
       sameSize(nav, `${width}/${scale} navigation`); noOverlap(nav, `${width}/${scale} navigation`);
@@ -92,8 +98,8 @@ async function runCase(width, scale) {
       const detailRow = all("#task-list .editorial-row").find(row => row.dataset.task === "HUB-024") || taskRows[0];
       detailRow?.click(); await paint(win);
       const fullPath = one("#full-path"), selected = one("#full-path .selected-node");
-      const selectedTitle = selected?.querySelector("strong");
-      record(one("#relations")?.hidden === false && selectedTitle?.textContent.includes(liveTask?.title || ""),
+      const selectedTitle = one("#page-name");
+      record(one("#task-detail")?.hidden === false && selected && selectedTitle.textContent.includes(liveTask.title),
         `${width}/${scale} selected detail is missing its full title`);
       record(fullPath?.getAttribute("role") === "region" && (fullPath?.tabIndex ?? -1) >= 0,
         `${width}/${scale} detail region is not keyboard accessible`);
@@ -108,16 +114,14 @@ async function runCase(width, scale) {
       const shortTitleHeight = selectedTitle ? rect(selectedTitle).height : 0;
       if (fullPath && liveTask) {
         const detailStyle = win.getComputedStyle(fullPath);
-        record(detailStyle.overflowY === "auto" || detailStyle.overflowY === "scroll",
-          `${width}/${scale} details do not provide a scrollable region`);
+        record(detailStyle.overflowY === "visible",
+          `${width}/${scale} detail content should use document scrolling`);
         const longTask = { ...liveTask, title: longTitle };
         const longCatalog = { ...catalog, byId: new Map(catalog.byId).set(longTask.id, longTask) };
-        fullPath.innerHTML = pathHTML(longTask, fixtureFrame(longTask, base.now, 1), longCatalog);
+        fullPath.innerHTML = taskDetailHTML(longTask, fixtureFrame(longTask, base.now, 1), longCatalog);
+        selectedTitle.textContent = longTask.code + " " + longTask.title;
         await paint(win);
-        const longDetail = one("#full-path .selected-node");
-        record(longDetail?.querySelector("strong")?.textContent === longTitle,
-          `${width}/${scale} selected details truncated the long title`);
-        record(Boolean(longDetail && rect(longDetail.querySelector("strong")).height > shortTitleHeight),
+        record(rect(selectedTitle).height > shortTitleHeight && selectedTitle.scrollHeight <= selectedTitle.clientHeight + 1,
           `${width}/${scale} long detail did not wrap into readable content`);
         record(fullPath.scrollWidth <= fullPath.clientWidth + 1, `${width}/${scale} details overflow horizontally`);
         record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} detail page overflows horizontally`);
@@ -142,10 +146,10 @@ async function runCase(width, scale) {
       record(map.scrollWidth <= map.clientWidth + 1 && doc.documentElement.scrollWidth <= viewport + 1,
         `${width}/${scale} expanded agent map overflows`);
       map.querySelector('[data-focus-task="HUB-024"]')?.click(); await paint(win);
-      record(doc.activeElement?.classList.contains("selected-node") && one("#path-task").value === "HUB-024",
+      record(doc.activeElement === one("#page-name") && one("#task-code").textContent === "HUB-024",
         `${width}/${scale} map focus route failed`);
       one('#full-path [data-focus-task="HUB-025"]')?.click(); await paint(win);
-      record(one("#path-task").value === "HUB-025" && doc.activeElement?.classList.contains("selected-node"),
+      record(one("#task-code").textContent === "HUB-025" && doc.activeElement === one("#page-name"),
         `${width}/${scale} successor focus route failed`);
       record(Boolean(one('#full-path [data-focus-task="HUB-026"]')), `${width}/${scale} missing second leg of join`);
       const tab = one('#nav [data-page="progress"]'); tab?.click(); await paint(win);
@@ -205,7 +209,7 @@ async function runCase(width, scale) {
   }
 }
 
-async function checkDesktopPreview() {
+async function checkDesktopDetail() {
   const iframe = document.createElement("iframe");
   iframe.style.cssText = "border:0;width:960px;height:800px";
   const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
@@ -214,22 +218,25 @@ async function checkDesktopPreview() {
   try {
     await loaded;
     await paint(iframe.contentWindow);
-    const preview = iframe.contentDocument.querySelector("#preview");
-    const rows = [...preview.querySelectorAll(".neighbor")];
-    record(rows.length > 0 && rect(preview).width > 0, "960px preview is empty or hidden");
+    const doc = iframe.contentDocument;
+    doc.querySelector('#task-list [data-task="HUB-024"]').click();
+    await paint(iframe.contentWindow);
+    const detail = doc.querySelector("#full-path");
+    const rows = [...detail.querySelectorAll(".neighbor")];
+    record(rows.length > 0 && rect(detail).width > 0, "960px task detail is empty or hidden");
     for (const row of rows) {
       const slots = [".node-code", ".certainty-state", ".edge-state", ":scope > strong", ".provenance"];
-      noOverlap(slots.map(selector => rect(row.querySelector(selector))), "960px preview fields");
+      noOverlap(slots.map(selector => rect(row.querySelector(selector))), "960px neighbor fields");
     }
   } catch (error) {
-    failures.push("960px preview: " + error);
+    failures.push("960px task detail: " + error);
   } finally {
     iframe.remove();
   }
 }
 
 for (const width of [320, 390]) for (const scale of [100, 200]) await runCase(width, scale);
-await checkDesktopPreview();
+await checkDesktopDetail();
 output.dataset.outcome = failures.length ? "FAIL" : "PASS";
 output.textContent = JSON.stringify({ outcome: output.dataset.outcome,
   source: "project-overview/index.html, demo.mjs, model.mjs, views.mjs",

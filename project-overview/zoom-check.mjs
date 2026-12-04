@@ -52,8 +52,9 @@ function assertOverviewRoute(doc, win, taskId, target, label) {
   record(target, doc.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page",
     `${label}: overview route is not active`);
   record(target, routeTask(win) === taskId, `${label}: URL lost selected task ${taskId}`);
-  record(target, doc.querySelector("#path-task")?.value === taskId,
-    `${label}: task picker lost selected task ${taskId}`);
+  const link = new URL(doc.querySelector("#open-task").href);
+  record(target, link.searchParams.get("task") === taskId && link.searchParams.get("mode") === "task",
+    `${label}: detail link lost selected task ${taskId}`);
   record(target, markedSelected(selectedNode(doc, taskId)),
     `${label}: branch node ${taskId} is not marked selected`);
 }
@@ -296,7 +297,11 @@ async function checkTouchGestures(doc, win, target, measurement) {
 
 async function followAndReturnReview(iframe, target, measurement) {
   const app = iframe.contentDocument, win = iframe.contentWindow;
-  const link = app.querySelector("#branch-review");
+  const before = app.querySelector("#branch-plot");
+  const original = {left:before.scrollLeft, top:before.scrollTop, scale:scaleOf(before.querySelector(".branch-canvas"), win)};
+  app.querySelector("#open-task").click();
+  await paint(win);
+  const link = app.querySelector("#task-review");
   record(target, Boolean(link && visible(link) && link.href), "selected task has no review link");
   if (!link?.getAttribute("href")) return;
   const loadedReview = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
@@ -312,12 +317,19 @@ async function followAndReturnReview(iframe, target, measurement) {
   await loadedMap;
   await paint(iframe.contentWindow);
   const returned = iframe.contentDocument, returnedWin = iframe.contentWindow;
-  assertOverviewRoute(returned, returnedWin, "task:viewer:sim:pr:122", target, "review return");
-  record(target, Boolean(returned.querySelector("#branch-review") && visible(returned.querySelector("#branch-review"))),
-    "review return did not restore selected task review action");
-  record(target, normalizedText(returned.querySelector("#branch-detail")).includes(taskById.get("task:viewer:sim:pr:122")?.title || ""),
+  const taskId = "task:viewer:sim:pr:122";
+  record(target, routeTask(returnedWin) === taskId && visible(returned.querySelector("#task-detail")) &&
+    returned.activeElement === returned.querySelector("#task-review"), "review return did not restore the focused task detail");
+  record(target, normalizedText(returned.querySelector("#page-name")).includes(taskById.get(taskId).title),
     "review return did not restore selected task details");
   measurement.reviewReturn = new URL(returnedWin.location.href).search;
+  returned.querySelector("#task-back").click();
+  await paint(returnedWin);
+  assertOverviewRoute(returned, returnedWin, taskId, target, "return to source graph");
+  const restored = returned.querySelector("#branch-plot");
+  record(target, Math.abs(scaleOf(restored.querySelector(".branch-canvas"), returnedWin) - original.scale) < 0.015 &&
+    Math.abs(restored.scrollLeft - original.left) <= 2 && Math.abs(restored.scrollTop - original.top) <= 2,
+    "graph position or zoom changed after detail and review");
 }
 
 async function openApp(iframe, width, scale) {
@@ -367,7 +379,7 @@ async function runCase(width, scale, runTouch, runReview) {
     record(localFailures, [zoomOut, zoomIn, reset, fit].every(button =>
       button?.localName === "button" && button.type === "button" && button.tabIndex >= 0 && visible(button)),
       `${label}: zoom controls are not visible focusable buttons`);
-    record(localFailures, normalizedText(fit).includes("全体表示"), `${label}: fit control text is not 全体表示`);
+    record(localFailures, normalizedText(fit) === "" && fit.getAttribute("aria-label")?.includes("全体表示") && Boolean(fit.querySelector("svg[aria-hidden=true]")), `${label}: fit control is not an accessible icon-only button`);
     record(localFailures, /\d+(?:\.\d+)?\s*%/.test(normalizedText(reset)),
       `${label}: reset control does not show the current zoom percentage`);
     record(localFailures, mapNodes(doc).length === tasks.length,
@@ -425,7 +437,7 @@ async function runCase(width, scale, runTouch, runReview) {
     assertOverviewRoute(doc, win, "HUB-025", localFailures, `${label} after task activation`);
     record(localFailures, doc.activeElement === candidate,
       `${label}: task activation did not move focus to the selected node`);
-    record(localFailures, normalizedText(doc.querySelector("#branch-detail"))
+    record(localFailures, normalizedText(doc.querySelector("#branch-selection"))
       .includes(taskById.get("HUB-025")?.title || ""), `${label}: task activation did not update selected details`);
     candidate && selectedNode(doc, "HUB-024")?.click();
     await paint(win);
@@ -442,7 +454,7 @@ async function runCase(width, scale, runTouch, runReview) {
     const finalWidth = finalDoc.documentElement.clientWidth;
     record(localFailures, finalDoc.documentElement.scrollWidth <= finalWidth + 1 &&
       finalDoc.body.scrollWidth <= finalWidth + 1, `${label}: page overflowed horizontally after state changes`);
-    measurement.finalSelection = finalDoc.querySelector("#path-task")?.value;
+    measurement.finalSelection = routeTask(finalWin);
     measurement.finalFocus = finalDoc.activeElement?.id || finalDoc.activeElement?.dataset?.branchTask || finalDoc.activeElement?.localName;
     measurement.failures = localFailures;
   } catch (error) {

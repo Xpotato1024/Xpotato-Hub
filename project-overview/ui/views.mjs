@@ -1,5 +1,6 @@
 import { readTask } from "../application/progress.mjs";
-import { pathHTML as renderPath } from "./graph.mjs";
+import { buildPrerequisiteGraph } from "../domain/graph.mjs";
+import { detailPathHTML as renderDetailPath, pathHTML as renderPath } from "./graph.mjs";
 
 export const kinds = {
   active: "作業中",
@@ -227,6 +228,104 @@ export function summaryHTML(tasks, frame) {
     '<div class="metric">' + status(kind) + '<strong>' + count + '<small>件</small></strong></div>').join("");
 }
 
+function focusedCertainty(edge) {
+  if (edge.certainty === "candidate") return "候補";
+  if (edge.certainty === "unknown") return "関係未確認";
+  return "確定";
+}
+
+function focusedReadiness(edge) {
+  if (edge.certainty !== "confirmed") return "";
+  if (edge.satisfied === true) return "充足";
+  if (edge.satisfied === false) return "未完了";
+  return "充足不明";
+}
+
+function focusedRelationItem(edge, direction, catalog) {
+  const before = direction === "before";
+  const neighborId = before ? edge.from : edge.to;
+  const neighbor = neighborId === null ? null : catalog.byId.get(neighborId);
+  const certainty = focusedCertainty(edge);
+  const readiness = focusedReadiness(edge);
+  const reason = edge.reason ? " · " + edge.reason : "";
+  const evidence = edge.certainty === "confirmed" ? "" :
+    '<span class="focus-edge-evidence">根拠 ' + esc(edge.source) + esc(reason) + '</span>';
+  const state = '<span class="focus-relation-state ' + esc(edge.certainty) + '">' + esc(certainty) +
+    (readiness ? " · " + esc(readiness) : "") + '</span>';
+  if (!neighbor) {
+    const missing = before ? "先行タスク未特定" : "後続タスク未特定";
+    return '<li class="focus-relation-item focus-relation-unmapped"><span class="focus-related-identity">' +
+      missing + '</span>' + state + evidence + '</li>';
+  }
+  const repoCode = identity(neighbor, catalog);
+  const accessible = [before ? "先行タスク" : "後続タスク", repoCode, neighbor.title, certainty, readiness, edge.source, edge.reason]
+    .filter(Boolean).join("、");
+  const focusKey = "focused-related-" + direction + ":" + neighbor.id;
+  return '<li class="focus-relation-item"><button class="focus-related" type="button" data-focus-task="' +
+    esc(neighbor.id) + '" data-focus-key="' + esc(focusKey) + '" aria-label="' + esc(accessible) + '">' +
+    '<span class="focus-related-copy"><span class="focus-related-identity">' + esc(repoCode) +
+    '</span><span class="focus-related-title">' + esc(neighbor.title) + '</span></span>' + state + evidence +
+    '</button></li>';
+}
+
+function focusedRelationGroup(direction, edges, task, catalog) {
+  const before = direction === "before";
+  const label = before ? "先行" : "後続";
+  let items = edges.map(edge => focusedRelationItem(edge, direction, catalog)).join("");
+  if (!items) {
+    const empty = task.edgesKnown ? (before ? "先行タスクはありません" : "後続タスクはありません") :
+      (before ? "先行関係は未確認です" : "後続関係は未確認です");
+    items = '<li class="focus-relation-item focus-relation-empty">' + empty + '</li>';
+  }
+  const coverage = !task.edgesKnown && edges.length
+    ? '<p class="focus-coverage">依存関係の全体は未確認です。</p>' : "";
+  const key = "focus-" + direction + "-heading";
+  return '<section class="focus-relation-group" aria-labelledby="' + key + '"><h3 id="' + key + '">' +
+    label + '</h3><ul class="focus-relation-list">' + items + '</ul>' + coverage + '</section>';
+}
+
+function focusedReviewRow(record, now, catalog) {
+  if (!record) return '<li class="focus-pr focus-history-empty">PRの記録はありません</li>';
+  const repository = catalog?.repos?.get(record.repositoryId)?.name || record.repositoryId || "リポジトリ不明";
+  const ci = record.ci || actionLabel({status:record.ciStatus});
+  return '<li class="focus-pr focus-history-row"><span class="focus-history-kind">PR</span>' +
+    '<span class="focus-history-repository">' + esc(repository) + '</span>' +
+    '<strong class="focus-history-identity">PR ' + esc(record.pr) + '</strong>' +
+    '<span class="focus-history-status">' + esc(ci) + '</span>' +
+    '<span class="focus-history-time">' + observed(record.observedAt, now) + '</span></li>';
+}
+
+function focusedActionRow(record, now, catalog) {
+  if (!record) return '<li class="focus-ci focus-history-empty">CIの記録はありません</li>';
+  const repository = catalog?.repos?.get(record.repositoryId)?.name || record.repositoryId || "リポジトリ不明";
+  const check = [record.source || "GitHub Actions", record.checkName || record.check || "CI チェック"].join(" · ");
+  return '<li class="focus-ci focus-history-row"><span class="focus-history-kind">CI</span>' +
+    '<span class="focus-history-repository">' + esc(repository) + '</span>' +
+    '<strong class="focus-history-identity">' + esc(check) + '</strong>' +
+    '<span class="focus-history-status">' + esc(actionLabel(record)) + '</span>' +
+    '<span class="focus-history-time">' + observed(record.observedAt, now) + '</span></li>';
+}
+
+/** Render only the focused task's direct relationships and latest PR/CI observations. */
+export function focusedTaskHTML(selected, frame, catalog) {
+  if (!selected) return '<p class="focus-empty">タスクを選択すると、依存関係とPR・CIを表示します。</p>';
+  if (!frame || typeof frame !== "object") {
+    return '<p class="path-empty graph-invalid" data-graph-error="renderer-or-frame">依存関係を安全に表示できません。データの整合性を確認してください。</p>';
+  }
+  const graph = buildPrerequisiteGraph(catalog, selected);
+  const {review:latestPR, actions:latestCI} = readTask(frame, selected);
+  const relations = graph.ok
+    ? focusedRelationGroup("before", graph.before, graph.selected, catalog) +
+      focusedRelationGroup("after", graph.after, graph.selected, catalog)
+    : '<p class="path-empty graph-invalid" data-graph-error="' + esc(graph.code) +
+      '">依存関係を安全に表示できません。データの整合性を確認してください。</p>';
+  return '<section class="focused-task-panel" aria-label="選択中タスクの関連情報">' +
+    '<div class="focus-relations" aria-label="直接の依存関係">' + relations + '</div>' +
+    '<section class="focus-history" aria-label="最新のPR・CI"><h3>PR・CI</h3><ul class="focus-history-list">' +
+    focusedReviewRow(latestPR, frame.now, catalog) + focusedActionRow(latestCI, frame.now, catalog) +
+    '</ul></section></section>';
+}
+
 function datum(label, value) {
   return '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>';
 }
@@ -277,15 +376,16 @@ function previewRun(run) {
     '</strong> · ' + esc(phase(run)) + ' · ' + esc(location(run)) + approval + '</p>';
 }
 
-function selectedNodeHTML(task, frame, catalog, compact) {
+function selectedNodeHTML(task, frame, catalog, compact, {includeIdentity = true, includeTitle = true} = {}) {
   if (!task) return '<p class="empty">対象タスクはありません。</p>';
   const {activity, actions:latestCI, review:latestPR} = readTask(frame, task);
   const runs = activity.runs || [];
   const selectedKey = "selected-node:" + task.id;
+  const identityMarkup = includeIdentity ? '<span class="node-code">' + esc(identity(task, catalog)) + '</span>' : '<span class="field-label">状態</span>';
+  const titleMarkup = includeTitle ? '<strong class="selected-title" data-focus-key="selected-title:' +
+    esc(task.id) + '">' + esc(task.title) + '</strong>' : '';
   const head = '<article class="selected-node" data-detail-key="task:' + esc(task.id) + ':selected" data-focus-key="' +
-    esc(selectedKey) + '" tabindex="-1"><div class="node-line"><span class="node-code">' + esc(identity(task, catalog)) +
-    '</span>' + status(activity.kind) + '</div><strong class="selected-title" data-focus-key="selected-title:' +
-    esc(task.id) + '">' + esc(task.title) + '</strong>';
+    esc(selectedKey) + '" tabindex="-1"><div class="node-line">' + identityMarkup + status(activity.kind) + '</div>' + titleMarkup;
   if (compact) {
     const firstRun = runs[0] ? previewRun(runs[0]) : "";
     const moreRuns = runs.length > 1 ? '<span class="preview-run-count">ほか' + (runs.length - 1) + '件</span>' : "";
@@ -311,6 +411,11 @@ function selectedNodeHTML(task, frame, catalog, compact) {
 
 export function pathHTML(selected, frame, catalog, compact = false) {
   return renderPath(selected, frame, catalog, compact, task => selectedNodeHTML(task, frame, catalog, compact));
+}
+
+export function taskDetailHTML(selected, frame, catalog) {
+  return renderDetailPath(selected, frame, catalog, task =>
+    selectedNodeHTML(task, frame, catalog, false, {includeIdentity:false, includeTitle:false}));
 }
 
 function stableRunToken(task, run) {

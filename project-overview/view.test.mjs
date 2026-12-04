@@ -6,7 +6,6 @@ import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {rowHTML, rowLabel, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
-import {readMapRoute} from "./application/map-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
 import {openReviewPage} from "./review.mjs";
 import {createHost, findAction, findAnyAction, findAncestorTag} from "./simulation/ui/fake-dom.mjs";
@@ -24,6 +23,7 @@ class Element extends EventTarget {
     this.doc = doc;
     this.ownerDocument = doc;
     this.id = "";
+    this.tagName = "";
     this.children = [];
     this.attributes = new Map();
     this.dataset = {};
@@ -73,6 +73,10 @@ class Element extends EventTarget {
     return [];
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  closest(selector) {
+    if (selector === "[data-focus-task]" && this.dataset.focusTask) return this;
+    return this.parentNode?.closest(selector) ?? null;
+  }
   focus() { this.doc.activeElement = this; }
   scrollIntoView(options) { this.scrollOptions = options; }
   fire(type) {
@@ -96,14 +100,22 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
     return [id, element];
   }));
   const get = id => elements.get(id);
-  doc.createElement = () => new Element(doc);
-  doc.createElementNS = () => new Element(doc);
+  doc.createElement = tag => {
+    const element = new Element(doc);
+    element.tagName = String(tag).toUpperCase();
+    return element;
+  };
+  doc.createElementNS = (_namespace, tag) => doc.createElement(tag);
   doc.getElementById = get;
-  const attach = (parent, ...children) => get(parent).append(...children.map(get));
-  attach("progress", "branch-view", "summary", "list-view");
-  attach("branch-view", "branch-plot", "branch-selection", "task-progress", "task-agents", "branch-review", "branch-detail");
-  attach("list-view", "task-list", "preview-review", "preview");
-  attach("relations", "path-task", "selected-review", "full-path");
+  const attach = (parent, ...children) => {
+    if (get(parent)) get(parent).append(...children.filter(id => get(id)).map(get));
+  };
+  attach("main", "task-breadcrumb");
+  attach("task-breadcrumb", "task-overview", "task-code");
+  attach("progress", "branch-view", "list-view");
+  attach("branch-view", "branch-plot", "branch-selection", "open-task", "branch-detail");
+  attach("list-view", "summary", "task-list");
+  attach("task-detail", "task-context", "task-back", "task-review", "full-path");
   attach("agents", "agent-map");
   attach("history", "review-list");
   doc.querySelectorAll = selector => {
@@ -211,6 +223,32 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
   return {doc, get, stop, win, entries, scrollCalls, localStorage, sessionStorage, at(s) { now = s * 1000; interval?.(); }};
 }
 
+test("a related task in the map panel selects its graph node without opening detail or moving the document", () => {
+  const {get, win, doc, at, stop} = openView(true, "?view=overview&mode=branch&task=HUB-024");
+  try {
+    const panel = get("branch-detail");
+    assert.match(panel.innerHTML, /overview-tests/);
+    win.scrollTo(0, 210);
+    for (const id of ["HUB-021", "HUB-026"]) {
+      assert.ok(panel.innerHTML.includes('data-focus-task="' + id + '"'));
+      const click = new Event("click");
+      Object.defineProperty(click, "target", {value:{closest:() => ({dataset:{focusTask:id}})}});
+      panel.dispatchEvent(click);
+      assert.equal(new URLSearchParams(win.location.search).get("mode"), "branch");
+      assert.equal(doc.activeElement.dataset.branchTask, id);
+      assert.equal(get("task-detail").hidden, true);
+      assert.equal(win.scrollY, 210);
+    }
+    const focused = doc.activeElement;
+    at(30);
+    assert.equal(doc.activeElement, focused);
+    assert.doesNotMatch(panel.innerHTML, /overview-tests|<time\b/);
+    assert.match(get("open-task").href, /task=HUB-026/);
+  } finally {
+    stop();
+  }
+});
+
 function reviewBackHref(reviewHref) {
   const controls = new Map(["back-to-map", "review-context", "sample-link"]
     .map(id => [id, {hidden:true}]));
@@ -219,14 +257,10 @@ function reviewBackHref(reviewHref) {
   return controls.get("back-to-map").href;
 }
 
-test("branch nodes select canonical tasks, retain focus on ticks, and share selection with list and review", () => {
-  const {get, doc, at, stop, win, sessionStorage} = openView(true);
+test("graph selection stays in place and opens the selected task in its overview detail", () => {
+  const {get, doc, at, stop, win} = openView(true);
   const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);
   const find = id => descendants(get("branch-plot")).find(node => node.dataset.branchTask === id);
-  const project = get("project");
-  get("nav").children.find(link => link.dataset.page === "overview").fire("click");
-  assert.equal(get("branch-view").hidden, false);
-  assert.equal(get("list-view").hidden, true);
   const zoomButton = (view, action) => descendants(view("branch-view")).find(button => button.dataset.zoom === action);
   const node = find("HUB-026");
   node.fire("click");
@@ -242,84 +276,136 @@ test("branch nodes select canonical tasks, retain focus on ticks, and share sele
   assert.equal(find("HUB-026"), node);
   assert.equal(doc.activeElement, node);
   assert.equal(node.attributes.get("aria-pressed"), "true");
-  assert.match(get("branch-detail").innerHTML, /HUB-021/);
-  get("nav").children.find(link => link.dataset.page === "progress").fire("click");
-  assert.equal(get("task-list").children.find(row => row.dataset.task === "HUB-026").attributes.get("aria-pressed"), "true");
-  get("nav").children.find(link => link.dataset.page === "overview").fire("click");
-  project.value = "viewer";
-  project.fire("change");
-  const device = "task:viewer:device:pr:122";
-  find(device).fire("click");
-  assert.equal(find("HUB-026"), undefined);
-  const href = get("branch-review").attributes.get("href");
-  const destination = new URL(href, "http://localhost").searchParams;
-  assert.equal(destination.get("repo"), "repo:viewer:device");
-  assert.equal(destination.get("view"), "overview");
-  assert.equal(destination.get("mode"), "branch");
+  assert.match(get("branch-selection").textContent, /HUB-026/);
   zoomButton(get, "in").fire("click");
   assert.equal(zoomButton(get, "reset").textContent, "125%");
   at(85);
   assert.equal(zoomButton(get, "reset").textContent, "125%");
-  get("branch-review").fire("click");
-  const backHref = reviewBackHref(href);
-  const back = openView(true, backHref, {sessionStorage});
-  assert.equal(back.get("project").value, "viewer");
-  assert.equal(back.get("path-task").value, device);
-  assert.equal(back.get("branch-view").hidden, false);
-  assert.equal(back.doc.activeElement, back.get("branch-review"));
-  assert.equal(zoomButton(back.get, "reset").textContent, "125%");
-  project.value = "hub";
-  project.fire("change");
+  const open = get("open-task");
+  const taskRoute = new URL(open.href, "http://localhost/").searchParams;
+  assert.equal(taskRoute.get("project"), "hub");
+  assert.equal(taskRoute.get("view"), "overview");
+  assert.equal(taskRoute.get("mode"), "task");
+  assert.equal(taskRoute.get("task"), "HUB-026");
+  open.focus();
+  open.fire("click");
+  assert.equal(get("task-detail").hidden, false);
+  assert.match(get("page-name").textContent, /HUB-026/);
+  assert.match(get("page-name").textContent, new RegExp(task("HUB-026").title));
+  assert.match(get("full-path").innerHTML, /HUB-021/);
+  assert.match(new URL(get("task-back").href, "http://localhost/").search, /view=overview/);
+  assert.equal(new URL(get("task-back").href, "http://localhost/").searchParams.get("mode"), "branch");
+  get("task-overview").fire("click");
+  assert.equal(get("task-detail").hidden, true);
+  assert.equal(get("branch-view").hidden, false);
+  assert.equal(new URLSearchParams(win.location.search).get("task"), "HUB-026");
+  assert.equal(zoomButton(get, "reset").textContent, "125%");
+  get("project").value = "viewer";
+  get("project").fire("change");
   assert.equal(zoomButton(get, "reset").textContent, "100%");
-  assert.equal(get("path-task").value, "HUB-026");
-  const paths = descendants(get("branch-plot")).filter(node => node.dataset.to);
+  const paths = descendants(get("branch-plot")).filter(path => path.dataset.to);
   assert.deepEqual(paths.map(path => [path.dataset.from, path.dataset.to]).sort(), edges
-    .filter(edge => edge.to.startsWith("HUB-")).map(edge => [edge.from ?? "", edge.to]).sort());
-  back.stop();
+    .filter(edge => edge.to.startsWith("task:viewer:")).map(edge => [edge.from ?? "", edge.to]).sort());
   stop();
 });
 
-test("map links encode the selected canonical PR and restore the originating view and focus", () => {
+test("desktop and mobile task rows open detail and restore their source list position", () => {
   for (const mobile of [false, true]) {
-    const map = openView(mobile);
-    const project = map.get("project");
-    project.value = "*";
-    project.fire("change");
+    const map = openView(mobile, "?project=viewer&view=progress");
     const id = "task:viewer:device:pr:122";
-    map.get("task-list").children.find(button => button.dataset.task === id).fire("click");
-    const linkId = mobile ? "selected-review" : "preview-review";
-    const link = map.get(linkId);
-    const destination = new URL(link.attributes.get("href"), "http://localhost/");
-    assert.equal(destination.pathname, "/review.html");
-    assert.equal(destination.searchParams.get("repo"), "repo:viewer:device");
-    assert.equal(destination.searchParams.get("pr"), "122");
+    const row = map.get("task-list").children.find(anchor => anchor.dataset.task === id);
+    assert.equal(row.tagName, "A");
+    const destination = new URL(row.href, "http://localhost/");
+    assert.equal(destination.searchParams.get("project"), "viewer");
+    assert.equal(destination.searchParams.get("view"), "overview");
+    assert.equal(destination.searchParams.get("mode"), "task");
     assert.equal(destination.searchParams.get("task"), id);
-    link.fire("click");
-    const backHref = reviewBackHref(link.attributes.get("href"));
-    const returned = openView(mobile, backHref, {sessionStorage:map.sessionStorage});
-    assert.equal(returned.get("project").value, "*");
-    assert.equal(returned.get("path-task").value, id);
-    assert.equal(returned.doc.activeElement, returned.get(linkId));
-    assert.equal(returned.get(mobile ? "relations" : "progress").hidden, false);
-    returned.stop();
+    map.win.scrollTo(0, 240);
+    row.focus();
+    row.fire("click");
+    assert.equal(map.get("task-detail").hidden, false);
+    assert.equal(map.get("list-view").hidden, true);
+    assert.match(map.get("page-name").textContent, /#122/);
+    assert.match(map.get("page-name").textContent, new RegExp(task(id).title));
+    assert.match(map.get("task-context").textContent, /Device/);
+    assert.match(map.get("full-path").innerHTML, /task:viewer:device:pr:122/);
+    const source = new URL(map.get("task-back").href, "http://localhost/");
+    assert.equal(source.searchParams.get("project"), "viewer");
+    assert.equal(source.searchParams.get("view"), "progress");
+    assert.equal(source.searchParams.has("scope"), false);
+
+    map.win.history.back();
+    assert.equal(map.get("list-view").hidden, false);
+    assert.equal(map.doc.activeElement, row);
+    assert.equal(map.win.scrollY, 240);
+    map.win.history.forward();
+    assert.equal(map.get("task-detail").hidden, false);
+    assert.equal(new URLSearchParams(map.win.location.search).get("mode"), "task");
     map.stop();
   }
 });
 
-test("review return on a compact progress page focuses the selected row", () => {
-  const taskId = "task:viewer:sim:pr:122";
-  const map = openView(true, `?project=viewer&view=progress&task=${encodeURIComponent(taskId)}`);
-  const link = map.get("preview-review");
-  assert.equal(link.hidden, false);
-  link.fire("click");
-  const backHref = reviewBackHref(link.href);
-  assert.equal(new URL(backHref, "http://localhost/").hash, "#preview-review");
-  const returned = openView(true, backHref, {sessionStorage:map.sessionStorage});
-  const selected = returned.get("task-list").children.find(row => row.dataset.task === taskId);
-  assert.equal(returned.get("list-view").hidden, false);
-  assert.equal(returned.doc.activeElement, selected);
-  returned.stop();
-  map.stop();
+test("mock review round trips duplicate PR #122 tasks to their source graph and restores its zoom", () => {
+  for (const [taskId, repositoryId, repositoryName] of [
+    ["task:viewer:sim:pr:122", "repo:viewer:sim", "Sim"],
+    ["task:viewer:device:pr:122", "repo:viewer:device", "Device"],
+  ]) {
+    const map = openView(true,
+      `?project=viewer&view=overview&mode=branch&task=${encodeURIComponent(taskId)}`);
+    const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);
+    const zoomButton = (view, action) => descendants(view("branch-view")).find(button => button.dataset.zoom === action);
+    zoomButton(map.get, "in").fire("click");
+    assert.equal(zoomButton(map.get, "reset").textContent, "125%");
+    map.get("open-task").focus();
+    map.get("open-task").fire("click");
+    assert.equal(map.get("task-detail").hidden, false);
+    map.win.history.back();
+    assert.equal(map.get("branch-view").hidden, false);
+    assert.equal(zoomButton(map.get, "reset").textContent, "125%");
+    map.get("branch-plot").scrollLeft = 48;
+    map.get("branch-plot").scrollTop = 32;
+    zoomButton(map.get, "in").fire("click");
+    assert.equal(zoomButton(map.get, "reset").textContent, "156%");
+    const latestSourcePosition = {
+      left:map.get("branch-plot").scrollLeft,
+      top:map.get("branch-plot").scrollTop,
+    };
+    map.win.history.forward();
+    assert.equal(map.get("task-detail").hidden, false);
+    const link = map.get("task-review");
+    assert.equal(link.hidden, false);
+    const destination = new URL(link.href, "http://localhost/");
+    assert.equal(destination.searchParams.get("repo"), repositoryId);
+    assert.equal(destination.searchParams.get("pr"), "122");
+    assert.equal(destination.searchParams.get("task"), taskId);
+    assert.match(link.textContent, new RegExp(repositoryName));
+
+    link.fire("click");
+    const backHref = reviewBackHref(link.href);
+    const back = new URL(backHref, "http://localhost/");
+    assert.equal(back.searchParams.get("project"), "viewer");
+    assert.equal(back.searchParams.get("view"), "overview");
+    assert.equal(back.searchParams.get("mode"), "task");
+    assert.equal(back.searchParams.get("task"), taskId);
+    assert.equal(back.hash, "#task-review");
+    const returned = openView(true, backHref, {sessionStorage:map.sessionStorage});
+    assert.equal(returned.get("task-detail").hidden, false);
+    assert.equal(new URLSearchParams(returned.win.location.search).get("task"), taskId);
+    assert.equal(returned.doc.activeElement, returned.get("task-review"));
+    assert.equal(returned.get("task-back").hidden, false);
+    const source = new URL(returned.get("task-back").href, "http://localhost/");
+    assert.equal(source.searchParams.get("view"), "overview");
+    assert.equal(source.searchParams.get("mode"), "branch");
+    assert.equal(source.searchParams.get("task"), taskId);
+    returned.get("task-back").fire("click");
+    assert.equal(returned.get("task-detail").hidden, true);
+    assert.equal(returned.get("branch-view").hidden, false);
+    assert.equal(zoomButton(returned.get, "reset").textContent, "156%");
+    assert.equal(returned.get("branch-plot").scrollLeft, latestSourcePosition.left);
+    assert.equal(returned.get("branch-plot").scrollTop, latestSourcePosition.top);
+    returned.stop();
+    map.stop();
+  }
 });
 
 test("unsupported and mismatched bookmarks require an explicit independent example", () => {
@@ -341,7 +427,7 @@ test("unsupported and mismatched bookmarks require an explicit independent examp
   const sample = new URL(controls.get("sample-link").href, "http://localhost/");
   assert.equal(showReviewContext(doc, sample.search).repositoryId, "repo:viewer:sim");
   assert.match(controls.get("review-context").textContent, /独立した公開サンプル/);
-  assert.equal(controls.get("back-to-map").href, fallback.back + "#selected-review");
+  assert.equal(controls.get("back-to-map").href, fallback.back + "#task-review");
   query.set("repo", "repo:viewer:sim");
   assert.equal(resolve(query).target, null);
   assert.equal(resolve(query).route, null);
@@ -352,13 +438,13 @@ test("branch review and independent example preserve the chosen map without chan
     const selected = task(id);
     const record = item => readTask(frame, item).review;
     const route = reviewRoute(selected, record(selected));
-    const query = new URL(reviewLocation(route, id, "*", "overview", "branch"), "http://localhost").searchParams;
+    const query = new URL(reviewLocation(route, id, "*"), "http://localhost").searchParams;
     const entry = reviewEntry(query, tasks, record);
     assert.equal(entry.source.id, id);
     assert.equal(entry.route.repositoryId, selected.repositoryId);
-    assert.equal(entry.back, mapLocation(id, "*", "overview", "branch"));
+    assert.equal(entry.back, mapLocation(id, "*", "overview", "task"));
     assert.equal(new URL(entry.back, "http://localhost").searchParams.get("view"), "overview");
-    assert.equal(new URL(entry.back, "http://localhost").searchParams.get("mode"), "branch");
+    assert.equal(new URL(entry.back, "http://localhost").searchParams.get("mode"), "task");
     if (!route.fixture) {
       assert.equal(entry.target, null);
       const sample = reviewEntry(new URL(entry.sampleHref, "http://localhost").searchParams, tasks, record);
@@ -369,13 +455,10 @@ test("branch review and independent example preserve the chosen map without chan
 });
 
 test("the selected map PR completes a revision through the mounted review page and returns to the map", () => {
-  const map = openView(true);
-  const project = map.get("project");
-  project.value = "viewer";
-  project.fire("change");
+  const map = openView(true, "?project=viewer&view=progress");
   const taskId = "task:viewer:sim:pr:122";
   map.get("task-list").children.find(row => row.dataset.task === taskId).fire("click");
-  const href = map.get("selected-review").attributes.get("href");
+  const href = map.get("task-review").attributes.get("href");
   const {doc, host} = createHost();
   const controls = new Map(["review-context", "review-fallback", "sample-link", "back-to-map"]
     .map(id => [id, doc.createElement("div")]));
@@ -429,8 +512,9 @@ test("the selected map PR completes a revision through the mounted review page a
   lab.unmount();
   const returnUrl = controls.get("back-to-map").href;
   const returned = openView(true, returnUrl, {sessionStorage:map.sessionStorage});
-  assert.equal(returned.get("path-task").value, taskId);
-  assert.equal(returned.doc.activeElement, returned.get("selected-review"));
+  assert.equal(new URLSearchParams(returned.win.location.search).get("task"), taskId);
+  assert.equal(returned.get("task-detail").hidden, false);
+  assert.equal(returned.doc.activeElement, returned.get("task-review"));
   returned.stop();
   map.stop();
 });
@@ -443,10 +527,11 @@ test("document opens on the overview and exposes distinct primary and secondary 
   const primary = get("nav").children;
   const secondary = get("secondary-nav").children;
   assert.deepEqual(primary.map(link => link.dataset.page), ["overview", "progress", "agents"]);
-  assert.deepEqual(secondary.map(link => link.dataset.page), ["relations", "history"]);
+  assert.deepEqual(secondary.map(link => link.dataset.page), ["history"]);
   assert.equal(primary.find(link => link.dataset.page === "overview").getAttribute("aria-current"), "page");
   assert.ok(secondary.every(link => link.getAttribute("aria-current") === null));
   assert.doesNotMatch(shell, /id="mode-(?:list|branch)"/);
+  assert.doesNotMatch(shell, /id="scope-control"|id="detail-scope"/);
   assert.equal(get("progress").hidden, false);
   assert.equal(get("list-view").hidden, true);
   assert.equal(get("branch-view").hidden, false);
@@ -459,13 +544,11 @@ test("document opens on the overview and exposes distinct primary and secondary 
   stop();
 });
 
-test("map route precedence keeps bare URLs on overview and accepts the legacy branch route", () => {
-  const resolve = search => readMapRoute(new URLSearchParams(search), tasks, projects);
-  const bare = resolve("");
-  assert.equal(bare.view, "overview");
-  assert.equal(bare.mode, "branch");
-  assert.equal(bare.scope, "project");
-  assert.ok(bare.task);
+test("bare and legacy routes resolve to graph, project pages, or overview-owned detail", () => {
+  const bare = openView();
+  assert.equal(bare.get("branch-view").hidden, false);
+  assert.equal(bare.get("task-detail")?.hidden ?? true, true);
+  bare.stop();
 
   const stored = new Map([["view", "progress"], ["mode", "list"]]);
   const plain = openView(false, "", {state:{view:"progress", mode:"list"}, localStorage:stored, sessionStorage:stored});
@@ -473,125 +556,61 @@ test("map route precedence keeps bare URLs on overview and accepts the legacy br
   assert.equal(plain.get("list-view").hidden, true);
   plain.stop();
 
-  assert.equal(resolve("mode=list").view, "progress");
-  assert.equal(resolve("view=overview&mode=branch").view, "overview");
-  assert.equal(resolve("view=progress").view, "progress");
-  assert.equal(resolve("view=progress&mode=branch").view, "overview");
-  for (const view of ["relations", "history", "agents"]) {
-    assert.equal(resolve(`view=${view}&mode=branch`).view, view);
-  }
+  const projectList = openView(false, "?project=viewer&view=progress");
+  assert.equal(projectList.get("list-view").hidden, false);
+  assert.equal(projectList.get("task-list").children.length,
+    tasks.filter(item => item.projectId === "viewer").length);
+  assert.equal(projectList.get("scope-control")?.hidden ?? true, true);
+  assert.equal(new URLSearchParams(projectList.win.location.search).has("scope"), false);
+  projectList.stop();
+
+  const agents = openView(false, "?project=viewer&view=agents");
+  assert.equal(agents.get("agents").hidden, false);
+  assert.ok(agents.get("agent-map").innerHTML.includes("task:viewer:"));
+  assert.equal(new URLSearchParams(agents.win.location.search).has("scope"), false);
+  agents.stop();
+
+  const legacyScoped = openView(false, "?project=viewer&view=agents&scope=task");
+  assert.equal(legacyScoped.get("task-detail").hidden, false);
+  assert.equal(new URLSearchParams(legacyScoped.win.location.search).get("mode"), "task");
+  const legacyTask = task(new URLSearchParams(legacyScoped.win.location.search).get("task"));
+  assert.ok(legacyTask);
+  assert.ok(legacyScoped.get("page-name").textContent.includes(legacyTask.code));
+  assert.equal(new URLSearchParams(legacyScoped.win.location.search).has("scope"), false);
+  legacyScoped.stop();
+
+  const bareRelations = openView(false, "?view=relations");
+  assert.equal(bareRelations.get("task-detail").hidden, false);
+  assert.equal(new URLSearchParams(bareRelations.win.location.search).get("mode"), "task");
+  bareRelations.stop();
+
+  const missingTask = openView(false, "?project=viewer&view=overview&mode=task");
+  assert.equal(missingTask.get("task-detail").hidden, true);
+  assert.equal(missingTask.get("branch-view").hidden, false);
+  missingTask.stop();
 });
 
-test("direct overview task links focus and reveal the canonical node without scrolling the document", () => {
-  const deep = openView(false, "?project=hub&view=overview&mode=branch&task=HUB-024");
-  assert.equal(deep.get("branch-view").hidden, false);
-  assert.equal(deep.doc.activeElement.dataset.branchTask, "HUB-024");
-  assert.deepEqual(deep.scrollCalls, []);
+test("direct overview links distinguish graph selection from task detail", () => {
+  const graph = openView(false, "?project=hub&view=overview&mode=branch&task=HUB-024");
+  assert.equal(graph.get("branch-view").hidden, false);
+  assert.equal(graph.get("task-detail").hidden, true);
+  assert.equal(graph.doc.activeElement.dataset.branchTask, "HUB-024");
+  assert.deepEqual(graph.scrollCalls, []);
+  graph.get("nav").children.find(link => link.dataset.page === "progress").fire("click");
+  graph.get("nav").children.find(link => link.dataset.page === "overview").fire("click");
+  assert.equal(graph.doc.activeElement.dataset.branchTask, "HUB-024");
+  graph.stop();
 
-  deep.get("nav").children.find(link => link.dataset.page === "progress").fire("click");
-  deep.get("nav").children.find(link => link.dataset.page === "overview").fire("click");
-  assert.equal(deep.doc.activeElement.dataset.branchTask, "HUB-024");
-  deep.stop();
+  const detail = openView(false, "?project=hub&view=overview&mode=task&task=HUB-024");
+  assert.equal(detail.get("task-detail").hidden, false);
+  assert.equal(detail.get("branch-view").hidden, true);
+  assert.match(detail.get("page-name").textContent, /HUB-024/);
+  assert.match(detail.get("page-name").textContent, new RegExp(task("HUB-024").title));
+  assert.ok(detail.get("task-overview").href.includes("mode=branch"));
+  detail.stop();
 });
 
-test("task links filter one canonical item while primary navigation restores project scope", () => {
-  const {get, win, doc, stop} = openView();
-  const project = get("project");
-  project.value = "viewer";
-  project.fire("change");
-  const taskId = get("path-task").value;
-
-  get("task-progress").focus();
-  get("task-progress").fire("click");
-  let query = new URLSearchParams(win.location.search);
-  assert.equal(query.get("view"), "progress");
-  assert.equal(query.get("project"), "viewer");
-  assert.equal(query.get("task"), taskId);
-  assert.equal(query.get("scope"), "task");
-  assert.equal(get("task-list").children.length, 1);
-  assert.equal(get("detail-scope").value, "task");
-  win.history.back();
-  assert.equal(get("branch-view").hidden, false);
-  assert.equal(doc.activeElement, get("task-progress"));
-  get("task-progress").fire("click");
-
-  get("nav").children.find(link => link.dataset.page === "agents").fire("click");
-  query = new URLSearchParams(win.location.search);
-  assert.equal(query.get("view"), "agents");
-  assert.equal(query.get("task"), taskId);
-  assert.equal(query.has("scope"), false);
-  assert.equal(get("agent-map").innerHTML.includes(taskId), true);
-  assert.ok(get("agent-map").innerHTML.includes("task:viewer:"));
-
-  get("nav").children.find(link => link.dataset.page === "overview").fire("click");
-  query = new URLSearchParams(win.location.search);
-  assert.equal(query.get("view"), "overview");
-  assert.equal(query.get("mode"), "branch");
-  assert.equal(query.get("task"), taskId);
-  get("task-agents").focus();
-  get("task-agents").fire("click");
-  query = new URLSearchParams(win.location.search);
-  assert.equal(query.get("view"), "agents");
-  assert.equal(query.get("scope"), "task");
-  assert.equal(query.get("task"), taskId);
-  assert.equal(get("agent-map").innerHTML.includes(taskId), true);
-  win.history.back();
-  assert.equal(get("branch-view").hidden, false);
-  assert.equal(doc.activeElement, get("task-agents"));
-  get("task-agents").fire("click");
-
-  get("nav").children.find(link => link.dataset.page === "progress").fire("click");
-  query = new URLSearchParams(win.location.search);
-  assert.equal(query.get("view"), "progress");
-  assert.equal(query.has("scope"), false);
-  assert.equal(query.get("task"), taskId);
-  assert.equal(get("task-list").children.length, tasks.filter(item => item.projectId === "viewer").length);
-  stop();
-});
-
-test("zero-run task scope stays local and the scope selector restores project and task routes", () => {
-  const taskId = "HUB-028";
-  const selected = task(taskId);
-  assert.equal(selected.projectId, "hub");
-  assert.equal(readTask(frame, selected).activity.runs.length, 0);
-  const {get, win, stop} = openView(false,
-    `?project=hub&view=agents&task=${taskId}&scope=task`);
-  const params = () => new URLSearchParams(win.location.search);
-  const setScope = value => {
-    get("detail-scope").value = value;
-    get("detail-scope").fire("change");
-  };
-  const taskOnly = () => {
-    assert.equal(get("detail-scope").value, "task");
-    assert.equal(get("scope-task-option").disabled, false);
-    assert.match(get("scope-task-option").textContent, /HUB-028/);
-    assert.match(get("agent-map").innerHTML, /class="agent-empty"/);
-    assert.doesNotMatch(get("agent-map").innerHTML, /data-task-id=|class="agent-entry"/);
-    assert.equal(get("path-task").value, taskId);
-    assert.equal(params().get("scope"), "task");
-  };
-  assert.equal(get("scope-control").hidden, false);
-  taskOnly();
-
-  setScope("project");
-  assert.equal(get("detail-scope").value, "project");
-  assert.equal(params().has("scope"), false);
-  assert.equal(params().get("task"), taskId);
-  assert.match(get("agent-map").innerHTML, /data-task-id="HUB-024"/);
-  assert.equal(get("path-task").value, taskId);
-
-  setScope("task");
-  taskOnly();
-  win.history.back();
-  assert.equal(get("detail-scope").value, "project");
-  assert.equal(params().has("scope"), false);
-  assert.equal(params().get("task"), taskId);
-  win.history.forward();
-  taskOnly();
-  stop();
-});
-
-test("primary and secondary navigation use canonical routes and browser history", () => {
+test("project navigation stays project-wide and browser history restores each page", () => {
   const {get, win, stop} = openView();
   const primary = get("nav").children;
   const secondary = get("secondary-nav").children;
@@ -603,22 +622,23 @@ test("primary and secondary navigation use canonical routes and browser history"
   assert.equal(currentPage(), "progress");
   let query = new URLSearchParams(win.location.search);
   assert.equal(query.get("view"), "progress");
-  assert.equal(query.has("mode"), false);
+  assert.equal(query.has("scope"), false);
+  assert.equal(get("task-list").children.length, tasks.filter(item => item.projectId === "hub").length);
 
-  select("relations");
-  assert.equal(currentPage(), "relations");
+  select("agents");
+  assert.equal(currentPage(), "agents");
   query = new URLSearchParams(win.location.search);
-  assert.equal(query.get("view"), "relations");
-  assert.equal(get("relations").hidden, false);
+  assert.equal(query.get("view"), "agents");
+  assert.equal(query.has("scope"), false);
 
   select("history");
   assert.equal(currentPage(), "history");
   win.history.back();
-  assert.equal(currentPage(), "relations");
+  assert.equal(currentPage(), "agents");
   win.history.back();
   assert.equal(currentPage(), "progress");
   win.history.forward();
-  assert.equal(currentPage(), "relations");
+  assert.equal(currentPage(), "agents");
   stop();
 });
 
@@ -644,7 +664,7 @@ test("unmapped edge does not assert a blocker, and no-coverage is distinct from 
 });
 
 test("project controls filter both work and history and preserve task selection across views", () => {
-  const {get, stop} = openView();
+  const {get, stop, win} = openView();
   const project = get("project");
   const nav = get("nav").children;
   const secondary = get("secondary-nav").children;
@@ -657,40 +677,52 @@ test("project controls filter both work and history and preserve task selection 
   select("*");
   assert.match(get("review-list").innerHTML, /HUB-021/);
   nav.find(button => button.dataset.page === "progress").fire("click");
-  get("path-task").value = "HUB-025";
-  get("path-task").fire("change");
-  nav.find(button => button.dataset.page === "overview").fire("click");
-  assert.equal(get("task-list").children.find(el => el.dataset.task === "HUB-025").attributes.get("aria-pressed"), "true");
-  assert.match(get("preview").innerHTML, /完了待ち|未完了/);
+  const sourceTask = new URLSearchParams(win.location.search).get("task");
+  get("task-list").children.find(el => el.dataset.task === "HUB-025").fire("click");
+  assert.equal(get("task-detail").hidden, false);
+  const source = new URL(get("task-back").href, "http://localhost/");
+  assert.equal(source.searchParams.get("project"), "*");
+  assert.equal(source.searchParams.get("view"), "progress");
+  assert.equal(source.searchParams.get("task"), sourceTask);
   stop();
 });
 
-test("a live tick keeps the selected row, DOM identity, order and keyboard focus", () => {
-  const {get, at, doc, stop} = openView();
+test("a live tick keeps list row DOM identity, order and keyboard focus", () => {
+  const {get, at, doc, stop} = openView(false, "?project=hub&view=progress&task=HUB-026");
   const original = [...get("task-list").children];
   const selected = original.find(el => el.dataset.task === "HUB-026");
   selected.focus();
-  selected.fire("click");
   const startHTML = selected.innerHTML;
   at(80);
   assert.notEqual(selected.innerHTML, startHTML);
   assert.equal(doc.activeElement, selected);
-  assert.equal(selected.attributes.get("aria-pressed"), "true");
-  assert.equal(get("path-task").value, "HUB-026");
+  assert.equal(new URL(get("task-list").children[0].href, "http://localhost/").searchParams.get("view"), "overview");
   original.forEach((row, index) => assert.equal(get("task-list").children[index], row));
   stop();
 });
 
-test("one compact-screen row tap opens its prerequisite and clock updates retain detail selection", () => {
-  const {get, doc, at, stop} = openView(true);
-  get("task-list").children.find(el => el.dataset.task === "HUB-025").fire("click");
-  assert.equal(get("page-name").textContent, "依存関係");
-  assert.equal(get("path-task").value, "HUB-025");
+test("related task links stay in detail and clock updates retain detail focus", () => {
+  const {get, doc, at, stop, win} = openView(true,
+    "?project=hub&view=overview&mode=task&task=HUB-025");
+  assert.equal(get("task-detail").hidden, false);
+  assert.match(get("page-name").textContent, /HUB-025/);
   assert.match(get("full-path").innerHTML, /HUB-024/);
-  get("path-task").focus();
+  const clickRelated = id => {
+    const event = new Event("click");
+    Object.defineProperty(event, "target", {value:{closest:() => ({dataset:{focusTask:id}})}});
+    get("full-path").dispatchEvent(event);
+    assert.equal(get("task-detail").hidden, false);
+    const query = new URLSearchParams(win.location.search);
+    assert.equal(query.get("view"), "overview");
+    assert.equal(query.get("mode"), "task");
+    assert.equal(query.get("task"), id);
+  };
+  clickRelated("HUB-024");
+  assert.match(get("page-name").textContent, /HUB-024/);
+  get("full-path").focus();
   at(125);
-  assert.equal(doc.activeElement, get("path-task"));
-  assert.equal(get("path-task").value, "HUB-025");
+  assert.equal(doc.activeElement, get("full-path"));
+  assert.match(get("full-path").innerHTML, /HUB-021/);
   stop();
 });
 
@@ -766,21 +798,16 @@ test("same-project #122 tasks keep their repository identity and explicit edge r
   assert.match(detail, /Sim の検証結果が確定してから Paper の測定条件を更新する。/);
 });
 
-test("Actions can run without inventing a Sim runner, while focus remains on the same row", () => {
-  const {get, doc, at, stop} = openView();
-  const project = get("project");
-  project.value = "viewer";
-  project.fire("change");
+test("Actions can run without inventing a Sim runner, while focus remains on its row", () => {
+  const {get, doc, at, stop} = openView(false, "?project=viewer&view=progress");
   const simId = "task:viewer:sim:pr:122";
   const deviceId = "task:viewer:device:pr:122";
   const simRow = get("task-list").children.find(row => row.dataset.task === simId);
   const deviceRow = get("task-list").children.find(row => row.dataset.task === deviceId);
   assert.ok(simRow && deviceRow);
   simRow.focus();
-  simRow.fire("click");
   at(40);
   assert.equal(doc.activeElement, simRow);
-  assert.equal(simRow.attributes.get("aria-pressed"), "true");
   assert.match(simRow.innerHTML, /data-ci="running"/);
   assert.match(simRow.innerHTML, /実行中/);
   assert.doesNotMatch(simRow.innerHTML, /class="status active"/);
@@ -801,14 +828,17 @@ test("long task text stays available to assistive labels and selected details", 
 });
 
 test("the map opens the exact repository task and follows both sides of the Hub join", () => {
-  const {get, stop} = openView(true);
+  const {get, stop, win} = openView(true);
   const follow = (panel, id) => {
     assert.ok(panel.innerHTML.includes('data-focus-task="' + id + '"'), "missing route " + id);
     const event = new Event("click");
     Object.defineProperty(event, "target", {value:{closest:() => ({dataset:{focusTask:id}})}});
     panel.dispatchEvent(event);
-    assert.equal(get("relations").hidden, false);
-    assert.equal(get("path-task").value, id);
+    assert.equal(get("task-detail").hidden, false);
+    const query = new URLSearchParams(win.location.search);
+    assert.equal(query.get("view"), "overview");
+    assert.equal(query.get("mode"), "task");
+    assert.equal(query.get("task"), id);
   };
   const mapTab = get("nav").children.find(button => button.dataset.page === "agents");
   mapTab.fire("click");
@@ -823,7 +853,7 @@ test("the map opens the exact repository task and follows both sides of the Hub 
   mapTab.fire("click");
   assert.doesNotMatch(get("agent-map").innerHTML, /HUB-024/);
   follow(get("agent-map"), "task:viewer:device:pr:122");
-  assert.match(get("full-path").innerHTML, /別環境の実行を確認/);
+  assert.match(get("task-context").textContent, /Device/);
   stop();
 });
 
