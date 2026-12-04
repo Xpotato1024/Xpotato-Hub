@@ -271,21 +271,6 @@ export function createBranchDiagram(plot, onSelect) {
     }
   }
 
-  function scrollPlotToNode(button) {
-    const nodeRect = button.getBoundingClientRect();
-    const plotRect = plot.getBoundingClientRect();
-    const left = plotRect.left + plot.clientLeft;
-    const top = plotRect.top + plot.clientTop;
-    const right = left + plot.clientWidth;
-    const bottom = top + plot.clientHeight;
-    if (nodeRect.width > plot.clientWidth) plot.scrollLeft += nodeRect.left - left;
-    else if (nodeRect.left < left) plot.scrollLeft -= left - nodeRect.left;
-    else if (nodeRect.right > right) plot.scrollLeft += nodeRect.right - right;
-    if (nodeRect.height > plot.clientHeight) plot.scrollTop += nodeRect.top - top;
-    else if (nodeRect.top < top) plot.scrollTop -= top - nodeRect.top;
-    else if (nodeRect.bottom > bottom) plot.scrollTop += nodeRect.bottom - bottom;
-  }
-
   function setGraph(nextCatalog, scoped) {
     const focusedId = doc.activeElement?.dataset?.branchTask;
     const priorScrollLeft = plot.scrollLeft;
@@ -308,6 +293,7 @@ export function createBranchDiagram(plot, onSelect) {
       resizeObserver.disconnect();
       resizeObserver.observe(plot);
       resizeObserver.observe(canvas);
+      resizeObserver.observe(zoom.controls);
     }
     svg.replaceChildren(defs);
     canvas.replaceChildren(svg);
@@ -365,7 +351,7 @@ export function createBranchDiagram(plot, onSelect) {
     // cannot shift the selected card just outside the plot after scrolling.
     updateEdgeGeometry();
     if (focus) record.button.focus({preventScroll:true});
-    scrollPlotToNode(record.button);
+    zoom.revealNode(record.button);
     scheduleRoutes();
     return true;
   }

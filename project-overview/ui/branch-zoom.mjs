@@ -61,6 +61,11 @@ export function createBranchZoom(plot, canvas) {
   plot.before(frame);
   frame.append(controls, plot);
 
+  function visibleHeight() {
+    const style = doc.defaultView.getComputedStyle(plot);
+    return plot.clientHeight - parseFloat(style.paddingBottom);
+  }
+
   function apply(next) {
     scale = boundedScale(next, fit);
     // The clipped stage gives native scrolling the transformed dimensions.
@@ -83,10 +88,14 @@ export function createBranchZoom(plot, canvas) {
     if (!(rect.width > 0 && rect.height > 0 && plot.clientWidth && plot.clientHeight)) return;
     width = rect.width / scale;
     height = rect.height / scale;
+    // The stable inline gutter also clears classic horizontal scrollbars when zoomed.
+    frame.style.setProperty("--branch-scrollbar", (plot.offsetWidth - plot.clientWidth) + "px");
+    frame.style.setProperty("--branch-controls-height", Math.ceil(controls.getBoundingClientRect().height) + "px");
     const style = doc.defaultView.getComputedStyle(plot);
     const viewWidth = plot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    const viewHeight = plot.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-    fit = fitScale(width, height, viewWidth, viewHeight);
+    const viewHeight = visibleHeight() - parseFloat(style.paddingTop);
+    // clientWidth/clientHeight round to whole pixels; leave room for fractional layout.
+    fit = fitScale(width, height, viewWidth - 1, viewHeight - 1);
     apply(fitting ? fit : scale);
   }
 
@@ -103,7 +112,7 @@ export function createBranchZoom(plot, canvas) {
     if (boundedScale(next, fit) === scale && next !== 1) return;
     const rect = plot.getBoundingClientRect();
     const center = {x:rect.left + plot.clientLeft + plot.clientWidth / 2,
-      y:rect.top + plot.clientTop + plot.clientHeight / 2};
+      y:rect.top + plot.clientTop + visibleHeight() / 2};
     zoomAt(next, graphPoint(center, canvas.getBoundingClientRect(), scale), center);
   }
 
@@ -115,6 +124,20 @@ export function createBranchZoom(plot, canvas) {
       plot.scrollLeft = 0;
       plot.scrollTop = 0;
     }
+  }
+
+  function revealNode(button) {
+    const nodeRect = button.getBoundingClientRect();
+    const plotRect = plot.getBoundingClientRect();
+    const left = plotRect.left + plot.clientLeft;
+    const top = plotRect.top + plot.clientTop;
+    const right = left + plot.clientWidth;
+    const height = visibleHeight();
+    const bottom = top + height;
+    if (nodeRect.width > plot.clientWidth || nodeRect.left < left) plot.scrollLeft += nodeRect.left - left;
+    else if (nodeRect.right > right) plot.scrollLeft += nodeRect.right - right;
+    if (nodeRect.height > height || nodeRect.top < top) plot.scrollTop += nodeRect.top - top;
+    else if (nodeRect.bottom > bottom) plot.scrollTop += nodeRect.bottom - bottom;
   }
 
   const releasePinch = bindBranchPinch(plot, {
@@ -134,5 +157,5 @@ export function createBranchZoom(plot, canvas) {
     frame.before(plot);
     frame.remove();
   }
-  return {measure, restore, dispose, get scale() { return scale; }, snapshot:() => ({scale, fitting})};
+  return {controls, measure, restore, revealNode, dispose, get scale() { return scale; }, snapshot:() => ({scale, fitting})};
 }

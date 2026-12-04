@@ -19,10 +19,8 @@ const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.
 const record = (target, ok, message) => { if (!ok) target.push(message); };
 const inside = (box, bounds, tolerance = 1) => box.left >= bounds.left - tolerance &&
   box.right <= bounds.right + tolerance && box.top >= bounds.top - tolerance && box.bottom <= bounds.bottom + tolerance;
-const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 const sameBox = (a, b, tolerance = 1) => ["left", "right", "top", "bottom"].every(key =>
   Math.abs(a[key] - b[key]) <= tolerance);
-const routeView = win => new URL(win.location.href).searchParams.get("view");
 
 function viewportBox(plot) {
   const box = rect(plot);
@@ -51,17 +49,23 @@ function toolbarGeometry(doc, target, label, measurement) {
     `${label}: toolbar controls and original plot are not siblings inside .branch-diagram-frame`);
   if (!frame || !controls || !plot || !canvas || buttons.some(button => !button)) return null;
 
+  controls.scrollIntoView({block:"center", inline:"nearest"});
   const frameBox = rect(frame), controlsBox = rect(controls), plotBox = rect(plot);
   record(target, inside(controlsBox, frameBox) && inside(plotBox, frameBox),
     `${label}: toolbar or plot is outside the diagram frame`);
-  record(target, controlsBox.bottom <= plotBox.top + 1,
-    `${label}: toolbar is not physically above the scroll region`);
+  const gutter = plot.offsetWidth - plot.clientWidth;
+  const rightGap = plotBox.right - controlsBox.right, bottomGap = plotBox.bottom - controlsBox.bottom;
+  record(target, inside(controlsBox, plotBox) && rightGap > 0 && rightGap <= gutter + 12 &&
+    bottomGap > 0 && bottomGap <= gutter + 12 && controlsBox.width < plotBox.width,
+    `${label}: controls are not floating inside the lower-right corner`);
 
-  const [out, reset, zoomIn, fit] = buttons;
+  const [, reset, zoomIn, fit] = buttons;
   record(target, buttons.every(button => button.localName === "button" && button.type === "button" &&
     button.tabIndex >= 0 && visible(button)), `${label}: toolbar actions are not visible focusable buttons`);
   for (const [action, button] of ["out", "reset", "in", "fit"].map((action, index) => [action, buttons[index]])) {
     const box = rect(button);
+    record(target, inside(box, controlsBox) && doc.defaultView.getComputedStyle(button).touchAction === "none",
+      `${label}: ${action} is outside the group or lost its rapid-tap touch action`);
     record(target, box.width >= 44 && box.height >= 44, `${label}: ${action} target is smaller than 44px`);
     const hit = doc.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
     record(target, Boolean(hit && (hit === button || button.contains(hit))), `${label}: ${action} center does not hit its button`);
@@ -79,16 +83,11 @@ function toolbarGeometry(doc, target, label, measurement) {
   record(target, fitTextNodes.length === 0 && !fit.querySelector("svg text"),
     `${label}: fit action shows a visible text label beside its icon`);
 
-  const view = viewportBox(plot);
-  const overlappingNodes = nodes(doc).filter(node => intersects(rect(node), controlsBox) &&
-    intersects(rect(node), view));
-  record(target, overlappingNodes.length === 0,
-    `${label}: toolbar overlaps visible task nodes (${overlappingNodes.length})`);
   measurement.toolbar = {frame:frameBox, controls:controlsBox, plot:plotBox,
     fitIcon:icon ? rect(icon) : null, targetSizes:buttons.map(button => {
       const box = rect(button); return {width:box.width, height:box.height};
     }), nodeCount:nodes(doc).length};
-  return {frame, controls, plot, canvas, zoomIn, fit};
+  return {frame, controls, plot, canvas, reset, zoomIn, fit};
 }
 
 function checkFit(doc, win, target, label, measurement) {
@@ -97,7 +96,14 @@ function checkFit(doc, win, target, label, measurement) {
   record(target, Boolean(plot && canvas && view && renderedNodes.length === tasks.length),
     `${label}: all-project graph nodes are missing`);
   if (!plot || !canvas || !view) return;
+  const surface = plot.parentElement.querySelector(".branch-scale-controls");
+  record(target, rect(canvas).bottom <= rect(surface).top + 1, `${label}: toolbar masks the fitted graph`);
   record(target, inside(rect(canvas), view), `${label}: fitted canvas is outside the plot viewport`);
+  const style = win.getComputedStyle(plot), scale = scaleOf(canvas, win);
+  const expected = Math.min(1,
+    (view.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 1) / canvas.offsetWidth,
+    (view.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - 1) / canvas.offsetHeight);
+  record(target, Math.abs(scale - expected) < 0.002, `${label}: scale has not fitted the current viewport`);
   for (const [index, node] of renderedNodes.entries()) {
     record(target, inside(rect(node), view), `${label}: fitted node ${index + 1} is outside the plot viewport`);
   }
@@ -141,7 +147,21 @@ async function checkPanAndZoom(doc, win, target, label, measurement) {
     await paint(win);
     record(target, plot.scrollLeft > 0 && plot.scrollTop > 0, `${label}: DOM pan did not move both scroll axes`);
     record(target, sameBox(beforePan, rect(controls)), `${label}: toolbar moved during two-axis graph scrolling`);
+    record(target, rect(state.canvas).bottom <= rect(controls).top + 1,
+      `${label}: last row cannot be panned above the controls`);
     toolbarGeometry(doc, target, `${label} after pan`, measurement);
+
+    const selected = plot.querySelector('[aria-pressed="true"]');
+    const last = nodes(doc).sort((a, b) => rect(b).bottom - rect(a).bottom || rect(b).right - rect(a).right)[0];
+    plot.scrollTop = plot.scrollLeft = 0;
+    last.click();
+    await paint(win);
+    const bounds = viewportBox(plot);
+    bounds.bottom = rect(controls).top;
+    record(target, doc.activeElement === last && inside(rect(last), bounds),
+      `${label}: selected last-row card was not revealed above the controls`);
+    selected.click();
+    await paint(win);
   }
 
   const beforeZoom = rect(controls), scaleBeforeExtraZoom = scaleOf(state.canvas, win);
@@ -164,11 +184,10 @@ async function checkPanAndZoom(doc, win, target, label, measurement) {
 async function checkHistoryReturn(doc, win, target, label, measurement) {
   const state = toolbarGeometry(doc, target, label, measurement);
   if (!state) return;
-  const {plot, canvas, zoomIn} = state;
-  for (let attempt = 0; attempt < 3 && Math.abs(scaleOf(canvas, win) - 1) < 0.01; attempt++) {
-    zoomIn.click();
-    await paint(win);
-  }
+  const {plot, canvas, reset, zoomIn} = state;
+  reset.click();
+  zoomIn.click();
+  await paint(win);
   const beforeScale = scaleOf(canvas, win);
   record(target, Math.abs(beforeScale - 1) > 0.01, `${label}: history probe did not use non-default magnification`);
   const left = Math.min(32, Math.max(0, plot.scrollWidth - plot.clientWidth));
@@ -178,13 +197,13 @@ async function checkHistoryReturn(doc, win, target, label, measurement) {
   await paint(win);
   const before = {scale:scaleOf(canvas, win), left:plot.scrollLeft, top:plot.scrollTop};
 
-  const detailsLink = doc.querySelector("#task-progress");
+  const detailsLink = doc.querySelector('#branch-view a[href*="mode=task"]');
   record(target, Boolean(detailsLink && visible(detailsLink)), `${label}: selected task has no in-app details link`);
   if (!detailsLink) return;
   detailsLink.click();
-  await waitFor(() => routeView(win) === "progress", `${label} progress details route`, win);
+  await waitFor(() => visible(doc.querySelector("#task-detail")), `${label} task details route`, win);
   win.history.back();
-  await waitFor(() => routeView(win) === "overview" &&
+  await waitFor(() => visible(doc.querySelector("#branch-plot")) &&
     doc.querySelector('#nav [data-page="overview"]')?.getAttribute("aria-current") === "page",
   `${label} browser Back to overview`, win);
   await paint(win);
@@ -236,9 +255,25 @@ async function runCase(width, textScale) {
     state.fit.click();
     await paint(win);
     checkFit(doc, win, localFailures, `${width}/${textScale} initial fit`, measurement);
+    iframe.style.width = width === 320 ? "390px" : "320px";
+    doc.documentElement.style.fontSize = textScale === 100 ? "32px" : "16px";
+    // Width, root font size, and the wrapped toolbar can notify on different
+    // frames. Require convergence rather than assuming two paints suffice.
+    const deadline = win.performance.now() + 400;
+    let stable = 0;
+    while (stable < 3 && win.performance.now() < deadline) {
+      await paint(win);
+      const scratch = [];
+      checkFit(doc, win, scratch, "settling", {});
+      stable = scratch.length === 0 ? stable + 1 : 0;
+    }
+    record(localFailures, stable === 3, `${width}/${textScale}: fit did not settle after resizing`);
+    checkFit(doc, win, localFailures, `${width}/${textScale} live resize`, measurement);
+    iframe.style.width = `${width}px`;
+    doc.documentElement.style.fontSize = `${16 * textScale / 100}px`;
+    await paint(win);
     await checkPanAndZoom(doc, win, localFailures, `${width}/${textScale}`, measurement);
     await checkHistoryReturn(doc, win, localFailures, `${width}/${textScale}`, measurement);
-    checkFit(doc, win, localFailures, `${width}/${textScale} final`, measurement);
     measurement.route = new URL(win.location.href).search;
   } catch (error) {
     localFailures.push(`${width}/${textScale}: ${error?.stack || error}`);
@@ -260,7 +295,7 @@ output.className = failures.length ? "fail" : "pass";
 output.textContent = JSON.stringify({outcome:output.dataset.outcome,
   source:"same-origin index.html, app.mjs, ui/branch-diagram.mjs, and ui/branch-zoom.mjs",
   viewports:[320, 390], textScalePercent:[100, 200],
-  verified:["toolbar and fit icon remain inside the frame above the native plot", "44px buttons and physical center hit testing",
-    "no visible task-node overlap", "toolbar remains fixed while the plot pans on both axes and zooms",
-    "fit restores every node without page overflow", "in-app task progress navigation and browser Back preserve non-default zoom and pan"],
+  checks:["lower-right overlay and 44px button hit testing", "last row and selected card clear the controls",
+    "toolbar remains fixed while the plot pans on both axes and zooms", "fit tracks font and viewport resizing",
+    "fit restores every node without page overflow", "task details and browser Back preserve zoom and pan"],
   cases, failures}, null, 2);

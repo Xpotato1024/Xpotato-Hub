@@ -1,5 +1,9 @@
 @layer components {
   .branch-diagram-frame {
+    --branch-controls-offset: calc(6px + var(--branch-scrollbar, 0px));
+    --branch-controls-space: calc(var(--branch-controls-height, 52px) + var(--branch-controls-offset) + 6px);
+    position: relative;
+    isolation: isolate;
     min-inline-size: 0;
     border: 1px solid var(--color-rule);
     border-radius: var(--radius-control);
@@ -12,6 +16,7 @@
     min-inline-size: 0;
     block-size: min(65vh, 32rem);
     block-size: min(65svh, 32rem);
+    min-block-size: calc(var(--branch-controls-space) + 4rem);
     overflow: auto;
     overflow-anchor: none;
     touch-action: pan-x pan-y;
@@ -19,33 +24,45 @@
     overscroll-behavior-y: auto;
     -webkit-overflow-scrolling: touch;
     scrollbar-gutter: stable;
-    border-radius: 0 0 var(--radius-control) var(--radius-control);
+    border-radius: inherit;
     padding: .35rem;
+    padding-block-end: var(--branch-controls-space);
+    scroll-padding-block-end: var(--branch-controls-space);
   }
   .branch-scale-controls {
+    position: absolute;
+    z-index: 1;
+    inset-block-end: var(--branch-controls-offset);
+    inset-inline-end: var(--branch-controls-offset);
+    inline-size: max-content;
+    max-inline-size: calc(100% - var(--branch-controls-offset) - 6px);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
-    padding: 6px;
-    border-block-end: 1px solid var(--color-rule);
+    justify-content: flex-end;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--color-muted);
+    border-radius: var(--radius-control);
+    background: var(--color-paper);
   }
   .branch-scale-controls button {
     display: inline-grid;
+    flex: none;
     place-items: center;
     min-inline-size: 44px;
     min-block-size: 44px;
     padding: .125em .25em;
-    border: 1px solid var(--color-muted);
     border-radius: var(--radius-control);
     background: var(--color-paper);
     color: var(--color-accent);
     font-size: .85rem;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .branch-scale-controls > button[data-zoom] { touch-action: none; }
-  .branch-scale-controls [data-zoom="reset"] { min-inline-size: max(44px, 3.5em); }
+  .branch-scale-controls [data-zoom="reset"] { min-inline-size: max(44px, 4em); }
   .branch-scale-controls svg { inline-size: 1.25em; block-size: 1.25em; }
   .branch-scale-controls [aria-pressed="true"] {
     border-color: var(--color-accent);
@@ -53,6 +70,11 @@
     color: var(--color-paper);
   }
   .branch-scale-controls [aria-disabled="true"] { color: var(--color-muted); cursor: default; }
+  @media (hover: hover) {
+    .branch-scale-controls button:hover:not([aria-disabled="true"], [aria-pressed="true"]) {
+      background: var(--color-accent-soft);
+    }
+  }
   .branch-stage {
     overflow: clip;
     margin-inline: auto;
