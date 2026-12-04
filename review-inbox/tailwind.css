@@ -10,8 +10,6 @@
   --color-rule: #dbe0e7;
   --color-accent: #583ca4;
   --color-accent-soft: #f1eef9;
-  --color-warning: #825420;
-  --color-critical: #a03946;
   --color-settled: #32664e;
   --spacing-gutter: clamp(0.875rem, 4vw, 2.25rem);
   --spacing-inset: clamp(0.75rem, 2vw, 1.125rem);
@@ -33,20 +31,19 @@
 
 @layer components {
   /* The masthead, navigation and page content share a reading edge. */
-  .mast-inner, .nav-inner, main, footer {
+  .mast-inner, main, footer {
     @apply mx-auto w-full max-w-shell;
     padding-left: max(var(--spacing-gutter), env(safe-area-inset-left));
     padding-right: max(var(--spacing-gutter), env(safe-area-inset-right));
   }
-  .mast { @apply bg-paper; padding-top: env(safe-area-inset-top); }
-  .mast-inner { @apply flex min-h-14 items-center justify-between gap-2; }
+  .mast { @apply border-b border-rule bg-paper; padding-top: env(safe-area-inset-top); }
+  .mast-inner { @apply grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 pt-1; }
   .brand { @apply inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-lg font-semibold tracking-tight; }
-  .brand-mark { @apply inline-grid size-7 shrink-0 place-items-center rounded-control bg-accent text-paper; }
-  .brand-mark { @apply font-mono text-base leading-none font-bold; }
-  .project-control { @apply flex min-w-0 items-center gap-2 text-xs text-muted; }
+  .brand-mark { @apply inline-grid size-7 shrink-0 place-items-center rounded-control bg-accent font-mono text-base leading-none font-bold text-paper; }
+  .project-control { @apply flex min-w-0 items-center justify-self-end gap-2 text-xs text-muted; }
   .project-control select { @apply min-h-target min-w-0 max-w-full rounded-control border border-rule bg-paper px-2 font-medium text-ink; font-size: 1rem; }
   .skip { @apply sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-control focus:bg-paper focus:p-2; }
-  #nav { @apply border-b border-rule bg-paper; }
+  #nav { @apply col-span-2; }
   .nav-inner { @apply flex items-stretch gap-1; }
   .nav-inner button {
     @apply inline-flex min-h-target flex-1 items-center justify-center gap-1.5 border-b-2 border-transparent px-1 text-sm font-medium text-muted sm:flex-none sm:px-4;
@@ -54,9 +51,9 @@
   .nav-inner button[aria-current="page"] { @apply border-accent font-semibold text-accent; }
   .icon { @apply size-4 shrink-0; }
   main { @apply pb-section; }
-  .page-title { @apply flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 pt-section pb-4; }
+  .page-title { @apply pt-4 pb-3 sm:pt-section sm:pb-4; }
   .page-title h1 { @apply text-2xl leading-tight font-bold tracking-tight sm:text-3xl; }
-  .page-title p, footer { @apply text-xs leading-relaxed text-muted; }
+  footer { @apply text-xs leading-relaxed text-muted; }
   footer { @apply border-t border-rule pt-3; padding-bottom: max(1rem, env(safe-area-inset-bottom)); }
   .review-switcher, .board-controls { @apply inline-grid max-w-full overflow-visible rounded-control border border-rule bg-canvas p-0.5; }
   .review-switcher { @apply grid-cols-3; }
@@ -150,6 +147,10 @@
     .review-switcher, .board-controls { @apply grid w-full; }
   }
   @media (min-width: 48rem) {
+    .mast-inner { @apply min-h-16 grid-cols-[auto_minmax(0,1fr)_auto] gap-6 pt-0; }
+    #nav { @apply col-start-2 col-end-3 row-start-1 justify-self-start; }
+    .nav-inner button { @apply min-h-16 px-2; }
+    .project-control { @apply col-start-3 row-start-1; }
     .milestone-list { @apply grid grid-cols-[11rem_minmax(0,1fr)] gap-x-6 border-t border-rule; }
     .milestone-list .editorial-list { @apply border-t-0; }
     .milestone-list .editorial-row:last-child { @apply border-b-0; }

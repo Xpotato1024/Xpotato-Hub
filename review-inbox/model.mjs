@@ -1,5 +1,5 @@
 export const views = { review: 'レビュー', board: 'ボード', roadmap: 'ロードマップ' };
-export const columns = { review: 'レビュー待ち', verify: '要確認', wait: '親待ち', done: '確認済' };
+export const columns = { review: 'レビュー待ち', verify: '要確認', wait: '親待ち', done: '確認済み' };
 export const states = {
   ready:     { text: 'レビュー待ち', mark: '○', tone: 'info', column: 'review' },
   verified:  { text: '確認済', mark: '✓', tone: 'good', column: 'done' },

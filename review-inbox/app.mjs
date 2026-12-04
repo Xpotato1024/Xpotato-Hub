@@ -31,13 +31,12 @@ export function mount(win, doc) {
   }
 
   function render(restore = false) {
-    const project = projects.find(p => p.id === state.project);
     const key = [state.project, state.view, state.column, state.filter].join('/');
     if (key !== listKey) {
       listKey = key;
       chooser.value = state.project;
       nav.innerHTML = navigation(state.view);
-      main.innerHTML = page(state, projectRows(state.project, items), project);
+      main.innerHTML = page(state, projectRows(state.project, items));
     }
     const number = state.trail.at(-1);
     const item = items.find(p => p.project === state.project && p.number === number);

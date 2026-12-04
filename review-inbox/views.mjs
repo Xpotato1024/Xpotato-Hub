@@ -1,11 +1,9 @@
-import { columns, connections, milestones, reviewContext, reviewRows, states } from './model.mjs';
+import { columns, connections, milestones, reviewContext, reviewRows, states, views } from './model.mjs';
 
 const escape = value => String(value).replace(/[&<>"']/g, ch => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[ch]);
 
-const viewLabels = { review: 'レビュー', board: 'ボード', roadmap: 'ロードマップ' };
-const columnLabels = { review: 'レビュー待ち', verify: '要確認', wait: '親待ち', done: '確認済み' };
 const taskLabels = {
   first: '初回レビュー',
   rereview: '旧版をレビュー済み',
@@ -26,16 +24,12 @@ function icon(name) {
 }
 
 export function navigation(active) {
-  return '<div class="nav-inner">' + Object.entries(viewLabels).map(([id, label]) =>
+  return '<div class="nav-inner">' + Object.entries(views).map(([id, label]) =>
     '<button type="button" data-view="' + id + '"' + (id === active ? ' aria-current="page"' : '') + '>' + icon(id) + '<span>' + label + '</span></button>').join('') + '</div>';
 }
 
 function pageTitle(title) {
   return '<header class="page-title"><h1 tabindex="-1">' + title + '</h1></header>';
-}
-
-function sectionTitle(title, count) {
-  return '<h2 class="section-title">' + title + ' <span class="count">' + count + '件</span></h2>';
 }
 
 function taskLabel(task) {
@@ -108,11 +102,10 @@ function review(rows, filter) {
 function board(rows, column) {
   const groups = Object.fromEntries(Object.keys(columns).map(id => [id, rows.filter(item => item.column === id)]));
   const selected = groups[column] ? column : Object.keys(columns)[0];
-  const controls = Object.keys(columns).map(id => {
-    const label = columnLabels[id] ?? columns[id];
+  const controls = Object.entries(columns).map(([id, label]) => {
     return '<button type="button" data-column="' + id + '" aria-pressed="' + (id === selected) + '"><span>' + escape(label) + '</span><span class="filter-count" aria-label="' + groups[id].length + '件">' + groups[id].length + '</span></button>';
   }).join('');
-  const label = columnLabels[selected] ?? columns[selected];
+  const label = columns[selected];
   return pageTitle('ボード') +
     '<div class="board-controls" role="group" aria-label="確認状況">' + controls + '</div>' +
     '<section class="board-list" aria-labelledby="board-list-title"><h2 id="board-list-title" class="section-title">' + escape(label) + ' <span class="count">' + groups[selected].length + '件</span></h2>' +

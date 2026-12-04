@@ -229,7 +229,7 @@
   }
 }
 @layer components {
-  .mast-inner, .nav-inner, main, footer {
+  .mast-inner, main, footer {
     margin-inline: auto;
     width: 100%;
     max-width: var(--container-shell);
@@ -237,15 +237,18 @@
     padding-right: max(var(--spacing-gutter), env(safe-area-inset-right));
   }
   .mast {
+    border-bottom-style: var(--tw-border-style);
+    border-bottom-width: 1px;
+    border-color: var(--color-rule);
     background-color: var(--color-paper);
     padding-top: env(safe-area-inset-top);
   }
   .mast-inner {
-    display: flex;
-    min-height: calc(var(--spacing) * 14);
+    display: grid;
+    grid-template-columns: auto minmax(0,1fr);
     align-items: center;
-    justify-content: space-between;
-    gap: calc(var(--spacing) * 2);
+    column-gap: calc(var(--spacing) * 3);
+    padding-top: var(--spacing);
   }
   .brand {
     display: inline-flex;
@@ -268,7 +271,6 @@
     place-items: center;
     border-radius: var(--radius-control);
     background-color: var(--color-accent);
-    color: var(--color-paper);
     font-family: var(--font-mono);
     font-size: var(--text-base);
     line-height: var(--tw-leading, var(--text-base--line-height));
@@ -276,12 +278,14 @@
     line-height: 1;
     --tw-font-weight: var(--font-weight-bold);
     font-weight: var(--font-weight-bold);
+    color: var(--color-paper);
   }
   .project-control {
     display: flex;
     min-width: 0px;
     align-items: center;
     gap: calc(var(--spacing) * 2);
+    justify-self: flex-end;
     font-size: var(--text-xs);
     line-height: var(--tw-leading, var(--text-xs--line-height));
     color: var(--color-muted);
@@ -344,10 +348,7 @@
     }
   }
   #nav {
-    border-bottom-style: var(--tw-border-style);
-    border-bottom-width: 1px;
-    border-color: var(--color-rule);
-    background-color: var(--color-paper);
+    grid-column: span 2 / span 2;
   }
   .nav-inner {
     display: flex;
@@ -392,14 +393,14 @@
     padding-bottom: var(--spacing-section);
   }
   .page-title {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    column-gap: calc(var(--spacing) * 3);
-    row-gap: var(--spacing);
-    padding-top: var(--spacing-section);
-    padding-bottom: calc(var(--spacing) * 4);
+    padding-top: calc(var(--spacing) * 4);
+    padding-bottom: calc(var(--spacing) * 3);
+    @media (width >= 40rem) {
+      padding-top: var(--spacing-section);
+    }
+    @media (width >= 40rem) {
+      padding-bottom: calc(var(--spacing) * 4);
+    }
   }
   .page-title h1 {
     font-size: var(--text-2xl);
@@ -415,14 +416,12 @@
       line-height: var(--tw-leading, var(--text-3xl--line-height));
     }
   }
-  .page-title p, footer {
+  footer {
     font-size: var(--text-xs);
     line-height: var(--tw-leading, var(--text-xs--line-height));
     --tw-leading: var(--leading-relaxed);
     line-height: var(--leading-relaxed);
     color: var(--color-muted);
-  }
-  footer {
     border-top-style: var(--tw-border-style);
     border-top-width: 1px;
     border-color: var(--color-rule);
@@ -1002,6 +1001,26 @@
     }
   }
   @media (min-width: 48rem) {
+    .mast-inner {
+      min-height: calc(var(--spacing) * 16);
+      grid-template-columns: auto minmax(0,1fr) auto;
+      gap: calc(var(--spacing) * 6);
+      padding-top: 0px;
+    }
+    #nav {
+      grid-column-start: 2;
+      grid-column-end: 3;
+      grid-row-start: 1;
+      justify-self: flex-start;
+    }
+    .nav-inner button {
+      min-height: calc(var(--spacing) * 16);
+      padding-inline: calc(var(--spacing) * 2);
+    }
+    .project-control {
+      grid-column-start: 3;
+      grid-row-start: 1;
+    }
     .milestone-list {
       display: grid;
       grid-template-columns: 11rem minmax(0,1fr);
@@ -1032,6 +1051,11 @@
   inherits: false;
   initial-value: solid;
 }
+@property --tw-border-style {
+  syntax: "*";
+  inherits: false;
+  initial-value: solid;
+}
 @property --tw-font-weight {
   syntax: "*";
   inherits: false;
@@ -1043,11 +1067,6 @@
 @property --tw-leading {
   syntax: "*";
   inherits: false;
-}
-@property --tw-border-style {
-  syntax: "*";
-  inherits: false;
-  initial-value: solid;
 }
 @property --tw-shadow {
   syntax: "*";
@@ -1148,10 +1167,10 @@
   @supports ((-webkit-hyphens: none) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b)))) {
     *, ::before, ::after, ::backdrop {
       --tw-outline-style: solid;
+      --tw-border-style: solid;
       --tw-font-weight: initial;
       --tw-tracking: initial;
       --tw-leading: initial;
-      --tw-border-style: solid;
       --tw-shadow: 0 0 #0000;
       --tw-shadow-color: initial;
       --tw-shadow-alpha: 100%;
