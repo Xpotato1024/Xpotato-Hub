@@ -8,8 +8,15 @@ export function mount(win, doc) {
   const chooser = doc.querySelector('#project');
   const nav = doc.querySelector('#nav');
   const history = win.history;
-  const initial = { project: projects[0].id, view: 'review', filter: 'open', column: 'review', trail: [], scroll: 0, focus: null };
-  let state = history.state?.reviewInboxV1 ?? initial;
+  const initial = { project: projects[0].id, view: 'review', filter: 'actionable', column: 'review', trail: [], scroll: 0, focus: null };
+  // An old "open" or individual-state list can contain PRs in either new group.
+  // Keep its return target reachable when this tab reloads or goes back.
+  function readState(entry) {
+    const saved = entry?.reviewInboxV1;
+    if (!saved) return initial;
+    return ['actionable', 'held', 'all'].includes(saved.filter) ? saved : { ...saved, filter: 'all' };
+  }
+  let state = readState(history.state);
   let listKey = '';
   let goingBack = false;
   const entry = value => ({ reviewInboxV1: value });
@@ -81,15 +88,12 @@ export function mount(win, doc) {
       win.scrollTo(0, 0);
     }
   });
-  main.addEventListener('change', e => {
-    if (e.target.id === 'filter') {
-      change({ filter: e.target.value });
-      main.querySelector('#filter').focus({ preventScroll: true });
-    }
-  });
   main.addEventListener('click', e => {
     const button = e.target.closest('button');
-    if (button?.dataset.column) {
+    if (button?.dataset.filter) {
+      change({ filter: button.dataset.filter });
+      main.querySelector('[data-filter="' + state.filter + '"]').focus({ preventScroll: true });
+    } else if (button?.dataset.column) {
       change({ column: button.dataset.column });
       main.querySelector('[data-column="' + state.column + '"]').focus({ preventScroll: true });
     } else if (button?.dataset.pr) {
@@ -107,7 +111,7 @@ export function mount(win, doc) {
   });
   win.addEventListener('popstate', e => {
     goingBack = false;
-    state = e.state?.reviewInboxV1 ?? initial;
+    state = readState(e.state);
     render(true);
   });
   render(true);

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { mount } from './app.mjs';
 
 // DOMイベントとHistoryの境界だけを駆動する。レイアウトやネイティブのフォーカス処理は測定しない。
-function harness() {
+function harness(historyState = {}, priorStates = []) {
   let focused;
-  const stack = [{}];
-  let index = 0;
+  const stack = [...priorStates, historyState];
+  let index = stack.length - 1;
   const makeTarget = () => {
     const events = {};
     return {
@@ -52,7 +52,8 @@ function harness() {
 
 test('各入口で一覧の条件・位置・フォーカスに戻り、親の詳細からも元のリンクへ戻れる', () => {
   const { win, main, dialog, nav, click, focus } = harness();
-  main.emit('change', { target: { id: 'filter', value: 'waiting' } });
+  assert.equal(win.history.state.reviewInboxV1.filter, 'actionable');
+  click(main, 'filter', 'held');
   for (const view of ['review', 'board', 'roadmap']) {
     click(nav, 'view', view);
     if (view === 'board') click(main, 'column', 'wait');
@@ -73,13 +74,53 @@ test('各入口で一覧の条件・位置・フォーカスに戻り、親の�
     assert.equal(main.innerHTML, listing);
     assert.equal(focus(), '[data-pr="126"]');
     assert.equal(win.scrollY, 360);
-    assert.equal(win.history.state.reviewInboxV1.filter, 'waiting');
+    assert.equal(win.history.state.reviewInboxV1.filter, 'held');
     if (view === 'board') assert.equal(win.history.state.reviewInboxV1.column, 'wait');
   }
 });
 
+test('the first actionable row opens its PR and returns through history to the same row', () => {
+  const { win, main, dialog, click, focus } = harness();
+  assert.equal(win.history.state.reviewInboxV1.filter, 'actionable');
+  const firstRow = main.innerHTML.match(/<li class="editorial-row"[^>]*>[\s\S]*?<\/li>/)?.[0];
+  assert.ok(firstRow);
+  assert.match(firstRow, /data-review-task="first"/);
+  assert.match(firstRow, /data-pr="122"/);
+  click(main, 'pr', 122);
+  assert.ok(dialog.open);
+  assert.match(dialog.innerHTML, /PR #122/);
+  win.history.back();
+  assert.equal(dialog.open, false);
+  assert.equal(focus(), '[data-pr="122"]');
+  assert.equal(win.history.state.reviewInboxV1.filter, 'actionable');
+});
+
+test('legacy review filters migrate to all and new sessions default to actionable', () => {
+  const listState = {
+    reviewInboxV1: { project: 'komorebi', view: 'review', filter: 'open', column: 'review', trail: [], scroll: 42, focus: '126' },
+  };
+  const detailState = {
+    reviewInboxV1: { ...listState.reviewInboxV1, trail: [126], scroll: 0, focus: null },
+  };
+  const { win, main, dialog, click, focus } = harness(detailState, [listState]);
+  assert.equal(win.history.state.reviewInboxV1.filter, 'all');
+  assert.match(main.innerHTML, /data-filter="all"[^>]*aria-pressed="true"/);
+  assert.ok(dialog.open);
+  assert.match(main.innerHTML, /data-pr="126"/);
+  click(dialog, 'back');
+  assert.equal(dialog.open, false);
+  assert.match(main.innerHTML, /data-filter="all"[^>]*aria-pressed="true"/);
+  assert.match(main.innerHTML, /data-pr="126"/);
+  assert.equal(focus(), '[data-pr="126"]');
+  assert.equal(win.scrollY, 42);
+  click(main, 'filter', 'actionable');
+  assert.equal(win.history.state.reviewInboxV1.filter, 'actionable');
+  assert.equal(win.history.state.reviewInboxV1.project, 'komorebi');
+});
+
 test('循環PRの同じ番号を親と子から開いても、それぞれのリンクへ復帰する', () => {
   const { main, dialog, click, focus } = harness();
+  click(main, 'filter', 'all');
   click(main, 'pr', 120);
   for (const key of ['child-121', 'parent-121']) {
     click(dialog, 'related', key);

@@ -85,30 +85,59 @@ function reviewState({ head, base, reviewedHead, reviewedBase }) {
   return 'verified';
 }
 
-export function signals(item, all) {
-  const dependencies = edgesOf(item).map(edge => parentState(edge, item, all));
+export function reviewContext(item, all) {
+  const dependencies = edgesOf(item).map(edge => ({ edge, state: parentState(edge, item, all) }));
+  const parentStates = dependencies.map(parent => parent.state);
   const ci = ciState(item);
   const review = reviewState(item);
   const cycle = cycleState(item, all);
   const flags = new Set();
   if (item.connected !== true) flags.add('offline');
   if (cycle) flags.add(cycle);
-  if (ci === 'stale' || review === 'stale' || dependencies.includes('stale')) flags.add('stale');
-  if (ci === 'unknown' || review === 'unknown' || !Array.isArray(item.parents) || dependencies.includes('unknown')) flags.add('unknown');
-  if (dependencies.includes('waiting')) flags.add('waiting');
-  if (dependencies.includes('candidate')) flags.add('candidate');
-  if (flags.size) return [...flags];
-  return [review];
+  if (ci === 'stale' || review === 'stale' || parentStates.includes('stale')) flags.add('stale');
+  if (ci === 'unknown' || review === 'unknown' || !Array.isArray(item.parents) || parentStates.includes('unknown')) flags.add('unknown');
+  if (parentStates.includes('waiting')) flags.add('waiting');
+  if (parentStates.includes('candidate')) flags.add('candidate');
+
+  const reasons = [];
+  if (item.connected !== true) reasons.push('未接続のため、最新の状態を取得できていません。');
+  if (cycle === 'cycle') reasons.push('親子関係が循環しています。取り込み順を見直してください。');
+  if (cycle === 'waiting') reasons.push('依存先に循環があり、取り込み順が決まっていません。');
+  if (ci === 'unknown') reasons.push('現版のCI結果を確認できません。');
+  if (ci === 'stale') {
+    reasons.push(changed(item.ciHead, item.head) || changed(item.ciBase, item.base)
+      ? 'CIの結果が旧版のものです。現版で再検証してください。'
+      : '現版のCIが失敗しています。結果を確認してください。');
+  }
+  if (review === 'unknown') reasons.push('どの版をレビューしたか特定できません。');
+  if (!Array.isArray(item.parents)) reasons.push('親PRの情報がありません。');
+  for (const { edge, state } of dependencies) {
+    const parent = edge?.number != null ? '#' + edge.number : '親PR';
+    if (state === 'waiting') reasons.push(parent + ' の取り込み待ちです。');
+    if (state === 'candidate') reasons.push(parent + ' は親の候補です。依存するか確認してください。');
+    if (state === 'unknown') reasons.push(parent + ' との依存関係、または取り込み状況が不明です。');
+    if (state === 'stale') reasons.push(parent + ' の変更が現版に含まれるか、再検証が必要です。');
+  }
+  const reviewTask = reasons.length ? 'hold' : { ready: 'first', stale: 'rereview', verified: 'done' }[review];
+  return { flags: flags.size ? [...flags] : [review], reviewTask, reasons };
+}
+
+export function signals(item, all) {
+  return reviewContext(item, all).flags;
 }
 
 export function projectRows(project, all) {
   return all.filter(p => p.project === project).map(item => {
-    const flags = signals(item, all);
-    return { item, flags, column: states[flags[0]].column };
+    const context = reviewContext(item, all);
+    return { item, ...context, column: states[context.flags[0]].column };
   });
 }
 
 export function reviewRows(rows, filter) {
+  if (filter === 'actionable') {
+    return [...rows.filter(row => row.reviewTask === 'first'), ...rows.filter(row => row.reviewTask === 'rereview')];
+  }
+  if (filter === 'held') return rows.filter(row => row.reviewTask === 'hold');
   if (filter === 'all') return rows;
   if (filter === 'open') return rows.filter(row => row.column !== 'done');
   return rows.filter(row => row.flags.includes(filter));

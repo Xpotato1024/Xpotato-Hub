@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { items, projects } from './fixtures.mjs';
-import { columns, connections, milestones, projectRows, reviewRows, signals, states } from './model.mjs';
+import { columns, connections, milestones, projectRows, reviewContext, reviewRows, signals, states } from './model.mjs';
 import { detail, page } from './views.mjs';
 import { startDemo } from './server.mjs';
 
 const rows = projectRows('komorebi', items);
 const project = projects[0];
 const item = number => rows.find(row => row.item.number === number).item;
-const screen = (view, more = {}) => page({ view, filter: 'open', column: 'review', ...more }, rows, project);
+const screen = (view, more = {}) => page({ view, filter: 'actionable', column: 'review', ...more }, rows, project);
 
 test('すべてのfixtureを同一プロジェクト内の一意なPRに解決できる', () => {
   assert.equal(new Set(items.map(p => p.project + '/' + p.number)).size, items.length);
@@ -65,65 +65,120 @@ test('絞り込みは複合状態にも一致し、各ボード列には主状�
   assert.equal(shown.length, rows.length);
 });
 
+test('review groups expose actionable, held, and all counts per project without changing truth flags', () => {
+  const counts = projectId => {
+    const projectItems = projectRows(projectId, items);
+    return ['actionable', 'held', 'all'].map(filter => reviewRows(projectItems, filter).length);
+  };
+  assert.deepEqual(counts('komorebi'), [2, 7, 10]);
+  assert.deepEqual(counts('nagi'), [1, 1, 2]);
+
+  for (const [projectId, expected] of [['komorebi', [2, 7, 10]], ['nagi', [1, 1, 2]]]) {
+    const projectItems = projectRows(projectId, items);
+    const project = projects.find(candidate => candidate.id === projectId);
+    const html = page({ view: 'review', filter: 'actionable' }, projectItems, project);
+    for (const [filter, count] of ['actionable', 'held', 'all'].map((name, index) => [name, expected[index]])) {
+      const button = html.match(new RegExp('<button\\b(?=[^>]*data-filter="' + filter + '")[^>]*>[\\s\\S]*?<\\/button>'))?.[0];
+      assert.ok(button, projectId + '/' + filter);
+      assert.match(button, new RegExp('class="filter-count" aria-label="' + count + '件">' + count + '<\\/span>'));
+    }
+  }
+
+  const komorebiByNumber = new Map(projectRows('komorebi', items).map(row => [row.item.number, row]));
+  assert.deepEqual(reviewRows([...komorebiByNumber.values()], 'actionable').map(row => row.item.number), [122, 125]);
+  assert.equal(komorebiByNumber.get(122).reviewTask, 'first');
+  assert.equal(komorebiByNumber.get(125).reviewTask, 'rereview');
+  assert.deepEqual(komorebiByNumber.get(125).reasons, []);
+  assert.equal(komorebiByNumber.get(128).reviewTask, 'hold');
+  assert.ok(komorebiByNumber.get(128).reasons.length > 0);
+
+  const nagiByNumber = new Map(projectRows('nagi', items).map(row => [row.item.number, row]));
+  assert.equal(nagiByNumber.get(114).reviewTask, 'hold');
+  assert.ok(nagiByNumber.get(114).reasons.length > 0);
+
+  for (const pr of items) {
+    const context = reviewContext(pr, items);
+    assert.deepEqual(context.flags, signals(pr, items));
+    assert.ok(Array.isArray(context.reasons));
+  }
+
+  const staleReviewWithOtherBlockers = {
+    ...item(125),
+    ciStatus: 'failed',
+    parents: [{ number: 119, kind: 'confirmed' }],
+  };
+  const withOtherBlockers = [...items.filter(pr => pr !== item(125)), staleReviewWithOtherBlockers];
+  const blockedContext = reviewContext(staleReviewWithOtherBlockers, withOtherBlockers);
+  assert.equal(blockedContext.reviewTask, 'hold');
+  assert.ok(blockedContext.flags.includes('stale'));
+  assert.ok(blockedContext.reasons.some(reason => reason.includes('CI')));
+  assert.ok(blockedContext.reasons.some(reason => reason.includes('#119')));
+});
+
 test('ロードマップは日付順で、日付未定を推定せず、全PRを1回ずつ表示する', () => {
   const groups = milestones(rows);
   assert.deepEqual(groups.map(g => g.date), ['2026-12-04', '2026-12-07', '2026-12-09', '2026-12-11', null]);
   assert.deepEqual(groups.at(-1).rows.map(r => r.item.number), [124, 123, 120, 117]);
   const html = screen('roadmap');
-  assert.ok(html.indexOf('日付未定') > html.lastIndexOf('</time>'));
+  assert.ok(html.indexOf('日付未設定') > html.lastIndexOf('</time>'));
   assert.equal((html.match(/data-pr=/g) ?? []).length, rows.length);
 });
 
-test('レビュー受信箱は #122 を推薦し、表示中にレビュー待ちがなければ推薦しない', () => {
-  const featured = screen('review').match(/<article\b[^>]*>[\s\S]*?<\/article>/)?.[0];
-  assert.ok(featured);
-  assert.match(featured, /次に確認するPR/);
-  assert.match(featured, /data-pr="122"/);
+test('review inbox shows three counted filters, the next actionable PR, and a held reason', () => {
+  const actionable = screen('review');
+  assert.deepEqual([...actionable.matchAll(/data-filter="(actionable|held|all)"/g)].map(match => match[1]), ['actionable', 'held', 'all']);
+  const nextRow = actionable.match(/<li class="editorial-row" data-review-task="first">[\s\S]*?<\/li>/)?.[0];
+  assert.ok(nextRow);
+  assert.match(nextRow, /class="row-open" data-pr="122"/);
+  assert.match(nextRow, /class="row-action">確認する/);
 
-  const stale = screen('review', { filter: 'stale' });
-  assert.match(stale, /data-pr="128"/);
-  assert.doesNotMatch(stale, /次に確認するPR|data-pr="122"/);
+  const held = screen('review', { filter: 'held' });
+  const heldRow = held.match(/<li class="editorial-row" data-review-task="hold">[\s\S]*?data-pr="128"[\s\S]*?<\/li>/)?.[0];
+  assert.ok(heldRow);
+  assert.match(heldRow, /class="row-preview"/);
+  assert.ok(heldRow.includes(reviewContext(item(128), items).reasons[0]));
+  assert.doesNotMatch(held, /data-pr="122"|data-pr="125"/);
 
-  const sparse = projectRows('nagi', items);
-  const html = page({ view: 'review', filter: 'cycle' }, sparse, projects[1]);
-  assert.match(html, /該当するPRはありません/);
-  assert.doesNotMatch(html, /次に確認するPR|data-pr=/);
-  assert.match(page({ view: 'board', column: 'done' }, sparse, projects[1]), /該当するPRはありません/);
+  const all = screen('review', { filter: 'all' });
+  assert.equal((all.match(/data-pr="\d+"/g) ?? []).length, rows.length);
+  const sparse = page({ view: 'review', filter: 'held' }, [], projects[1]);
+  assert.match(sparse, /class="empty"/);
+  assert.match(page({ view: 'board', column: 'done' }, projectRows('nagi', items), projects[1]), /class="empty"/);
 });
 
-test('詳細のレビュー欄は新baseのCIが成功しても、レビューのheadとbaseが一致するまで現版としない', () => {
+test('detail review evidence remains distinct from a new CI result after the base changes', () => {
   const retargeted = { ...item(119), base: 'new-base', ciBase: 'new-base', ciStatus: 'success' };
   const html = detail(retargeted, items, false);
-  assert.match(html, /<dt>レビュー<\/dt><dd>旧版で確認・再検証<\/dd>/);
-  assert.doesNotMatch(html, /現版で確認済/);
-  assert.match(html, /<dt>CI<\/dt>\s*<dd>詳細は未接続（Demo）<\/dd>/);
-  assert.match(detail({ ...retargeted, reviewedBase: null }, items, false), /<dt>レビュー<\/dt><dd>不明<\/dd>/);
-  assert.match(detail({ ...retargeted, reviewedBase: retargeted.base }, items, false), /<dt>レビュー<\/dt><dd>現版で確認済<\/dd>/);
-  assert.match(detail(item(125), items, false), /<dt>レビュー<\/dt><dd>旧版で確認・再検証<\/dd>/);
+  assert.match(html, /<dt>レビュー記録<\/dt><dd>確認後に更新あり<\/dd>/);
+  assert.doesNotMatch(html, /記録した版と一致/);
+  assert.match(html, /<dt>CI<\/dt><dd>デモでは詳細を取得していません<\/dd>/);
+  assert.match(detail({ ...retargeted, reviewedBase: null }, items, false), /<dt>レビュー記録<\/dt><dd>比較できません<\/dd>/);
+  assert.match(detail({ ...retargeted, reviewedBase: retargeted.base }, items, false), /<dt>レビュー記録<\/dt><dd>記録した版と一致<\/dd>/);
+  assert.match(detail(item(125), items, false), /<dt>レビュー記録<\/dt><dd>確認後に更新あり<\/dd>/);
 });
 
 test('共通詳細は候補と確認済の辺、親と子、関係不明と既知の空集合を表示し、操作は無効', () => {
   const parent = detail(item(122), items, false);
   assert.match(parent, /data-related="child-126"/);
   assert.match(detail(item(126), items, false), /data-related="parent-122"/);
-  assert.match(parent, /wire confirmed/);
+  assert.match(parent, /graph-wire-confirmed/);
   assert.match(parent, /data-related="child-124"/);
-  assert.match(parent, /wire candidate/);
-  assert.match(parent, /親 → 子/);
-  assert.match(detail(item(123), items, false), /不明（依存情報なし）/);
-  assert.match(parent, /登録された親PRなし/);
+  assert.match(parent, /graph-wire-candidate/);
+  assert.match(parent, /親から子への向き/);
+  assert.match(detail(item(123), items, false), /親PRの情報は不明です。/);
+  assert.match(parent, /親PRは登録されていません。/);
   const unknown = { ...item(125), parents: undefined, merged: undefined };
   const child = { ...item(126), parents: [{ number: unknown.number, kind: 'unknown' }] };
-  assert.match(detail(unknown, [unknown, child], false), /<h4>親PR<\/h4><p>不明/);
+  assert.match(detail(unknown, [unknown, child], false), /<h4>親PR<\/h4><p class="relation-empty">親PRの情報は不明です。/);
   const unknownEdge = detail(child, [unknown, child], false);
-  assert.match(unknownEdge, /<small>不明<\/small>/);
-  assert.match(unknownEdge, /<span class="edge-kind">不明 · 不明<\/span>/);
+  assert.match(unknownEdge, /<span class="graph-edge-label">不明<\/span>/);
+  assert.match(unknownEdge, /<span class="relation-kind">不明 · 不明<\/span>/);
   for (const pr of items) {
     const html = detail(pr, items, false);
     const { parents, children } = connections(pr, items);
     assert.match(html, /<figure class="graph">/);
-    if (!parents.length && !children.length) assert.ok(html.includes('<div class="graph-single"><span class="graph-node current">#' + pr.number + '</span>'));
-    assert.match(html, /<dt>CI<\/dt>\s*<dd>詳細は未接続（Demo）<\/dd>/);
+    if (!parents.length && !children.length) assert.ok(html.includes('<div class="graph-single"><span class="graph-node current">PR #' + pr.number + '</span>'));
+    assert.match(html, /<dt>CI<\/dt><dd>デモでは詳細を取得していません<\/dd>/);
     assert.doesNotMatch(html, /実行通過/);
     assert.match(html, /<button type="button" disabled>マージを許可/);
     assert.match(html, /<button type="button" disabled>Codexに返信/);
