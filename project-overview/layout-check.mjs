@@ -1,6 +1,7 @@
 import { demoFrame, edges, tasks } from "./demo.mjs";
 import { activity } from "./model.mjs";
-import { pathHTML, rowHTML, rowLabel } from "./views.mjs";
+import { agentMapHTML, taskDetailHTML, rowHTML, rowLabel } from "./views.mjs";
+import { updatePanel } from "./ui/panel.mjs";
 
 const output = document.getElementById("result");
 const failures = [];
@@ -53,7 +54,7 @@ async function runCase(width, scale) {
     iframe.addEventListener("load", resolve, { once: true });
     iframe.addEventListener("error", reject, { once: true });
   });
-  iframe.src = "./index.html";
+  iframe.src = "./index.html?view=progress";
   document.body.append(iframe);
   try {
     await loaded;
@@ -66,7 +67,7 @@ async function runCase(width, scale) {
     await paint(win);
     const viewport = doc.documentElement.clientWidth;
     record(viewport === width, `${width}px viewport mismatch`);
-    record(taskRows.length >= 2 && all("#summary .metric").length === 4, `${width}px app hooks missing`);
+    record(taskRows.length >= 2 && all("#summary .metric").length === 5, `${width}px app hooks missing`);
     one("#clock-toggle")?.click();
 
     const base = demoFrame(0), tick = demoFrame(60), liveTask = tasks.find(task => task.id === "HUB-024");
@@ -74,7 +75,13 @@ async function runCase(width, scale) {
     const afterTick = activity(tick.state, liveTask, tick.now).runs.length;
     record(afterTick > beforeTick, `${width}px deterministic demo tick did not add a run`);
 
-      const metrics = all("#summary .metric").map(rect), nav = all("#nav button").map(rect);
+      const summary = one("#summary").closest("details");
+      record(!summary.open && Boolean(taskRows.at(-1).compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING),
+        `${width}/${scale} task rows should precede collapsed counts`);
+      summary.open = true;
+      const metrics = all("#summary .metric").map(rect), nav = all('#nav a[data-page]').map(rect);
+      record(metrics.every(box => box.height > 0 && box.width > 0), `${width}/${scale} expanded counts are hidden`);
+      summary.open = false;
       const rows = all("#task-list .editorial-row").map(rect);
       sameSize(metrics, `${width}/${scale} metrics`); noOverlap(metrics, `${width}/${scale} metrics`);
       sameSize(nav, `${width}/${scale} navigation`); noOverlap(nav, `${width}/${scale} navigation`);
@@ -91,8 +98,8 @@ async function runCase(width, scale) {
       const detailRow = all("#task-list .editorial-row").find(row => row.dataset.task === "HUB-024") || taskRows[0];
       detailRow?.click(); await paint(win);
       const fullPath = one("#full-path"), selected = one("#full-path .selected-node");
-      const selectedTitle = selected?.querySelector("strong");
-      record(one("#relations")?.hidden === false && selectedTitle?.textContent.includes(liveTask?.title || ""),
+      const selectedTitle = one("#page-name");
+      record(one("#task-detail")?.hidden === false && selected && selectedTitle.textContent.includes(liveTask.title),
         `${width}/${scale} selected detail is missing its full title`);
       record(fullPath?.getAttribute("role") === "region" && (fullPath?.tabIndex ?? -1) >= 0,
         `${width}/${scale} detail region is not keyboard accessible`);
@@ -100,28 +107,58 @@ async function runCase(width, scale) {
         `${width}/${scale} detail region has no accessible name`);
       const neighborBoxes = all("#full-path .neighbor").map(rect);
       noOverlap(neighborBoxes, `${width}/${scale} detail nodes`);
+      for (const target of all("#full-path [data-focus-task]")) {
+        const box = rect(target);
+        record(box.height >= 44 && box.width >= 44, `${width}/${scale} graph target under 44px`);
+      }
       const shortTitleHeight = selectedTitle ? rect(selectedTitle).height : 0;
       if (fullPath && liveTask) {
         const detailStyle = win.getComputedStyle(fullPath);
-        record(detailStyle.overflowY === "auto" || detailStyle.overflowY === "scroll",
-          `${width}/${scale} details do not provide a scrollable region`);
-        fullPath.innerHTML = pathHTML({ ...liveTask, title: longTitle }, fixtureFrame(liveTask, base.now, 1), catalog);
+        record(detailStyle.overflowY === "visible",
+          `${width}/${scale} detail content should use document scrolling`);
+        const longTask = { ...liveTask, title: longTitle };
+        const longCatalog = { ...catalog, byId: new Map(catalog.byId).set(longTask.id, longTask) };
+        fullPath.innerHTML = taskDetailHTML(longTask, fixtureFrame(longTask, base.now, 1), longCatalog);
+        selectedTitle.textContent = longTask.code + " " + longTask.title;
         await paint(win);
-        const longDetail = one("#full-path .selected-node");
-        record(longDetail?.querySelector("strong")?.textContent === longTitle,
-          `${width}/${scale} selected details truncated the long title`);
-        record(Boolean(longDetail && rect(longDetail.querySelector("strong")).height > shortTitleHeight),
+        record(rect(selectedTitle).height > shortTitleHeight && selectedTitle.scrollHeight <= selectedTitle.clientHeight + 1,
           `${width}/${scale} long detail did not wrap into readable content`);
         record(fullPath.scrollWidth <= fullPath.clientWidth + 1, `${width}/${scale} details overflow horizontally`);
         record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} detail page overflows horizontally`);
       }
-      const tab = one("#nav button"); tab?.click(); await paint(win);
-      const historyTab = all("#nav button").at(-1); historyTab?.click(); await paint(win);
+      one('#nav [data-page="agents"]').click(); await paint(win);
+      const map = one("#agent-map");
+      const mapRows = all("#agent-map .agent-row").map(rect);
+      record(mapRows.length >= 3, `${width}/${scale} agent rows missing`);
+      sameSize(mapRows, `${width}/${scale} collapsed agent cards`);
+      noOverlap(mapRows, `${width}/${scale} agent cards`);
+      const disclosure = map.querySelector("details");
+      const toggle = disclosure.querySelector("summary");
+      const focusKey = toggle.dataset.focusKey;
+      const closedCard = rect(toggle);
+      toggle.click(); toggle.focus();
+      sameSize([closedCard, rect(toggle)], `${width}/${scale} expanded agent touch target`);
+      const hubTasks = tasks.filter(task => task.projectId === "hub");
+      updatePanel(map, agentMapHTML(hubTasks, tick, catalog));
+      const refreshed = doc.activeElement;
+      record(refreshed?.dataset.focusKey === focusKey && refreshed.closest("details")?.open,
+        `${width}/${scale} refresh lost open agent or keyboard focus`);
+      record(map.scrollWidth <= map.clientWidth + 1 && doc.documentElement.scrollWidth <= viewport + 1,
+        `${width}/${scale} expanded agent map overflows`);
+      map.querySelector('[data-focus-task="HUB-024"]')?.click(); await paint(win);
+      record(doc.activeElement === one("#page-name") && one("#task-code").textContent === "HUB-024",
+        `${width}/${scale} map focus route failed`);
+      one('#full-path [data-focus-task="HUB-025"]')?.click(); await paint(win);
+      record(one("#task-code").textContent === "HUB-025" && doc.activeElement === one("#page-name"),
+        `${width}/${scale} successor focus route failed`);
+      record(Boolean(one('#full-path [data-focus-task="HUB-026"]')), `${width}/${scale} missing second leg of join`);
+      const tab = one('#nav [data-page="progress"]'); tab?.click(); await paint(win);
+      one('#secondary-nav [data-page="history"]')?.click(); await paint(win);
       const history = all(".history-row").map(rect);
       record(history.length > 0, `${width}/${scale} PR history rows missing`);
       sameSize(history, `${width}/${scale} PR rows`); noOverlap(history, `${width}/${scale} PR rows`);
       record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} history page overflows horizontally`);
-      all("#nav button")[0]?.click(); await paint(win);
+      one('#nav [data-page="progress"]')?.click(); await paint(win);
 
       const first = all("#task-list .editorial-row")[0], second = all("#task-list .editorial-row")[1];
       const firstTask = tasks.find(task => task.id === first?.dataset.task) || tasks[0];
@@ -158,13 +195,13 @@ async function runCase(width, scale) {
         activity(activeTwo.state, short, base.now).runs.length === 2 &&
         activity(staleOne.state, short, base.now).kind === "stale", `${width}/${scale} controlled model states are invalid`);
       record(doc.activeElement === first, `${width}/${scale} update moved keyboard focus`);
-      const targets = [...all("#nav button"), ...all("#task-list .editorial-row"), one("#project"), one("#clock-toggle")]
+      const targets = [...all('#nav a[data-page]'), ...all("#task-list .editorial-row"), one("#project"), one("#clock-toggle")]
         .filter(el => el && !el.hidden && el.getClientRects().length).map(rect);
       targets.forEach(box => record(box.width >= 44 && box.height >= 44, `${width}/${scale} action target under 44px`));
       record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} updated rows overflow horizontally`);
       measurements.push({ width, textPercent: scale, metrics, navigation: nav, taskRows: rows,
         shortTitle: shortBox, longTitle: longBox, oneRunner: shortBox, twoRunners: twoBox, stale: staleBox,
-        historyRows: history, demoTick: { before: beforeTick, after: afterTick }, focusPreserved: doc.activeElement === first });
+        historyRows: history, agentRows: mapRows, demoTick: { before: beforeTick, after: afterTick }, focusPreserved: doc.activeElement === first });
   } catch (error) {
     failures.push(`${width}/${scale}: ${error?.stack || error}`);
   } finally {
@@ -172,7 +209,34 @@ async function runCase(width, scale) {
   }
 }
 
+async function checkDesktopDetail() {
+  const iframe = document.createElement("iframe");
+  iframe.style.cssText = "border:0;width:960px;height:800px";
+  const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
+  iframe.src = "./index.html?view=progress";
+  document.body.append(iframe);
+  try {
+    await loaded;
+    await paint(iframe.contentWindow);
+    const doc = iframe.contentDocument;
+    doc.querySelector('#task-list [data-task="HUB-024"]').click();
+    await paint(iframe.contentWindow);
+    const detail = doc.querySelector("#full-path");
+    const rows = [...detail.querySelectorAll(".neighbor")];
+    record(rows.length > 0 && rect(detail).width > 0, "960px task detail is empty or hidden");
+    for (const row of rows) {
+      const slots = [".node-code", ".certainty-state", ".edge-state", ":scope > strong", ".provenance"];
+      noOverlap(slots.map(selector => rect(row.querySelector(selector))), "960px neighbor fields");
+    }
+  } catch (error) {
+    failures.push("960px task detail: " + error);
+  } finally {
+    iframe.remove();
+  }
+}
+
 for (const width of [320, 390]) for (const scale of [100, 200]) await runCase(width, scale);
+await checkDesktopDetail();
 output.dataset.outcome = failures.length ? "FAIL" : "PASS";
 output.textContent = JSON.stringify({ outcome: output.dataset.outcome,
   source: "project-overview/index.html, demo.mjs, model.mjs, views.mjs",
