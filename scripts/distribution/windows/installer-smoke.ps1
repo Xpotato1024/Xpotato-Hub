@@ -274,6 +274,9 @@ try {
     Assert-NoHubInstallation @($productionDir, $productionData)
 
     Compress-Archive -LiteralPath @($productionSetup, $cliScript, $cliLicense, $notice) -DestinationPath $ArchivePath
+    if ($env:GITHUB_OUTPUT -and $env:HUB_GUI_CONSENT_RUNNER -ceq 'github-hosted') {
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "gui-build-root=$work"
+    }
 } finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp

@@ -2,7 +2,7 @@ name: Windows installer
 
 on:
   pull_request:
-    branches: [main, codex/hub-windows-installer-license]
+    branches: [main, codex/hub-windows-installer-license, codex/hub-installed-review-bridge]
     paths:
       - '.github/workflows/windows-installer.yml'
       - 'scripts/distribution/**'
@@ -27,12 +27,16 @@ concurrency:
 jobs:
   installer:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Build installers, smoke-test the pilot, and package the QA archive
+        id: smoke
+        timeout-minutes: 15
+        env:
+          HUB_GUI_CONSENT_RUNNER: ${{ runner.environment }}
         shell: pwsh
         run: |
           $archivePath = Join-Path $env:RUNNER_TEMP 'xpotato-hub-windows-x64-qa.zip'
@@ -45,3 +49,13 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 3
+      - name: Verify GUI consent in the hosted Windows desktop session
+        if: ${{ success() && runner.environment == 'github-hosted' }}
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          HUB_GUI_CONSENT_RUNNER: ${{ runner.environment }}
+          HUB_GUI_BUILD_ROOT: ${{ steps.smoke.outputs.gui-build-root }}
+        shell: pwsh
+        run: |
+          ./scripts/distribution/windows/gui-consent-smoke.ps1 -GuiBuildRoot $env:HUB_GUI_BUILD_ROOT
