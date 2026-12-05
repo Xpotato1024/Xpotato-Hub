@@ -2,11 +2,11 @@
 
 ## ローカルのタスク管理
 
-リポジトリ直下の [server.mjs](../../server.mjs) が localhost の編集画面を配信します。[tailnet-view.mjs](../../tailnet-view.mjs) は既存の Tailscale IPv4 にバインドする閲覧専用入口です。[起動・停止とアクセスの境界](../runbooks/local-operations.md)
+ローカル Hub の[編集サーバー](../../apps/local-hub/server.mjs)は localhost で編集画面を配信し、[閲覧サーバー](../../apps/local-hub/tailnet-view.mjs)は既存の Tailscale IPv4 にバインドします。どちらもリポジトリ直下の起動入口から実行できます。[起動・停止とアクセスの境界](../runbooks/local-operations.md)
 
 タスクの原本は Git 管理外の `runtime/data/tasks.json` です。実行台帳は同じ原本を共有し、業務状態と実行状態、実行結果の確認を分けて記録します。[台帳の操作と回復](../runbooks/execution-ledger.md)
 
-リポジトリには認証アダプターの注入を必要とする [MCP ファクトリー](../../mcp-server.mjs) と [隔離 Events mock](../../mcp-events.mjs) があります。ローカル編集・閲覧の入口から外部 MCP Events や Dot への接続は未実施です。[ローカル実装と mock の検証記録](../history/execution-ledger-2026-10-07.md)
+リポジトリには認証アダプターの注入を必要とする [MCP ファクトリー](../../apps/local-hub/mcp/server.mjs) と [隔離 Events mock](../../apps/local-hub/mcp/events.mjs) があります。ローカル編集・閲覧の入口から外部 MCP Events や Dot への接続は未実施です。[ローカル実装と mock の検証記録](../history/execution-ledger-2026-10-07.md)
 
 ## プロジェクト概要の合成デモ
 

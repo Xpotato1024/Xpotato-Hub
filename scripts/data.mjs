@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { loadData, mutate } from '../store.mjs';
+import { loadData, mutate } from '../apps/local-hub/storage/store.mjs';
 const path = fileURLToPath(new URL('../runtime/data/tasks.json', import.meta.url));
 const [command, input] = process.argv.slice(2);
 try {

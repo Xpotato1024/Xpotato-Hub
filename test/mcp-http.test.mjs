@@ -4,8 +4,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { seed } from './fixture.mjs';
-import { writeData } from '../store.mjs';
-import { createMCPServer, protocolVersion } from '../mcp-server.mjs';
+import { writeData } from '../apps/local-hub/storage/store.mjs';
+import { createMCPServer, protocolVersion } from '../apps/local-hub/mcp/server.mjs';
 test('MCP2 HTTP: required mirror headers/encoded name/mismatch/unknown method/GET boundaries',async()=>{
   const path=join(await mkdtemp(join(tmpdir(),'hub-http-contract-')),'tasks.json');await writeData(path,structuredClone(seed));
   const server=createMCPServer({dataPath:path,authenticate:async()=>({id:'test-dot',kind:'dot',taskIds:['demo-unknown']})});await new Promise(r=>server.listen(0,'127.0.0.1',r));

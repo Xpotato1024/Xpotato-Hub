@@ -1,4 +1,4 @@
-import { authorize, executionState, fail } from './workflow.mjs';
+import { authorize, executionState, fail } from '../domain/workflow.mjs';
 
 // Passive handoff record. There is no execution client, command interpreter,
 // shell, cloud-task creation, environment provisioning, or network call here.

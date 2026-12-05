@@ -21,6 +21,8 @@ node server.mjs
 
 個人原本は Git 管理外の `runtime/data/tasks.json` です。更新時のバックアップは `runtime/data/backups` に保存されます。タスクは手入力で明示的に更新し、自動同期は行いません。[タスクの更新手順](docs/runbooks/task-updates.md)
 
+ローカル Hub の実装は `apps/local-hub/` にあり、リポジトリ直下の `server.mjs` と `tailnet-view.mjs` から起動できます。編集は localhost、既存の Tailscale IPv4 経由のアクセスは ACL に従う閲覧専用です。[責務別のリポジトリ構成](docs/architecture/repository-layout.md)
+
 「あなたの対応」から作業を確認し、「プロジェクト」で状態の内訳、「全タスク」で検索と絞り込みを確認できます。タスク詳細から戻ると、元の条件と位置に復帰します。[タスク画面の設計](docs/decisions/ADR-0102-task-navigation.md)
 
 実行台帳では、実行の登録、進捗、結果、本人による確認を、タスクの業務状態と分けて記録します。[実行台帳の操作・回復](docs/runbooks/execution-ledger.md)

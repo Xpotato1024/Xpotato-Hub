@@ -1,8 +1,8 @@
 import { readFile, writeFile, rename, mkdir, open, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { validateData, validateTask } from './public/model.mjs';
-import { validateWorkflow, applyCommand, appendEvent, ensureWorkflow, localHuman, authorize, digest, fail } from './workflow.mjs';
+import { validateData, validateTask } from '../../../public/model.mjs';
+import { validateWorkflow, applyCommand, appendEvent, ensureWorkflow, localHuman, authorize, digest, fail } from '../domain/workflow.mjs';
 
 export async function loadData(path) {
   const data = JSON.parse(await readFile(path, 'utf8'));
