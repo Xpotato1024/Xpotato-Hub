@@ -26,22 +26,50 @@
       <a class="review-link" id="sample-link" hidden>独立した公開サンプル「Sim #122」を開く</a>
     </section>
   </main>
-  <main class="review-origin" id="github-review" hidden>
-    <h1 id="github-review-title">GitHub レビュー</h1>
-    <p>読み取り専用</p>
-    <p id="github-review-repository"></p>
-    <a class="review-link" id="github-review-link" hidden>GitHub で PR を開く</a>
-    <div id="github-review-details" hidden>
-      <dl>
-        <dt>変更先のブランチ</dt><dd id="github-review-base"></dd>
-        <dt>変更元のブランチ</dt><dd id="github-review-head"></dd>
-        <dt>取得開始時刻（UTC）</dt><dd id="github-review-time"></dd>
-      </dl>
-      <h2>GitHub から取得したチェック結果</h2>
-      <p>どのコミットがテストされたか、マージに必要なチェックをすべて通過したかは確認していません。</p>
+  <main class="review-lab" id="github-review" hidden>
+    <header class="lab-header">
+      <span class="lab-venue">GitHub · 読み取り専用</span>
+      <h1 id="github-review-title">GitHub レビュー</h1>
+    </header>
+    <div class="lab-meta github-review-identity">
+      <p id="github-review-repository"></p>
+      <a class="review-link" id="github-review-link" hidden>GitHub で PR を開く</a>
     </div>
-    <p id="github-review-status" role="status"></p>
-    <ul id="github-review-checks"></ul>
+    <nav aria-label="レビューの流れ">
+      <ol class="github-review-stages">
+        <li><a href="#github-review-ci">CI チェック</a></li>
+        <li><a href="#github-review-changes">変更・差分</a></li>
+        <li><a href="#github-review-decision">レビュー判定</a></li>
+      </ol>
+    </nav>
+    <section class="lab-work" aria-labelledby="github-review-ci">
+      <h2 id="github-review-ci">CI チェック</h2>
+      <p class="lab-agent-help" id="github-review-status" role="status"></p>
+      <ul id="github-review-checks" role="list"></ul>
+    </section>
+    <section class="lab-work" aria-labelledby="github-review-changes">
+      <h2 id="github-review-changes">変更・差分</h2>
+      <div id="github-review-details" hidden>
+        <dl>
+          <div><dt>変更先のブランチ</dt><dd id="github-review-base"></dd></div>
+          <div><dt>変更元のブランチ</dt><dd id="github-review-head"></dd></div>
+          <div><dt>取得開始時刻（UTC）</dt><dd id="github-review-time"></dd></div>
+        </dl>
+      </div>
+      <section id="github-review-files-controls" hidden>
+        <button class="lab-action" type="button" id="github-review-files-button" aria-controls="github-review-files-list">変更ファイルを表示</button>
+        <p class="lab-agent-help" id="github-review-files-status" role="status"></p>
+        <div id="github-review-files-list"></div>
+      </section>
+      <p class="lab-agent-help github-review-files-unavailable">変更ファイルの表示には PR 情報の取得が必要です。</p>
+    </section>
+    <section class="lab-work" aria-labelledby="github-review-decision">
+      <h2 id="github-review-decision">レビュー判定</h2>
+      <div class="github-review-policy">
+        <strong class="lab-state" data-tone="warn">レビューポリシー未確認</strong>
+        <p class="lab-agent-help">レビューポリシーは未確認です。レビュー判定は送信していません。</p>
+      </div>
+    </section>
   </main>
   <noscript>レビューを表示するには JavaScript を有効にしてください。</noscript>
 </body>
