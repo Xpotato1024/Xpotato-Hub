@@ -56,10 +56,10 @@ function related(edge, direction, catalog) {
     "</span><strong>" + title + "</strong>" + evidence;
   if (!neighbor) return '<div class="neighbor neighbor-unmapped">' + content + "</div>";
   const focusKey = "prerequisite-" + direction + "-" + neighbor.id;
+  const label = [direction === "before" ? "先行タスク" : "後続タスク", taskIdentity(neighbor, catalog),
+    neighbor.title, certaintyLabel(edge.certainty), edgeState(edge), edge.source, edge.reason].filter(Boolean).join("、");
   return '<button class="neighbor neighbor-button" type="button" data-focus-task="' + esc(neighbor.id) +
-    '" data-focus-key="' + esc(focusKey) + '" aria-label="' + esc("依存関係の" +
-    (direction === "before" ? "前の作業" : "後続") + "、" + taskIdentity(neighbor, catalog) + "を選択") + '">' +
-    content + "</button>";
+    '" data-focus-key="' + esc(focusKey) + '" aria-label="' + esc(label) + '">' + content + "</button>";
 }
 
 function stage(cls, label, content) {
@@ -80,12 +80,18 @@ function unavailablePath(code, selectedMarkup) {
     "</ol>";
 }
 
-function neighborStage(direction, edges, counts, task, catalog) {
+function neighborStage(direction, edges, counts, task, catalog, timeline = false) {
+  if (!edges.length) return noRoute(direction, task);
+  const card = edge => related(edge, direction, catalog);
   const count = countLabel(direction, counts);
-  const routes = edges.map(edge => related(edge, direction, catalog)).join("");
-  const empty = routes ? "" : noRoute(direction, task);
-  const coverage = task.edgesKnown || !routes ? "" : '<p class="path-empty">依存関係の全体は未確認です。</p>';
-  return count + routes + empty + coverage;
+  const coverage = task.edgesKnown ? "" : '<p class="path-empty">依存関係の全体は未確認です。</p>';
+  if (!timeline) return count + edges.map(card).join("") + coverage;
+
+  const confirmed = edges.filter(edge => edge.certainty === "confirmed");
+  const references = edges.filter(edge => edge.certainty !== "confirmed");
+  const list = (items, cls) => items.length ? '<ul class="' + cls + '">' +
+    items.map(edge => "<li>" + card(edge) + "</li>").join("") + "</ul>" : "";
+  return count + list(confirmed, "dependency-rank") + list(references, "dependency-references") + coverage;
 }
 
 /** Render direct prerequisite routes around a selected task. */
@@ -114,9 +120,11 @@ export function detailPathHTML(selected, frame, catalog, renderSelected) {
   const graph = buildPrerequisiteGraph(catalog, selected);
   if (!graph.ok) return current + '<section class="detail-section relationship-section"><h2>依存関係</h2>' +
     failClosed(graph.code) + '<p class="path-empty graph-invalid">依存関係を検証できないため、先行・後続タスクを表示しません。</p></section>';
-  const before = '<section class="detail-section relationship-section"><h2>先行タスク</h2>' +
-    neighborStage("before", graph.before, graph.counts.before, graph.selected, catalog) + "</section>";
-  const after = '<section class="detail-section relationship-section"><h2>後続タスク</h2>' +
-    neighborStage("after", graph.after, graph.counts.after, graph.selected, catalog) + "</section>";
-  return current + before + after;
+  const rank = (direction, label) => stage(direction, label,
+    neighborStage(direction, graph[direction], graph.counts[direction], graph.selected, catalog, true));
+  const anchor = '<div class="dependency-anchor"><span class="node-code">' +
+    esc(taskIdentity(graph.selected, catalog)) + '</span><strong>' + esc(graph.selected.title) + '</strong></div>';
+  return current + '<section class="detail-section relationship-section" aria-label="依存関係"><h2>依存関係</h2>' +
+    '<ol class="path dependency-path">' + rank("before", "先行タスク") + stage("current", "選択中", anchor) +
+    rank("after", "後続タスク") + '</ol></section>';
 }

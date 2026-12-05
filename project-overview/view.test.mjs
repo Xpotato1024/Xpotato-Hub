@@ -305,6 +305,26 @@ test("switching to an empty project clears the detail link until a task is selec
   assert.equal(link.href, mapLocation("HUB-024", "hub", "overview", "task"));
 });
 
+test("graph cards keep CI, concurrent work and selection independently readable", () => {
+  const {get, stop} = openView(true, "?project=hub&view=overview&mode=branch&task=HUB-024");
+  try {
+    const nodes = get("branch-plot").querySelectorAll("*");
+    const card = id => nodes.find(node => node.dataset.branchTask === id);
+    const combined = card("HUB-024");
+    assert.equal(combined.getAttribute("aria-pressed"), "true");
+    assert.equal(combined.dataset.cardState, "ci");
+    assert.match(combined.getAttribute("aria-label"), /作業中。CI検証中/);
+    const labels = combined.querySelectorAll("*").map(node => node.textContent);
+    assert.ok(labels.includes("CI検証中") && labels.includes("担当は作業中"));
+    assert.equal(card("HUB-028").dataset.cardState, "ci");
+    assert.doesNotMatch(card("HUB-028").getAttribute("aria-label"), /作業中/);
+    assert.equal(card("HUB-026").dataset.cardState, "working");
+    assert.equal(card("HUB-025").dataset.cardState, "neutral"); // queued CI
+  } finally {
+    stop();
+  }
+});
+
 test("graph selection stays in place and opens the selected task in its overview detail", () => {
   const {get, doc, at, stop, win} = openView(true);
   const descendants = element => element.children.flatMap(child => [child, ...descendants(child)]);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { tasks, edges, repositories, demoFrame } from "./demo.mjs";
-import { focusedTaskHTML } from "./views.mjs";
+import { focusedTaskHTML, taskDetailHTML } from "./views.mjs";
 import { buildPrerequisiteGraph } from "./domain/graph.mjs";
 import { pathHTML } from "./ui/graph.mjs";
 
@@ -15,6 +15,45 @@ const frame = { now: Date.parse("2026-12-05T09:00:00+09:00"), state: {} };
 const renderSelected = (selected, _frame, _catalog, compact) =>
   '<div class="selected-node" data-compact="' + String(compact) + '"><span>' + selected.code +
   "</span> " + selected.title + "</div>";
+
+function detailPath(id, source = catalog) {
+  const html = taskDetailHTML(task(id), demoFrame(0), source);
+  assert.equal(html.match(/class="selected-node"/g)?.length, 1);
+  return html.slice(html.indexOf('<section class="detail-section relationship-section"'));
+}
+
+test("task detail puts direct dependencies around one compact selected task", () => {
+  const middle = detailPath("HUB-024");
+  assert.match(middle, /class="stage before"[\s\S]*data-focus-task="HUB-021"[\s\S]*class="stage current"[\s\S]*HUB-024[\s\S]*class="stage after"[\s\S]*data-focus-task="HUB-025"/);
+  assert.doesNotMatch(middle, /HUB-026|実行状況|<time\b/);
+
+  for (const [id, count] of [["HUB-021", "2件に分岐 · 2/2充足"], ["HUB-025", "2件が合流 · 1/2充足"]]) {
+    const path = detailPath(id);
+    const ranks = [...path.matchAll(/<ul class="dependency-rank">([\s\S]*?)<\/ul>/g)];
+    assert.equal(ranks.length, 1);
+    assert.deepEqual([...ranks[0][1].matchAll(/<li><button[^>]*data-focus-task="([^"]+)"/g)].map(m => m[1]),
+      ["HUB-024", "HUB-026"]);
+    assert.ok(path.includes(count));
+  }
+  assert.match(detailPath("HUB-021"), /登録された先行タスクなし/);
+});
+
+test("detail keeps candidates and unresolved references off the confirmed branches", () => {
+  const mixed = detailPath("task:viewer:paper:pr:126");
+  const [rank] = mixed.match(/<ul class="dependency-rank">[\s\S]*?<\/ul>/);
+  const [references] = mixed.match(/<ul class="dependency-references">[\s\S]*?<\/ul>/);
+  assert.match(rank, /data-focus-task="task:viewer:sim:pr:122"/);
+  assert.doesNotMatch(rank, /候補|device:pr:122/);
+  assert.match(references, /data-focus-task="task:viewer:device:pr:122"[\s\S]*候補[\s\S]*demo branch fixture/);
+  assert.doesNotMatch(mixed, /件が合流/);
+  const unresolved = detailPath("HUB-028");
+  assert.match(unresolved, /dependency-references[\s\S]*タスクID未特定[\s\S]*関係未確認[\s\S]*import/);
+  assert.match(unresolved, /全体は未確認/);
+  assert.doesNotMatch(unresolved, /dependency-rank|data-focus-task|登録された先行タスクなし/);
+  const invalid = detailPath("HUB-021", {...catalog, edges: [{...edges[0], to: "missing"}]});
+  assert.match(invalid, /data-graph-error="edge-data"/);
+  assert.doesNotMatch(invalid, /dependency-path|data-focus-task/);
+});
 
 test("the map selection shows immediate neighbors and only that task's observed PR and CI", () => {
   const panel = id => focusedTaskHTML(task(id), demoFrame(0), catalog);

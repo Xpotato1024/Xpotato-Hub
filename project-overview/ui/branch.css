@@ -143,7 +143,7 @@
     box-shadow: inset .2rem 0 var(--color-accent);
   }
   .branch-node[data-card-state="working"] { background-color: #e7f3e9; }
-  .branch-node[data-card-state="ci"] { background-color: #f3eddb; }
+  .branch-node[data-card-state="ci"] { background-color: #e7eefb; }
   .branch-node:focus-visible {
     z-index: 2;
     outline: 3px solid var(--color-accent);
@@ -189,7 +189,7 @@
   }
   .branch-task-status[data-status="active"] { color: var(--color-settled); }
   .branch-task-status[data-status="active"]::before { background: currentColor; }
-  .branch-task-status[data-status="ci"] { color: var(--color-warning); }
+  .branch-task-status[data-status="ci"] { color: #365681; }
   .branch-task-status[data-status="approval"] { color: var(--color-warning); }
   .branch-task-status[data-status="approval"]::before { border-radius: .06rem; }
   .branch-task-status[data-status="stale"] { color: var(--color-warning); }

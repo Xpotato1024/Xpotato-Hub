@@ -59,6 +59,53 @@
   .task-current .selected-node { padding: var(--spacing-inset); }
   .relationship-section { min-width: 0; }
   .relationship-section h2 { margin-block-end: .45rem; }
+  .dependency-path {
+    --indent: 1.6rem;
+    --rail: calc(.36rem - var(--indent));
+    --wire: var(--color-muted);
+    --rank-gap: .65rem;
+    max-inline-size: 46rem;
+  }
+  .dependency-path .stage { padding-inline-start: var(--indent); }
+  .dependency-path .stage::before { content: none; }
+  .dependency-path .before:has(.dependency-rank)::before,
+  .dependency-path .current:has(+ .after .dependency-rank)::before {
+    content: ""; border-color: var(--wire);
+  }
+  .dependency-anchor {
+    display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .65rem;
+    width: fit-content; max-width: 100%; padding: .35rem .65rem;
+    color: var(--color-accent); background: var(--color-accent-soft);
+    border-radius: var(--radius-control); font-size: .86rem; overflow-wrap: anywhere;
+  }
+  .dependency-rank, .dependency-references {
+    display: grid; gap: .4rem var(--rank-gap); list-style: none; padding: 0; margin: 0;
+  }
+  .dependency-references { margin-block-start: .35rem; }
+  .dependency-rank > li, .dependency-path .after :is(.stage-label, .path-counts) { position: relative; }
+  .dependency-path .after:has(.dependency-rank) :is(.stage-label, .path-counts)::before,
+  .dependency-rank > li:not(:last-child)::after {
+    content: ""; position: absolute; inset-inline-start: var(--rail);
+    inset-block: 0 -.4rem; border-inline-start: 1px solid var(--wire);
+  }
+  .dependency-path .after:has(.dependency-rank) .stage-label::before { inset-block-start: .67rem; }
+  .dependency-rank > li::before {
+    content: ""; position: absolute; inset-inline: var(--rail) 100%; inset-block-start: 0;
+    height: 1rem; border-inline-start: 1px solid var(--wire); border-block-end: 1px solid var(--wire);
+  }
+  @container (min-width: 15.5rem) {
+    .dependency-rank:has(> li:nth-child(2):last-child) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      & > li { padding-block-start: .5rem; }
+      & > li::before {
+        inset-inline-end: 50%; height: .5rem;
+        border: 0; border-block-start: 1px solid var(--wire); border-inline-end: 1px solid var(--wire);
+      }
+      & > li + li::before { inset-inline-start: calc(-50% - var(--rank-gap)); }
+      & > li::after { content: none; }
+      & .neighbor { height: 100%; align-content: start; }
+    }
+  }
   .branch-key {
     display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin-block: .45rem .65rem;
     color: var(--color-muted); font-size: .8rem;

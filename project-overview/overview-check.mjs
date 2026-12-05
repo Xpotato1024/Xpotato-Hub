@@ -304,6 +304,35 @@ async function followTaskReview(iframe, task, repository, repositoryName, scale,
   return {repository: reviewURL.searchParams.get("repo"), backURL};
 }
 
+async function checkDependencyDetail(iframe, width, scale, messages) {
+  const route = (mode, task) => makeURL("./index.html", {project: "hub", view: "overview", mode, task});
+  const label = `${width}/${scale} dependency detail`;
+  const graph = await loadDirect(iframe, route("branch", "HUB-024"), scale, label);
+  const style = id => iframe.contentWindow.getComputedStyle(selectedNode(graph, id));
+  record(style("HUB-024").backgroundColor === "rgb(231, 238, 251)" &&
+    style("HUB-028").backgroundColor === style("HUB-024").backgroundColor &&
+    style("HUB-026").backgroundColor === "rgb(231, 243, 233)", label + ": CI/work fills", messages);
+  record(style("HUB-024").boxShadow.includes("rgb(88, 60, 164)") &&
+    normalizedText(selectedNode(graph, "HUB-024")).includes("担当は作業中"), label + ": selected combined state", messages);
+
+  for (const [id, side] of [["HUB-021", "after"], ["HUB-025", "before"]]) {
+    const doc = await loadDirect(iframe, route("task", id), scale, label);
+    const path = doc.querySelector(".dependency-path");
+    const cards = [...path.querySelectorAll(`.${side} .dependency-rank > li > button`)];
+    record(cards.length === 2 && cards.every(card => visible(card) && card.scrollWidth <= card.clientWidth + 1),
+      label + ": missing or overflowing sibling", messages);
+    if (cards.length !== 2) continue;
+    const [a, b] = cards.map(card => card.getBoundingClientRect());
+    const anchor = path.querySelector(".dependency-anchor").getBoundingClientRect();
+    record(side === "before" ? Math.max(a.bottom, b.bottom) <= anchor.top : anchor.bottom <= Math.min(a.top, b.top),
+      label + ": dependency order", messages);
+    if (scale === 100) record(Math.abs(a.top - b.top) <= 1 && a.right <= b.left,
+      label + ": siblings do not share a row", messages);
+    record(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1 &&
+      [a, b].every(rect => rect.left >= 0 && rect.right <= width + 1), label + ": horizontal overflow", messages);
+  }
+}
+
 async function runCase(width, scale) {
   const messages = [];
   const measurement = {width, textScalePercent: scale};
@@ -768,6 +797,7 @@ async function runCase(width, scale) {
 
     checkNoExternalResources(iframe, `${width}/${scale} final`, messages);
     checkGeometry(iframe, width, scale, `${width}/${scale} final`, messages, measurement);
+    await checkDependencyDetail(iframe, width, scale, messages);
   } catch (error) {
     messages.push(`${width}/${scale}: ${error?.stack || error}`);
   } finally {
