@@ -1,0 +1,35 @@
+name: Windows installer
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-installer.yml'
+      - 'scripts/distribution/**'
+      - '**/package.json'
+      - '**/package-lock.json'
+      - 'apps/**'
+      - 'packages/**'
+      - 'public/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'third_party/dads/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build installers and smoke-test the pilot
+        shell: pwsh
+        run: ./scripts/distribution/windows/installer-smoke.ps1
