@@ -371,6 +371,7 @@ public static class HubConsentWindows
             $env:TMP = $previousTmp
             # The disposable hosted runner removes its temporary workspace after the job.
         }
+        Write-Host 'GUI consent verification: PASS. Refusal left no state; explicit acceptance installed; uninstall preserved the ledger.'
         Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'GUI consent verification: PASS. Refusal and cancellation left no pilot installation or data. Explicit acceptance enabled Next, Install created the pilot and its data, and uninstall removed the pilot while preserving its data.'
     } catch {
         Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'GUI consent verification: FAILED. See the GUI consent step log. The installer smoke result is reported independently.'
