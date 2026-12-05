@@ -1,7 +1,7 @@
 import http from 'node:http';
-import { loadData, execute, mutate } from './store.mjs';
-import { executionState, authorize, fail, environments, kinds } from './workflow.mjs';
-import { eventCatalog } from './mcp-events.mjs';
+import { loadData, execute, mutate } from '../storage/store.mjs';
+import { executionState, authorize, fail, environments, kinds } from '../domain/workflow.mjs';
+import { eventCatalog } from './events.mjs';
 import { delegationContract } from './delegation-contract.mjs';
 
 export const protocolVersion = '2026-07-28';

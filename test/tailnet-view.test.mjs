@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tailnetIPv4, validateViewConfig, viewRejection } from '../tailnet-view.mjs';
+import { tailnetIPv4, validateViewConfig, viewRejection } from '../apps/local-hub/tailnet-view.mjs';
 const config = { listenIP: '100.64.0.1', listenPort: 4319, backendPort: 4317 };
 function request(patch = {}) {
   const headers = { host: '100.64.0.1:4319', ...patch.headers };

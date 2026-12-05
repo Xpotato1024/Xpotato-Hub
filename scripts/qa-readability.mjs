@@ -5,8 +5,8 @@ import { resolve, join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { createServer } from '../server.mjs';
-import { writeData, loadData } from '../store.mjs';
+import { createServer } from '../apps/local-hub/server.mjs';
+import { writeData, loadData } from '../apps/local-hub/storage/store.mjs';
 import { readabilityFixture, fixtureClock } from './readability-fixture.mjs';
 import { launchBrowser } from './readability-browser.mjs';
 

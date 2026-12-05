@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { digest, authorize, fail } from './workflow.mjs';
+import { digest, authorize, fail } from '../domain/workflow.mjs';
 
 const inputSchema = { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'], additionalProperties: false };
 const payloadSchema = { type: 'object', properties: { taskId: { type: 'string' }, project: { type: 'string' }, revision: { type: 'integer' }, operation: { type: 'string' }, actorId: { type: 'string' } }, required: ['taskId', 'project', 'revision', 'operation', 'actorId'], additionalProperties: false };
