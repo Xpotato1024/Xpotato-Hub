@@ -1,0 +1,7 @@
+#github-review {
+  overflow-wrap: anywhere;
+}
+
+#github-review dd {
+  margin-inline-start: 0;
+}

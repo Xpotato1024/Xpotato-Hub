@@ -83,6 +83,10 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
       }
     }
 
+    const reviewCss = await request(origin, "/ui/github-review.css");
+    assert.equal(reviewCss.status, 200);
+    assert.equal(reviewCss.headers["content-type"], "text/css; charset=utf-8");
+
     const head = await request(origin, "/styles.css", { method: "HEAD" });
     assert.equal(head.status, 200);
     assert.equal(head.body, "");
@@ -98,7 +102,8 @@ test("map, review and browser fixtures load their transitive assets from loopbac
     for (const pathname of pending) {
       const {status, headers, body} = await request(origin, pathname);
       assert.equal(status, 200, pathname);
-      assert.match(headers["content-security-policy"], /connect-src 'none'/, pathname);
+      const connectPolicy = pathname === "/review.html" ? /connect-src 'self';/ : /connect-src 'none';/;
+      assert.match(headers["content-security-policy"], connectPolicy, pathname);
       const refs = pathname.endsWith(".html")
         ? body.matchAll(/<(?:link|script)\b[^>]+?(?:src|href)=["']([^"']+)["']/g)
         : body.matchAll(/\b(?:import|export)\s+(?:(?:[^"'();]+?)\s+from\s+)?["']([^"']+)["']/g);
@@ -274,6 +279,117 @@ test("projects bounded run, plan, Actions and PR sources through loopback", asyn
     assert.equal(runById(reconnected, "run-hub024-ws-01").observedAt, initial.now + 120_000);
     assert.equal(runById(byId["HUB-027"], "run-hub027-ws-last").observedAt, hub027SeenAt);
   }, { clock: () => clockNow });
+});
+
+const reviewPath = "/api/github-review?pr=7";
+const reviewHeaders = {"X-Hub-Review": "1"};
+const reviewNow = Date.UTC(2026, 0, 1);
+const fixtureToken = "ghs_" + "fixture-token";
+const reviewEnv = {
+  HUB_GITHUB_LIVE_REVIEW_ENABLED: "1", HUB_GITHUB_CANARY_ENABLED: "1",
+  HUB_GITHUB_INSTALLATION_ID: "3", HUB_GITHUB_REPOSITORY_ID: "5", HUB_GITHUB_OWNER_ID: "9",
+  HUB_GITHUB_TOKEN_INSTALLATION_ID: "3", HUB_GITHUB_INSTALLATION_TOKEN: fixtureToken,
+  HUB_GITHUB_TOKEN_EXPIRES_AT: new Date(reviewNow + 60_000).toISOString(),
+};
+
+function assertPrivateReviewResponse(response, status) {
+  assert.equal(response.status, status);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(response.headers["access-control-allow-origin"], undefined);
+  assert.equal(response.headers.etag, undefined);
+  assert.ok(!response.body.includes(fixtureToken));
+}
+
+test("live GitHub review requires both opt-ins and rejects invalid requests before contacting GitHub", async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls++; throw new Error(fixtureToken); };
+  for (const flag of ["HUB_GITHUB_LIVE_REVIEW_ENABLED", "HUB_GITHUB_CANARY_ENABLED"]) {
+    await withServer(async origin => {
+      assertPrivateReviewResponse(await request(origin, reviewPath, {headers: reviewHeaders}), 404);
+    }, {env: {...reviewEnv, [flag]: "0"}, fetchImpl, clock: () => reviewNow});
+  }
+  await withServer(async origin => {
+    for (const path of ["/api/github-review", reviewPath + "&pr=8", reviewPath + "&repo=other",
+      reviewPath + "&", "/api/github-review?pr=07", "/api/github-review?pr=%37",
+      "/api/github-review?pr=9007199254740992"]) {
+      assertPrivateReviewResponse(await request(origin, path, {headers: reviewHeaders}), 400);
+    }
+    for (const method of ["HEAD", "POST", "OPTIONS"]) {
+      const response = await request(origin, reviewPath, {method, headers: reviewHeaders});
+      assertPrivateReviewResponse(response, 405);
+      assert.equal(response.headers.allow, "GET");
+    }
+    for (const headers of [{}, {"X-Hub-Review": "0"}, {...reviewHeaders, origin: "null"},
+      {...reviewHeaders, origin: "http://localhost:" + new URL(origin).port},
+      {...reviewHeaders, "Sec-Fetch-Site": "same-site"}, {...reviewHeaders, "Sec-Fetch-Site": "cross-site"}]) {
+      assertPrivateReviewResponse(await request(origin, reviewPath, {headers}), 403);
+    }
+    assertPrivateReviewResponse(await request(origin, reviewPath,
+      {headers: {...reviewHeaders, host: "outside.invalid"}}), 400);
+    const page = await request(origin, "/review.html?source=github&pr=7");
+    assert.match(page.headers["content-security-policy"], /connect-src 'self';/);
+    const cached = await request(origin, "/review.html?source=github&pr=7",
+      {headers: {"if-none-match": page.headers.etag}});
+    assert.equal(cached.status, 304);
+    assert.equal(cached.headers["content-security-policy"], page.headers["content-security-policy"]);
+  }, {env: reviewEnv, fetchImpl, clock: () => reviewNow});
+  assert.equal(calls, 0);
+});
+
+test("live review projects scoped observations and suppresses provider errors", async () => {
+  const repo = {id: 5, owner: {id: 9, login: "example-owner"}, name: "example-repo"};
+  const headSha = "a".repeat(40);
+  const baseSha = "b".repeat(40);
+  const pull = {id: 17, number: 7, title: "確認用の変更", state: "open",
+    head: {repo, ref: "topic", sha: headSha}, base: {repo, ref: "main", sha: baseSha}};
+  let mode = "observed";
+  let calls = 0;
+  const fetchImpl = async (url, options) => {
+    calls++;
+    assert.equal(url.origin, "https://api.github.com");
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+    if (mode === "error") throw new Error("upstream details " + fixtureToken);
+    switch (url.pathname) {
+      case "/installation/repositories": return Response.json({total_count: 1, repositories: [repo]});
+      case "/repositories/5": return Response.json(repo);
+      case "/repositories/5/pulls/7": return Response.json(pull);
+      case `/repositories/5/commits/${headSha}/check-suites`:
+        return Response.json({total_count: 0, check_suites: []});
+      case `/repositories/5/commits/${headSha}/check-runs`: {
+        const check_runs = mode === "empty" ? [] : ["success", "failure", "skipped", null].map((conclusion, index) => ({
+          id: index + 1, app: {id: 1}, head_sha: headSha, name: `check-${index}`,
+          status: conclusion === null ? "queued" : "completed", conclusion,
+        }));
+        return Response.json({total_count: check_runs.length, check_runs});
+      }
+      case `/repositories/5/commits/${headSha}/statuses`:
+        return Response.json(mode === "empty" ? [] : [{id: 3, creator: {id: 1}, context: fixtureToken, state: "pending"}]);
+      default: throw new Error("Unexpected provider request");
+    }
+  };
+  await withServer(async origin => {
+    const read = () => request(origin, reviewPath, {headers: {...reviewHeaders, origin, "Sec-Fetch-Site": "same-origin"}});
+    const observed = await read();
+    assertPrivateReviewResponse(observed, 200);
+    assert.deepEqual(JSON.parse(observed.body), {
+      status: "observed", number: 7, title: pull.title, repository: "example-owner/example-repo",
+      baseRef: "main", baseSha, headRef: "topic", headSha, observedAt: reviewNow,
+      checks: ["success", "failure", "skipped", "pending"].map((status, index) => ({name: `check-${index}`, status}))
+        .concat({name: "[redacted]", status: "pending"}),
+    });
+    mode = "empty";
+    const empty = await read();
+    assertPrivateReviewResponse(empty, 200);
+    assert.equal(JSON.parse(empty.body).status, "no-checks");
+    assert.deepEqual(JSON.parse(empty.body).checks, []);
+    mode = "error";
+    const beforeFailure = calls;
+    const failed = await read();
+    assertPrivateReviewResponse(failed, 503);
+    assert.deepEqual(JSON.parse(failed.body), {status: "unavailable"});
+    assert.equal(calls, beforeFailure + 1);
+  }, {env: reviewEnv, fetchImpl, clock: () => reviewNow});
 });
 
 test("uses a five-second synthetic clock bucket and honors If-None-Match", async () => {
