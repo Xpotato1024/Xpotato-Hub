@@ -321,6 +321,11 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         row(work, "模擬マージ済み", revision + " のレビュー演習が完了しました。");
       } else {
         work.append(node(sectionTag, "", "この版のレビュー"));
+        const approve = task.approval
+          ? {el: button("approve", "承認済み", () => {}, {disabled: true})}
+          : commandButton("approve", "この版を承認", {type: "hub.approve", target}, target.revision > 1);
+        approve.el.setAttribute("aria-describedby", statusRefs.approve);
+        row(work, revision + " の模擬承認", "この版のレビュー内容を承認します。", approve.el);
         const showReviewInputs = task.review === "inReview" || Boolean(task.approval);
         if (showReviewInputs && !note) {
           const draftKey = selected + "/" + revision;
@@ -385,11 +390,6 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           row(work, revision + " を再確認", "この版で新しいレビューを開始します。",
             commandButton("review", "再レビュー", { type: "hub.requestReview", target }, true).el);
         }
-        const approve = task.approval
-          ? {el: button("approve", "承認済み", () => {}, {disabled: true})}
-          : commandButton("approve", "この版を承認", {type: "hub.approve", target}, target.revision > 1);
-        approve.el.setAttribute("aria-describedby", statusRefs.approve);
-        row(work, revision + " の模擬承認", "この版のレビュー内容を承認します。", approve.el);
       }
 
       function showReceipt(parent, item, latest) {
