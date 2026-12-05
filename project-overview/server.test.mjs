@@ -374,6 +374,7 @@ test("live review projects scoped observations and suppresses provider errors", 
     assertPrivateReviewResponse(observed, 200);
     assert.deepEqual(JSON.parse(observed.body), {
       status: "observed", number: 7, title: pull.title, repository: "example-owner/example-repo",
+      installationId: 3, repositoryId: 5, ownerId: 9, pullId: 17,
       baseRef: "main", baseSha, headRef: "topic", headSha, observedAt: reviewNow,
       checks: ["success", "failure", "skipped", "pending"].map((status, index) => ({name: `check-${index}`, status}))
         .concat({name: "[redacted]", status: "pending"}),

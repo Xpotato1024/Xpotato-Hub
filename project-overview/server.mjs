@@ -5,8 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoFrame, edges, projects, repositories, tasks } from "./demo.mjs";
 import { overviewSnapshot } from "./application/progress.mjs";
-import { probeGitHubCI } from "./adapters/github-readonly.mjs";
-import { parseGitHubPullNumber } from "./domain/github-review.mjs";
+import { probeGitHubCI, probeGitHubReviewFiles } from "./adapters/github-readonly.mjs";
+import { parseGitHubPullNumber, parseGitHubReviewFilesQuery } from "./domain/github-review.mjs";
 import { githubCanaryOptions } from "./github-canary.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -116,18 +116,22 @@ function createGitHubReviewReader(env, fetchImpl, clock) {
   const credentials = githubCanaryOptions(env);
   if (env.HUB_GITHUB_LIVE_REVIEW_ENABLED !== "1" || !credentials.binding.enabled) return null;
   let reading = false;
-  return async pr => {
+  return async (pr, expectedFiles) => {
     if (reading) return null;
     reading = true;
     try {
-      const result = await probeGitHubCI({...credentials, pr, fetchImpl, now: clock});
+      const options = {...credentials, pr, fetchImpl, now: clock};
+      if (expectedFiles) return await probeGitHubReviewFiles(options, expectedFiles);
+      const result = await probeGitHubCI(options);
       if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) return null;
-      const {number, title, baseRef, baseSha, headRef, headSha} = result.pull;
+      const {installationId, ownerId} = credentials.binding;
+      const {pullId, number, title, baseRef, baseSha, headRef, headSha} = result.pull;
       const checks = result.checkRuns.map(row => ({name: row.name, status: row.conclusion ?? "pending"}));
       for (const row of result.commitStatuses) {
         checks.push({name: row.context, status: row.state});
       }
       return {status: result.status, number, title, repository: result.repositorySlug,
+        installationId, repositoryId: result.repositoryId, ownerId, pullId,
         baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks};
     } finally {
       reading = false;
@@ -135,7 +139,7 @@ function createGitHubReviewReader(env, fetchImpl, clock) {
   };
 }
 
-async function serveGitHubReview(req, res, readReview) {
+async function serveGitHubReview(req, res, readReview, filesRequest) {
   const unavailable = {status: "unavailable"};
   const reply = (status, body = unavailable, allow) => writeResponse(req, res, status,
     JSON.stringify(body), "application/json; charset=utf-8", {cacheControl: "no-store", allow});
@@ -147,6 +151,15 @@ async function serveGitHubReview(req, res, readReview) {
   const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
   if (!local || marker !== "1" || (origin !== undefined && origin !== `http://${req.headers.host.toLowerCase()}`) ||
     (fetchSite !== undefined && fetchSite !== "same-origin")) return reply(403);
+
+  if (filesRequest) {
+    const prefix = "/api/github-review-files?";
+    const expected = req.url.startsWith(prefix) ? parseGitHubReviewFilesQuery(req.url.slice(prefix.length)) : null;
+    if (expected === null) return reply(400);
+    const observation = await readReview(expected.number, expected);
+    if (observation?.status === "bounds-mismatch") return reply(409, observation);
+    return observation?.status === "observed" ? reply(200, observation) : reply(503);
+  }
 
   const prefix = "/api/github-review?pr=";
   const pr = req.url.startsWith(prefix) ? parseGitHubPullNumber(req.url.slice(prefix.length)) : null;
@@ -163,8 +176,9 @@ async function handleRequest(req, res, server, startedAt, clock, readReview) {
   }
 
   const pathname = pathFromTarget(req.url);
-  if (pathname === "/api/github-review") {
-    await serveGitHubReview(req, res, readReview);
+  const filesRequest = pathname === "/api/github-review-files";
+  if (pathname === "/api/github-review" || filesRequest) {
+    await serveGitHubReview(req, res, readReview, filesRequest);
     return;
   }
 

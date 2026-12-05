@@ -3,11 +3,13 @@ import test from "node:test";
 import {openReviewPage} from "./review.mjs";
 
 function documentFixture() {
-  const node = () => ({hidden: true, textContent: "", children: [],
+  const node = tagName => ({tagName, hidden: true, textContent: "", children: [],
+    set innerHTML(value) { assert.fail(`Unexpected HTML sink: ${value}`); },
     replaceChildren(...children) { this.children = children; }});
   const nodes = new Map(["review-lab", "github-review", "github-review-title", "github-review-repository",
     "github-review-link", "github-review-base", "github-review-head", "github-review-time",
-    "github-review-details", "github-review-status", "github-review-checks"].map(id => [id, node()]));
+    "github-review-details", "github-review-status", "github-review-checks", "github-review-files-controls",
+    "github-review-files-button", "github-review-files-status", "github-review-files-list"].map(id => [id, node()]));
   nodes.get("review-lab").hidden = false;
   return {getElementById: id => nodes.get(id), createElement: node, title: ""};
 }
@@ -65,4 +67,80 @@ test("invalid and unavailable live reviews keep the demo hidden and empty eviden
   assert.match(await render(search, async () => Response.json({...snapshot, number: 8})), /取得できません/);
   assert.match(await render(search, async () => Response.json({...snapshot,
     status: "no-checks", checks: [], repository: "../invalid"})), /見つかりません/);
+});
+
+const fileSnapshot = {...snapshot, status: "no-checks", checks: [], installationId: 10,
+  repositoryId: 20, ownerId: 30, pullId: 40};
+const fileResponse = {...fileSnapshot, status: "observed", changedFiles: 4, partial: true, files: [
+  {filename: "<img src=x onerror=alert(1)>", patchStatus: "preview", patch: "+<script>alert(1)</script>"},
+  {filename: "missing", patchStatus: "missing"},
+  {filename: "long", patchStatus: "truncated", patch: "+partial"},
+]};
+const filesElement = (doc, name) => doc.getElementById("github-review-files-" + name);
+
+test("real file previews load only on click after empty checks and render provider strings as text", async () => {
+  const doc = documentFixture();
+  const reads = [];
+  let finish;
+  await openReviewPage(doc, "?source=github&pr=7", async (url, options) => {
+    reads.push(url);
+    assert.equal(options.headers["X-Hub-Review"], "1");
+    assert.equal(options.mode, "same-origin");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.redirect, "error");
+    if (reads.length === 1) return Response.json(fileSnapshot);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  assert.deepEqual(reads, ["./api/github-review?pr=7"]);
+  assert.equal(filesElement(doc, "controls").hidden, false);
+  const button = filesElement(doc, "button");
+  const pending = button.onclick();
+  await button.onclick();
+  assert.equal(button.disabled, true);
+  assert.deepEqual(reads, ["./api/github-review?pr=7",
+    `./api/github-review-files?pr=7&baseSha=${snapshot.baseSha}&headSha=${snapshot.headSha}&installationId=10&repositoryId=20&ownerId=30&pullId=40`]);
+  finish(Response.json(fileResponse));
+  await pending;
+  const [preview, missing, truncated] = filesElement(doc, "list").children;
+  assert.equal(preview.tagName, "details");
+  assert.equal(preview.children[0].tagName, "summary");
+  assert.equal(preview.children[0].textContent, fileResponse.files[0].filename);
+  assert.equal(preview.children[1].tagName, "pre");
+  assert.equal(preview.children[1].textContent, fileResponse.files[0].patch);
+  assert.match(missing.children[1].textContent, /パッチがありません/);
+  assert.match(truncated.children[1].textContent, /表示上限/);
+  assert.match(filesElement(doc, "status").textContent, /先頭ページ/);
+});
+
+test("stale file requests cannot overwrite the new selection or activate mock review", async () => {
+  const doc = documentFixture();
+  const button = filesElement(doc, "button");
+  let finish;
+  await openReviewPage(doc, "?source=github&pr=7", url => url.includes("-files?") ?
+    new Promise(resolve => { finish = resolve; }) : Response.json(fileSnapshot));
+  const pending = button.onclick();
+  const second = {...fileSnapshot, number: 8, pullId: 41};
+  await openReviewPage(doc, "?source=github&pr=8", url => url.includes("-files?") ?
+    Response.json({status: "bounds-mismatch", phase: "after"}, {status: 409}) : Response.json(second));
+  await button.onclick();
+  const message = filesElement(doc, "status").textContent;
+  assert.match(message, /開き直/);
+  finish(Response.json(fileResponse));
+  await pending;
+  assert.equal(filesElement(doc, "status").textContent, message);
+  assert.deepEqual(filesElement(doc, "list").children, []);
+  assert.equal(doc.getElementById("review-lab").hidden, true);
+});
+
+test("unavailable metadata hides the file action and out-of-bounds file data stays empty", async () => {
+  const doc = documentFixture();
+  await openReviewPage(doc, "?source=github&pr=7", () => Response.json({status: "unavailable"}, {status: 503}));
+  assert.equal(filesElement(doc, "controls").hidden, true);
+  await openReviewPage(doc, "?source=github&pr=7", url => url.includes("-files?") ?
+    Response.json({...fileResponse, repositoryId: 21}) : Response.json(fileSnapshot));
+  await filesElement(doc, "button").onclick();
+  assert.match(filesElement(doc, "status").textContent, /取得できません/);
+  assert.deepEqual(filesElement(doc, "list").children, []);
+  assert.equal(doc.getElementById("review-lab").hidden, true);
 });

@@ -5,3 +5,25 @@
 #github-review dd {
   margin-inline-start: 0;
 }
+
+#github-review-files-controls {
+  margin-block-start: 1rem;
+}
+
+#github-review-files-list details + details {
+  margin-block-start: 0.5rem;
+}
+
+#github-review-files-list summary {
+  cursor: pointer;
+}
+
+#github-review-files-list pre {
+  max-inline-size: 100%;
+  max-block-size: 24rem;
+  margin-block: 0.5rem;
+  padding: 0.5rem;
+  overflow: auto;
+  white-space: pre;
+  border: 1px solid currentColor;
+}
