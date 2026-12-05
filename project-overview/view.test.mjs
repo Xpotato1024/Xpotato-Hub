@@ -638,6 +638,8 @@ test("document opens on the overview and exposes distinct primary and secondary 
   assert.match(shell, /<html lang="ja">/);
   assert.match(shell, /class="demo-label">合成デモ/);
   assert.doesNotMatch(shell, /<(?:script|link)[^>]+(?:src|href)="https?:/);
+  assert.match(shell, /<\/header>\s*<nav class="hub-nav" aria-label="メイン">/);
+  assert.equal((shell.match(/aria-label="メイン"/g) ?? []).length, 1);
   const {get, stop} = openView();
   const primary = get("nav").children;
   const secondary = get("secondary-nav").children;
@@ -658,6 +660,29 @@ test("document opens on the overview and exposes distinct primary and secondary 
   assert.match(first.attributes.get("aria-label"), /最終(?:確認|観測)/);
   assert.ok(get("history").hidden);
   stop();
+});
+
+test("Back from persistent navigation restores the open history, document position and invoking link", async () => {
+  const view = openView(true, "?project=hub");
+  try {
+    const link = view.get("nav").children.find(item => item.dataset.page === "progress");
+    const rows = () => historyRows(view.get("project-changes-rows")).map(row => row.dataset.eventSeq);
+    view.get("project-changes-toggle").fire("click");
+    await settleUntil(() => rows().length === 20);
+    const before = rows();
+    assert.equal(before.length, 20);
+    view.win.scrollTo(0, 1500);
+    link.focus();
+    link.fire("click");
+    assert.equal(link.getAttribute("aria-current"), "page");
+    view.win.history.back();
+    assert.equal(view.win.scrollY, 1500);
+    assert.equal(view.doc.activeElement, link);
+    assert.equal(view.get("project-changes-body").hidden, false);
+    assert.deepEqual(rows(), before);
+  } finally {
+    view.stop();
+  }
 });
 
 test("bare and legacy routes resolve to graph, project pages, or overview-owned detail", () => {

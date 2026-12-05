@@ -1,5 +1,6 @@
 import { showReviewContext } from "./ui/review-context.mjs";
 import { mountReviewLab } from "./simulation/ui/lab.mjs";
+import { observeNavigation } from "./ui/navigation.mjs";
 
 export function openReviewPage(doc, search) {
   const target = showReviewContext(doc, search);
@@ -8,4 +9,7 @@ export function openReviewPage(doc, search) {
   return mountReviewLab(doc.getElementById("review-lab"), {taskId: target.taskId, fixedTask: true});
 }
 
-if (typeof document !== "undefined") openReviewPage(document, window.location.search);
+if (typeof document !== "undefined") {
+  openReviewPage(document, window.location.search);
+  observeNavigation(document, window);
+}

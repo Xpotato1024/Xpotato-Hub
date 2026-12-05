@@ -37,6 +37,8 @@ node server.mjs
 
 ## 検証とスタイル
 
+固定ナビの試験では、未展開の概要と20件の変更履歴を実際にスクロールし、ナビの上端、リンクのタップ位置、フォーカス、Back の復帰位置を測ります。模擬レビューの戻るリンクも同じ条件で確認します。[スクロール試験](navigation-check.html)・[設計判断](ADR-sticky-navigation.md)
+
 ```sh
 npm test
 ```

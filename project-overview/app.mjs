@@ -1,6 +1,7 @@
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
+import {observeNavigation} from "./ui/navigation.mjs";
 import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 import {mapLocation, readMapRoute, pageNames} from "./application/map-route.mjs";
@@ -436,10 +437,12 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const address = returning ? href() : legacy ? href() + win.location.hash : undefined;
   win.history.replaceState({hubEntry:entryId, position:snapshot, source}, "", address);
   render();
+  const stopNavigation = observeNavigation(doc, win);
   const initialIntent = isDetail() || query.has("task") ? "deep" : "initial";
   if (!focusFragment()) place(returning ? "review" : snapshot ? "history" : initialIntent, snapshot);
   schedule();
   return () => {
+    stopNavigation?.();
     win.removeEventListener("pagehide", pageHide);
     win.removeEventListener("pageshow", pageShow);
     win.removeEventListener("popstate", restoreHistory);

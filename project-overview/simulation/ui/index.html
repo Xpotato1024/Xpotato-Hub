@@ -35,7 +35,6 @@
     --spacing-ci: 1.25rem;
     --spacing-metric: 4.75rem;
     --spacing-node: 8rem;
-    --spacing-tab: 3rem;
     --container-shell: 66rem;
     --radius-control: 0.375rem;
   }
@@ -94,7 +93,7 @@
     white-space: nowrap;
     border-width: 0;
   }
-  .mast-inner, .nav-inner, main, footer {
+  .mast-inner, main, footer {
     width: 100%;
     max-width: var(--container-shell);
     margin-inline: auto;
@@ -110,13 +109,10 @@
     color: var(--color-accent);
   }
   .skip:focus {
-    top: 8px;
+    top: calc(env(safe-area-inset-top) + 8px);
+    left: calc(env(safe-area-inset-left) + 8px);
   }
   .mast {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    background: var(--color-paper);
     padding-top: env(safe-area-inset-top);
     container-type: inline-size;
   }
@@ -213,28 +209,6 @@
   nav {
     border-block: 1px solid var(--color-rule);
     container-type: inline-size;
-  }
-  .nav-inner {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0,8.5rem));
-  }
-  .nav-inner button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: .46rem;
-    height: var(--spacing-tab);
-    min-width: 0;
-    padding-inline: .2rem;
-    border-bottom: 3px solid transparent;
-    font-size: .87rem;
-    font-weight: 560;
-    color: var(--color-muted);
-  }
-  .nav-inner [aria-current="page"] {
-    border-color: var(--color-accent);
-    color: var(--color-accent);
-    font-weight: 720;
   }
   .icon {
     display: inline-block;
@@ -719,7 +693,7 @@
     .editorial-row:hover {
       background: var(--color-canvas);
     }
-    .editorial-row:hover .row-title, .nav-inner button:hover {
+    .editorial-row:hover .row-title {
       color: var(--color-accent);
     }
     .text-button:hover {
@@ -736,9 +710,6 @@
     .workspace {
       display: block;
       margin-top: 1rem;
-    }
-    .mast {
-      position: static;
     }
     .mast-inner {
       min-height: 3.6rem;
@@ -770,16 +741,6 @@
       font-size: 1rem;
       padding-left: .5rem;
     }
-    .nav-inner {
-      grid-template-columns: repeat(3,minmax(0,1fr));
-    }
-    .nav-inner button {
-      flex-direction: column;
-      gap: .08rem;
-      font-size: .79rem;
-      line-height: 1.25;
-      height: 3.4rem;
-    }
     .page-title {
       padding-block: 1.3rem 1rem;
     }
@@ -806,14 +767,6 @@
     .clock {
       width: 100%;
       grid-template-columns: minmax(0,7rem) var(--spacing-target);
-    }
-    .nav-inner {
-      grid-template-columns: minmax(0,1fr);
-    }
-    .nav-inner button {
-      flex-direction: row;
-      gap: .5rem;
-      height: var(--spacing-tab);
     }
   }
   @container (max-width: 15.5rem) {
@@ -892,6 +845,9 @@ body.lab-page > main {
   border-bottom: 1px solid var(--color-rule);
   background: var(--color-paper);
 }
+
+/* The integrated review already has a document-level return link. */
+.hub-nav ~ main .lab-header { position: static; }
 
 .review-lab .lab-venue {
   grid-column: 1;

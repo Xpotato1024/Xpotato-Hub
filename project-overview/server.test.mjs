@@ -94,7 +94,7 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
 test("map, review and browser fixtures load their transitive assets from loopback", async () => {
   await withServer(async origin => {
     const pending = new Set(["/index.html", "/review.html", "/integration-check.html", "/layout-check.html",
-      "/branch-check.html", "/overview-check.html", "/zoom-check.html"]);
+      "/branch-check.html", "/overview-check.html", "/zoom-check.html", "/navigation-check.html"]);
     for (const pathname of pending) {
       const {status, headers, body} = await request(origin, pathname);
       assert.equal(status, 200, pathname);

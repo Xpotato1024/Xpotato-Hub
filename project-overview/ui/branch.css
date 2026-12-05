@@ -286,64 +286,6 @@
     .branch-canvas { --branch-node-width: min(16.5rem, calc(100% - 1rem)); }
   }
 
-  /* The primary navigation is populated with three native anchor links. */
-  .nav-inner {
-    grid-template-columns: repeat(3, minmax(0, 8.5rem));
-  }
-  .nav-inner a {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: .46rem;
-    min-width: 0;
-    min-height: var(--spacing-tab);
-    padding-inline: .2rem;
-    border-bottom: 3px solid transparent;
-    color: var(--color-muted);
-    font-size: .87rem;
-    font-weight: 560;
-    line-height: 1.3;
-    text-align: center;
-    text-decoration: none;
-    overflow-wrap: anywhere;
-  }
-  .nav-inner a[aria-current="page"] {
-    border-color: var(--color-accent);
-    color: var(--color-accent);
-    font-weight: 720;
-  }
-
-  /* The secondary navigation stays outside the view sections. */
-  #secondary-nav {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: .1rem .8rem;
-    max-width: var(--container-shell);
-    margin-inline: auto;
-    padding-inline: max(var(--spacing-gutter), env(safe-area-inset-left)) max(var(--spacing-gutter), env(safe-area-inset-right));
-    border: 0;
-    container-type: normal;
-  }
-  #secondary-nav:empty { display: none; }
-  #secondary-nav a {
-    display: inline-flex;
-    align-items: center;
-    min-width: 0;
-    min-height: 2.6rem;
-    color: var(--color-muted);
-    font-size: .79rem;
-    font-weight: 560;
-    overflow-wrap: anywhere;
-    text-decoration: underline;
-    text-underline-offset: .16em;
-  }
-  #secondary-nav a[aria-current="page"] {
-    color: var(--color-accent);
-    font-weight: 700;
-    text-decoration-thickness: 2px;
-  }
-
   .scope-control {
     display: flex;
     align-items: center;
@@ -411,30 +353,14 @@
   }
 
   @media (hover: hover) {
-    .nav-inner a:hover,
-    #secondary-nav a:hover,
     .task-links a:hover { color: var(--color-accent); }
   }
 
   @media (max-width: 47.99rem) {
-    .nav-inner { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .nav-inner a {
-      flex-direction: column;
-      gap: .08rem;
-      min-height: 3.4rem;
-      font-size: .79rem;
-      line-height: 1.25;
-    }
-    #secondary-nav { gap: .05rem .55rem; }
     .task-links { flex-basis: 100%; }
   }
 
   @container (max-width: 19rem) {
-    .nav-inner a {
-      gap: .08rem;
-      min-height: var(--spacing-tab);
-    }
-    .nav-inner a svg { display: none; }
     .scope-control { align-items: stretch; }
     .scope-control label, .scope-control .select-wrap {
       flex-basis: 100%;

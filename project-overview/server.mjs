@@ -31,6 +31,7 @@ const ASSETS = new Map([
   ["/ui/branch.css", ["ui/branch.css", "text/css; charset=utf-8"]],
   ["/branch-check.html", ["branch-check.html", "text/html; charset=utf-8"]],
   ["/overview-check.html", ["overview-check.html", "text/html; charset=utf-8"]],
+  ["/navigation-check.html", ["navigation-check.html", "text/html; charset=utf-8"]],
   ["/zoom-check.html", ["zoom-check.html", "text/html; charset=utf-8"]],
 ]);
 for (const module of [
@@ -38,6 +39,7 @@ for (const module of [
   "domain/history.mjs", "application/history.mjs", "ui/history.mjs", "adapters/history-demo.mjs",
   "application/progress.mjs", "application/map-route.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
   "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs",
+  "ui/navigation.mjs", "navigation-check.mjs",
   "ui/branch-layout.mjs", "ui/branch-diagram.mjs", "branch-check.mjs", "overview-check.mjs",
   "ui/branch-zoom.mjs", "ui/branch-pinch.mjs", "ui/branch-scale.mjs", "zoom-check.mjs",
   "review.mjs", "simulation/application.mjs", "simulation/domain.mjs", "simulation/session.mjs",
