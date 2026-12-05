@@ -29,7 +29,7 @@
 | R2 エージェントへの配信 | [#35](https://github.com/Xpotato1024/Xpotato-Hub/pull/35)：合成アダプターで依頼と受領を照合、受領不明時の再送を防止 | Codex・Claude・Gemini の実際の受領経路、通知の実配信 |
 | R3 承認の対象版を固定 | [#36](https://github.com/Xpotato1024/Xpotato-Hub/pull/36) 模擬許可、[#41](https://github.com/Xpotato1024/Xpotato-Hub/pull/41) CI証跡の照合、[#42](https://github.com/Xpotato1024/Xpotato-Hub/pull/42) ローカル合成レビュー（承認と差し戻しの通し検証） | 永続台帳と実レビュー判定の接続、実ポリシー取得、承認された版だけの実行 |
 | L1 ローカル配布 | [#43](https://github.com/Xpotato1024/Xpotato-Hub/pull/43)：既存ローカルタスク画面を Windows x64 の単一 exe で起動し、localhost の画面・API を確認 | 実レビューと同じ画面の同梱、SQLite 採用、インストーラー・署名・配布 |
-| M1 MCP | [#45](https://github.com/Xpotato1024/Xpotato-Hub/pull/45)：ローカル標準 stdio、実 Codex 接続で許可したタスクの ID・状態だけを取得 | 複数端末からのリモート MCP、本人の権限とエージェントの権限の分離、承認された操作の追加 |
+| M1 MCP | [#45](https://github.com/Xpotato1024/Xpotato-Hub/pull/45)：ローカル標準 stdio、実 Codex 接続で許可したタスクの ID・状態だけを取得。統合 [#47](https://github.com/Xpotato1024/Xpotato-Hub/pull/47) ではローカルタスク画面と同じ Windows exe から実 Codex で読み取りを確認 | 複数端末からのリモート MCP、本人の権限とエージェントの権限の分離、承認された操作の追加 |
 
 PR が開いている機能は配備済みではありません。端末・台帳・クラウド作業は独立して進めます。#42 の #35・#36・#41 の内容は main に取り込み済みです。実接続先の変更、資格情報、デプロイは検証用変更のマージと分けます。
 
