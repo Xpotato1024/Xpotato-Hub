@@ -26,11 +26,11 @@ const pullPath = repoPath + "/pulls/7";
 const filesPath = pullPath + "/files?per_page=30&page=1";
 const endpoint = `/api/github-review-files?pr=7&baseSha=${baseSha}&headSha=${headSha}&installationId=10&repositoryId=20&ownerId=30&pullId=40`;
 
-async function fixture(t, {pulls = [pull, pull], files, repos = [repo, repo], enabled = true} = {}) {
+async function fixture(t, {pulls = [pull, pull], files, repos = [repo, repo], enabled = true, reviewRepo} = {}) {
   const paths = [];
   let pullReads = 0;
   let repoReads = 0;
-  const server = createOverviewServer({clock, env: enabled ? env : {}, async fetchImpl(url, options) {
+  const server = createOverviewServer({clock, reviewRepo, env: enabled ? env : {}, async fetchImpl(url, options) {
     const target = url.pathname + url.search;
     paths.push(target);
     assert.equal(url.origin, "https://api.github.com");
@@ -195,4 +195,13 @@ test("oversized provider file bodies are cancelled while streaming", async t => 
   assert.deepEqual(JSON.parse(response.text), {status: "unavailable"});
   assert.equal(reads, 3);
   assert.equal(cancelled, true);
+});
+
+test("a configured repository mismatch denies both metadata and files before a PR lookup", async t => {
+  const {read, paths} = await fixture(t, {reviewRepo: "different/repo"});
+  assert.ok((await read("/api/github-review?pr=7")).status >= 400);
+  assert.ok((await read()).status >= 400);
+  assert.ok(paths.includes(repoPath));
+  assert.ok(!paths.includes(pullPath));
+  assert.ok(!paths.includes(filesPath));
 });

@@ -132,8 +132,8 @@ async function readBoundedJSON(response) {
 }
 
 /** The trusted credential source returns a read-only {installationId, token, expiresAt} (UTC epoch ms). */
-async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fetch, now = Date.now},
-  {bounded = false} = {}) {
+async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fetch, now = Date.now,
+  expectedRepositorySlug}, {bounded = false} = {}) {
   const {installationId, repositoryId, ownerId} = binding ?? {};
   requireEvidence(binding?.enabled === true && [installationId, repositoryId, ownerId, pr].every(id),
     "binding-required");
@@ -175,7 +175,10 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
       headers.get("link") === null, "installation-scope-mismatch");
     const {body: repo} = await get(repoPath);
     requireEvidence(matchesRepo(repo, approved), "repository-scope-mismatch");
-    return readRepositorySlug(repo);
+    const repositorySlug = readRepositorySlug(repo);
+    requireEvidence(expectedRepositorySlug === undefined ||
+      (repositorySlug !== null && repositorySlug === expectedRepositorySlug), "repository-slug-mismatch");
+    return repositorySlug;
   };
   const verifyPull = async () => {
     const {body} = await get(pullPath);

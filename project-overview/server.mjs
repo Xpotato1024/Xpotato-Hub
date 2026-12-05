@@ -93,12 +93,12 @@ function writeResponse(req, res, status, body, contentType, {
   }
 }
 
-function expectedHost(req, server) {
-  const address = server.address();
+function expectedHost(req) {
+  const port = req.socket.localPort;
   const host = req.headers.host;
-  if (!address || typeof address !== "object" || typeof host !== "string") return false;
+  if (!Number.isInteger(port) || typeof host !== "string") return false;
   const normalized = host.toLowerCase();
-  return normalized === `127.0.0.1:${address.port}` || normalized === `localhost:${address.port}`;
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
 }
 
 function pathFromTarget(target) {
@@ -112,7 +112,7 @@ function pathFromTarget(target) {
   return pathname === "/" ? "/index.html" : pathname;
 }
 
-function createGitHubReviewReader(env, fetchImpl, clock) {
+function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo) {
   const credentials = githubCanaryOptions(env);
   if (env.HUB_GITHUB_LIVE_REVIEW_ENABLED !== "1" || !credentials.binding.enabled) return null;
   let reading = false;
@@ -120,7 +120,7 @@ function createGitHubReviewReader(env, fetchImpl, clock) {
     if (reading) return null;
     reading = true;
     try {
-      const options = {...credentials, pr, fetchImpl, now: clock};
+      const options = {...credentials, pr, fetchImpl, now: clock, expectedRepositorySlug: reviewRepo};
       if (expectedFiles) return await probeGitHubReviewFiles(options, expectedFiles);
       const result = await probeGitHubCI(options);
       if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) return null;
@@ -139,7 +139,7 @@ function createGitHubReviewReader(env, fetchImpl, clock) {
   };
 }
 
-async function serveGitHubReview(req, res, readReview, filesRequest) {
+async function serveGitHubReview(req, res, readReview, filesRequest, target) {
   const unavailable = {status: "unavailable"};
   const reply = (status, body = unavailable, allow) => writeResponse(req, res, status,
     JSON.stringify(body), "application/json; charset=utf-8", {cacheControl: "no-store", allow});
@@ -154,7 +154,7 @@ async function serveGitHubReview(req, res, readReview, filesRequest) {
 
   if (filesRequest) {
     const prefix = "/api/github-review-files?";
-    const expected = req.url.startsWith(prefix) ? parseGitHubReviewFilesQuery(req.url.slice(prefix.length)) : null;
+    const expected = target.startsWith(prefix) ? parseGitHubReviewFilesQuery(target.slice(prefix.length)) : null;
     if (expected === null) return reply(400);
     const observation = await readReview(expected.number, expected);
     if (observation?.status === "bounds-mismatch") return reply(409, observation);
@@ -162,23 +162,23 @@ async function serveGitHubReview(req, res, readReview, filesRequest) {
   }
 
   const prefix = "/api/github-review?pr=";
-  const pr = req.url.startsWith(prefix) ? parseGitHubPullNumber(req.url.slice(prefix.length)) : null;
+  const pr = target.startsWith(prefix) ? parseGitHubPullNumber(target.slice(prefix.length)) : null;
   if (pr === null) return reply(400);
   const observation = await readReview(pr);
   return observation ? reply(200, observation) : reply(503);
 }
 
-async function handleRequest(req, res, server, startedAt, clock, readReview) {
-  if (!expectedHost(req, server)) {
+async function handleRequest(req, res, target, startedAt, clock, readReview) {
+  if (!expectedHost(req)) {
     req.resume();
     writeResponse(req, res, 400, "Invalid Host header", "text/plain; charset=utf-8", { cacheControl: "no-store", close: true });
     return;
   }
 
-  const pathname = pathFromTarget(req.url);
+  const pathname = pathFromTarget(target);
   const filesRequest = pathname === "/api/github-review-files";
   if (pathname === "/api/github-review" || filesRequest) {
-    await serveGitHubReview(req, res, readReview, filesRequest);
+    await serveGitHubReview(req, res, readReview, filesRequest, target);
     return;
   }
 
@@ -231,21 +231,22 @@ async function handleRequest(req, res, server, startedAt, clock, readReview) {
   writeResponse(req, res, 200, body, asset[1], options);
 }
 
-/** Create an unbound server. Callers choose the listener port; CLI startup binds only to 127.0.0.1. */
-export function createOverviewServer({ clock = Date.now, env = process.env, fetchImpl } = {}) {
+export function createOverviewRequestHandler({ clock = Date.now, env = process.env, fetchImpl, reviewRepo } = {}) {
   if (typeof clock !== "function") throw new TypeError("clock must be a function");
   const startedAt = clock();
-  const readReview = createGitHubReviewReader(env, fetchImpl, clock);
-  const server = createServer((req, res) => {
-    void handleRequest(req, res, server, startedAt, clock, readReview).catch(() => {
-      if (res.headersSent || res.destroyed) {
-        res.destroy();
-        return;
-      }
-      writeResponse(req, res, 500, "Internal server error", "text/plain; charset=utf-8", { cacheControl: "no-store" });
-    });
+  const readReview = createGitHubReviewReader(env, fetchImpl, clock, reviewRepo);
+  return (req, res, target = req.url) => handleRequest(req, res, target, startedAt, clock, readReview).catch(() => {
+    if (res.headersSent || res.destroyed) {
+      res.destroy();
+      return;
+    }
+    writeResponse(req, res, 500, "Internal server error", "text/plain; charset=utf-8", { cacheControl: "no-store" });
   });
-  return server;
+}
+
+/** Create an unbound server. Callers choose the listener port; CLI startup binds only to 127.0.0.1. */
+export function createOverviewServer(options) {
+  return createServer(createOverviewRequestHandler(options));
 }
 
 function parsePort(args) {

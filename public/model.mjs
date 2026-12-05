@@ -4,6 +4,22 @@ export function safeUrl(value) {
   if (!value) return true;
   try { const u = new URL(value); return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password; } catch { return false; }
 }
+export function isLocalReviewRepo(value) {
+  return typeof value === 'string' && /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i.test(value);
+}
+export function localReviewPullNumber(sourceUrl, repository) {
+  if (!isLocalReviewRepo(repository) || typeof sourceUrl !== 'string') return null;
+  const prefix = `https://github.com/${repository}/pull/`;
+  if (!sourceUrl.startsWith(prefix)) return null;
+  const suffix = sourceUrl.slice(prefix.length);
+  const number = Number(suffix);
+  return Number.isSafeInteger(number) && number > 0 && String(number) === suffix ? number : null;
+}
+export function localReviewHref(task, repository) {
+  const number = localReviewPullNumber(task.sourceUrl, repository);
+  if (number === null || typeof task.id !== 'string' || !/^[a-z0-9][a-z0-9-]{1,79}$/.test(task.id)) return null;
+  return `/local-review/review.html?source=github&pr=${number}&task=${task.id}`;
+}
 function iso(value) { return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value)); }
 export function validateTask(t) {
   const errors = [];
