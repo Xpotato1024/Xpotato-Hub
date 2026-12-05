@@ -312,8 +312,8 @@ function openExecution(task, operation) {
     control.required=required;fields.append(append(element('label'),text(label),control));return control;
   }
   if(['register','plan'].includes(operation)){
-    field('environment','実行環境',item?.environment || 'LLM-01','text',true,['LLM-01','cloud-existing','local-future'].map(v=>[v,v]));
-    field('actorKind','実行する担当種別',item?.authorizedKinds[0] || 'human','text',true,[['human','本人'],['dot','dot（接続未受入）'],['agent','将来のlocal agent（未接続）']]);
+    field('environment','実行環境',item?.environment || 'LLM-01','text',true,['LLM-01','cloud-existing','local-future'].map(v=>[v,v==='local-future'?'ローカル（MCP）':v]));
+    field('actorKind','実行する担当種別',item?.authorizedKinds[0] || 'human','text',true,[['human','本人'],['dot','dot（接続未受入）'],['agent','ローカルMCPエージェント']]);
     field('scope','許可する範囲（登録は権限を新設しません）',item?.scope || '','textarea');field('nextAction','次action',item?.nextAction || task.nextAction,'textarea');field('approvalRef','既存の実行許可の根拠',item?.approvalRef || '','text',false);field('executionApproved','許可範囲と接続先の承認を確認した',item?.executionApproved || false,'checkbox',false);
   }
   if(['plan','progress'].includes(operation)){
@@ -324,7 +324,9 @@ function openExecution(task, operation) {
   if(operation==='reconcile'){field('proof','旧session停止・結果確認の根拠（未確認なら操作しない）','','textarea');field('retry','次のclaimを明示許可（処理を自動起動しません）',false,'checkbox',false);field('nextAction','次action',item.nextAction,'textarea');}
   if(operation==='accept')field('proof','結果を検証した根拠（業務完了は別途更新）','','textarea');
   field('reason','今回の更新理由','','textarea');
-  $('#execution-note').textContent=operation==='claim'?'台帳の所有権を5分間claimします。コードやcloud taskは実行しません。':'許可済みの事実だけ記録。秘密値・メール本文・内部memoryは入力しないでください。';
+  $('#execution-note').textContent=operation==='claim'?'台帳の所有権を5分間claimします。コードやcloud taskは実行しません。':['register','plan'].includes(operation)
+    ?'タスクの実行許可を記録します。この操作で処理は起動しません。ローカルMCPでの実行を許可する場合は、実行環境で「ローカル（MCP）」を選んでください。秘密値・メール本文・内部memoryは入力しないでください。'
+    :'許可済みの事実だけ記録。秘密値・メール本文・内部memoryは入力しないでください。';
   $('#execution-editor').showModal();fields.querySelector('input:not([type=checkbox]),select,textarea')?.focus();
 }
 function closeExecution(){const opener=executionEditing?.opener;$('#execution-editor').close();executionEditing=null;pendingCommand=null;document.getElementById(opener)?.focus({preventScroll:true});}

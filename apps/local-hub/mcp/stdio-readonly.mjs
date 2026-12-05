@@ -3,14 +3,15 @@ import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDispatcher } from './server.mjs';
-import { createSession, parseError } from './stdio-readonly-session.mjs';
+import { createSession, isAgentId, parseError } from './stdio-readonly-session.mjs';
 
 const maxFrameBytes = 64 * 1024;
 const maxTaskIds = 128;
-const usage = 'Usage: node stdio-readonly.mjs --data <absolute existing file> --task-id <exact ID> [--task-id <exact ID> ...]';
+const usage = 'Usage: node stdio-readonly.mjs --data <absolute existing file> --task-id <exact ID> [--task-id <exact ID> ...] [--agent-id <stable lowercase ID>]';
 
 function readOptions(argv) {
   let dataPath;
+  let agentId;
   const taskIds = new Set();
   for (let i = 0; i < argv.length; i += 2) {
     const [option, value] = [argv[i], argv[i + 1]];
@@ -20,6 +21,8 @@ function readOptions(argv) {
     } else if (option === '--task-id' && value.trim() === value && value.length <= 80 &&
                !value.includes('*') && !/[\u0000-\u001f\u007f]/u.test(value)) {
       taskIds.add(value);
+    } else if (option === '--agent-id' && agentId === undefined && isAgentId(value)) {
+      agentId = value;
     } else {
       throw new Error('Invalid option');
     }
@@ -30,7 +33,7 @@ function readOptions(argv) {
       taskIds.size === 0 || taskIds.size > maxTaskIds) {
     throw new Error('Explicit data path and task IDs required');
   }
-  return { dataPath, taskIds: [...taskIds] };
+  return { dataPath, taskIds: [...taskIds], agentId };
 }
 
 async function serve(receive) {
@@ -79,12 +82,11 @@ async function serve(receive) {
 }
 
 export async function runReadOnlyStdio(argv) {
+  let options;
   let dataPath;
-  let taskIds;
   try {
-    const options = readOptions(argv);
+    options = readOptions(argv);
     dataPath = await realpath(options.dataPath);
-    taskIds = options.taskIds;
     if (!(await stat(dataPath)).isFile()) throw new Error('Expected a regular file');
   } catch {
     process.stderr.write(`An existing data file and 1–${maxTaskIds} explicit task IDs are required.\n${usage}\n`);
@@ -94,7 +96,8 @@ export async function runReadOnlyStdio(argv) {
 
   const dispatch = createDispatcher({ dataPath });
   const receive = createSession({
-    taskIds,
+    taskIds: options.taskIds,
+    agentId: options.agentId,
     async dispatch(message, actor) {
       if (await realpath(dataPath) !== dataPath || !(await stat(dataPath)).isFile()) {
         throw new Error('Configured data file unavailable');
