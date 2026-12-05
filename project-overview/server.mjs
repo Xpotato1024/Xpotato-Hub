@@ -35,6 +35,7 @@ const ASSETS = new Map([
 ]);
 for (const module of [
   "domain/activity.mjs", "domain/graph.mjs", "adapters/synthetic.mjs",
+  "domain/history.mjs", "application/history.mjs", "ui/history.mjs", "adapters/history-demo.mjs",
   "application/progress.mjs", "application/map-route.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
   "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs",
   "ui/branch-layout.mjs", "ui/branch-diagram.mjs", "branch-check.mjs", "overview-check.mjs",

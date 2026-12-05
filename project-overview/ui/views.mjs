@@ -401,8 +401,8 @@ function selectedNodeHTML(task, frame, catalog, compact, {includeIdentity = true
     '<section class="detail-section plan-detail" data-detail-key="task:' + esc(task.id) + ':plan"><h3>予定</h3><p class="detail-empty">予定の記録はありません。</p></section>';
   const ci = '<section class="detail-section ci-detail" data-detail-key="task:' + esc(task.id) + ':ci"><h3>最新CI</h3>' +
     (latestCI ? actionHTML(latestCI, frame.now, true) : '<p class="detail-empty">CIの記録はありません。</p>') + '</section>';
-  const pr = '<section class="detail-section pr-history" data-detail-key="task:' + esc(task.id) + ':pr-history"><h3>PR履歴</h3>' +
-    (latestPR ? reviewHTML(latestPR, frame.now) : '<p class="detail-empty">PR履歴はありません。</p>') + '</section>';
+  const pr = '<section class="detail-section pr-history" data-detail-key="task:' + esc(task.id) + ':pr-history"><h3>最新PR</h3>' +
+    (latestPR ? reviewHTML(latestPR, frame.now) : '<p class="detail-empty">PRの記録はありません。</p>') + '</section>';
   const shownRuns = '<section class="detail-section" data-detail-key="task:' + esc(task.id) + ':runs"><h3>実行状況</h3>' +
     (runDetails.join("") || '<p class="detail-empty">進行中の実行記録はありません。</p>') + '</section>';
   return head + '<div class="task-summary"><span class="task-summary-count">実行 ' + runs.length + '件</span></div>' +
@@ -483,9 +483,9 @@ function historyCILine(record, now) {
 }
 
 function historyPRLine(record, now) {
-  if (!record) return '<p class="history-pr-line"><span class="field-label">PR履歴</span>記録なし</p>';
+  if (!record) return '<p class="history-pr-line"><span class="field-label">最新PR</span>記録なし</p>';
   const ci = (record.ci || actionLabel({status:record.ciStatus})).replace(/^CI\s+/i, "");
-  return '<p class="history-pr-line"><span class="field-label">PR履歴</span>PR ' + esc(record.pr) +
+  return '<p class="history-pr-line"><span class="field-label">最新PR</span>PR ' + esc(record.pr) +
     ' · CI ' + esc(ci) + ' · ' + observed(record.observedAt, now) + '</p>';
 }
 

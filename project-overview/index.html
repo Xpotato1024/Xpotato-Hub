@@ -45,7 +45,22 @@
     </div>
     <section id="progress" aria-labelledby="page-name">
       <section id="branch-view" aria-labelledby="branch-heading">
-        <p id="overview-context" class="overview-context"></p>
+        <div id="project-changes" class="event-panel" role="group" aria-label="プロジェクトの変更">
+          <div class="overview-history-entry">
+            <p id="overview-context" class="overview-context"></p>
+            <button id="project-changes-toggle" type="button" aria-expanded="false" aria-controls="project-changes-body">変更履歴</button>
+            <span id="project-changes-hint" hidden>変更履歴はプロジェクトを選ぶと表示できます。</span>
+          </div>
+          <div id="project-changes-body" class="event-body" hidden>
+            <p id="project-changes-status" role="status" tabindex="-1"></p>
+            <ol id="project-changes-rows"></ol>
+            <div class="event-actions">
+              <button id="project-changes-more" type="button" hidden>次の20件</button>
+              <button id="project-changes-ack" type="button" hidden>ここまで確認済みにする</button>
+              <button id="project-changes-reload" type="button">新しい変更を確認</button>
+            </div>
+          </div>
+        </div>
         <div class="branch-heading">
           <h2 id="branch-heading">タスクの分岐と合流</h2>
           <a id="open-task" aria-labelledby="open-task branch-selection" hidden>タスク詳細</a>
@@ -73,13 +88,24 @@
         <a class="review-link" id="task-review" hidden></a>
       </div>
       <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの状態と関連タスク" tabindex="0"></div>
+      <section id="task-events" class="event-panel" aria-label="タスクの履歴">
+        <button id="task-events-toggle" type="button" aria-expanded="false" aria-controls="task-events-body">タスクの履歴</button>
+        <div id="task-events-body" class="event-body" hidden>
+          <p id="task-events-status" role="status" tabindex="-1"></p>
+          <ol id="task-events-rows"></ol>
+          <div class="event-actions">
+            <button id="task-events-more" type="button" hidden>次の20件</button>
+            <button id="task-events-reload" type="button">新しい変更を確認</button>
+          </div>
+        </div>
+      </section>
     </section>
     <section id="agents" aria-labelledby="page-name" hidden>
       <div class="section-title"><h2>タスク別の担当</h2><span class="map-interval" id="map-interval">5 秒ごとに更新</span></div>
       <div id="agent-map" tabindex="-1"></div>
     </section>
     <section id="history" aria-labelledby="page-name" hidden>
-      <div class="section-title"><h2>PR・CI の観測履歴</h2><span class="count" id="history-count"></span></div>
+      <div class="section-title"><h2>PR・CI の最新観測（合成）</h2><span class="count" id="history-count"></span></div>
       <div id="review-list" class="editorial-list" tabindex="-1"></div>
     </section>
     <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>

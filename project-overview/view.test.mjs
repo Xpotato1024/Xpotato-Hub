@@ -5,6 +5,7 @@ import {mount} from "./app.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {rowHTML, rowLabel, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
+import {pageNames} from "./application/map-route.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
 import {openReviewPage} from "./review.mjs";
@@ -91,7 +92,7 @@ class Element extends EventTarget {
   }
 }
 
-function openView(mobile = false, target = "", {state = null, localStorage = new Map(), sessionStorage = new Map()} = {}) {
+function openView(mobile = false, target = "", {state = null, localStorage = new Map(), sessionStorage = new Map(), readHistory} = {}) {
   const doc = new EventTarget();
   const elements = new Map(Array.from(shell.matchAll(/ id="([^"]+)"/g), ([,id]) => {
     const element = new Element(doc);
@@ -114,8 +115,10 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
   attach("task-breadcrumb", "task-overview", "task-code");
   attach("progress", "branch-view", "list-view");
   attach("branch-view", "open-task", "branch-plot", "branch-selection", "branch-detail");
+  attach("branch-view", "project-changes");
   attach("list-view", "summary", "task-list");
   attach("task-detail", "task-context", "task-back", "task-review", "full-path");
+  attach("task-detail", "task-events");
   attach("agents", "agent-map");
   attach("history", "review-list");
   doc.querySelectorAll = selector => {
@@ -219,8 +222,52 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
     setInterval:fn => { interval = fn; return 1; }, clearInterval:() => { interval = undefined; },
   };
   doc.defaultView = win;
-  const stop = mount(doc, win);
+  const stop = mount(doc, win, {readHistory});
   return {doc, get, stop, win, entries, scrollCalls, localStorage, sessionStorage, at(s) { now = s * 1000; interval?.(); }};
+}
+
+function descendants(element) {
+  return element.children.flatMap(child => [child, ...descendants(child)]);
+}
+
+function elementText(element) {
+  return [element.textContent ?? element.innerHTML ?? "", ...element.children.map(elementText)].join(" ");
+}
+
+function historyRows(element) {
+  return descendants(element).filter(child => child.tagName === "LI");
+}
+
+function eventCursor(event, taskId = null) {
+  return {projectId:event.projectId, taskId, at:event.at, seq:event.seq};
+}
+
+function historyEvents(projectId, taskId, newestSeq, count, newestAt, title = "確認") {
+  const eventTaskId = taskId ?? "HUB-024";
+  const repositoryId = taskId?.startsWith("task:viewer:sim:") ? "repo:viewer:sim" : "repo-hub";
+  const prNumber = taskId?.startsWith("task:viewer:sim:") ? 122 : 24;
+  return Array.from({length:count}, (_, index) => ({
+    projectId,
+    at:newestAt - index * 1000,
+    seq:newestSeq - index,
+    kind:index === 0 ? "approval" : "change",
+    title:index === 0 ? title : `${title} ${index}`,
+    taskIds:[eventTaskId],
+    ...(index === 0 ? {target:{taskId:eventTaskId, repositoryId, prNumber,
+      head:"feature/history", base:"main", revision:731234}} : {}),
+  }));
+}
+
+function flushPromises() {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
+async function settleUntil(condition) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (condition()) return;
+    await flushPromises();
+  }
+  throw new Error("Timed out waiting for history state");
 }
 
 test("a related task in the map panel selects its graph node without opening detail or moving the document", () => {
@@ -596,6 +643,7 @@ test("document opens on the overview and exposes distinct primary and secondary 
   const secondary = get("secondary-nav").children;
   assert.deepEqual(primary.map(link => link.dataset.page), ["overview", "progress", "agents"]);
   assert.deepEqual(secondary.map(link => link.dataset.page), ["history"]);
+  assert.equal(secondary[0].innerHTML, pageNames.history, "the legacy PR・CI route keeps its explicit label");
   assert.equal(primary.find(link => link.dataset.page === "overview").getAttribute("aria-current"), "page");
   assert.ok(secondary.every(link => link.getAttribute("aria-current") === null));
   assert.doesNotMatch(shell, /id="mode-(?:list|branch)"/);
@@ -969,8 +1017,62 @@ test("raw IDs are visible only in initially collapsed disclosures, and CI and PR
     }
   }
   assert.match(html, /overview-tests/);
+  // Bounded history entry tests follow.
   assert.match(html, /08:59:30/);
   assert.match(html, /08:58:45/);
   assert.match(html, /demo\/hub-progress-panel/);
   assert.match(html, /親/);
+});
+
+test("project changes paginate explicitly, acknowledge the first-page cursor, and reload from it", async () => {
+  const from = demoFrame(0).now - 7 * 24 * 60 * 60 * 1000;
+  const longTitle = "依存関係の変更を確認してから、レビュー対象の差分と関連タスクを順番に照合する履歴です。".repeat(3);
+  const first = historyEvents("hub", null, 100, 20, from + 60_000, longTitle);
+  const second = historyEvents("hub", null, 80, 20, from + 40_000, "次ページ");
+  const newest = eventCursor(first[0]);
+  const calls = [];
+  const readHistory = async request => {
+    calls.push(structuredClone(request));
+    if (request.before) return {events:second, hasMore:false, next:null};
+    if (request.since) return {events:[], hasMore:false, next:null};
+    return {events:first, hasMore:true, next:eventCursor(first.at(-1))};
+  };
+  const localStorage = new Map();
+  const view = openView(false, "?project=hub&view=overview&mode=branch", {readHistory, localStorage});
+  try {
+    assert.equal(calls.length, 0, "mount and graph updates must not read history");
+    view.get("project-changes-toggle").fire("click");
+    await flushPromises();
+    assert.deepEqual(calls[0], {projectId:"hub", taskId:null, from, since:null, before:null});
+    const firstRows = historyRows(view.get("project-changes-rows"));
+    assert.equal(firstRows.length, 20);
+    assert.deepEqual(firstRows.map(row => row.dataset.eventSeq), first.map(event => String(event.seq)));
+    assert.match(elementText(firstRows[0]), /731234/, "approval history must retain its exact revision");
+    assert.equal(view.get("project-changes-ack").hidden, true, "the first page is not enough to acknowledge");
+
+    view.get("project-changes-ack").fire("click");
+    assert.equal(localStorage.size, 0, "an incomplete feed cannot be acknowledged");
+    assert.equal(calls.length, 1, "More is the only way to read the next page");
+    view.get("project-changes-more").fire("click");
+    await flushPromises();
+    assert.deepEqual(calls[1], {
+      projectId:"hub", taskId:null, from, since:null, before:eventCursor(first.at(-1)),
+    });
+    const secondRows = historyRows(view.get("project-changes-rows"));
+    assert.equal(secondRows.length, 20, "More replaces the visible page instead of appending without bound");
+    assert.deepEqual(secondRows.map(row => row.dataset.eventSeq), second.map(event => String(event.seq)));
+    assert.equal(view.get("project-changes-more").hidden, true);
+    assert.equal(view.get("project-changes-ack").hidden, false);
+
+    view.get("project-changes-ack").fire("click");
+    assert.deepEqual(JSON.parse(localStorage.get("hub.demo.history.v1.hub")), newest,
+      "acknowledgement stores the newest cursor from page one, not the last page");
+    assert.equal(calls.length, 2, "acknowledgement itself does not trigger a read");
+    view.get("project-changes-reload").fire("click");
+    await flushPromises();
+    assert.deepEqual(calls[2], {projectId:"hub", taskId:null, from:0, since:newest, before:null});
+    assert.equal(historyRows(view.get("project-changes-rows")).length, 0);
+  } finally {
+    view.stop();
+  }
 });

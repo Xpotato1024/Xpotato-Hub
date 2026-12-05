@@ -1,5 +1,5 @@
 export const pageNames = Object.freeze({
-  overview: "概要", progress: "進捗一覧", agents: "エージェント", history: "履歴",
+  overview: "概要", progress: "進捗一覧", agents: "エージェント", history: "PR・CI",
 });
 
 export function mapQuery(task, project, view, mode) {

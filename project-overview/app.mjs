@@ -1,5 +1,6 @@
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
+import {historyPanel} from "./ui/history.mjs";
 import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 import {mapLocation, readMapRoute, pageNames} from "./application/map-route.mjs";
@@ -14,7 +15,12 @@ const repos = new Map(repositories.map(repo => [repo.id, repo]));
 const projectNames = new Map(projects.map(project => [project.id, project.name]));
 const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos};
 
-export function mount(doc, win) {
+async function readSyntheticHistory(request) {
+  const {readDemoHistory} = await import("./adapters/history-demo.mjs");
+  return readDemoHistory(request);
+}
+
+export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
   const readLocation = () => readMapRoute(new URLSearchParams(win.location.search), displayOrder, projects);
@@ -40,6 +46,16 @@ export function mount(doc, win) {
   let timer;
   let frame = initial;
   let displayedBucket = 0;
+  const historyOptions = {
+    read:readHistory, now:() => initial.now + seconds() * 1000, storage:() => win.localStorage,
+    repoLabel:id => repos.get(id)?.name ?? id,
+    taskLabel:id => {
+      const task = catalog.byId.get(id);
+      return task ? [repos.get(task.repositoryId)?.name, task.code].filter(Boolean).join(" / ") : id;
+    },
+  };
+  const changes = historyPanel(doc, "project-changes", historyOptions);
+  const taskEvents = historyPanel(doc, "task-events", historyOptions);
   function seconds() {
     const running = playingFrom === null ? 0 : (win.performance.now() - playingFrom) / 1000;
     return Math.floor(elapsed + running);
@@ -157,6 +173,8 @@ export function mount(doc, win) {
 
     const graph = isGraph();
     const detail = isDetail();
+    changes.select(graph && project !== "*" ? project : null);
+    taskEvents.select(detail ? selected.projectId : null, detail ? selected.id : null);
     const list = view === "progress";
     el("progress").hidden = !graph && !list;
     el("branch-view").hidden = !graph;
@@ -426,6 +444,8 @@ export function mount(doc, win) {
     win.removeEventListener("pageshow", pageShow);
     win.removeEventListener("popstate", restoreHistory);
     diagram?.dispose();
+    changes.dispose();
+    taskEvents.dispose();
     win.clearInterval(timer);
     doc.removeEventListener("visibilitychange", visibility);
   };

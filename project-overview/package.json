@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "test": "node --test --test-isolation=none",
-    "test:source": "node --test --test-isolation=none model.test.mjs graph.test.mjs branch-layout.test.mjs branch-scale.test.mjs branch-pinch.test.mjs application/*.test.mjs view.test.mjs simulation/*.test.mjs simulation/ui/*.test.mjs",
+    "test:source": "node --test --test-isolation=none model.test.mjs graph.test.mjs branch-layout.test.mjs branch-scale.test.mjs branch-pinch.test.mjs application/*.test.mjs adapters/*.test.mjs view.test.mjs simulation/*.test.mjs simulation/ui/*.test.mjs",
     "test:http": "node --test --test-isolation=none server.test.mjs",
     "build:css": "tailwindcss -i ./tailwind.css -o ./styles.css",
     "check:css": "node ./build-styles.mjs --check"

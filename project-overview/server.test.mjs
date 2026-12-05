@@ -74,6 +74,7 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
     for (const pathname of ["/index.html", "/styles.css", "/app.mjs", "/views.mjs", "/demo.mjs", "/model.mjs", "/layout-check.html", "/layout-check.mjs",
       "/application/progress.mjs", "/application/map-route.mjs", "/overview-check.html", "/overview-check.mjs",
       "/domain/activity.mjs", "/domain/graph.mjs", "/adapters/synthetic.mjs",
+      "/domain/history.mjs", "/application/history.mjs", "/ui/history.mjs", "/adapters/history-demo.mjs",
       "/ui/progress.css", "/ui/views.mjs", "/ui/graph.mjs", "/ui/panel.mjs"]) {
       const response = await request(origin, pathname);
       assert.equal(response.status, 200, pathname);
@@ -133,7 +134,8 @@ test("serves the standalone browser fixture and its embedded page with compatibl
 
 test("rejects unlisted paths, invalid Host values, and methods beyond GET/HEAD", async () => {
   await withServer(async (origin) => {
-    for (const pathname of ["/ADR.md", "/server.mjs", "/brief.txt", "/api/private", "/../ADR.md"]) {
+    for (const pathname of ["/ADR.md", "/server.mjs", "/brief.txt", "/api/private", "/../ADR.md",
+      "/adapters/history-sqlite.mjs", "/adapters/history-schema.sql"]) {
       const response = await request(origin, pathname);
       assert.equal(response.status, 404, pathname);
       assert.equal(response.headers["access-control-allow-origin"], undefined);
