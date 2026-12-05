@@ -2,7 +2,7 @@
 
 通勤中に要確認の PR を選び、現在の差分を読み、承認・修正依頼・保留を判断できるようにする。判断を送る段階では、対象の版と操作を本人が明示して確定する。現行手順と Hub で同じ課題を試し、PR を選んでから判断までの時間、別の版を見て判断した件数、判断時点で配信待ちの通知件数を比較する。
 
-**出発点。** #29 は main に取り込み済みで、GitHub CI は 252 テスト通過。現在は本人の端末のループバックで、GitHub App に紐づけた 1 リポジトリの PR と観測時点の CI を読み取れる。結果 0 件と取得不能は区別する。各 PR で実際にテストされた SHA と必須チェックの充足状況は未確認で、GitHub への書き込みはない。#18 は設計案、#24 の DB 並行更新は実証待ち。[現在の起動条件と観測範囲](../project-overview/github-live-review.md)
+**出発点。** #29 と #42 は main に反映済み。LLM-01 上で GitHub App を使い、Hub 1リポジトリの実 PR と CI を読み取った。#42 は合成画面での承認・差し戻し検証であり、実操作ではない。現行の読み取り権限では必須チェックのポリシー API は HTTP 403。未知のポリシーで実承認に進めない。[ローカル実接続の範囲](../project-overview/github-live-review.md)
 
 | 順序・並行作業 | 実装範囲 | 完了条件 |
 | --- | --- | --- |
@@ -22,11 +22,14 @@
 
 | 範囲 | 実装・検証 | 残る作業 |
 | --- | --- | --- |
-| R1A 実 PR の差分と版照合 | [#34](https://github.com/Xpotato1024/Xpotato-Hub/pull/34)：実 PR の取得・画面と CI | 本人の iPhone からの実運用 |
-| R1B 本人限定のスマホ閲覧 | [#39](https://github.com/Xpotato1024/Xpotato-Hub/pull/39)：架空データの Worker、認証失敗と別ホストの拒否 | Access 設定、実機 Safari、認証済みステージング、実データ接続 |
+| R1A 実レビュー画面 | [#34](https://github.com/Xpotato1024/Xpotato-Hub/pull/34) の差分 API を含む [#44](https://github.com/Xpotato1024/Xpotato-Hub/pull/44)。実 PR の CI・変更・差分をレビューの順に表示 | main への統合、本人の iPhone での実運用 |
+| R1B スマホ閲覧・Cloudflare | [#39](https://github.com/Xpotato1024/Xpotato-Hub/pull/39) の本人限定 Worker、[#46](https://github.com/Xpotato1024/Xpotato-Hub/pull/46) の Wrangler dry-run、[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40) の OpenTofu | 対象アカウントの認証、本人限定 Access と匿名拒否を実機確認。その後、実データは1リポジトリで接続 |
 | R2 作業取得と保存 | [#24](https://github.com/Xpotato1024/Xpotato-Hub/pull/24) の契約 → [#33](https://github.com/Xpotato1024/Xpotato-Hub/pull/33) の SQLite 試験 → [#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37) のローカル D1 試験。[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40) は検証用 OpenTofu と設定テンプレート、模擬 plan | 本番アダプターへの配線、実アカウントの plan・適用と動作確認 |
 | R2 復元 | [#38](https://github.com/Xpotato1024/Xpotato-Hub/pull/38)：形式検証、世代照合、運用権限を復活させない復元 | 実ストアの変換・復元、移行時の書き込み停止と切替 |
 | R2 エージェントへの配信 | [#35](https://github.com/Xpotato1024/Xpotato-Hub/pull/35)：合成アダプターで依頼と受領を照合、受領不明時の再送を防止 | Codex・Claude・Gemini の実際の受領経路、通知の実配信 |
-| R3 承認の対象版を固定 | [#36](https://github.com/Xpotato1024/Xpotato-Hub/pull/36) 模擬許可、[#41](https://github.com/Xpotato1024/Xpotato-Hub/pull/41) CI証跡の照合、[#42](https://github.com/Xpotato1024/Xpotato-Hub/pull/42) ローカル合成レビュー（承認と差し戻しの通し検証） | 既存レビュー画面・永続台帳への接続、実ポリシー取得、承認された版だけの実行 |
+| R3 承認の対象版を固定 | [#36](https://github.com/Xpotato1024/Xpotato-Hub/pull/36) 模擬許可、[#41](https://github.com/Xpotato1024/Xpotato-Hub/pull/41) CI証跡の照合、[#42](https://github.com/Xpotato1024/Xpotato-Hub/pull/42) ローカル合成レビュー（承認と差し戻しの通し検証） | 永続台帳と実レビュー判定の接続、実ポリシー取得、承認された版だけの実行 |
 
-今は #34・#35・#36・#38・#39 を独立してレビューできます。作業取得の証拠は #24 → #33 → #37 の順に読みます。検証環境への接続と本番切替は実装やテストのマージと分け、別途対象と権限を確認します。
+| L1 ローカル配布 | [#43](https://github.com/Xpotato1024/Xpotato-Hub/pull/43)：既存ローカルタスク画面を Windows x64 の単一 exe で起動し、localhost の画面・API を確認 | 実レビューと同じ画面の同梱、SQLite 採用、インストーラー・署名・配布 |
+| M1 MCP | [#45](https://github.com/Xpotato1024/Xpotato-Hub/pull/45)：ローカル標準 stdio、実 Codex 接続で許可したタスクの ID・状態だけを取得 | 複数端末からのリモート MCP、本人の権限とエージェントの権限の分離、承認された操作の追加 |
+
+PR が開いている機能は配備済みではありません。端末・台帳・クラウド作業は独立して進めます。#42 の #35・#36・#41 の内容は main に取り込み済みです。実接続先の変更、資格情報、デプロイは検証用変更のマージと分けます。
