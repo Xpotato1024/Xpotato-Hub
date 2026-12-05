@@ -3,8 +3,8 @@ const failures = [];
 const cases = [];
 const measurements = [];
 const targets = [
-  { task: "task:viewer:sim:pr:122", repository: "repo:viewer:sim", label: "Sim" },
-  { task: "task:viewer:device:pr:122", repository: "repo:viewer:device", label: "Device" },
+  { task: "task:viewer:sim:pr:122", repository: "repo:viewer:sim", label: "Sim", title: "Codex作業の引継ぎ", example: "所要時間　12" },
+  { task: "task:viewer:device:pr:122", repository: "repo:viewer:device", label: "Device", title: "別環境の実行を確認", example: "温度　24 ℃" },
   { task: "VIEW-012", repository: "repo-viewer", label: "record-viewer" },
 ];
 const stressTitle = "Synthetic long review title for browser layout coverage · ".repeat(8).trim();
@@ -149,6 +149,16 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
     record(context.textContent.includes("#122"), `${target.label}: review context omits PR #122`, messages);
     record(context.textContent.includes(target.label), `${target.label}: review context omits repository scope`, messages);
   }
+  const review = lab(doc);
+  record(review?.querySelector(".lab-header h1")?.textContent === target.title,
+    `${target.label}: review heading does not match the selected map task`, messages);
+  record(review?.querySelector(".lab-venue")?.textContent.includes(`xpotato-demo/${target.label} #122（架空`),
+    `${target.label}: review does not identify the fictional owner and repository`, messages);
+  record(review?.querySelector(".lab-summary h2")?.textContent === "今回の変更" &&
+    review.querySelector(".lab-summary .lab-copy p")?.textContent === target.example,
+    `${target.label}: review does not show its own change and example`, messages);
+  record(Boolean(review && !/\br\d+\b|mock-|\b[0-9a-f]{7,40}\b/i.test(review.innerText)),
+    `${target.label}: technical target identifiers are visible by default`, messages);
   record(new URL(iframe.contentWindow.location.href).searchParams.get("repo") === target.repository,
     `${target.label}: loaded review route used the wrong repository`, messages);
   record(new URL(iframe.contentWindow.location.href).searchParams.get("pr") === "122",
@@ -226,8 +236,9 @@ async function checkFallback(iframe, width, scale, messages) {
   record(Boolean(sampleContext?.textContent.includes("独立した公開サンプル") && sampleContext.textContent.includes("Sim #122") &&
     sampleContext.textContent.includes("マップの観測には反映されません")),
     "fallback: sample destination does not identify the independent Sim #122 example", messages);
-  record(Boolean(sampleDoc.querySelector("#review-lab .lab-summary")?.textContent.includes("Sim #122")),
-    "fallback: sample destination did not open the independent Sim #122 review", messages);
+  record(sampleDoc.querySelector("#review-lab .lab-header h1")?.textContent === "Codex作業の引継ぎ" &&
+    sampleDoc.querySelector("#review-lab .lab-venue")?.textContent.includes("xpotato-demo/Sim #122"),
+    "fallback: sample destination did not use the independent Sim task identity", messages);
   record(Boolean(sampleDoc.querySelector('#review-lab [data-simulated-clock="true"]')),
     "fallback: independent example does not label its simulated clock", messages);
   const sampleLoaded = new URL(iframe.contentWindow.location.href);
@@ -392,7 +403,7 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
       `workflow: ${phase} changed the reserved status height`, messages);
   }
 
-  const stressHeading = root.querySelector(".lab-summary h2");
+  const stressHeading = root.querySelector(".lab-header h1");
   record(Boolean(stressHeading), "workflow: selected-task summary heading is missing", messages);
   if (stressHeading) {
     stressHeading.textContent = stressTitle;
@@ -415,14 +426,14 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
     Math.abs(returnBox.top - approvalBox.top) <= 1 && returnBox.right <= approvalBox.left &&
     Math.abs(returnBox.width - approvalBox.width) <= 1 && Math.abs(returnBox.height - approvalBox.height) <= 1,
   `workflow: ${width}/${scale} review actions are not an adjacent equal-sized pair`, messages);
-  record(Boolean(pendingApproval?.disabled && /CI/.test(blockingReason(doc, pendingApproval))),
+  record(Boolean(pendingApproval?.disabled && /自動チェック.*成功/.test(blockingReason(doc, pendingApproval))),
     "workflow: pending CI does not block human approval", messages);
 
   await openPanel(iframe, "ci", messages);
   await clickAction(iframe, "ci-fail", messages);
   checkStatusArea("failed CI");
   const ciBlocker = blockingReason(doc, action(doc, "approve"));
-  record(Boolean(action(doc, "approve")?.disabled && /CI/.test(ciBlocker)),
+  record(Boolean(action(doc, "approve")?.disabled && /自動チェック.*成功/.test(ciBlocker)),
     "workflow: failed CI is not explained before touching the disabled approval", messages);
   record(!root.querySelector('[data-field="feedback"]'), "workflow: return composer appeared before choosing return", messages);
   await clickAction(iframe, "return", messages);
@@ -456,19 +467,26 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   await clickAction(iframe, "revise", messages);
   let approve = action(doc, "approve");
   checkStatusArea("stale approval");
-  record(Boolean(approve && approve.disabled), "workflow: stale r1 approval is not disabled", messages);
+  record(Boolean(approve && approve.disabled), "workflow: stale approval is not disabled", messages);
   const staleReason = blockingReason(doc, approve);
-  record(/旧版|古|新版|版.*一致/.test(staleReason) && staleReason.includes("r1") && staleReason.includes("r2"),
-    "workflow: stale approval reason is not displayed", messages);
-  record(root.querySelector(".lab-summary .lab-meta strong")?.textContent.includes("r1"),
-    "workflow: stale approval did not remain pinned to r1", messages);
+  const example = () => root.querySelector(".lab-summary .lab-copy p")?.textContent;
+  record(/修正が届きました.*最新の変更を開いて/.test(staleReason) &&
+    action(doc, "refresh")?.textContent === "最新の変更を開く",
+    "workflow: stale approval does not explain how to open the returned change", messages);
+  record(example() === "所要時間　12", "workflow: stale view lost its original example", messages);
 
   await clickAction(iframe, "refresh", messages);
-  record(root.querySelector(".lab-summary .lab-meta strong")?.textContent.includes("r2"),
-    "workflow: opening the new head did not select r2", messages);
+  record(example() === "所要時間　12 秒" && root.querySelector(".lab-summary > p")?.textContent.includes("秒単位"),
+    "workflow: opening the returned change did not update the outcome and example", messages);
+  await openPanel(iframe, "history", messages);
+  const returnedHistory = root.querySelector(".lab-summary .lab-history")?.innerText ?? "";
+  record(/修正が届きました/.test(returnedHistory) && /修正を依頼しました/.test(returnedHistory) &&
+    returnedHistory.includes("Browser integration fixture: retain this synthetic review note.") &&
+    !/Device|自動チェック|模擬時計|\br\d+\b|mock-/.test(returnedHistory),
+    "workflow: task history does not show the recorded revision and return reason in scope", messages);
   await clickAction(iframe, "review", messages);
   await clickAction(iframe, "approve", messages, { expectDisabled: true });
-  record(/r2.*CI/.test(blockingReason(doc, action(doc, "approve"))),
+  record(/自動チェック.*成功/.test(blockingReason(doc, action(doc, "approve"))),
     "workflow: r2 review bypassed the requirement for current CI", messages);
   await openPanel(iframe, "ci", messages);
   await clickAction(iframe, "ci-pass", messages);
@@ -580,10 +598,11 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
     "workflow: playback did not restore the mock merge", messages);
   await clickAction(iframe, "reset", messages);
   root = lab(doc);
-  record(Boolean(root?.querySelector(".lab-summary") && root.querySelector(".lab-summary").textContent.includes("Sim #122")),
-    "workflow: reset did not keep the selected Sim #122", messages);
-  record(Boolean(root?.querySelector(".lab-summary .lab-meta strong")?.textContent.includes("r1")),
-    "workflow: reset did not return the selected PR to r1", messages);
+  record(root?.querySelector(".lab-venue")?.textContent.includes("xpotato-demo/Sim #122") &&
+    root.querySelector(".lab-header h1")?.textContent === "Codex作業の引継ぎ",
+    "workflow: reset did not keep the selected Sim #122 task", messages);
+  record(example() === "所要時間　12" && root?.querySelector('[data-panel="history"]')?.textContent.includes("0 件"),
+    "workflow: reset did not restore the original example and empty history", messages);
   record(!action(doc, "choose"), "workflow: locked selected task still exposes a choose action", messages);
   record(Boolean(action(doc, "reset")), "workflow: reset action disappeared after resetting", messages);
   checkNoExternalResources(iframe.contentWindow, `workflow ${width}/${scale} final review`, messages);

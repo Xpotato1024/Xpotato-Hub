@@ -49,7 +49,7 @@ test("failed CI stays associated with the approval control when a separate feedb
   findAncestorTag(findAnyAction(host, "ci-fail"), "details").open = true;
   clickAction(host, "ci-fail");
   const blocker = associated("approve");
-  assert.match(blocker, /r1.*CI/);
+  assert.match(blocker, /承認には自動チェックの成功が必要/);
   assert.equal(findAction(host, "approve").disabled, true);
   const beforeApproval = session.frame();
   findAction(host, "approve").click();
@@ -446,7 +446,7 @@ test("fixed-task mode records each same-revision output before the domain-gated 
     const gate = agentGate(host, agent);
     assert.ok(gate, `${agent} has its own output gate`);
     assert.equal(gate.dataset.revision, "1");
-    assert.match(gate.textContent, /r1/);
+    assert.doesNotMatch(gate.textContent, /\br\d+\b/);
     assert.match(gate.textContent, /未開始/);
     assert.match(gate.textContent, /成果：未発行/);
     const publish = gateAction(gate, `publish-${agent}`);
@@ -454,7 +454,7 @@ test("fixed-task mode records each same-revision output before the domain-gated 
     assert.equal(findAncestorTag(publish, "section"), gate);
     assert.equal(publish.textContent, "成果を発行");
     assert.equal(publish.attributes.get("aria-label"),
-      `${agent === "codex" ? "Codex" : "Claude"} の r1 の成果を発行`);
+      `${agent === "codex" ? "Codex" : "Claude"} の成果を発行`);
     assert.equal(publish.disabled, false, "the per-agent action can start and publish this output");
     assert.equal(gateAction(gate, `start-${agent}`), null, "each contributor has one action row");
   }
@@ -515,7 +515,7 @@ test("fixed-task mode keeps its PR through stale revision, read-only playback an
   assert.equal(frame.state.tasks[SIM.taskId].outputs.codex, false);
   assert.equal(emitted(frame, "sim.denied").at(-1).data.code, "STALE_TARGET");
   assert.equal(agentGate(host, "codex").dataset.revision, "2");
-  assert.match(agentGate(host, "codex").textContent, /r2/);
+  assert.doesNotMatch(agentGate(host, "codex").textContent, /\br\d+\b/);
   assert.equal(findAction(host, "publish-codex").disabled, true);
   assert.ok(findAction(host, "refresh"));
   assert.equal(findAction(host, "choose"), null);
@@ -578,6 +578,54 @@ test("fixed-task mode keeps merged output status visible and disables completed 
   assert.equal(findAction(host, "join").disabled, true);
   assert.equal(findAction(host, "prepare"), null);
   lab.unmount();
+});
+
+test("fixed reviews scope #122, changed examples and return history to the selected task and playback cursor", () => {
+  const session = createSession();
+  const cases = [
+    [SIM, "Sim", "結果表の単位", "所要時間　12", "所要時間　12 秒", "単位を明記する", "測定場所を明記する"],
+    [DEVICE, "Device", "観測条件の記載", "温度　24 ℃", "温度　24 ℃（室内）", "測定場所を明記する", "単位を明記する"],
+  ];
+  for (const [target, repository, title, before, after, ownNote, otherNote] of cases) {
+    const { host } = createHost();
+    const lab = mountReviewLab(host, { session, taskId: target.taskId, fixedTask: true });
+    const history = () => findTag(host, "details").find(panel => panel.children[0]?.dataset.panel === "history");
+    const example = () => descendants(host).find(el => el.tagName === "STRONG" && el.textContent === "確認用の抜粋")
+      .parentNode.children[1].textContent;
+    assert.equal(findTag(host, "h1")[0].textContent, title);
+    assert.ok(host.textContent.includes(`xpotato-demo/${repository} #122（架空の組織・リポジトリ）`));
+    assert.equal(example(), before);
+    assert.equal(history().open, false);
+    assert.match(history().textContent, /0 件.*記録はまだありません/);
+
+    clickAction(host, "return");
+    const field = findField(host, "feedback");
+    field.value = ownNote;
+    field.dispatchEvent(new Event("input"));
+    clickAction(host, "submit-return");
+    const returnedAt = session.frame().cursor;
+    assert.ok(history().textContent.includes(ownNote));
+    clickAction(host, "revise");
+    assert.equal(example(), before);
+    assert.equal(findAction(host, "approve").disabled, true);
+    assert.equal(findAction(host, "refresh").textContent, "最新の変更を開く");
+    clickAction(host, "refresh");
+    assert.equal(example(), after);
+    clickAction(host, "review");
+    assert.match(history().textContent, /3 件.*レビューを開始.*修正が届きました.*修正を依頼/);
+    assert.match(history().textContent, target === SIM ? /秒単位だと分かる/ : /室内で測ったことが分かる/);
+    assert.ok(history().textContent.includes(ownNote));
+    assert.ok(!history().textContent.includes(otherNote));
+    assert.doesNotMatch(history().textContent, /\br\d+\b|mock-|CI|模擬時計/);
+
+    session.seek(returnedAt - 1);
+    lab.refresh();
+    assert.match(history().textContent, /0 件/);
+    assert.equal(example(), before);
+    assert.ok(!history().textContent.includes(ownNote));
+    session.seek(session.frame().length);
+    lab.unmount();
+  }
 });
 
 test("fixed-task mode requires its map task before mounting", () => {
