@@ -2,6 +2,11 @@ import { demoFrame, repositories, tasks } from "../demo.mjs";
 import { readTask } from "../application/progress.mjs";
 import { reviewEntry } from "../application/review-route.mjs";
 
+export function reviewTaskTitle(target) {
+  return tasks.find(task => task.id === target.taskId && task.repositoryId === target.repositoryId &&
+    task.code === `#${target.prNumber}`)?.title;
+}
+
 export function showReviewContext(doc, search) {
   const frame = demoFrame(0);
   const entry = reviewEntry(new URLSearchParams(search), tasks, task => readTask(frame, task).review);
