@@ -1,3 +1,5 @@
+import {isGitHubRepositorySlug} from "../domain/github-review.mjs";
+
 const ORIGIN = "https://api.github.com";
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
@@ -24,8 +26,21 @@ function readPull(pull, binding, number) {
   requireEvidence(sha(pull.head.sha) && sha(pull.base.sha) &&
     [pull.head.ref, pull.base.ref].every(ref => typeof ref === "string" && ref.length > 0) &&
     ["open", "closed"].includes(pull.state), "invalid-pull");
+  requireEvidence(pull.title === undefined || (typeof pull.title === "string" && pull.title.trim().length > 0),
+    "invalid-pull");
   return {pullId: pull.id, number, state: pull.state, revision: "pr-head",
-    headSha: pull.head.sha, headRef: pull.head.ref, baseSha: pull.base.sha, baseRef: pull.base.ref};
+    headSha: pull.head.sha, headRef: pull.head.ref, baseSha: pull.base.sha, baseRef: pull.base.ref,
+    ...(pull.title === undefined ? {} : {title: pull.title})};
+}
+
+function readRepositorySlug(repo) {
+  const owner = repo.owner.login;
+  const name = repo.name;
+  if (owner === undefined && name === undefined) return null;
+  requireEvidence(typeof owner === "string" && typeof name === "string", "invalid-repository-slug");
+  const slug = owner + "/" + name;
+  requireEvidence(isGitHubRepositorySlug(slug), "invalid-repository-slug");
+  return slug;
 }
 
 function hasNext(headers, path, query, page) {
@@ -140,10 +155,11 @@ export async function probeGitHubCI({binding, pr, getInstallationToken, fetchImp
         headers.get("link") === null, "installation-scope-mismatch");
       const {body: repo} = await get(repoPath);
       requireEvidence(matchesRepo(repo, approved), "repository-scope-mismatch");
+      return readRepositorySlug(repo);
     };
     const verifyPull = async () => readPull((await get(repoPath + "/pulls/" + pr)).body, approved, pr);
 
-    await verifyBinding();
+    const repositorySlug = await verifyBinding();
     const pull = await verifyPull();
     const commitPath = repoPath + "/commits/" + pull.headSha;
     const {body: suites} = await get(commitPath + "/check-suites", {per_page: "1"});
@@ -155,8 +171,9 @@ export async function probeGitHubCI({binding, pr, getInstallationToken, fetchImp
     const checks = await readPages(get, commitPath + "/check-runs", {key: "check_runs", filter: "all"});
     const statuses = await readPages(get, commitPath + "/statuses");
     const current = await verifyPull();
-    requireEvidence(Object.keys(pull).every(key => pull[key] === current[key]), "pull-changed");
-    await verifyBinding();
+    requireEvidence(pull.title === current.title && Object.keys(pull).every(key => pull[key] === current[key]),
+      "pull-changed");
+    requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
 
     const validUntil = Math.min(startedAt + FRESHNESS_MS, expiresAt);
     const finishedAt = now();
@@ -172,8 +189,10 @@ export async function probeGitHubCI({binding, pr, getInstallationToken, fetchImp
       requireEvidence(id(row.creator?.id) && STATUS_STATES.includes(row.state), "invalid-inventory");
       return {id: row.id, creatorId: row.creator.id, context: publicName(row.context, token), state: row.state};
     });
-    return {...result, repositoryId, pull: {...pull, headRef: publicName(pull.headRef, token),
-      baseRef: publicName(pull.baseRef, token)}, checkRuns, commitStatuses,
+    return {...result, repositoryId,
+      ...(repositorySlug && !repositorySlug.includes(token) ? {repositorySlug} : {}),
+      pull: {...pull, headRef: publicName(pull.headRef, token), baseRef: publicName(pull.baseRef, token),
+        ...(pull.title === undefined ? {} : {title: publicName(pull.title, token)})}, checkRuns, commitStatuses,
       observedAt: startedAt, expiresAt: validUntil,
       status: checkRuns.length || commitStatuses.length ? "observed" : "no-checks"};
   } catch (error) {

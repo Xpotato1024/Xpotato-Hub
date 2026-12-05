@@ -8,8 +8,9 @@
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./ui/progress.css">
   <link rel="stylesheet" href="./simulation/ui/lab.css">
+  <link rel="stylesheet" href="./ui/github-review.css">
   <script type="module" src="./review.mjs"></script>
-  <title>模擬レビュー · Xpotato Hub</title>
+  <title>レビュー · Xpotato Hub</title>
 </head>
 <body class="lab-page">
   <nav class="hub-nav" aria-label="メイン">
@@ -25,6 +26,23 @@
       <a class="review-link" id="sample-link" hidden>独立した公開サンプル「Sim #122」を開く</a>
     </section>
   </main>
-  <noscript>模擬レビューを操作するには JavaScript を有効にしてください。</noscript>
+  <main class="review-origin" id="github-review" hidden>
+    <h1 id="github-review-title">GitHub レビュー</h1>
+    <p>読み取り専用</p>
+    <p id="github-review-repository"></p>
+    <a class="review-link" id="github-review-link" hidden>GitHub で PR を開く</a>
+    <div id="github-review-details" hidden>
+      <dl>
+        <dt>変更先のブランチ</dt><dd id="github-review-base"></dd>
+        <dt>変更元のブランチ</dt><dd id="github-review-head"></dd>
+        <dt>取得開始時刻（UTC）</dt><dd id="github-review-time"></dd>
+      </dl>
+      <h2>GitHub から取得したチェック結果</h2>
+      <p>どのコミットがテストされたか、マージに必要なチェックをすべて通過したかは確認していません。</p>
+    </div>
+    <p id="github-review-status" role="status"></p>
+    <ul id="github-review-checks"></ul>
+  </main>
+  <noscript>レビューを表示するには JavaScript を有効にしてください。</noscript>
 </body>
 </html>

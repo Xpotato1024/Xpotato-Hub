@@ -197,6 +197,35 @@ test("head or base retargeting during collection discards evidence and same SHA 
   assert.notEqual(a.pull.number, b.pull.number);
 });
 
+test("optional display metadata comes from the stable bound repository and pull", async () => {
+  const named = {...repo, name: "example-repo", owner: {...repo.owner, login: "example-owner"}};
+  const titled = {...pull, title: "確認用の変更"};
+  const fake = transport(url => url.pathname === repoPath ? named :
+    url.pathname === pullsPath + "1" ? titled : undefined);
+  const observed = await run(fake);
+  assert.equal(observed.repositorySlug, "example-owner/example-repo");
+  assert.equal(observed.pull.title, titled.title);
+
+  const legacy = await run(transport());
+  assert.equal(Object.hasOwn(legacy, "repositorySlug"), false);
+  assert.equal(Object.hasOwn(legacy.pull, "title"), false);
+
+  const malformed = transport(url => url.pathname === repoPath ? {...named, name: "../other"} : undefined);
+  assertUncertain(await run(malformed), "invalid-repository-slug");
+  const renamed = transport((url, count) => url.pathname === repoPath ?
+    {...named, name: count === 1 ? named.name : "different"} : undefined);
+  assertUncertain(await run(renamed), "repository-changed");
+  const retitled = transport((url, count) => url.pathname === pullsPath + "1" ?
+    {...titled, title: count === 1 ? titled.title : "変更後"} : undefined);
+  assertUncertain(await run(retitled), "pull-changed");
+  const sensitive = transport(url => url.pathname === repoPath ? {...named, name: token} :
+    url.pathname === pullsPath + "1" ? {...titled, title: token} : undefined);
+  const redacted = await run(sensitive);
+  assert.equal(redacted.repositorySlug, undefined);
+  assert.equal(redacted.pull.title, "[redacted]");
+  assert.ok(!JSON.stringify(redacted).includes(token));
+});
+
 test("a stale observation has no evidence, even when the provider returned a success", async () => {
   const fake = transport(url => url.pathname === checksPath ? {total_count: 1, check_runs: [check(71)]} : undefined);
   const times = [now, now + 300_000];
