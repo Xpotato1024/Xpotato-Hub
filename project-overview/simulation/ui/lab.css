@@ -566,8 +566,201 @@ body.lab-page > main {
   }
 }
 
+.review-lab {
+  --lab-action-width: 8.5rem;
+  max-width: min(var(--container-shell), 50rem);
+}
+
+.review-lab .lab-header {
+  gap: 0.2rem 0.65rem;
+  padding-block: 0.35rem 0.55rem;
+}
+
+.review-lab .lab-venue {
+  color: var(--color-muted);
+  font-size: 0.8rem;
+  letter-spacing: normal;
+}
+
+.review-lab .lab-header :is(h1, h2) {
+  font-size: clamp(1.2rem, 4.5vw, 1.65rem);
+  letter-spacing: normal;
+}
+
+.review-lab .lab-summary {
+  padding-block: 0.5rem 0;
+  border-bottom: 0;
+}
+
+.review-lab .lab-summary > .lab-meta {
+  margin-block: 0 0.65rem;
+}
+
+.review-lab .lab-meta > strong,
+.review-lab .lab-state {
+  min-height: 0;
+  font-size: 0.85rem;
+}
+
+.review-lab .lab-summary .lab-meta > .lab-state:first-of-type {
+  min-inline-size: 0;
+}
+
+.review-lab .lab-state::before {
+  content: none;
+}
+
+.review-lab .lab-summary > :is(h2, h3),
+.review-lab .lab-work > :is(h2, h3) {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.review-lab .lab-summary > p,
+.review-lab .lab-copy p,
+.review-lab .lab-agent-help {
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
+.review-lab .lab-summary > .lab-row {
+  margin-block-start: 0.55rem;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 0;
+  border-inline-start: 2px solid var(--color-rule);
+  background: var(--color-canvas);
+}
+
+.review-lab .lab-summary > .lab-row .lab-copy p {
+  font-size: 1rem;
+  font-weight: 680;
+}
+
+.review-lab .lab-action-status {
+  position: relative;
+  margin-block: 0.85rem 0;
+  padding: 0.6rem 0.75rem;
+  background: var(--color-paper);
+}
+
+.review-lab .lab-action-status-description {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.review-lab .lab-action-status-title {
+  color: var(--color-muted);
+}
+
+.review-lab .lab-action-status-line[data-current-blocker] {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.55;
+}
+
+.review-lab .lab-action-status > .lab-detail {
+  border-bottom: 0;
+}
+
+.review-lab .lab-work {
+  margin-block: 0.8rem 1rem;
+}
+
+.review-lab .lab-copy strong {
+  font-size: 0.95rem;
+}
+
+.review-lab .lab-action,
+.review-lab .lab-small {
+  box-sizing: border-box;
+  min-block-size: max(44px, var(--spacing-target));
+  font-size: 0.875rem;
+}
+
+.review-lab :is(.lab-action, .lab-small, summary, textarea):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.review-lab .lab-text textarea {
+  box-sizing: border-box;
+  line-height: 1.6;
+}
+
+.review-lab .lab-feedback {
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+}
+
+.review-lab .lab-agent-gates {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.review-lab .lab-agent-gate {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.review-lab .lab-agent-work > .lab-agent-gate {
+  margin-block-start: 0;
+}
+
+.review-lab .lab-reference .lab-clock {
+  margin: 0.65rem 0 0;
+  color: var(--color-muted);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
 @media (max-width: 34rem) {
-  .review-lab .lab-agent-gates {
+  .review-lab :is(.lab-row, .lab-agent-gate > .lab-row) {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .review-lab .lab-row > .lab-action {
+    justify-self: start;
+  }
+
+  .review-lab .lab-row .lab-actions > .lab-action {
+    inline-size: min(100%, var(--lab-action-width));
+  }
+
+  .review-lab .lab-play > span {
+    flex-basis: 100%;
+  }
+}
+
+.review-lab .lab-work > .lab-review-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  inline-size: min(100%, 20rem);
+  border-bottom: 0;
+}
+
+.review-lab .lab-review-pair > .lab-action {
+  inline-size: 100%;
+  font-size: 0.82rem;
+}
+
+.review-lab .lab-review-help {
+  margin: 0 0 0.55rem;
+  color: var(--color-muted);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.review-lab .lab-return-composer > .lab-action {
+  inline-size: auto;
+  margin-block: 0.45rem;
+  margin-inline-end: 0.4rem;
 }
