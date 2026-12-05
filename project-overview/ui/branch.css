@@ -81,7 +81,7 @@
   }
   .branch-canvas {
     --branch-node-width: min(16.5rem, calc(100cqi - 1rem));
-    --branch-row-min: 9.25rem;
+    --branch-row-min: 11.25rem;
     --branch-column-gap: 2.6rem;
     --branch-row-gap: 1rem;
     position: relative;
@@ -126,7 +126,8 @@
     align-items: start;
     gap: .42rem;
     min-inline-size: 0;
-    min-block-size: var(--branch-row-min);
+    block-size: var(--branch-row-min);
+    overflow: hidden;
     align-self: stretch;
     padding: .68rem .72rem .62rem;
     border: 1px solid var(--color-rule);
@@ -144,6 +145,26 @@
   }
   .branch-node[data-card-state="working"] { background-color: #e7f3e9; }
   .branch-node[data-card-state="ci"] { background-color: #e7eefb; }
+  .branch-node[data-card-state="failure"] {
+    background-color: color-mix(in srgb, var(--color-critical) 10%, var(--color-paper));
+  }
+  .branch-task-status[data-status="failure"] { color: var(--color-critical); }
+  .branch-ci-line {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    min-block-size: 1rem;
+    color: var(--color-muted);
+    font: 600 .68rem/1.35 var(--font-sans);
+  }
+  .branch-ci-progress {
+    flex: 1;
+    min-inline-size: 1rem;
+    max-inline-size: 5rem;
+    block-size: .25rem;
+    accent-color: var(--color-muted);
+  }
+  .branch-node[data-card-state="failure"] .branch-ci-progress { accent-color: var(--color-critical); }
   .branch-node:focus-visible {
     z-index: 2;
     outline: 3px solid var(--color-accent);
@@ -162,6 +183,9 @@
     min-inline-size: 0;
   }
   .branch-node-code {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     min-inline-size: 0;
     color: var(--color-muted);
     font: 550 .68rem/1.35 var(--font-mono);
@@ -205,7 +229,10 @@
     overflow-wrap: anywhere;
   }
   .branch-node-title {
-    display: block;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
     min-inline-size: 0;
     font-size: .91rem;
     font-weight: 680;
@@ -256,6 +283,9 @@
     align-content: start;
   }
   .branch-agent-line, .branch-agent-empty {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     display: block;
     min-inline-size: 0;
     color: var(--color-muted);

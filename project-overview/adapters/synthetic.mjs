@@ -1,4 +1,5 @@
 import { activity, review } from "../domain/activity.mjs";
+import { syntheticCI } from "./synthetic-ci.mjs";
 
 const DEMO_START = Date.parse("2026-12-05T09:00:00+09:00");
 const MAX_ELAPSED_SECONDS = 365 * 24 * 60 * 60;
@@ -330,6 +331,7 @@ export function demoFrame(elapsedSeconds) {
       agentRegistry: registeredAgentFixture(runs, heartbeats, connections),
       githubReviews,
       githubActions: frameGithubActions,
+      ciEvidence: syntheticCI(DEMO_START, now),
     },
   };
 }

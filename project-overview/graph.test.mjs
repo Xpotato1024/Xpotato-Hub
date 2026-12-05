@@ -69,6 +69,7 @@ test("the map selection shows immediate neighbors and only that task's observed 
   const missing = panel("HUB-026");
   assert.match(missing, /data-focus-task="HUB-021"/);
   assert.doesNotMatch(missing, /<time\b|overview-tests|#24/);
+  assert.match(missing, /CI対象外/);
   assert.match(missing, /記録なし|記録はありません|未観測/);
 
   const sim = panel("task:viewer:sim:pr:122");

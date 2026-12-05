@@ -314,6 +314,20 @@ async function checkDependencyDetail(iframe, width, scale, messages) {
     style("HUB-026").backgroundColor === "rgb(231, 243, 233)", label + ": CI/work fills", messages);
   record(style("HUB-024").boxShadow.includes("rgb(88, 60, 164)") &&
     normalizedText(selectedNode(graph, "HUB-024")).includes("担当は作業中"), label + ": selected combined state", messages);
+  const running = selectedNode(graph, "HUB-024");
+  record(/CI 1\/5 · 残り約\d+分/.test(normalizedText(running)) &&
+    running.querySelector("progress")?.value === 1 && running.querySelector("progress")?.max === 5,
+    label + ": expected verified job count and ETA", messages);
+  record(selectedNode(graph, "HUB-028").querySelector("progress").hidden,
+    label + ": incomplete inventory must hide progress", messages);
+  const size = running.getBoundingClientRect();
+  for (const [task, status] of [["HUB-021","CI失敗 · 未着手"], ["HUB-027","CI失敗 · 対応中"]]) {
+    const card = selectedNode(graph, task);
+    const box = card.getBoundingClientRect();
+    record(normalizedText(card).includes(status) && card.dataset.cardState === "failure" &&
+      Math.abs(size.width - box.width) <= 1 && Math.abs(size.height - box.height) <= 1,
+      label + ": fixed failed card " + task, messages);
+  }
 
   for (const [id, side] of [["HUB-021", "after"], ["HUB-025", "before"]]) {
     const doc = await loadDirect(iframe, route("task", id), scale, label);

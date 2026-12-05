@@ -3,6 +3,7 @@ import {branchLayout, routeBranchEdges} from "./branch-layout.mjs";
 import {createBranchZoom} from "./branch-zoom.mjs";
 import {
   taskStatusLabel,
+  evidenceLabel,
   agentProviderLabel,
   agentRunStatusLabel,
   agentFreshnessLabel,
@@ -157,14 +158,19 @@ export function createBranchDiagram(plot, onSelect) {
     const signalList = element(doc, "span", "branch-agent-list");
     signalHeadingRow.append(signalHeading, signalCount);
     signalGroup.append(signalHeadingRow, signalList);
-    button.append(heading, title, signalGroup);
+    const ciLine = element(doc, "span", "branch-ci-line");
+    const ciCount = element(doc, "span", "branch-ci-count");
+    const bar = element(doc, "progress", "branch-ci-progress");
+    bar.setAttribute("aria-hidden", "true");
+    ciLine.append(ciCount, bar);
+    button.append(heading, title, ciLine, signalGroup);
     button.addEventListener("click", () => {
       // Explicit focus keeps touch activation and keyboard selection aligned.
       reveal(task.id, true);
       onSelect?.(task.id);
     });
 
-    const record = {entry, task, button, status, structure, signalHeading, signalCount, signalList, signalSignature: null,
+    const record = {entry, task, button, status, structure, ciCount, bar, signalHeading, signalCount, signalList, signalSignature: null,
       identity: `${repository} / ${task.code || task.id}`};
     nodes.set(task.id, record);
     if (resizeObserver) resizeObserver.observe(button);
@@ -175,12 +181,22 @@ export function createBranchDiagram(plot, onSelect) {
     const facts = frame ? readTask(frame, record.task) : null;
     const kind = facts?.activity?.kind || "unknown";
     const working = kind === "active";
-    const checking = facts?.actions?.status === "running";
+    const ci = facts?.ci;
+    const checking = ci?.status === "running";
+    const failed = ci?.status === "failure";
     const activityLabel = taskStatusLabel(kind);
-    const ciLabel = "CI検証中";
-    record.button.dataset.cardState = checking ? "ci" : working ? "working" : "neutral";
-    record.status.textContent = checking ? ciLabel : activityLabel;
-    record.status.dataset.status = checking ? "ci" : kind;
+    const ciLabel = evidenceLabel(ci);
+    record.button.dataset.cardState = failed ? "failure" : checking ? "ci" : working ? "working" : "neutral";
+    record.status.textContent = failed || checking ? ciLabel : activityLabel;
+    record.status.dataset.status = failed ? "failure" : checking ? "ci" : kind;
+    const count = ci?.progress ? `CI ${ci.progress.done}/${ci.progress.total}` : "";
+    const estimate = ci?.etaMinutes > 0 ? `残り約${ci.etaMinutes}分` : "";
+    record.ciCount.textContent = [failed || checking ? "" : ciLabel, count, estimate].filter(Boolean).join(" · ");
+    record.bar.hidden = !ci?.progress;
+    if (ci?.progress) {
+      record.bar.max = ci.progress.total;
+      record.bar.value = ci.progress.done;
+    }
     record.signalHeading.textContent = checking && working ? "担当は作業中" : "エージェント状況";
     record.button.setAttribute("aria-pressed", String(record.task.id === activeId));
 
@@ -199,7 +215,7 @@ export function createBranchDiagram(plot, onSelect) {
     }
     const agentDetails = runs.map(agentAccessibleText).join("。") || "実行記録なし";
     const structureText = record.structure.textContent ? `。${record.structure.textContent}` : "";
-    const statusText = checking ? `${activityLabel}。${ciLabel}` : activityLabel;
+    const statusText = [activityLabel, ciLabel, count, estimate].filter(Boolean).join("。");
     record.button.setAttribute("aria-label", `${record.identity}。${record.task.title || "タイトル不明"}。タスク状態: ${statusText}${structureText}。エージェント: ${agentDetails}`);
   }
 

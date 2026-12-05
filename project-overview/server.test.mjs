@@ -179,7 +179,7 @@ test("projects bounded run, plan, Actions and PR sources through loopback", asyn
     assert.ok(Array.isArray(initial.edges));
 
     for (const task of initial.tasks) {
-      assert.deepEqual(Object.keys(task).sort(), ["actions", "activity", "code", "edgesKnown", "gitBranch", "id", "projectId", "repositoryId", "review", "title"]);
+      assert.deepEqual(Object.keys(task).sort(), ["actions", "activity", "ci", "code", "edgesKnown", "gitBranch", "id", "projectId", "repositoryId", "review", "title"]);
       assert.deepEqual(Object.keys(task.activity).sort(), ["kind", "plan", "runs"]);
       assert.ok(["active", "approval", "waiting", "stale", "unknown"].includes(task.activity.kind));
       assert.ok(task.activity.plan === null || ["planned", "waiting"].includes(task.activity.plan.status));
@@ -218,6 +218,8 @@ test("projects bounded run, plan, Actions and PR sources through loopback", asyn
     assert.equal(runById(hub024, "run-hub024-ws-01").phase, "テスト中");
     assert.equal(runById(hub024, "run-hub024-ws-01").freshness, "fresh");
     assert.equal(hub024.actions.status, "running");
+    assert.deepEqual(hub024.ci.progress, {done:1, total:5, passed:1});
+    assert.equal(hub024.ci.etaMinutes, 5);
     assert.equal(hub024.actions.repositoryId, "repo-hub");
     assert.equal(byId["HUB-026"].activity.kind, "active");
     assert.equal(runById(byId["HUB-026"], "run-hub026-ws-01").freshness, "fresh");

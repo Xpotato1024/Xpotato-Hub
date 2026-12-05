@@ -58,6 +58,18 @@ const ciLabels = {
   unknown: "不明",
 };
 
+const evidenceLabels = {
+  success:"CI成功", skipped:"CIスキップあり", neutral:"CI中立", cancelled:"CI中止",
+  timed_out:"CIタイムアウト", running:"CI検証中", queued:"CI待機中", required:"必須チェック待ち",
+  excluded:"CI対象外", unknown:"CI未確認", stale:"CI更新途絶",
+};
+const jobLabels = {...ciLabels, skipped:"スキップ", neutral:"中立", timed_out:"タイムアウト", missing:"必須チェック待ち", unknown:"未確認"};
+
+export function evidenceLabel(ci) {
+  if (ci?.status === "failure") return ci.remediation === "started" ? "CI失敗 · 対応中" : "CI失敗 · 未着手";
+  return evidenceLabels[ci?.status] ?? evidenceLabels.unknown;
+}
+
 const safeKinds = new Set(Object.keys(kinds));
 const clockFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", hourCycle:"h23", hour:"2-digit", minute:"2-digit", second:"2-digit"});
 const dayFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", month:"2-digit", day:"2-digit"});
@@ -161,16 +173,23 @@ function actionLabel(record) {
   return ciLabels[record?.status] || ciLabels.unknown;
 }
 
-function actionHTML(record, now, detail = false) {
-  if (!record || (!detail && record.status !== "running" && record.status !== "queued")) return "";
-  const source = record.source || "GitHub Actions";
-  const check = record.checkName || record.check || "CI チェック";
-  const label = actionLabel(record);
-  if (!detail) return '<span class="ci-latest"><span class="field-label">CI</span><strong>' + esc(label) + '</strong></span>';
-  return '<dl class="ci-latest ci-columns"><div><dt>出典</dt><dd>' + esc(source) + '</dd></div>' +
-    '<div><dt>チェック</dt><dd>' + esc(check) + '</dd></div><div><dt>状態</dt><dd>' + esc(label) + '</dd></div>' +
-    '<div><dt>リポジトリ</dt><dd>' + esc(record.repositoryId || "未確認") + '</dd></div>' +
-    '<div><dt>最終確認</dt><dd>' + observed(record.observedAt, now) + '</dd></div></dl>';
+function evidenceHTML(ci, now) {
+  const progress = ci.progress;
+  const count = progress ? ` · 完了 ${progress.done}/${progress.total}（成功 ${progress.passed}）` : "";
+  const estimate = ci.etaMinutes === null ? "" : ` · 残り約${ci.etaMinutes}分`;
+  const revision = {"pr-head":"PR head", "merge-candidate":"マージ候補", "merge-group":"マージグループ"}[ci.revision];
+  const identity = ci.sha ? `${esc(ci.workflow)} · ${revision} <code>${esc(ci.sha.slice(0, 8))}</code>` +
+    (ci.attempt === null ? "" : ` · 試行 ${ci.attempt}`) : "";
+  const priority = ["failure", "timed_out", "cancelled", "missing", "running", "queued", "unknown", "neutral", "skipped", "success"];
+  const sorted = [...ci.jobs].sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status));
+  const rows = sorted.slice(0, 5).map(job => '<li><span>' + esc(job.name) + '</span><span data-ci="' +
+    esc(job.status) + '">' + esc(jobLabels[job.status]) + '</span><span>' + observed(job.at, now) + '</span></li>');
+  const more = sorted.length > rows.length ? `<p>ほか ${sorted.length - rows.length} 件</p>` : "";
+  return '<section class="ci-evidence"><h3>GitHub CI <small>合成データ</small></h3>' +
+    '<p><strong data-ci="' + esc(ci.status) + '">' + evidenceLabel(ci) + '</strong>' + count + estimate + '</p>' +
+    (ci.sha ? '<p class="ci-origin">' + identity +
+      (ci.observedAt === null ? '' : ' · 確認 ' + observed(ci.observedAt, now)) + '</p>' : '') +
+    (rows.length ? '<ul aria-label="ジョブの状態と最終更新">' + rows.join("") + '</ul>' : '') + more + '</section>';
 }
 
 function reviewHTML(record, now) {
@@ -186,7 +205,7 @@ function taskRuns(task, frame) {
 }
 
 export function rowLabel(task, frame, catalog) {
-  const {activity, actions:latestCI} = readTask(frame, task);
+  const {activity, ci} = readTask(frame, task);
   const label = [identity(task, catalog), task.title, kinds[activity.kind] || kinds.unknown];
   for (const run of activity.runs || []) {
     label.push([agentName(run), run.alias && "別名 " + run.alias, runStatus(run), "段階 " + phase(run),
@@ -194,13 +213,12 @@ export function rowLabel(task, frame, catalog) {
       (Number.isFinite(run.observedAt) ? time(run.observedAt) : "未確認")].filter(Boolean).join("、"));
   }
   if (activity.plan) label.push(planLabel(activity.plan) + "、" + (activity.plan.phase || "段階未確認"));
-  const ci = actionHTML(latestCI, frame.now);
-  if (ci) label.push("最新CI " + actionLabel(latestCI));
+  label.push("GitHub CI（合成） " + evidenceLabel(ci));
   return label.join("。 ");
 }
 
 export function rowHTML(task, frame, repository, projectName) {
-  const {activity, actions:latestCI} = readTask(frame, task);
+  const {activity, ci} = readTask(frame, task);
   const context = [projectName, repository].filter(Boolean).join(" / ");
   const runs = activity.runs || [];
   const slots = runs.slice(0, 2).map((run, index) => runSummary(run, frame.now, index + 1));
@@ -209,12 +227,11 @@ export function rowHTML(task, frame, repository, projectName) {
   if (runs.length > 2) slots[1] += '<span class="run-overflow">ほか' + (runs.length - 2) + '件は詳細に表示</span>';
   const runSlots = [0, 1].map(index => '<span class="run-slot" data-run-slot="' + (index + 1) + '"' +
     (slots[index] ? '>' + slots[index] : ' aria-hidden="true">&nbsp;') + '</span>').join("");
-  const ci = actionHTML(latestCI, frame.now);
   return '<span class="row-body"><span class="row-topline">' + status(activity.kind) +
     '<span class="row-id">' + esc(task.code || task.id) + '</span><span class="row-repo">' +
     esc(context || "リポジトリ不明") + '</span></span><strong class="row-title">' + esc(task.title) +
     '</strong><span class="row-facts">' + runSlots + '</span><span class="ci-slot ci-signal"' +
-    (ci ? ' data-ci="' + esc(latestCI.status) + '"' : ' aria-hidden="true"') + '>' + ci +
+    ' data-ci="' + esc(ci.status) + '">' + (ci.status === "running" ? "CI 実行中" : evidenceLabel(ci)) +
     '</span></span><span class="row-open-icon">' + icon("chevron") + '</span>';
 }
 
@@ -313,15 +330,16 @@ export function focusedTaskHTML(selected, frame, catalog) {
     return '<p class="path-empty graph-invalid" data-graph-error="renderer-or-frame">依存関係を安全に表示できません。データの整合性を確認してください。</p>';
   }
   const graph = buildPrerequisiteGraph(catalog, selected);
-  const {review:latestPR, actions:latestCI} = readTask(frame, selected);
+  const {review:latestPR, actions:latestCI, ci} = readTask(frame, selected);
   const relations = graph.ok
     ? focusedRelationGroup("before", graph.before, graph.selected, catalog) +
       focusedRelationGroup("after", graph.after, graph.selected, catalog)
     : '<p class="path-empty graph-invalid" data-graph-error="' + esc(graph.code) +
       '">依存関係を安全に表示できません。データの整合性を確認してください。</p>';
   return '<section class="focused-task-panel" aria-label="選択中タスクの関連情報">' +
+    evidenceHTML(ci, frame.now) +
     '<div class="focus-relations" aria-label="直接の依存関係">' + relations + '</div>' +
-    '<section class="focus-history" aria-label="最新のPR・CI"><h3>PR・CI</h3><ul class="focus-history-list">' +
+    '<section class="focus-history" aria-label="PR・CIの履歴"><h3>PR・CIの履歴</h3><ul class="focus-history-list">' +
     focusedReviewRow(latestPR, frame.now, catalog) + focusedActionRow(latestCI, frame.now, catalog) +
     '</ul></section></section>';
 }
@@ -378,7 +396,7 @@ function previewRun(run) {
 
 function selectedNodeHTML(task, frame, catalog, compact, {includeIdentity = true, includeTitle = true} = {}) {
   if (!task) return '<p class="empty">対象タスクはありません。</p>';
-  const {activity, actions:latestCI, review:latestPR} = readTask(frame, task);
+  const {activity, ci, review:latestPR} = readTask(frame, task);
   const runs = activity.runs || [];
   const selectedKey = "selected-node:" + task.id;
   const identityMarkup = includeIdentity ? '<span class="node-code">' + esc(identity(task, catalog)) + '</span>' : '<span class="field-label">状態</span>';
@@ -399,14 +417,12 @@ function selectedNodeHTML(task, frame, catalog, compact, {includeIdentity = true
     (Number.isFinite(activity.plan.observedAt) ? '<span class="plan-observed">計画の更新 ' +
       observed(activity.plan.observedAt, frame.now) + '</span>' : '') + '</section>' :
     '<section class="detail-section plan-detail" data-detail-key="task:' + esc(task.id) + ':plan"><h3>予定</h3><p class="detail-empty">予定の記録はありません。</p></section>';
-  const ci = '<section class="detail-section ci-detail" data-detail-key="task:' + esc(task.id) + ':ci"><h3>最新CI</h3>' +
-    (latestCI ? actionHTML(latestCI, frame.now, true) : '<p class="detail-empty">CIの記録はありません。</p>') + '</section>';
-  const pr = '<section class="detail-section pr-history" data-detail-key="task:' + esc(task.id) + ':pr-history"><h3>最新PR</h3>' +
+  const pr = '<section class="detail-section pr-history" data-detail-key="task:' + esc(task.id) + ':pr-history"><h3>PR履歴</h3>' +
     (latestPR ? reviewHTML(latestPR, frame.now) : '<p class="detail-empty">PRの記録はありません。</p>') + '</section>';
   const shownRuns = '<section class="detail-section" data-detail-key="task:' + esc(task.id) + ':runs"><h3>実行状況</h3>' +
     (runDetails.join("") || '<p class="detail-empty">進行中の実行記録はありません。</p>') + '</section>';
   return head + '<div class="task-summary"><span class="task-summary-count">実行 ' + runs.length + '件</span></div>' +
-    shownRuns + plan + ci + pr + selectedTechnicalDetails(task) + '</article>';
+    shownRuns + plan + evidenceHTML(ci, frame.now) + pr + selectedTechnicalDetails(task) + '</article>';
 }
 
 export function pathHTML(selected, frame, catalog, compact = false) {
@@ -475,10 +491,10 @@ export function agentMapHTML(scoped, frame, catalog) {
 }
 
 function historyCILine(record, now) {
-  if (!record) return '<p class="history-ci-line"><span class="field-label">最新CI</span>記録なし</p>';
+  if (!record) return '<p class="history-ci-line"><span class="field-label">CI履歴</span>記録なし</p>';
   const source = record.source || "GitHub Actions";
   const check = record.checkName || record.check || "CIチェック";
-  return '<p class="history-ci-line"><span class="field-label">最新CI</span>' + esc(source) + ' · ' +
+  return '<p class="history-ci-line"><span class="field-label">CI履歴</span>' + esc(source) + ' · ' +
     esc(check) + ' · ' + esc(actionLabel(record)) + ' · ' + observed(record.observedAt, now) + '</p>';
 }
 

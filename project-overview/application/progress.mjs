@@ -1,4 +1,5 @@
 import {actions, activity, review} from "../domain/activity.mjs";
+import {ciEvidence} from "../domain/ci-evidence.mjs";
 
 const ACTIVITY_KINDS = new Set(["active", "approval", "waiting", "stale", "unknown"]);
 const PLAN_STATUSES = new Set(["planned", "waiting"]);
@@ -88,6 +89,7 @@ export function readTask(frame, task) {
   const action = actions(frame.state, task);
   return {
     activity: projectActivity(current),
+    ci: ciEvidence(frame.state.ciEvidence, task, frame.now),
     review: record && typeof record === "object" ? {
       repositoryId: safeId(record.repositoryId),
       pr: safeText(record.pr),
