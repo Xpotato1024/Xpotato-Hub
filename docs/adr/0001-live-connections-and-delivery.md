@@ -59,7 +59,7 @@ packages/
   adapters/        # github / d1 / push / runners
 migrations/
 infra/
-  terraform/       # Cloudflare資源、Access、ルート、DNS
+  iac/             # OpenTofuの構成。Cloudflare資源、Access、ルート、DNS
   wrangler/        # Workerのビルド、binding、配信
 docs/
   adr/
@@ -69,7 +69,15 @@ tests/
   e2e/
 ~~~
 
-local・staging・productionでHost、Worker、Accessのaudience、DB、GitHub App／インストール許可、Runner認証、VAPID鍵・購読を分離。TerraformとWranglerで同一資源を二重管理しない。秘密の値は環境の秘密管理に置き、GitやIaCの出力に載せない。環境を明記したdry-run、差分、再実行可能なbootstrap、失効・停止・ロールバック手順を備える。IdP接続、GitHub Appの同意、通知許可、本番DNS切替は人が行う。WorkerのVersion URLを独立した検証環境の代わりにしない。
+local・staging・productionでHost、Worker、Accessのaudience、DB、GitHub App／インストール許可、Runner認証、VAPID鍵・購読を分離。OpenTofuで資源・権限・ルートを宣言し、WranglerでWorkerコード・静的アセット・bindingを配信する。同一資源を二重管理しない。秘密の値は環境の秘密管理に置き、GitやIaCの出力に載せない。環境を明記したdry-run、差分、再実行可能なbootstrap、失効・停止・ロールバック手順を備える。IdP接続、GitHub Appの同意、通知許可、本番DNS切替は人が行う。WorkerのVersion URLを独立した検証環境の代わりにしない。
+
+### IaCエンジンの選択
+
+新設するHubのIaCは **OpenTofuを第一候補**とする。Cloudflare公式の名称と手順は Terraform Provider だが、上流と同じ `cloudflare/cloudflare` はOpenTofu Registryにも掲載されている。Hubでは既存Terraform stateを引き継ぐ決定はなく、HashiCorp製CLIでなければならない要件は確認できていない。CloudflareのOpenTofu全面サポートや、対象設定の動作を確認済みという意味ではない。既存サイト等のstateがあっても、この選択だけでは移行しない。
+
+OpenTofu本体とプロバイダーを固定し、ロックファイルに記録する。まず隔離環境で `tofu init -backend=false`、`tofu validate`、スキーマを確認。次に検証環境だけを対象に `tofu plan` をレビューして、Access・DNS・必要時のD1の範囲を検証する。本番の適用や既存stateの移行は別判断とする。同じstateを両CLIで運用しない。既存stateへの移行が必要になればバックアップと差分なしの計画を別途確認する。
+
+[Cloudflare Provider公式](https://developers.cloudflare.com/api/terraform/) · [OpenTofu RegistryのCloudflare Provider](https://search.opentofu.org/provider/cloudflare/cloudflare/latest) · [OpenTofu移行ガイド](https://opentofu.org/docs/intro/migration/)
 
 同一CloudflareアカウントのD1無料利用枠は別DBでも共有。Siteを巻き込まないことが要件なら、アカウント単位で分離するか当面Hub履歴を既存ローカル側に保つ。利用量を実測する前に共有枠へつながない。接続後も、行単位の予算、要求上限、枯渇時の停止をHub側に設ける。
 
