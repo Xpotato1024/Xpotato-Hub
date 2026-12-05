@@ -1,0 +1,62 @@
+import { DEVICE, SIM } from "../fixtures.mjs";
+
+// The excerpts are examples for reading the synthetic review, keyed by fixture identity.
+export const exercises = new Map([
+  [SIM.taskId, {
+    key: "sim", name: "Sim", heading: "結果表の単位", prompt: "表を読んで、所要時間の単位が分かるか確認します。",
+    field: "所要時間", values: ["12", "12 秒", "12 秒（3 回の平均）"],
+    note: "所要時間の列に単位「秒」を追記してください。", followup: "測定回数を注記に加えてください。",
+  }],
+  [DEVICE.taskId, {
+    key: "device", name: "Device", heading: "観測条件の記載", prompt: "温度の記録から、測定した場所が分かるか確認します。",
+    field: "温度", values: ["24 ℃", "24 ℃（室内）", "24 ℃（室内・午前）"],
+    note: "温度を測定した場所を記載してください。", followup: "測定した時間帯を注記に加えてください。",
+  }],
+]);
+
+export const reviewLabel = {
+  inReview: "レビュー中", changesRequested: "修正依頼済み", needsReview: "再確認待ち", approved: "模擬承認済み",
+};
+export const ciLabel = { pending: "待機", passed: "成功", failed: "失敗", stale: "期限切れ" };
+
+const reasons = {
+  STALE_TARGET: "表示した版が古くなりました。新版を開いてください。",
+  REVIEW_REQUIRED: "この版でレビューを開始してください。",
+  REVIEW_UNAVAILABLE: "再レビューの対象になる新版を待っています。",
+  CI_UNHEALTHY: "この版の CI を再確認し、成功を記録してください。",
+  CI_REQUIRED: "この版の CI 成功が必要です。",
+  APPROVAL_REQUIRED: "この版の模擬承認が必要です。",
+  PERMISSION_REQUIRED: "この版の有効な模擬許可が必要です。",
+  JOIN_REQUIRED: "Codex と Claude の成果を Gemini に合流させてください。",
+  OUTPUTS_REQUIRED: "両方の成果がそろうまで合流できません。",
+  CHANGES_ALREADY_REQUESTED: "この版には修正を依頼済みです。",
+  ALREADY_MERGED: "この課題は模擬マージ済みです。",
+  READ_ONLY: "履歴を再生中です。末尾に戻ると操作できます。",
+  INVALID_INPUT: "入力内容と表示中の対象を確認してください。",
+  ALREADY_ACKNOWLEDGED: "この意見は模擬受領済みです。",
+  INVALID_TIME: "模擬時計の上限に達しました。",
+};
+export const reason = code => reasons[code] ?? `操作を記録できませんでした（${code}）。`;
+
+const eventNames = {
+  "clock.advanced": "時計を進めた", "hub.feedbackRecorded": "意見をローカルに記録",
+  "mockTransport.acknowledged": "意見の模擬受領", "hub.changesRequested": "修正を依頼",
+  "mockReview.revisionAuthored": "新版を作成", "hub.reviewRequested": "再レビュー開始",
+  "hub.reviewApproved": "模擬承認", "mockCI.reported": "CI 観測",
+  "mockRuns.observed": "作業を観測", "mockWork.outputPublished": "成果を提出",
+  "mockWork.joined": "成果が合流", "mockPolicy.mergeGranted": "模擬許可を発行",
+  "hub.mergeSimulated": "模擬マージ", "sim.denied": "操作を保留",
+};
+const runLabel = { running: "作業中", ended: "終了", missing: "観測途絶" };
+export function describeEvent(event, feedback) {
+  const data = event.data;
+  const target = data.target ?? feedback.find(item => item.id === data.feedbackId)?.target;
+  const parts = [];
+  if (target) parts.push(`${exercises.get(target.taskId).name} r${target.revision}`);
+  parts.push(eventNames[event.type]);
+  if (data.head) parts.push(`→ r${target.revision + 1}`);
+  if (data.agent) parts.push(data.agent);
+  if (data.status) parts.push(ciLabel[data.status] ?? runLabel[data.status]);
+  if (data.code) parts.push(reason(data.code));
+  return parts.join(" · ");
+}

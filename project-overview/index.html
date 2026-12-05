@@ -7,11 +7,10 @@
   <meta name="description" content="合成データでプロジェクトの作業状況と依存関係をたどる、読み取り専用のデモ。">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
-  <style>
-    .identity { min-width: 0; flex-wrap: wrap; }
-  </style>
+  <link rel="stylesheet" href="./ui/progress.css">
+  <link rel="stylesheet" href="./ui/branch.css">
   <script type="module" src="./app.mjs"></script>
-  <title>進捗 · Xpotato Hub</title>
+  <title>概要 · Xpotato Hub</title>
 </head>
 <body>
   <a class="skip" href="#main">本文へ移動</a>
@@ -26,11 +25,21 @@
         <span class="select-wrap"><select id="project" aria-label="プロジェクト"></select></span>
       </label>
     </div>
-    <nav aria-label="画面切替"><div class="nav-inner" id="nav"></div></nav>
   </header>
+  <nav class="hub-nav" aria-label="メイン">
+    <div class="hub-nav-inner hub-pages">
+      <div id="nav"></div>
+      <div id="secondary-nav"></div>
+    </div>
+  </nav>
   <main id="main" tabindex="-1">
+    <nav id="task-breadcrumb" class="task-breadcrumb" aria-label="パンくずリスト" hidden>
+      <a id="task-overview" href="?view=overview">概要</a>
+      <span aria-hidden="true">/</span>
+      <span id="task-code" aria-current="page"></span>
+    </nav>
     <div class="page-title">
-      <h1 id="page-name" tabindex="-1">進捗</h1>
+      <h1 id="page-name" tabindex="-1">概要</h1>
       <div class="clock">
         <div><span class="clock-label" id="clock-label">デモ時刻</span>
           <span class="clock-value"><time id="clock-time">09:00:00</time> <abbr title="日本標準時">JST</abbr></span>
@@ -38,27 +47,70 @@
         <button class="clock-toggle" id="clock-toggle" aria-label="デモ時計を一時停止" type="button"></button>
       </div>
     </div>
-    <section id="progress" aria-label="進捗">
-      <div id="summary" class="summary" aria-label="状態別の件数"></div>
-      <div class="workspace">
+    <section id="progress" aria-labelledby="page-name">
+      <section id="branch-view" aria-labelledby="branch-heading">
+        <div id="project-changes" class="event-panel" role="group" aria-label="プロジェクトの変更">
+          <div class="overview-history-entry">
+            <p id="overview-context" class="overview-context"></p>
+            <button id="project-changes-toggle" type="button" aria-expanded="false" aria-controls="project-changes-body">変更履歴</button>
+            <span id="project-changes-hint" hidden>変更履歴はプロジェクトを選ぶと表示できます。</span>
+          </div>
+          <div id="project-changes-body" class="event-body" hidden>
+            <p id="project-changes-status" role="status" tabindex="-1"></p>
+            <ol id="project-changes-rows"></ol>
+            <div class="event-actions">
+              <button id="project-changes-more" type="button" hidden>次の20件</button>
+              <button id="project-changes-ack" type="button" hidden>ここまで確認済みにする</button>
+              <button id="project-changes-reload" type="button">新しい変更を確認</button>
+            </div>
+          </div>
+        </div>
+        <div class="branch-heading">
+          <h2 id="branch-heading">タスクの分岐と合流</h2>
+          <a id="open-task" aria-labelledby="open-task branch-selection" hidden>タスク詳細</a>
+        </div>
+        <div class="branch-key" aria-label="線の種類"><span>確定</span><span>候補・未確認</span></div>
+        <div id="branch-plot" role="region" aria-labelledby="branch-heading" tabindex="0"></div>
+        <h2 id="branch-selection" tabindex="-1">選択中のタスク</h2>
+        <div id="branch-detail"></div>
+      </section>
+      <div id="list-view" class="task-list-view" hidden>
         <section class="task-region" aria-labelledby="tasks-heading">
           <div class="section-title"><h2 id="tasks-heading">タスク一覧</h2><span class="count" id="task-count"></span><span class="section-repo" id="list-repo"></span></div>
           <div id="task-list" class="editorial-list"></div>
         </section>
-        <aside class="path-preview" aria-labelledby="preview-heading">
-          <div class="section-title"><h2 id="preview-heading">依存関係</h2><button class="text-button" type="button" id="path-open">詳しく見る <span aria-hidden="true">↗</span></button></div>
-          <div id="preview"></div>
-        </aside>
+        <details class="list-summary">
+          <summary>状態別の件数</summary>
+          <div id="summary" class="summary" aria-label="状態別の件数"></div>
+        </details>
       </div>
     </section>
-    <section id="relations" aria-labelledby="page-name" hidden>
-      <label class="task-picker">対象タスク <span class="select-wrap"><select id="path-task"></select></span></label>
-      <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの詳細と依存関係" tabindex="0"></div>
+    <section id="task-detail" class="task-detail" aria-labelledby="page-name" hidden>
+      <p id="task-context" class="task-context"></p>
+      <div class="task-detail-actions">
+        <a id="task-back" class="task-back" href="?view=overview">概要に戻る</a>
+        <a class="review-link" id="task-review" hidden></a>
+      </div>
+      <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの状態と関連タスク" tabindex="0"></div>
+      <section id="task-events" class="event-panel" aria-label="タスクの履歴">
+        <button id="task-events-toggle" type="button" aria-expanded="false" aria-controls="task-events-body">タスクの履歴</button>
+        <div id="task-events-body" class="event-body" hidden>
+          <p id="task-events-status" role="status" tabindex="-1"></p>
+          <ol id="task-events-rows"></ol>
+          <div class="event-actions">
+            <button id="task-events-more" type="button" hidden>次の20件</button>
+            <button id="task-events-reload" type="button">新しい変更を確認</button>
+          </div>
+        </div>
+      </section>
+    </section>
+    <section id="agents" aria-labelledby="page-name" hidden>
+      <div class="section-title"><h2>タスク別の担当</h2><span class="map-interval" id="map-interval">5 秒ごとに更新</span></div>
+      <div id="agent-map" tabindex="-1"></div>
     </section>
     <section id="history" aria-labelledby="page-name" hidden>
-      <div class="section-title"><h2>PR・CI の観測履歴</h2><span class="count" id="history-count"></span></div>
-      <p class="history-note">各タスクで最後に観測した GitHub の記録です。</p>
-      <div id="review-list" class="editorial-list"></div>
+      <div class="section-title"><h2>現在の CI（合成）</h2><span class="count" id="history-count"></span></div>
+      <div id="review-list" class="editorial-list" tabindex="-1"></div>
     </section>
     <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
   </main>

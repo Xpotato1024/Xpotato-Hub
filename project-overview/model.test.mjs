@@ -24,6 +24,50 @@ function demoActivity(taskId, seconds) {
 function ci(id, observedAt, ciStatus, repositoryId = task.repositoryId) {
   return { id, repositoryId, taskId: task.id, pr: "#122", ciStatus, observedAt };
 }
+const registeredTask = { ...task, projectId: "project-a" };
+
+function registeredBinding(overrides = {}) {
+  const binding = {
+    taskId: registeredTask.id,
+    projectId: registeredTask.projectId,
+    provider: "codex",
+    tool: "Codex CLI",
+    alias: "Codex",
+    sessionId: "session-a",
+    runKey: "task:T-1:codex:session-a:run-a",
+    runId: "run-a",
+    registrationKey: "reg:T-1:codex:session-a:run-a",
+    locationId: "llm-01",
+    startedAt: 0,
+  };
+  return { ...binding, ...overrides };
+}
+
+function registeredEvent(binding, id, observedAt, status = "active", phase = "work") {
+  return { id, taskId: binding.taskId, provider: binding.provider, sessionId: binding.sessionId,
+    runKey: binding.runKey, status, phase, observedAt };
+}
+
+function registeredConnection(binding, id, observedAt, status) {
+  return { id, taskId: binding.taskId, provider: binding.provider, sessionId: binding.sessionId,
+    runKey: binding.runKey, status, observedAt };
+}
+
+function registeredState(registrations, events, connections = [], extra = {}) {
+  return {
+    agentRegistry: {
+      locations: [
+        { id: "llm-01", label: "LLM-01" },
+        { id: "ws-01", label: "WS-01" },
+        { id: "cloud", label: "クラウド" },
+      ],
+      registrations,
+      events,
+      connections,
+    },
+    ...extra,
+  };
+}
 
 test("demo fixture exposes stable project, repository, task, and edge identities", () => {
   assert.deepEqual(projects.map(({ id }) => id), ["hub", "viewer"]);
@@ -32,9 +76,11 @@ test("demo fixture exposes stable project, repository, task, and edge identities
   assert.ok(tasks.every(({ id, title, projectId, repositoryId }) => id && title && projects.some((project) => project.id === projectId) && repositories.some((repository) => repository.id === repositoryId)));
   assert.equal(new Set(tasks.map(({ id }) => id)).size, tasks.length);
   assert.ok(edges.every(({ id }) => typeof id === "string" && id.length > 0));
-  assert.deepEqual(edges[0], { id: "edge-hub-021-024", from: "HUB-021", to: "HUB-024", source: "issue", satisfied: true });
-  assert.deepEqual(edges[1], { id: "edge-hub-024-025", from: "HUB-024", to: "HUB-025", source: "issue", satisfied: false });
-  assert.equal(edges[2].from, null);
+  assert.equal(edges.find(edge => edge.id === "edge-hub-021-024")?.certainty, "confirmed");
+  assert.equal(edges.find(edge => edge.id === "edge-hub-021-026")?.certainty, "confirmed");
+  assert.equal(edges.find(edge => edge.id === "edge-hub-024-025")?.satisfied, false);
+  assert.equal(edges.find(edge => edge.id === "edge-hub-026-025")?.satisfied, true);
+  assert.equal(edges.find(edge => edge.id === "edge-unmapped-hub-028")?.from, null);
 });
 
 test("same-project PR numbers remain scoped to stable repositories and the direct Sim prerequisite", () => {
@@ -52,6 +98,8 @@ test("same-project PR numbers remain scoped to stable repositories and the direc
     id: "edge:viewer:sim122:paper126",
     from: sim.id,
     to: paper.id,
+    kind: "prerequisite",
+    certainty: "confirmed",
     source: "Sim · PR #122 → Paper #126",
     reason: "Sim の検証結果が確定してから Paper の測定条件を更新する。",
     satisfied: false,
@@ -76,6 +124,12 @@ test("same-project PR numbers remain scoped to stable repositories and the direc
   assert.deepEqual(actions(state, paper), {
     repositoryId: "repo:viewer:paper", pr: "#126", status: "queued", observedAt: now - 10_000,
   });
+
+  const hub = tasks.find(item => item.id === "HUB-024");
+  assert.deepEqual(actions(state, hub), {
+    repositoryId: "repo-hub", pr: null, status: "running", observedAt: now - 30_000,
+    source: "GitHub Actions", checkName: "overview-tests",
+  });
 });
 
 test("Sim run closes at 09:00:20; Actions runs at :40 while Paper waits and Device stays active", () => {
@@ -97,9 +151,11 @@ test("Sim run closes at 09:00:20; Actions runs at :40 while Paper waits and Devi
   assert.equal(activity(at40.state, paper, at40.now).kind, "waiting");
   assert.equal(activity(at40.state, paper, at40.now).plan.phase, "Sim PR #122 待ち");
   assert.deepEqual(activity(at40.state, paper, at40.now).runs, []);
-  assert.deepEqual(activity(at40.state, device, at40.now).runs, [{
-    runId: "run-viewer-device-cloud-01", phase: "別環境で実行中", runner: "クラウド", freshness: "fresh", observedAt: at40.now - 40_000,
-  }]);
+  const deviceRun = activity(at40.state, device, at40.now).runs[0];
+  assert.deepEqual([deviceRun.runId, deviceRun.provider, deviceRun.tool, deviceRun.runner,
+    deviceRun.freshness, deviceRun.observedAt], [
+    "run-viewer-device-cloud-01", "gemini", "Gemini CLI", "クラウド", "fresh", at40.now - 40_000,
+  ]);
 });
 
 test("source communication loss and last-seen times stay independent across same-project tasks", () => {
@@ -111,12 +167,16 @@ test("source communication loss and last-seen times stay independent across same
   const hubActivity = demoActivity("HUB-024", 30);
   assert.equal(simActivity.kind, "waiting");
   assert.equal(simActivity.runs.length, 0);
-  assert.deepEqual(hubActivity.runs.map(({runner, freshness, observedAt}) => [runner, freshness, observedAt]), [
-    ["LLM-01", "fresh", now], ["WS-01", "disconnected", now - 15_000],
+  assert.deepEqual(hubActivity.runs.map(({provider, runner, status, freshness, observedAt}) =>
+    [provider, runner, status, freshness, observedAt]), [
+    ["codex", "LLM-01", "active", "fresh", now],
+    ["claude", "WS-01", "waiting-approval", "disconnected", now - 15_000],
   ]);
-  assert.deepEqual(deviceActivity.runs[0], {
-    runId: "run-viewer-device-cloud-01", phase: "別環境で実行中", runner: "クラウド", freshness: "fresh", observedAt: now - 30_000,
-  });
+  assert.deepEqual([deviceActivity.runs[0].runId, deviceActivity.runs[0].provider,
+    deviceActivity.runs[0].phase, deviceActivity.runs[0].runner, deviceActivity.runs[0].freshness,
+    deviceActivity.runs[0].observedAt], [
+    "run-viewer-device-cloud-01", "gemini", "別環境で実行中", "クラウド", "fresh", now - 30_000,
+  ]);
 });
 
 test("one mixed task keeps the fresh LLM phase and the last WS observation through disconnect", () => {
@@ -208,6 +268,226 @@ test("an unknown placement stays unnamed; an unbound or ambiguous identity canno
   assert.deepEqual(activity(harness([ws], [legacy]), task, 1).runs, []);
 });
 
+test("registered namespace is fail-closed and projects provider identity and location from registration", () => {
+  const binding = registeredBinding();
+  const claimed = {
+    ...registeredEvent(binding, "registered-pulse", 10),
+    runner: "Cloud",
+    locationId: "cloud",
+    providerName: "Gemini",
+  };
+  const state = registeredState([binding], [claimed], [], {
+    harness: harness([llm], [pulse(llm, "legacy-pulse", 11, "legacy spoof")]).harness,
+  });
+  const run = activity(state, registeredTask, 20).runs[0];
+  assert.deepEqual(run, {
+    runId: "run-a",
+    runKey: "task:T-1:codex:session-a:run-a",
+    provider: "codex",
+    tool: "Codex CLI",
+    alias: "Codex",
+    sessionId: "session-a",
+    runner: "LLM-01",
+    location: "LLM-01",
+    status: "active",
+    connection: "unknown",
+    phase: "work",
+    freshness: "fresh",
+    observedAt: 10,
+    registrationKey: "reg:T-1:codex:session-a:run-a",
+  });
+  assert.deepEqual(activity({ agentRegistry: null,
+    harness: harness([llm], [pulse(llm, "legacy-pulse", 11, "legacy")]).harness,
+  }, registeredTask, 20), { kind: "unknown", plan: null, runs: [] });
+  const missingLocation = registeredBinding({ locationId: "unregistered-location" });
+  assert.deepEqual(activity(registeredState([missingLocation], [registeredEvent(missingLocation, "unplaced", 12)]),
+    registeredTask, 20), { kind: "unknown", plan: null, runs: [] });
+  assert.deepEqual(activity(harness([llm], [pulse(llm, "legacy-pulse", 11, "legacy")]), task, 20).runs, [
+    { runId: "run-a", phase: "legacy", runner: "LLM-01", freshness: "fresh", observedAt: 11 },
+  ]);
+});
+
+test("registered approval stays distinct from fresh active work and can stand alone", () => {
+  const codex = registeredBinding();
+  const claude = registeredBinding({ provider: "claude", tool: "Claude Code", alias: "Claude",
+    sessionId: "session-claude", runKey: "task:T-1:claude:session-claude:run-b", runId: "run-b",
+    registrationKey: "reg:T-1:claude:session-claude:run-b", locationId: "ws-01" });
+  const registrations = [codex, claude];
+  const events = [registeredEvent(codex, "codex-active", 10),
+    registeredEvent(claude, "claude-approval", 10, "waiting-approval", "review")];
+  const mixed = activity(registeredState(registrations, events), registeredTask, 10);
+  assert.equal(mixed.kind, "active");
+  assert.deepEqual(mixed.runs.map(({provider, status}) => [provider, status]), [
+    ["codex", "active"], ["claude", "waiting-approval"],
+  ]);
+  const approval = activity(registeredState([claude], [events[1]]), registeredTask, 10);
+  assert.equal(approval.kind, "approval");
+  assert.equal(approval.runs[0].status, "waiting-approval");
+  assert.equal(activity(registeredState([claude], [events[1]]), registeredTask, 60_011).kind, "stale");
+});
+
+test("registered reconnect preserves the last accepted pulse and needs a strictly later pulse", () => {
+  const binding = registeredBinding({ provider: "claude", tool: "Claude Code", alias: "Claude",
+    sessionId: "session-ws", runKey: "task:T-1:claude:session-ws:run-ws", runId: "run-ws",
+    registrationKey: "reg:T-1:claude:session-ws:run-ws", locationId: "ws-01" });
+  const events = [
+    registeredEvent(binding, "before", 10, "active", "before disconnect"),
+    registeredEvent(binding, "during", 25, "active", "during disconnect"),
+    registeredEvent(binding, "same-time-reconnect", 30, "active", "same-time reconnect"),
+    registeredEvent(binding, "after", 31, "active", "after reconnect"),
+    registeredEvent(binding, "after", 31, "active", "after reconnect"),
+  ];
+  const connections = [
+    registeredConnection(binding, "initial", 0, "connected"),
+    registeredConnection(binding, "down", 20, "disconnected"),
+    registeredConnection(binding, "same-time-up", 20, "connected"),
+    registeredConnection(binding, "reconnect", 30, "connected"),
+    registeredConnection(binding, "repeat-connected", 32, "connected"),
+  ];
+  const frame = order => registeredState([binding], order ? events.toReversed() : events,
+    order ? connections.toReversed() : connections);
+  const at20 = activity(frame(false), registeredTask, 20).runs[0];
+  assert.deepEqual([at20.phase, at20.observedAt, at20.connection, at20.freshness],
+    ["before disconnect", 10, "disconnected", "disconnected"]);
+  const at30 = activity(frame(false), registeredTask, 30).runs[0];
+  assert.deepEqual([at30.phase, at30.observedAt, at30.connection, at30.freshness],
+    ["before disconnect", 10, "connected", "awaiting-heartbeat"]);
+  const at32 = activity(frame(false), registeredTask, 32).runs[0];
+  assert.deepEqual([at32.phase, at32.observedAt, at32.connection, at32.freshness],
+    ["after reconnect", 31, "connected", "fresh"]);
+  assert.deepEqual(activity(frame(true), registeredTask, 32), activity(frame(false), registeredTask, 32));
+});
+
+test("ambiguous registered disconnect redelivery stays disconnected across same-status and conflicting permutations", () => {
+  const frame = demoFrame(30);
+  const hub = tasks.find(item => item.id === "HUB-024");
+  const claude = activity(frame.state, hub, frame.now).runs.find(run => run.provider === "claude");
+  const disconnect = frame.state.agentRegistry.connections.find(event => event.taskId === hub.id &&
+    event.provider === "claude" && event.status === "disconnected");
+  assert.ok(claude && disconnect);
+
+  const laterObservedAt = disconnect.observedAt + 1;
+  const sameStatusReplay = { ...disconnect, observedAt: laterObservedAt };
+  const conflictingStatusReplay = { ...sameStatusReplay, status: "connected" };
+  const duringConflict = {
+    id: "pulse-during-ambiguous-disconnect",
+    taskId: hub.id,
+    provider: claude.provider,
+    sessionId: claude.sessionId,
+    runKey: claude.runKey,
+    status: "waiting-approval",
+    phase: "conflict window",
+    observedAt: laterObservedAt,
+  };
+  const connectionBase = frame.state.agentRegistry.connections.filter(event => event.id !== disconnect.id);
+  const permutations = [
+    [disconnect, sameStatusReplay],
+    [sameStatusReplay, disconnect],
+    [disconnect, conflictingStatusReplay],
+    [conflictingStatusReplay, disconnect],
+  ];
+
+  for (const duplicatePair of permutations) {
+    const state = {
+      ...frame.state,
+      agentRegistry: {
+        ...frame.state.agentRegistry,
+        connections: [...connectionBase, ...duplicatePair],
+        events: [...frame.state.agentRegistry.events, duringConflict],
+      },
+    };
+    const during = activity(state, hub, laterObservedAt).runs.find(run => run.provider === "claude");
+    assert.deepEqual([during.connection, during.freshness, during.phase, during.observedAt],
+      ["disconnected", "disconnected", "テスト中", frame.now - 15_000]);
+
+    const reconnectAt = disconnect.observedAt + 10_000;
+    const identity = { taskId: hub.id, provider: claude.provider,
+      sessionId: claude.sessionId, runKey: claude.runKey };
+    state.agentRegistry.connections.push(registeredConnection(identity, "independent-reconnect", reconnectAt, "connected"));
+    state.agentRegistry.events.push(registeredEvent(identity, "pulse-after-independent-reconnect",
+      reconnectAt + 1, "waiting-approval", "recovered"));
+    const recovered = activity(state, hub, reconnectAt + 1).runs.find(run => run.provider === "claude");
+    assert.deepEqual([recovered.connection, recovered.freshness, recovered.phase, recovered.observedAt],
+      ["connected", "fresh", "recovered", reconnectAt + 1]);
+  }
+});
+
+test("conflicting connect/disconnect ID keeps the later disconnect boundary after an independent reconnect", () => {
+  const binding = registeredBinding();
+  const events = [
+    registeredEvent(binding, "pulse-before-conflict", 4, "active", "before conflict"),
+    registeredEvent(binding, "pulse-between-boundaries", 15, "active", "before final disconnect"),
+  ];
+  const ambiguousConnect = registeredConnection(binding, "same-transition-id", 5, "connected");
+  const ambiguousDisconnect = registeredConnection(binding, "same-transition-id", 20, "disconnected");
+  const independentReconnect = registeredConnection(binding, "independent-reconnect", 10, "connected");
+
+  for (const connections of [
+    [ambiguousConnect, independentReconnect, ambiguousDisconnect],
+    [ambiguousDisconnect, independentReconnect, ambiguousConnect],
+  ]) {
+    const state = registeredState([binding], events, connections);
+    const blocked = activity(state, registeredTask, 20).runs[0];
+    assert.deepEqual([blocked.connection, blocked.freshness, blocked.phase, blocked.observedAt],
+      ["disconnected", "disconnected", "before final disconnect", 15]);
+
+    state.agentRegistry.connections.push(registeredConnection(binding, "later-independent-reconnect", 21, "connected"));
+    state.agentRegistry.events.push(registeredEvent(binding, "pulse-after-later-reconnect", 22, "active", "recovered"));
+    const recovered = activity(state, registeredTask, 22).runs[0];
+    assert.deepEqual([recovered.connection, recovered.freshness, recovered.phase, recovered.observedAt],
+      ["connected", "fresh", "recovered", 22]);
+  }
+});
+
+test("registered event identity is namespaced and conflicting terminal redelivery cannot reopen a run", () => {
+  const binding = registeredBinding();
+  const events = [
+    registeredEvent(binding, "same-id", 5, "active", "ambiguous early copy"),
+    registeredEvent(binding, "same-id", 9, "active", "ambiguous late copy"),
+    registeredEvent(binding, "valid", 7, "active", "valid pulse"),
+    registeredEvent(binding, "terminal", 10, "completed", null),
+    registeredEvent(binding, "terminal", 20, "active", "conflicting replay"),
+    registeredEvent(binding, "too-late", 21, "active", "must stay closed"),
+    { ...registeredEvent(binding, "wrong-provider", 22), provider: "claude" },
+    { ...registeredEvent(binding, "wrong-session", 23), sessionId: "other-session" },
+  ];
+  for (const ordered of [events, events.toReversed()]) {
+    assert.deepEqual(activity(registeredState([binding], ordered), registeredTask, 30).runs, []);
+  }
+  const open = activity(registeredState([binding], events.slice(0, 3)), registeredTask, 30).runs[0];
+  assert.deepEqual([open.phase, open.observedAt], ["valid pulse", 7]);
+});
+
+test("registered lineage resolves only a parent in the same task and project", () => {
+  const parent = registeredBinding({ runKey: "parent-run", runId: "parent-id", alias: "Codex" });
+  const child = registeredBinding({ provider: "claude", tool: "Claude Code", alias: "Claude",
+    sessionId: "session-child", runKey: "child-run", runId: "child-id", registrationKey: "child-registration",
+    locationId: "ws-01", parentRunKey: parent.runKey });
+  const state = registeredState([parent, child], [registeredEvent(parent, "parent-pulse", 10),
+    registeredEvent(child, "child-pulse", 10)]);
+  const childRun = activity(state, registeredTask, 10).runs.find(run => run.runKey === child.runKey);
+  assert.deepEqual([childRun.parentAlias, childRun.parentRunKey], ["Codex", "parent-run"]);
+
+  const outsideTask = { ...parent, taskId: "T-OTHER" };
+  const crossTaskChild = { ...child, parentRunKey: "outside-task-parent" };
+  const crossTask = registeredState([outsideTask, crossTaskChild], [registeredEvent(crossTaskChild, "child-pulse", 10)]);
+  const unresolved = activity(crossTask, registeredTask, 10).runs[0];
+  assert.equal(Object.hasOwn(unresolved, "parentAlias"), false);
+  assert.equal(Object.hasOwn(unresolved, "parentRunKey"), false);
+
+  const outsideProject = { ...parent, projectId: "project-b", runKey: "outside-project-parent" };
+  const crossProjectChild = { ...child, parentRunKey: outsideProject.runKey };
+  const crossProject = registeredState([outsideProject, crossProjectChild],
+    [registeredEvent(crossProjectChild, "project-child-pulse", 10)]);
+  const unresolvedProject = activity(crossProject, registeredTask, 10).runs[0];
+  assert.equal(Object.hasOwn(unresolvedProject, "parentAlias"), false);
+  assert.equal(Object.hasOwn(unresolvedProject, "parentRunKey"), false);
+
+  const duplicateRegistration = { ...parent, locationId: "cloud" };
+  assert.deepEqual(activity(registeredState([parent, duplicateRegistration],
+    [registeredEvent(parent, "parent-pulse", 10)]), registeredTask, 10).runs, []);
+});
+
 test("late completion closes only its run and duplicate or late pulses cannot reopen it", () => {
   const successor = { ...llm, runId: "run-new", startedAt: 30 };
   const events = [
@@ -246,6 +526,12 @@ test("GitHub Actions history and queued/running CI never infer a Codex run or ta
   state.githubActions.push({ ...state.githubActions[0], id: "end", status: "success", observedAt: 6 });
   assert.equal(actions(state, task).status, "success");
   assert.equal(review(state, task).ciStatus, "running");
+  state.githubActions = [{ id: "named-check", repositoryId: task.repositoryId, taskId: task.id,
+    source: "GitHub Actions", status: "running", observedAt: 8 }];
+  assert.deepEqual(actions(state, task), {
+    repositoryId: task.repositoryId, pr: null, status: "running", observedAt: 8,
+    source: "GitHub Actions", checkName: "unknown",
+  });
 });
 
 test("PR #122 and repeated delivery IDs stay scoped to repository and task in either arrival order", () => {
@@ -286,6 +572,21 @@ test("demo replays split work, WS disconnect, simultaneous cloud/LLM and WS reco
   assert.equal(runsByRunner(60).get("LLM-01").freshness, "fresh");
   assert.equal(runsByRunner(60).get("クラウド").freshness, "fresh");
   assert.equal(runsByRunner(120).get("WS-01").freshness, "fresh");
+});
+
+test("default Hub overview has all three registered providers and explicit same-task lineage at time zero", () => {
+  const hub024 = demoActivity("HUB-024", 0);
+  const hub026 = demoActivity("HUB-026", 0);
+  const providers = new Set([...hub024.runs, ...hub026.runs].map(run => run.provider));
+  assert.deepEqual([...providers].sort(), ["claude", "codex", "gemini"]);
+  const claude = hub024.runs.find(run => run.provider === "claude");
+  assert.deepEqual([claude.status, claude.connection, claude.freshness, claude.parentAlias],
+    ["waiting-approval", "connected", "fresh", "Codex"]);
+  const gemini = hub026.runs.find(run => run.provider === "gemini");
+  assert.deepEqual([gemini.runner, gemini.location, gemini.runId, gemini.runKey.startsWith("run:HUB-026:gemini:")],
+    ["WS-01", "WS-01", "run-hub026-ws-01", true]);
+  assert.equal(gemini.registrationKey, "reg:HUB-026:gemini:session:HUB-026:gemini:run-hub026-ws-01");
+  assert.equal(hub024.runs.find(run => run.provider === "codex").status, "active");
 });
 
 test("demo frame stays deterministic and bounded for long-lived or invalid elapsed values", () => {
