@@ -31,6 +31,20 @@ function sameTarget(left, right) {
   return targetKeys.every(key => left[key] === right[key]);
 }
 
+// The synthetic Device fixture can explicitly report a revision without CI.
+export function allowsNoCI(target) {
+  return target.taskId === DEVICE.taskId && target.repositoryId === DEVICE.repositoryId &&
+    target.prNumber === DEVICE.prNumber;
+}
+
+export function ciSatisfiesReview(task) {
+  const ci = task.ci;
+  if (!ci || !typedId(ci.id, "ci") || !time(ci.observedAt) ||
+      !validTarget(ci.target) || !sameTarget(ci.target, task.target)) return false;
+  return ci.status === "passed" ||
+    (allowsNoCI(task.target) && ["notRequired", "skipped"].includes(ci.status));
+}
+
 function freshWork() {
   return {
     runs: { codex: "idle", claude: "idle", gemini: "idle" },
@@ -85,7 +99,7 @@ const validate = {
   "hub.feedback": ({ text }) => typeof text === "string" && text.length <= 2000 && text.trim().length > 0,
   "mockTransport.ack": ({ feedbackId }) => typedId(feedbackId, "feedback"),
   "mockReview.authorRevision": ({ head, base }) => ref(head) && ref(base),
-  "mockCI.report": ({ status }) => ["pending", "passed", "failed"].includes(status),
+  "mockCI.report": ({ status }) => ["pending", "passed", "failed", "unknown", "notRequired", "skipped"].includes(status),
   "mockRuns.observe": ({ agent, status }) => [...branchAgents, joinAgent].includes(agent) &&
     ["running", "ended", "missing"].includes(status),
   "mockWork.publish": ({ agent }) => branchAgents.includes(agent),
@@ -96,7 +110,7 @@ const validate = {
 
 function approvalGate(task, approvalId) {
   if (task.approval?.id !== approvalId) return "APPROVAL_REQUIRED";
-  if (task.ci.status !== "passed") return "CI_REQUIRED";
+  if (!ciSatisfiesReview(task)) return "CI_REQUIRED";
   return null;
 }
 
@@ -127,8 +141,12 @@ function deniedReason(state, input, task) {
       const canReapprove = combined && task.review === "approved" && !task.permission;
       if (task.review !== "inReview" && !canReapprove) return "REVIEW_REQUIRED";
       if (["failed", "stale"].includes(task.ci.status)) return "CI_UNHEALTHY";
-      return combined && task.ci.status !== "passed" ? "CI_REQUIRED" : null;
+      return combined && !ciSatisfiesReview(task) ? "CI_REQUIRED" : null;
     }
+    case "mockCI.report":
+      if (input.status !== "notRequired") return null;
+      if (!allowsNoCI(task.target)) return "CI_REQUIRED";
+      return task.ci.id === null ? null : "CI_ALREADY_OBSERVED";
     case "mockRuns.observe":
       if (input.agent === joinAgent && !task.joined) return "JOIN_REQUIRED";
       if (task.runs[input.agent] === "ended") return "RUN_ENDED";
@@ -144,7 +162,7 @@ function deniedReason(state, input, task) {
       return approvalGate(task, input.approvalId);
     case "hub.merge":
       return approvalGate(task, input.approvalId) ||
-        (task.permission?.id !== input.permissionId ? "PERMISSION_REQUIRED" : null) ||
+        (task.permission?.id !== input.permissionId || task.permission.ciId !== task.ci.id ? "PERMISSION_REQUIRED" : null) ||
         (task.joined ? null : "JOIN_REQUIRED");
     default:
       return null;
@@ -272,8 +290,8 @@ export function reduceEvent(previous, event) {
       break;
     case "mockCI.reported":
       task.permission = null;
-      if (d.status === "failed" || (task.ci.status === "passed" && d.status === "pending")) invalidateApproval(task);
-      task.ci = { id: d.id, status: d.status, observedAt: event.at };
+      task.ci = { id: d.id, target: d.target, status: d.status, observedAt: event.at };
+      if (!ciSatisfiesReview(task)) invalidateApproval(task);
       break;
     case "mockRuns.observed":
       task.runs[d.agent] = d.status;

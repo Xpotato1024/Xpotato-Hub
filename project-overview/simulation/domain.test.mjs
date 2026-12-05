@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CI_TTL, PERMISSION_TTL, decide, initialState, reduceEvent } from "./domain.mjs";
+import { CI_TTL, PERMISSION_TTL, ciSatisfiesReview, decide, initialState, reduceEvent } from "./domain.mjs";
 import { DEVICE, SIM } from "./fixtures.mjs";
 
 function bench() {
@@ -172,6 +172,90 @@ test("a new green CI observation replaces the grant, a restart or failure also r
     assert.equal(b.sim.approval, null);
     b.denied({ type: "mockPolicy.grantMerge", target: SIM, approvalId: ids.approvalId }, "APPROVAL_REQUIRED");
   }
+});
+
+test("missing, pending and unknown CI block integrated approval even for optional fixtures", () => {
+  for (const target of [SIM, DEVICE]) {
+    const b = bench();
+    const blocked = () => {
+      assert.equal(ciSatisfiesReview(b.state.tasks[target.taskId]), false);
+      b.denied({ type: "hub.approveAndPermitMerge", target }, "CI_REQUIRED");
+    };
+    blocked();
+    for (const status of ["pending", "unknown"]) {
+      b.ok("mockCI.report", { target, status });
+      blocked();
+    }
+  }
+});
+
+test("required CI cannot be waived or satisfied by a skipped observation", () => {
+  const b = bench();
+  const command = { type: "mockCI.report", target: SIM, status: "notRequired" };
+  b.denied(command, "CI_REQUIRED");
+  const state = b.state;
+  assert.throws(() => reduceEvent(state, {
+    seq: state.seq + 1, at: state.now, type: "mockCI.reported",
+    data: { target: SIM, status: "notRequired", id: `ci:${state.seq + 1}` },
+  }), /INVALID_EVENT/);
+  b.ok("mockCI.report", { target: SIM, status: "skipped" });
+  assert.equal(b.sim.ci.status, "skipped");
+  assert.equal(ciSatisfiesReview(b.sim), false);
+  b.denied({ type: "hub.approveAndPermitMerge", target: SIM }, "CI_REQUIRED");
+});
+
+test("Device accepts explicit no-CI and skipped receipts with the same permission and join gates", () => {
+  for (const status of ["notRequired", "skipped"]) {
+    const b = bench();
+    const target = DEVICE;
+    const ci = b.ok("mockCI.report", { target, status });
+    const task = b.state.tasks[target.taskId];
+    assert.deepEqual(task.ci, { id: ci.id, target, status, observedAt: 0 });
+    assert.equal(ciSatisfiesReview(task), true);
+    assert.equal(ciSatisfiesReview({ ...task, ci: undefined }), false);
+    assert.equal(ciSatisfiesReview({ ...task, ci: { ...task.ci, target: { ...target, base: "mock-other-base" } } }), false);
+    const { id: approvalId } = b.ok("hub.approve", { target });
+    b.denied({ type: "hub.merge", target, approvalId, permissionId: "permission:999" }, "PERMISSION_REQUIRED");
+    const { id: permissionId } = b.ok("mockPolicy.grantMerge", { target, approvalId });
+    const merge = { type: "hub.merge", target, approvalId, permissionId };
+    assert.equal(b.state.tasks[target.taskId].permission.ciId, ci.id);
+    b.denied(merge, "JOIN_REQUIRED");
+    join(b, target);
+    b.ok(merge.type, { target, approvalId, permissionId });
+    assert.deepEqual(b.events.reduce(reduceEvent, initialState()), b.state);
+  }
+});
+
+test("a Device waiver cannot replace a CI observation or carry over to a new revision", () => {
+  for (const status of ["pending", "unknown", "failed", "passed"]) {
+    const b = bench();
+    b.ok("mockCI.report", { target: DEVICE, status });
+    if (status === "passed") b.ok("clock.advance", { to: CI_TTL });
+    b.denied({ type: "mockCI.report", target: DEVICE, status: "notRequired" }, "CI_ALREADY_OBSERVED");
+  }
+  const b = bench();
+  const old = { type: "mockCI.report", target: DEVICE, status: "notRequired" };
+  b.ok(old.type, { target: old.target, status: old.status });
+  b.ok("hub.approveAndPermitMerge", { target: DEVICE });
+  b.ok("mockReview.authorRevision", { target: DEVICE, head: DEVICE.head, base: "mock-device-new-base" });
+  const task = b.state.tasks[DEVICE.taskId];
+  assert.equal(task.permission, null);
+  assert.equal(ciSatisfiesReview(task), false);
+  assert.throws(() => reduceEvent(b.state, {
+    seq: b.state.seq + 1, at: b.state.now, type: "mockCI.reported",
+    data: { target: DEVICE, status: "notRequired", id: `ci:${b.state.seq + 1}` },
+  }), /INVALID_EVENT/);
+  b.denied(old, "STALE_TARGET");
+  b.ok("hub.requestReview", { target: task.target });
+  b.denied({ type: "hub.approveAndPermitMerge", target: task.target }, "CI_REQUIRED");
+  const ci = b.ok("mockCI.report", { target: task.target, status: "notRequired" });
+  b.ok("hub.approveAndPermitMerge", { target: task.target });
+  assert.equal(b.state.tasks[DEVICE.taskId].permission.ciId, ci.id);
+  b.ok("mockCI.report", { target: task.target, status: "failed" });
+  assert.equal(b.state.tasks[DEVICE.taskId].approval, null);
+  assert.equal(b.state.tasks[DEVICE.taskId].permission, null);
+  b.denied({ type: "hub.approveAndPermitMerge", target: task.target }, "REVIEW_REQUIRED");
+  assert.deepEqual(b.events.reduce(reduceEvent, initialState()), b.state);
 });
 
 test("combined approval and permission are replayed as one strictly validated fact", () => {

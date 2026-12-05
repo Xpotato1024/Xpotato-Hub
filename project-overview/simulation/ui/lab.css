@@ -752,11 +752,93 @@ body.lab-page > main {
   font-size: 0.82rem;
 }
 
-.review-lab .lab-review-help {
-  margin: 0 0 0.55rem;
+.review-lab .lab-review-flow {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.7rem 0 1rem;
+  padding-inline-start: 1.6rem;
+  list-style: decimal;
+}
+
+.review-lab .lab-review-step {
+  min-inline-size: 0;
+  padding-inline-start: 0.25rem;
+}
+
+.review-lab .lab-review-step::marker {
   color: var(--color-muted);
-  font-size: 0.8rem;
-  line-height: 1.5;
+  font-weight: 700;
+}
+
+.review-lab .lab-review-step > :is(h2, h3) {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.review-lab .lab-review-step > .lab-summary {
+  padding-block-start: 0;
+}
+
+.review-lab .lab-ci-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.25rem 0;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+  font-weight: 680;
+}
+
+.review-lab .lab-ci-marker {
+  box-sizing: border-box;
+  flex: none;
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.review-lab [data-ci-state="pending"] {
+  color: var(--color-warning);
+}
+
+.review-lab [data-ci-state="pending"] .lab-ci-marker {
+  border-inline-end-color: transparent;
+  animation: lab-ci-spin 0.9s linear infinite;
+}
+
+@keyframes lab-ci-spin {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .review-lab [data-ci-state="pending"] .lab-ci-marker { animation: none; }
+}
+
+.review-lab [data-ci-state="passed"] {
+  color: var(--color-settled);
+}
+
+.review-lab [data-ci-state="passed"] .lab-ci-marker {
+  inline-size: 0.5rem;
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  transform: rotate(45deg);
+  margin-inline: 0.1875rem;
+}
+
+.review-lab :is([data-ci-state="failed"], [data-ci-state="stale"], [data-ci-state="staleTarget"]) {
+  color: var(--color-critical);
+}
+
+.review-lab [data-ci-state="failed"] .lab-ci-marker {
+  border-radius: 0.125rem;
+  background: currentColor;
+}
+
+.review-lab [data-ci-state="stale"] .lab-ci-marker {
+  border-style: dashed;
 }
 
 .review-lab .lab-return-composer > .lab-action {

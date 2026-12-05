@@ -44,7 +44,7 @@ const reviewMilestones = {
 };
 
 export function fixedReviewNotice(event) {
-  if (event.type === "mockCI.reported") return `自動チェックの結果を記録しました（${ciLabel[event.data.status]}）。`;
+  if (event.type === "mockCI.reported") return `CI の結果を記録しました（${ciLabel[event.data.status]}）。`;
   if (event.type === "mockWork.outputPublished") return "成果を発行しました。";
   if (event.type === "clock.advanced") return "模擬時計を進めました。";
   return reviewMilestones[event.type] ?? "";
@@ -77,14 +77,18 @@ export function fixedReviewHistory(frame, target) {
 export const reviewLabel = {
   inReview: "レビュー中", changesRequested: "修正依頼済み", needsReview: "再確認待ち", approved: "模擬承認済み",
 };
-export const ciLabel = { pending: "待機", passed: "成功", failed: "失敗", stale: "期限切れ" };
+export const ciLabel = {
+  pending: "待機", passed: "成功", failed: "失敗", stale: "期限切れ",
+  unknown: "不明", notRequired: "CI なし", skipped: "スキップ",
+};
 
 const reasons = {
   STALE_TARGET: "表示した版が古くなりました。新版を開いてください。",
   REVIEW_REQUIRED: "この版でレビューを開始してください。",
   REVIEW_UNAVAILABLE: "再レビューの対象になる新版を待っています。",
   CI_UNHEALTHY: "この版の CI を再確認し、成功を記録してください。",
-  CI_REQUIRED: "この版の CI 成功が必要です。",
+  CI_REQUIRED: "この版の CI の条件を満たす必要があります。",
+  CI_ALREADY_OBSERVED: "この版の CI は観測済みです。",
   APPROVAL_REQUIRED: "この版の模擬承認が必要です。",
   PERMISSION_REQUIRED: "この版の有効な模擬許可が必要です。",
   JOIN_REQUIRED: "Codex と Claude の成果を Gemini に合流させてください。",
