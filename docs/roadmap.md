@@ -50,7 +50,7 @@ Cloudflare はローカルの入口を転送せず、本人限定 Access を通�
 
 明示的な許可を得るまでは、タイマーで実エージェントを起動しない。クラウド実行は対象外とする。
 
-レビュー用の隔離試作：[差し戻し #55](https://github.com/Xpotato1024/Xpotato-Hub/pull/55) と [担当候補 #56](https://github.com/Xpotato1024/Xpotato-Hub/pull/56) は並行。[実行証跡 #57](https://github.com/Xpotato1024/Xpotato-Hub/pull/57) を加えたローカル合成では、既存の Windows 実行ファイル試験を含む 379 件が成功。実運用の台帳やエージェントへの書き込みは追加していない。 [統合デモ #58](https://github.com/Xpotato1024/Xpotato-Hub/pull/58) では、一つのタスクで担当候補、差し戻し、本人判断待ちまでを確認できる。Windows 実行ファイルを含む 381 件が成功（スキップなし）。
+レビュー用の隔離試作：[差し戻し #55](https://github.com/Xpotato1024/Xpotato-Hub/pull/55) と [担当候補 #56](https://github.com/Xpotato1024/Xpotato-Hub/pull/56) は並行。[実行証跡 #57](https://github.com/Xpotato1024/Xpotato-Hub/pull/57) を加えたローカル合成では、既存の Windows 実行ファイル試験を含む 379 件が成功。実運用の台帳やエージェントへの書き込みは追加していない。 [統合デモ #58](https://github.com/Xpotato1024/Xpotato-Hub/pull/58) では、一つのタスクで担当候補、差し戻し、本人判断待ちまでを確認できる。Windows 実行ファイルを含む 381 件が成功（スキップなし）。 [プロジェクト別の担当名簿 #59](https://github.com/Xpotato1024/Xpotato-Hub/pull/59) は、設定済みの役割・作業範囲と空き状況を照合する隔離試作。実接続、担当確定、起動は行わない。
 
 ## 現在の優先順位：ローカルで実用の流れを通す
 
