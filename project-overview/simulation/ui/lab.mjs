@@ -6,7 +6,7 @@ import {
   prepareOutputs,
   publishContributor,
 } from "../application.mjs";
-import { CI_TTL, MAX_TIME, decide, workflow } from "../domain.mjs";
+import { CI_TTL, MAX_TIME, allowsNoCI, ciSatisfiesReview, decide, workflow } from "../domain.mjs";
 import {
   ciLabel, describeEvent, exercises, fixedReviewHistory, fixedReviewNotice, reason, reviewLabel,
   sameReviewTarget, sameReviewTask, sampleOwner,
@@ -181,14 +181,44 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       if (!fixedTask) header.append(button("choose", "課題選択", goChoose, { small: true }));
       heading.textContent = fixedTask ? taskTitle ?? exercise.heading : exercise.heading;
       if (fixedTask) venue.textContent = `${sampleOwner}/${exercise.name} #${target.prNumber}（架空の組織・リポジトリ）`;
+      let ciStep, changesStep, decisionStep;
+      if (fixedTask) {
+        const flow = node("ol", "lab-review-flow");
+        flow.setAttribute("aria-label", "レビューの手順");
+        ciStep = node("li", "lab-review-step");
+        changesStep = node("li", "lab-review-step");
+        decisionStep = node("li", "lab-review-step");
+        flow.append(ciStep, changesStep, decisionStep);
+        body.append(flow);
+
+        const ciStatus = stale ? "staleTarget" : task.ci.status;
+        const ciText = {
+          pending: "CI 待機中", notRequired: "CI なし", staleTarget: "CI 未確認（旧版）",
+          skipped: ciSatisfiesReview(task) ? "CI スキップ" : "CI スキップ（CI 必須）",
+        }[ciStatus] ?? `CI ${ciLabel[ciStatus] ?? ciLabel.unknown}`;
+        const status = node("p", "lab-ci-status");
+        status.dataset.ciState = ciStatus;
+        const marker = node("span", "lab-ci-marker");
+        marker.setAttribute("aria-hidden", "true");
+        status.append(marker, node("span", "", ciText));
+        ciStep.append(node(sectionTag, "", "CI の確認"), status);
+        decisionStep.append(node(sectionTag, "", "承認・差し戻し"));
+        if (!past && !task.merged && !task.permission) {
+          const currentStep = stale || task.review === "changesRequested" || task.review === "needsReview"
+            ? changesStep : ciSatisfiesReview(task) ? decisionStep : ciStep;
+          currentStep.setAttribute("aria-current", "step");
+        }
+      }
       const summary = node("section", "lab-summary");
       const meta = node("div", "lab-meta");
       if (!fixedTask) meta.append(node("strong", "", `${exercise.name} #${target.prNumber} · 表示 ${revision}`));
       pill(meta, stale ? (fixedTask ? "修正が届きました" : "旧版") : task.merged ? "模擬マージ済み" : reviewLabel[task.review],
         stale ? "bad" : task.approval ? "good" : "neutral");
-      const checkLabel = fixedTask ? "自動チェック" : "CI";
-      if (!stale) pill(meta, checkLabel + " " + ciLabel[task.ci.status],
-        { pending: "warn", passed: "good", failed: "bad", stale: "bad" }[task.ci.status]);
+      if (!fixedTask && !stale) {
+        const { status } = task.ci;
+        pill(meta, status === "notRequired" ? ciLabel[status] : "CI " + ciLabel[status],
+          { pending: "warn", passed: "good", failed: "bad", stale: "bad" }[status] ?? "neutral");
+      }
       const exampleIndex = Math.min(target.revision, exercise.values.length) - 1;
       if (!fixedTask) summary.append(meta);
       summary.append(node(sectionTag, "", fixedTask ? "今回の変更" : "変更内容"),
@@ -212,7 +242,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           history.append(list);
         }
       }
-      body.append(summary);
+      (changesStep ?? body).append(summary);
 
       const reference = node("div", "lab-reference");
       if (fixedTask) {
@@ -251,8 +281,8 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         if (action === "permit" && task.permission) return `模擬許可は模擬時計 ${task.permission.expiresAt} 秒まで有効です。`;
         if (["CI_REQUIRED", "CI_UNHEALTHY"].includes(code) ||
             (["approve", "merge", "permit"].includes(action) && ["failed", "stale"].includes(task.ci.status))) {
-          return fixedTask ? "承認には自動チェックの成功が必要です。" :
-            `${currentChange} の模擬 CI 成功を記録してください。`;
+          return fixedTask ? "承認には CI の条件を満たす必要があります。" :
+            `${currentChange} の模擬 CI の条件を満たしてください。`;
         }
         switch (code) {
           case "REVIEW_REQUIRED":
@@ -328,9 +358,9 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       }
       if (!fixedTask) addStatus("permit", statusText.permit);
       if (fixedTask) addStatus("return", statusFor("return", canReturn ? undefined : "REVIEW_REQUIRED"));
-      statusDetails.append(node("p", "", fixedTask ? "承認と模擬マージの許可は、確認した変更に対して記録されます。" :
+      if (!fixedTask) statusDetails.append(node("p", "",
         "条件は模擬エンジンの現在の記録から判定します。表示中の版が変わると、承認とマージの条件も更新されます。"));
-      body.append(actionStatus);
+      (decisionStep ?? body).append(actionStatus);
 
       const agentWork = fixedTask ? node("section", "lab-agent-work") : null;
       if (agentWork) {
@@ -394,7 +424,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         }
         finish(requested, "差し戻しを記録しました。", requested.ok ? "revise" : "return-composer");
       }
-      body.append(work);
+      (decisionStep ?? body).append(work);
       if (past) {
         row(work, "履歴を再生中", "現在の記録を読み取り専用で表示しています。");
       } else if (stale) {
@@ -411,7 +441,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       } else if (task.merged) {
         row(work, "模擬マージ済み", fixedTask ? "レビュー演習が完了しました。" : revision + " のレビュー演習が完了しました。");
       } else {
-        work.append(node(sectionTag, "", fixedTask ? "レビュー" : "この版のレビュー"));
+        if (!fixedTask) work.append(node(sectionTag, "", "この版のレビュー"));
         const approve = task.approval && (!fixedTask || task.permission)
           ? {el: button("approve", "承認済み", () => {}, {disabled: true})}
           : commandButton("approve", approvalLabel, approveCommand, fixedTask || target.revision > 1);
@@ -425,8 +455,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           startReturn.setAttribute("aria-expanded", String(returnOpen));
           const pair = node("div", "lab-row lab-review-pair");
           pair.append(startReturn, approve.el);
-          work.append(pair, node("p", "lab-review-help",
-            "承認すると、期限付きの模擬マージ許可も記録します。"));
+          work.append(pair);
           if (returnComposer) work.append(returnComposer);
         } else {
           row(work, revision + " の模擬承認", "この版のレビュー内容を承認します。", approve.el);
@@ -547,12 +576,17 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       }
       const canSimulate = !past && !stale && !task.merged;
       if (canSimulate) {
-        const ci = detail(body, "ci", (fixedTask ? "模擬の自動チェック" : "模擬 CI") + " · " + ciLabel[task.ci.status],
+        const ci = detail(ciStep ?? body, "ci", fixedTask ? "模擬 CI の操作" : "模擬 CI · " + ciLabel[task.ci.status],
           task.review === "needsReview" || task.ci.status === "failed" || task.ci.status === "stale");
-        row(ci, fixedTask ? "自動チェックの結果" : revision + " の CI 結果",
-          fixedTask ? "演習で使う結果を選びます。" : "この版で観測する結果を選びます。",
+        const ciControls = [
           commandButton("ci-pass", "成功を記録", { type: "mockCI.report", target, status: "passed" }).el,
-          commandButton("ci-fail", "失敗を記録", { type: "mockCI.report", target, status: "failed" }).el);
+          commandButton("ci-fail", "失敗を記録", { type: "mockCI.report", target, status: "failed" }).el,
+        ];
+        if (fixedTask && allowsNoCI(target) && task.ci.id === null) {
+          ciControls.push(commandButton("ci-none", "CI なしを記録", { type: "mockCI.report", target, status: "notRequired" }).el);
+        }
+        row(ci, fixedTask ? "CI の結果" : revision + " の CI 結果",
+          fixedTask ? "" : "この版で観測する結果を選びます。", ...ciControls);
         const observation = task.ci.observedAt === null ? "観測待ち" : `最終観測 ${task.ci.observedAt} 秒`;
         row(ci, `模擬時計 ${frame.state.now} 秒 · ${observation}`,
           `最新の成功から ${CI_TTL} 秒で承認も失効します。途中で新しい観測が届くと起点が変わります。`,

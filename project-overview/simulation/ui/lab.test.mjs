@@ -49,7 +49,7 @@ test("failed CI stays associated with the approval control when a separate feedb
   findAncestorTag(findAnyAction(host, "ci-fail"), "details").open = true;
   clickAction(host, "ci-fail");
   const blocker = associated("approve");
-  assert.match(blocker, /承認には自動チェックの成功が必要/);
+  assert.match(blocker, /承認には CI の条件を満たす必要/);
   assert.equal(findAction(host, "approve").disabled, true);
   const beforeApproval = session.frame();
   findAction(host, "approve").click();
@@ -89,6 +89,63 @@ test("failed CI stays associated with the approval control when a separate feedb
   assert.equal(notice.attributes.get("aria-live"), "polite");
   assert.ok(notice.textContent && !notice.closest("[data-action-status]"));
   assert.notEqual(doc.activeElement, notice);
+  lab.unmount();
+});
+
+test("fixed review orders CI, changes and decision while pending CI leaves inspection and return available", () => {
+  const { host } = createHost();
+  const session = createSession();
+  const lab = mountReviewLab(host, { session, taskId: SIM.taskId, fixedTask: true });
+  const flow = findTag(host, "ol").find(el => el.className === "lab-review-flow");
+  const [ci, changes, decision] = flow.children;
+  assert.equal(flow.children.length, 3);
+  assert.match(changes.textContent, /今回の変更.*確認用の抜粋.*このタスクの経緯/);
+  assert.ok(descendants(decision).includes(findAction(host, "approve")));
+  assert.equal(findAction(host, "approve").disabled, true);
+  assert.equal(findAction(host, "return").disabled, false);
+  assert.equal(findAnyAction(host, "ci-none"), null);
+  const progress = () => descendants(host).find(el => el.dataset.ciState);
+  assert.equal(progress().dataset.ciState, "pending");
+  assert.equal(progress().textContent, "CI 待機中");
+  assert.ok(descendants(ci).includes(progress()));
+  assert.equal(progress().children[0].attributes.get("aria-hidden"), "true");
+  const details = findAncestorTag(findAnyAction(host, "ci-pass"), "details");
+  details.open = true;
+  clickAction(host, "ci-pass");
+  assert.equal(progress().dataset.ciState, "passed");
+  assert.equal(progress().textContent, "CI 成功");
+  assert.equal(findAction(host, "approve").disabled, false);
+  clickAction(host, "expire");
+  assert.equal(progress().dataset.ciState, "stale");
+  assert.equal(progress().textContent, "CI 期限切れ");
+  assert.equal(findAction(host, "approve").disabled, true);
+  lab.unmount();
+});
+
+test("fixed review displays explicit Device no-CI and distinguishes required CI skip", () => {
+  const { host } = createHost();
+  const session = createSession();
+  let lab = mountReviewLab(host, { session, taskId: DEVICE.taskId, fixedTask: true });
+  assert.equal(findAction(host, "approve").disabled, true);
+  findAncestorTag(findAnyAction(host, "ci-none"), "details").open = true;
+  clickAction(host, "ci-none");
+  const progress = () => descendants(host).find(el => el.dataset.ciState);
+  assert.equal(progress().dataset.ciState, "notRequired");
+  assert.equal(progress().textContent, "CI なし");
+  assert.equal(findAction(host, "approve").disabled, false);
+  clickAction(host, "approve");
+  const device = session.frame().state.tasks[DEVICE.taskId];
+  assert.deepEqual(device.ci.target, DEVICE);
+  assert.equal(device.permission.ciId, device.ci.id);
+  assert.equal(findAnyAction(host, "merge").disabled, true);
+  lab.unmount();
+
+  session.mock({ type: "mockCI.report", target: SIM, status: "skipped" });
+  lab = mountReviewLab(host, { session, taskId: SIM.taskId, fixedTask: true });
+  assert.equal(progress().dataset.ciState, "skipped");
+  assert.equal(progress().textContent, "CI スキップ（CI 必須）");
+  assert.equal(findAction(host, "approve").disabled, true);
+  assert.equal(findAction(host, "return").disabled, false);
   lab.unmount();
 });
 
@@ -242,6 +299,7 @@ test("guided choice, bounded feedback delivery, requested changes, revision and 
   clickAction(host, "choose-sim");
   assert.ok(findTag(host, "details").length > 0, "selected task exposes native details panels");
   assert.ok(findTag(host, "details").every(panel => typeof panel.open === "boolean"));
+  assert.ok(!findTag(host, "ol").some(el => el.className === "lab-review-flow"));
   const field = findField(host, "feedback");
   assert.ok(field);
   assert.equal(field.tagName, "TEXTAREA");

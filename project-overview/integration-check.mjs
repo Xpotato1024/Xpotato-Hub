@@ -164,6 +164,21 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   record(new URL(iframe.contentWindow.location.href).searchParams.get("pr") === "122",
     `${target.label}: loaded review route used the wrong PR`, messages);
 
+  if (target === targets[1]) {
+    await clickAction(iframe, "reset", messages);
+    await clickAction(iframe, "approve", messages, { expectDisabled: true });
+    checkCIProgress(doc, "pending", "CI 待機中", messages);
+    await openPanel(iframe, "ci", messages);
+    await clickAction(iframe, "ci-none", messages);
+    checkCIProgress(doc, "notRequired", "CI なし", messages);
+    record(action(doc, "approve")?.disabled === false,
+      "Device: explicit no-CI did not enable approval", messages);
+    await clickAction(iframe, "approve", messages);
+    await openPanel(iframe, "merge", messages);
+    const merge = await clickAction(iframe, "merge", messages, { expectDisabled: true });
+    record(/Gemini/.test(blockingReason(doc, merge)), "Device: no-CI approval bypassed the join gate", messages);
+  }
+
   const back = doc.querySelector("#back-to-map");
   record(Boolean(back && visible(back)), `${target.label}: review has no visible return-to-map link`, messages);
   if (!back) return;
@@ -279,12 +294,34 @@ function blockingReason(doc, button) {
     .map(element => element.textContent.trim()).join(" ");
 }
 
+function checkCIProgress(doc, state, text, messages) {
+  const status = lab(doc)?.querySelector(".lab-ci-status");
+  const marker = status?.querySelector(".lab-ci-marker");
+  record(visible(status) && status.dataset.ciState === state && status.textContent === text,
+    `workflow: ${state} CI has no matching visible status`, messages);
+  record(visible(marker) && marker.getAttribute("aria-hidden") === "true",
+    `workflow: ${state} CI has no decorative status marker`, messages);
+  if (!marker) return;
+  const win = doc.defaultView;
+  const animated = state === "pending" && !win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const style = win.getComputedStyle(marker);
+  record(style.animationName === (animated ? "lab-ci-spin" : "none") &&
+    (!animated || style.animationIterationCount === "infinite"),
+    `workflow: ${state} CI animation does not match status and motion preference`, messages);
+  if (state === "passed") {
+    record(style.borderRightWidth === "2px" && style.borderBottomWidth === "2px" &&
+      style.borderTopWidth === "0px" && style.borderLeftWidth === "0px" && style.transform !== "none",
+    "workflow: passed CI marker is missing its check shape", messages);
+  }
+}
+
 function approvalLayout(doc) {
   const button = action(doc, "approve");
   const row = actionRow(button);
   const work = row?.closest(".lab-work");
   const ci = lab(doc)?.querySelector('[data-panel="ci"]')?.parentElement;
-  if (!button || !row || !work || !ci) return null;
+  const ciStep = ci?.closest(".lab-review-step");
+  if (!button || !row || !work || !ciStep) return null;
   const buttonBox = button.getBoundingClientRect();
   const rowBox = row.getBoundingClientRect();
   const workBox = work.getBoundingClientRect();
@@ -306,7 +343,7 @@ function approvalLayout(doc) {
       topFromWorkTop: rowBox.top - workBox.top,
       bottomFromWorkTop: rowBox.bottom - workBox.top,
     },
-    ciDisclosureTopFromApprovalRowTop: ciBox.top - rowBox.top,
+    ciDisclosureTopFromStepTop: ciBox.top - ciStep.getBoundingClientRect().top,
   };
 }
 
@@ -356,7 +393,7 @@ async function clickAction(iframe, key, messages, { expectDisabled = false } = {
 }
 
 function checkActionSizes(doc, width, scale, messages) {
-  const keys = ["return", "submit-return", "cancel-return", "ack", "revise", "refresh", "review", "ci-pass", "approve", "merge",
+  const keys = ["return", "submit-return", "cancel-return", "ack", "revise", "refresh", "review", "ci-pass", "ci-none", "approve", "merge",
     "publish-codex", "publish-claude", "join"];
   for (const key of keys) {
     const button = action(doc, key);
@@ -426,14 +463,28 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
     Math.abs(returnBox.top - approvalBox.top) <= 1 && returnBox.right <= approvalBox.left &&
     Math.abs(returnBox.width - approvalBox.width) <= 1 && Math.abs(returnBox.height - approvalBox.height) <= 1,
   `workflow: ${width}/${scale} review actions are not an adjacent equal-sized pair`, messages);
-  record(Boolean(pendingApproval?.disabled && /自動チェック.*成功/.test(blockingReason(doc, pendingApproval))),
+  record(Boolean(pendingApproval?.disabled && /CI の条件/.test(blockingReason(doc, pendingApproval))),
     "workflow: pending CI does not block human approval", messages);
+  const flow = root.querySelector("ol.lab-review-flow");
+  const [ciStep, changesStep, decisionStep] = flow?.children ?? [];
+  const steps = [ciStep, changesStep, decisionStep];
+  record(flow?.children.length === 3 && steps.every(visible) &&
+    ciStep.querySelector(".lab-ci-status") && changesStep.querySelector(".lab-summary") &&
+    decisionStep.contains(returnAction) && decisionStep.contains(pendingApproval) &&
+    ciStep.getBoundingClientRect().bottom <= changesStep.getBoundingClientRect().top &&
+    changesStep.getBoundingClientRect().bottom <= decisionStep.getBoundingClientRect().top,
+    "workflow: CI, changes and decision are not in vertical review order", messages);
+  checkCIProgress(doc, "pending", "CI 待機中", messages);
+  record(visible(root.querySelector(".lab-summary .lab-copy p")) && returnAction?.disabled === false,
+    "workflow: pending CI blocked inspection or return", messages);
+  await openPanel(iframe, "history", messages);
 
   await openPanel(iframe, "ci", messages);
   await clickAction(iframe, "ci-fail", messages);
+  checkCIProgress(doc, "failed", "CI 失敗", messages);
   checkStatusArea("failed CI");
   const ciBlocker = blockingReason(doc, action(doc, "approve"));
-  record(Boolean(action(doc, "approve")?.disabled && /自動チェック.*成功/.test(ciBlocker)),
+  record(Boolean(action(doc, "approve")?.disabled && /CI の条件/.test(ciBlocker)),
     "workflow: failed CI is not explained before touching the disabled approval", messages);
   record(!root.querySelector('[data-field="feedback"]'), "workflow: return composer appeared before choosing return", messages);
   await clickAction(iframe, "return", messages);
@@ -482,14 +533,16 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   const returnedHistory = root.querySelector(".lab-summary .lab-history")?.innerText ?? "";
   record(/修正が届きました/.test(returnedHistory) && /修正を依頼しました/.test(returnedHistory) &&
     returnedHistory.includes("Browser integration fixture: retain this synthetic review note.") &&
-    !/Device|自動チェック|模擬時計|\br\d+\b|mock-/.test(returnedHistory),
+    !/Device|CI|模擬時計|\br\d+\b|mock-/.test(returnedHistory),
     "workflow: task history does not show the recorded revision and return reason in scope", messages);
   await clickAction(iframe, "review", messages);
   await clickAction(iframe, "approve", messages, { expectDisabled: true });
-  record(/自動チェック.*成功/.test(blockingReason(doc, action(doc, "approve"))),
+  record(/CI の条件/.test(blockingReason(doc, action(doc, "approve"))),
     "workflow: r2 review bypassed the requirement for current CI", messages);
+  checkCIProgress(doc, "pending", "CI 待機中", messages);
   await openPanel(iframe, "ci", messages);
   await clickAction(iframe, "ci-pass", messages);
+  checkCIProgress(doc, "passed", "CI 成功", messages);
   approve = action(doc, "approve");
   record(Boolean(approve && !approve.disabled), "workflow: current CI did not enable human approval", messages);
   const approvalBefore = approvalLayout(doc);
@@ -519,8 +572,8 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
     Math.abs(approvalBefore.approvalRow.bottomFromWorkTop - approvalAfter.approvalRow.bottomFromWorkTop) <= 1),
   `workflow: ${width}/${scale} approval row geometry changed across its caption`, messages);
   record(Boolean(approvalBefore && approvalAfter &&
-    Math.abs(approvalBefore.ciDisclosureTopFromApprovalRowTop - approvalAfter.ciDisclosureTopFromApprovalRowTop) <= 1),
-  `workflow: ${width}/${scale} following CI disclosure shifted relative to the approval row`, messages);
+    Math.abs(approvalBefore.ciDisclosureTopFromStepTop - approvalAfter.ciDisclosureTopFromStepTop) <= 1),
+  `workflow: ${width}/${scale} CI disclosure shifted inside its own step`, messages);
   record(Boolean(root.querySelector(".lab-summary .lab-state[data-tone='good']")),
     "workflow: current revision human approval was not displayed", messages);
 
