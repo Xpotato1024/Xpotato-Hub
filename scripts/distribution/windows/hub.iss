@@ -27,6 +27,7 @@
 AppId={#HubAppId}
 AppName={#HubName}
 AppVersion={#HubVersion}
+LicenseFile=..\..\..\LICENSE
 DefaultDirName={#HubInstallDir}
 DefaultGroupName={#HubGroup}
 PrivilegesRequired=lowest
@@ -46,6 +47,7 @@ OutputBaseFilename={#HubOutputName}
 [Files]
 Source: "{#HubExePath}"; DestDir: "{app}"; DestName: "xpotato-hub.exe"; Flags: ignoreversion
 Source: "..\..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#NodeLicensePath}"; DestDir: "{app}\licenses"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\..\third_party\dads\LICENSE"; DestDir: "{app}\licenses"; DestName: "DADS-LICENSE.txt"; Flags: ignoreversion
@@ -82,14 +84,36 @@ begin
 #endif
 end;
 
-#ifdef PilotDataRoot
+function HasSilentLicenseConsent(): Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  for Index := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(Index), '/ACCEPTLICENSE=Apache-2.0') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 begin
-  Result := WizardSilent;
-  if not Result then
-    MsgBox('Run the pilot installer with /VERYSILENT and an explicit /LOG path.', mbError, MB_OK);
-end;
+  if WizardSilent then
+  begin
+    Result := HasSilentLicenseConsent();
+    Exit;
+  end;
+
+#ifdef PilotDataRoot
+  Result := False;
+  MsgBox('Run the pilot installer with /VERYSILENT, /ACCEPTLICENSE=Apache-2.0, and an explicit /LOG path.', mbError, MB_OK);
+#else
+  Result := True;
 #endif
+end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 #ifdef PilotDataRoot

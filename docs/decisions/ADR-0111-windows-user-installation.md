@@ -12,9 +12,11 @@ Inno Setup 6.7.4 を使い、署名なしの Windows x64 単体インストー�
 
 永続データは `%LOCALAPPDATA%\Xpotato\data\hub\tasks.json` に置きます。セットアップの `ssPostInstall` で、パスが存在しない場合にだけインストール済み実行ファイルの `init --data` を実行します。新規作成の排他制御は既存の `init` が担います。アンインストールの対象はセットアップが配置した Hub のファイルとショートカットで、データと `Xpotato` の親ディレクトリは保持します。
 
-Hub 本体は xpotato-devkit、Pandocker-X と同じ MIT を採用します。xpotato-mcp-tunnel と browser-prime-toolkit は AGPL-3.0 を採用しており、ライセンスの判断は製品ごとに行います。この決定で既存製品のライセンスや Hub リポジトリの公開設定を変更することはありません。
+Hub 本体は Apache License 2.0 を採用します。配布物には全文を `LICENSE` として収録し、`NOTICE` に `Copyright (c) 2026 The Xpotato-Hub Authors` を記載します。同梱時は、実行ファイルの作成に使った公式 Node.js 配布物の著作権表示とライセンス全文、DADS 上流の著作権表示と MIT ライセンスをそれぞれ確認します。DADS の取得元情報も別ファイルで収録します。
 
-同梱時は Hub 本体の `Copyright (c) 2026 The Xpotato-Hub Authors`、実行ファイルの作成に使った公式 Node.js 配布物の著作権表示とライセンス全文、DADS 上流の著作権表示と MIT ライセンスをそれぞれ確認します。DADS の取得元情報も別ファイルで収録します。
+GUI セットアップでは Inno Setup 標準のライセンス画面で全文を表示し、毎回利用者が同意を選択します。サイレントセットアップでは、`InitializeSetup` で `/ACCEPTLICENSE=Apache-2.0` と一致する引数を大文字・小文字を区別せずに確認し、引数がなければインストールを開始せずに終了します。パイロット版にも同じ確認を適用します。
+
+CLI 用の `install.ps1` は検証済みのセットアップ実行ファイルと `LICENSE` と一緒に取得します。対話実行では全文を表示して `yes` の入力を求め、自動化では `-NonInteractive -AcceptLicense Apache-2.0` を求めます。同意はそのセットアップ実行に適用します。この確認は Windows セットアップの操作手順です。Apache License 2.0 が定める権利と条件はライセンス本文に従います。
 
 ## 検証用のパイロット版
 

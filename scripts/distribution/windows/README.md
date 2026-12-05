@@ -43,11 +43,27 @@ $defines = @(
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with code $LASTEXITCODE." }
 ```
 
-出力は `$buildDir\xpotato-hub-setup-x64.exe` です。配布前に Hub の `LICENSE` の著作権表示、Node.js のビルドに対応するライセンス全文、DADS の `LICENSE` と `SOURCE.json` がそれぞれ収録されていることを確認します。
+出力は `$buildDir\xpotato-hub-setup-x64.exe` です。配布前に Hub の Apache License 2.0 全文と `NOTICE`、Node.js のビルドに対応するライセンス全文、DADS の `LICENSE` と `SOURCE.json` がそれぞれ収録されていることを確認します。CLI 用には検証済みのセットアップ実行ファイルと同じ配布元から `install.ps1` と `LICENSE` も取得できるようにします。
 
 ## インストールと起動
 
-通常ユーザーでセットアップを実行すると、`%LOCALAPPDATA%\Xpotato\hub` にインストールされます。スタートメニューの **Xpotato Hub** から手動で起動し、`http://127.0.0.1:4317` を開きます。ショートカットは `--data` と `--port 4317` を指定します。MCP を利用する場合は、クライアント側でインストール済みの実行ファイル、データの絶対パス、許可するタスク ID を設定します。引数は [ローカル実行ファイルの説明](../README.md) を参照してください。
+GUI では、通常ユーザーで検証済みのセットアップ実行ファイルを開き、ライセンス画面で Apache License 2.0 の全文を確認します。同意を選択して先に進むと、`%LOCALAPPDATA%\Xpotato\hub` にインストールできます。再インストールでも同じ画面で同意を選択します。
+
+CLI では、検証済みの `xpotato-hub-setup-x64.exe`、`install.ps1`、`LICENSE` を同じフォルダーにダウンロードし、通常ユーザーの PowerShell 7 で実行します。ライセンス全文の表示後、同意する場合は `yes` と入力します。空入力、その他の回答、入力終了で中止します。
+
+```powershell
+.\install.ps1
+```
+
+自動化では事前に同じ `LICENSE` を確認し、`-NonInteractive` と `-AcceptLicense Apache-2.0` を指定します。コンソール入出力をリダイレクトする環境でも、この明示指定が必要です。パスは `-SetupPath` と `-LicensePath` で上書きでき、セットアップログの出力先は `-LogPath` で指定できます。
+
+```powershell
+.\install.ps1 -NonInteractive -AcceptLicense Apache-2.0
+```
+
+セットアップ実行ファイルを直接サイレント実行する場合は、`/SILENT` または `/VERYSILENT` に加えて `/ACCEPTLICENSE=Apache-2.0` を独立した引数として指定します。`/SUPPRESSMSGBOXES` を指定した場合にも同意が必要です。同意は各実行に適用されます。GUI は引数の有無にかかわらずライセンス画面での選択を求めます。
+
+インストール後は、スタートメニューの **Xpotato Hub** から手動で起動し、`http://127.0.0.1:4317` を開きます。ショートカットは `--data` と `--port 4317` を指定します。MCP を利用する場合は、クライアント側でインストール済みの実行ファイル、データの絶対パス、許可するタスク ID を設定します。引数は [ローカル実行ファイルの説明](../README.md) を参照してください。
 
 初回のセットアップでは、`%LOCALAPPDATA%\Xpotato\data\hub\tasks.json` が見つからない場合に限り、ディレクトリを作成して `init --data` を実行します。既存のファイルはそのまま使います。初期化に失敗した場合、通常実行ではエラーが表示され、セットアップは終了コード `10` を返します。実行ファイルがインストール済みでも、エラーの原因を解消してセットアップを再実行できます。サイレント実行時の詳細は `/LOG` で指定したログを参照します。
 
@@ -64,12 +80,19 @@ if ($LASTEXITCODE -ne 0) { throw "ISCC exited with code $LASTEXITCODE." }
 
 $pilotSetup = Join-Path $buildDir 'xpotato-hub-pilot-setup-x64.exe'
 $setupLog = Join-Path $buildDir 'pilot-setup.log'
-$setup = Start-Process -FilePath $pilotSetup -ArgumentList @(
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $setupLog + '"')
-) -Wait -PassThru -WindowStyle Hidden
-if ($setup.ExitCode -ne 0) { throw "Pilot setup exited with code $($setup.ExitCode). See $setupLog." }
+$installScript = Join-Path $repo 'scripts\distribution\windows\install.ps1'
+$hubLicense = Join-Path $repo 'LICENSE'
+& $installScript -SetupPath $pilotSetup -LicensePath $hubLicense -LogPath $setupLog `
+    -NonInteractive -AcceptLicense Apache-2.0
+if ($LASTEXITCODE -ne 0) { throw "Pilot setup exited with code $LASTEXITCODE. See $setupLog." }
 ```
 
 パイロット版は `%LOCALAPPDATA%\Xpotato\hub-pilot` を使います。AppId とプログラムグループ名は通常版と別です。ショートカットは作成せず、Windows に登録する項目はパイロット版自身のアンインストール項目だけです。サイレントモードで実行します。データパスはコンパイル時に固定され、セットアップ対象ユーザーが書き込める必要があります。このため、パイロット版はその検証環境でのみ使います。
 
 初回は `$pilotRoot\tasks.json` が生成されることを確認します。ファイルの SHA-256 と更新時刻を記録し、再インストール後とアンインストール後に照合します。パイロット版は Windows の「インストールされているアプリ」で **Xpotato Hub (Pilot)** を選んで削除できます。パイロット版の実行ファイルとアンインストール項目が消え、通常版のファイル、登録、データ、およびパイロットデータが保持されることを確認します。タスクデスクを起動して確認する場合は、パイロット版の実行ファイルに `$pilotRoot\tasks.json` の絶対パスを渡し、空きポートを指定します。
+
+## 対話操作の確認
+
+GitHub Actions では通常版とパイロット版をコンパイルし、同意引数が欠落または不正なサイレント実行、CLI のリダイレクト入力と同意引数の欠落・不正を検証します。パイロット版は CLI 経由で明示的に同意してインストールし、同梱ファイルのハッシュと再インストール・アンインストール後のデータを照合します。
+
+GUI は Windows の対話セッションで通常版を起動して確認します。`/ACCEPTLICENSE=Apache-2.0` を付けた場合もライセンス全文が表示され、初期状態のままでは先に進めないことを確認します。キャンセル後に Hub のインストール先とデータが作成されていないことを確認し、再度起動して同意を選択するとインストールできることを確認します。CLI の対話操作はインストール前の状態で実行し、全文が表示されることと、`no`、空入力、入力終了でインストール先とデータが作成されないことを確認します。
