@@ -119,16 +119,67 @@ public static class HubConsentWindows
             GetWindowThreadProcessId(window, out uint pid) != 0 && pid == (uint)process.Id;
     }
 
+    private static string WindowClass(IntPtr window)
+    {
+        var name = new StringBuilder(128);
+        return GetClassNameW(window, name, name.Capacity) != 0 ? name.ToString() : "";
+    }
+
+    private static bool IsWizardButtonClass(string windowClass)
+    {
+        return windowClass == "TNewButton" || windowClass == "Button";
+    }
+
+    private static string ReadCaption(IntPtr window)
+    {
+        var text = new StringBuilder(256);
+        if (SendMessageTimeoutW(window, GetText, (UIntPtr)text.Capacity, text, AbortIfHung, 250, out var length) == IntPtr.Zero ||
+            length.ToUInt64() >= (ulong)(text.Capacity - 1))
+            return null;
+        return System.Text.RegularExpressions.Regex.Replace(text.ToString().Replace("&", ""), @"\s+", " ").Trim();
+    }
+
+    private static bool IsNextCaption(string caption)
+    {
+        return caption == "Next" || caption == "Next >" || caption == "Next>";
+    }
+
     private static bool Matches(Process process, IntPtr window, string windowClass, string caption)
     {
         if (!Owns(process, window) || !IsWindowVisible(window))
             return false;
-        var name = new StringBuilder(128);
-        if (GetClassNameW(window, name, name.Capacity) == 0 || name.ToString() != windowClass)
+        var actualClass = WindowClass(window);
+        if (windowClass == "TNewButton" ? !IsWizardButtonClass(actualClass) : actualClass != windowClass)
             return false;
-        var text = new StringBuilder(256);
-        return SendMessageTimeoutW(window, GetText, (UIntPtr)text.Capacity, text, AbortIfHung, 250, out _) != IntPtr.Zero &&
-            text.ToString().Replace("&", "") == caption;
+        var actualCaption = ReadCaption(window);
+        return windowClass == "TNewButton" && caption == "Next >"
+            ? IsNextCaption(actualCaption) : actualCaption == caption;
+    }
+
+    private static string WizardButtonDiagnostic(Process process, IntPtr wizard)
+    {
+        if (!Owns(process, wizard) || !IsWindowVisible(wizard) || WindowClass(wizard) != "TWizardForm")
+            return "";
+
+        var buttons = new List<string>();
+        EnumChildWindows(wizard, (window, unused) =>
+        {
+            if (!Owns(process, window) || !IsWindowVisible(window) || !IsChild(wizard, window))
+                return true;
+            var windowClass = WindowClass(window);
+            if (!IsWizardButtonClass(windowClass))
+                return true;
+
+            // Emit only fixed pilot labels. Unexpected window text stays out of the CI log.
+            var caption = ReadCaption(window);
+            if (!IsNextCaption(caption) && caption != "< Back" && caption != "Cancel" &&
+                caption != "Install" && caption != "Finish")
+                caption = "<unrecognized>";
+            buttons.Add(windowClass + " '" + caption + "' enabled=" + IsWindowEnabled(window));
+            return buttons.Count < 12;
+        }, IntPtr.Zero);
+        return buttons.Count == 0 ? " Visible wizard buttons: none." :
+            " Visible wizard buttons (up to 12): " + string.Join("; ", buttons) + ".";
     }
 
     public static IntPtr WaitFor(Process process, IntPtr parent, string windowClass, string caption, int seconds)
@@ -141,7 +192,7 @@ public static class HubConsentWindows
             var matches = new List<IntPtr>();
             WindowCallback collect = (window, unused) =>
             {
-                if (Matches(process, window, windowClass, caption))
+                if ((parent == IntPtr.Zero || IsChild(parent, window)) && Matches(process, window, windowClass, caption))
                     matches.Add(window);
                 return true;
             };
@@ -157,19 +208,38 @@ public static class HubConsentWindows
             if (matches.Count == 1)
                 return matches[0];
             if (matches.Count > 1)
-                throw new InvalidOperationException("Ambiguous installer control: " + caption);
+                throw new InvalidOperationException("Ambiguous installer control: " + caption + WizardButtonDiagnostic(process, parent));
             Thread.Sleep(100);
         }
-        throw new TimeoutException("Timed out waiting for the installer control: " + caption);
+        throw new TimeoutException("Timed out waiting for the installer control: " + caption + WizardButtonDiagnostic(process, parent));
     }
 
-    public static int RadioState(Process process, IntPtr wizard, string caption)
+    private static bool RadioHasState(Process process, IntPtr wizard, IntPtr radio, string caption, uint expected)
     {
-        var radio = WaitFor(process, wizard, "TNewRadioButton", caption, 10);
-        if (!Matches(process, radio, "TNewRadioButton", caption) || !IsChild(wizard, radio) ||
-            SendMessageTimeoutW(radio, GetCheck, UIntPtr.Zero, IntPtr.Zero, AbortIfHung, 250, out var result) == IntPtr.Zero)
-            throw new InvalidOperationException("Could not read installer radio state: " + caption);
-        return (int)result.ToUInt32();
+        return IsChild(wizard, radio) && Matches(process, radio, "TNewRadioButton", caption) &&
+            SendMessageTimeoutW(radio, GetCheck, UIntPtr.Zero, IntPtr.Zero, AbortIfHung, 250, out var result) != IntPtr.Zero &&
+            result.ToUInt32() == expected;
+    }
+
+    public static void AssertLicenseSelection(Process process, IntPtr wizard, string acceptCaption, string refuseCaption, bool accepted)
+    {
+        var accept = WaitFor(process, wizard, "TNewRadioButton", acceptCaption, 10);
+        var refuse = WaitFor(process, wizard, "TNewRadioButton", refuseCaption, 10);
+        var next = WaitFor(process, wizard, "TNewButton", "Next >", 10);
+        var elapsed = Stopwatch.StartNew();
+        while (elapsed.Elapsed.TotalSeconds < 10)
+        {
+            if (!Owns(process, wizard))
+                break;
+            if (RadioHasState(process, wizard, accept, acceptCaption, accepted ? 1u : 0u) &&
+                RadioHasState(process, wizard, refuse, refuseCaption, accepted ? 0u : 1u) &&
+                IsChild(wizard, next) && Matches(process, next, "TNewButton", "Next >") &&
+                IsWindowEnabled(next) == accepted)
+                return;
+            Thread.Sleep(100);
+        }
+        throw new TimeoutException("License radios and Next did not reach the expected state for accepted=" + accepted + "." +
+            WizardButtonDiagnostic(process, wizard));
     }
 
     public static void Click(Process process, IntPtr parent, string windowClass, string caption, int seconds)
@@ -213,13 +283,7 @@ public static class HubConsentWindows
             # en-US captions from the pinned compiler. Win32 captions carry accelerator markers.
             # https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_4/Files/Default.isl
             function Assert-GuiLicenseSelection($Process, $Wizard, [bool]$Accepted) {
-                $acceptState = [HubConsentWindows]::RadioState($Process, $Wizard, $accept)
-                $refuseState = [HubConsentWindows]::RadioState($Process, $Wizard, $refuse)
-                $next = [HubConsentWindows]::WaitFor($Process, $Wizard, 'TNewButton', 'Next >', 10)
-                if ($acceptState -ne [int]$Accepted -or $refuseState -ne [int](-not $Accepted) -or
-                    [HubConsentWindows]::IsWindowEnabled($next) -ne $Accepted) {
-                    throw "Unexpected license radio or Next state for accepted=$Accepted."
-                }
+                [HubConsentWindows]::AssertLicenseSelection($Process, $Wizard, $accept, $refuse, $Accepted)
             }
 
             function Stop-OwnedProcess([Diagnostics.Process]$Process) {
