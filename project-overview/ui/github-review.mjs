@@ -39,6 +39,7 @@ function isFilesObservation(data, query) {
 
 function renderFile(doc, file) {
   const details = doc.createElement("details");
+  details.className = "lab-detail";
   const name = doc.createElement("summary");
   name.textContent = file.filename;
   const notices = {
@@ -54,6 +55,7 @@ function renderFile(doc, file) {
   }
   if (file.patch) {
     const pre = doc.createElement("pre");
+    pre.tabIndex = 0;
     pre.textContent = file.patch;
     children.push(pre);
   }
@@ -159,11 +161,13 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch) {
   });
   element("checks").replaceChildren(...data.checks.map(check => {
     const row = doc.createElement("li");
+    row.className = `github-review-check github-review-check--${check.status}`;
     row.textContent = `${check.name} · ${labels[check.status]}`;
     return row;
   }));
   element("details").hidden = false;
-  status.textContent = data.status === "no-checks" ? "取得時点で GitHub にチェック結果が見つかりませんでした。" : "";
+  status.textContent = data.status === "no-checks" ? "取得時点で GitHub にチェック結果が見つかりませんでした。" :
+    `取得したチェック結果は ${data.checks.length} 件です。各チェックが対象としたコミットは未確認です。`;
   const query = githubReviewFilesQuery(data);
   if (query !== null) enableFilePreviews(doc, element, query, isCurrent, fetchImpl);
 }

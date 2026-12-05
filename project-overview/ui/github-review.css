@@ -1,29 +1,129 @@
 #github-review {
+  box-sizing: border-box;
+  padding-inline: max(var(--spacing-gutter), env(safe-area-inset-left))
+    max(var(--spacing-gutter), env(safe-area-inset-right));
   overflow-wrap: anywhere;
 }
 
-#github-review dd {
+.github-review-identity p {
+  margin: 0;
+}
+
+.github-review-identity p:empty,
+.github-review-identity:not(:has(a:not([hidden]), p:not(:empty))) {
+  display: none;
+}
+
+.github-review-stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+  margin: 0.65rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.github-review-stages a {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-block-size: max(44px, var(--spacing-target));
+  padding: 0.35rem;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: var(--color-canvas);
+  color: var(--color-accent);
+  font-size: 0.8rem;
+  font-weight: 680;
+  line-height: 1.4;
+  text-align: center;
+}
+
+#github-review :is(a, pre):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+#github-review-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.github-review-check {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: var(--color-canvas);
+  color: var(--color-muted);
+  font-size: 0.8rem;
+  font-weight: 680;
+  line-height: 1.45;
+}
+
+.github-review-check--success {
+  color: var(--color-settled);
+}
+
+.github-review-check:is(.github-review-check--pending, .github-review-check--action_required) {
+  color: var(--color-warning);
+}
+
+.github-review-check:is(.github-review-check--failure, .github-review-check--timed_out,
+  .github-review-check--error, .github-review-check--startup_failure) {
+  color: var(--color-critical);
+}
+
+#github-review-details dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.45rem 0.75rem;
+  margin: 0 0 0.75rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+#github-review-details dt {
+  color: var(--color-muted);
+}
+
+#github-review-details dd {
   margin-inline-start: 0;
 }
 
-#github-review-files-controls {
-  margin-block-start: 1rem;
+#github-review-files-button {
+  inline-size: auto;
+  padding-inline: 0.75rem;
 }
 
-#github-review-files-list details + details {
+#github-review-files-status:not(:empty) {
   margin-block-start: 0.5rem;
 }
 
-#github-review-files-list summary {
-  cursor: pointer;
+#github-review-files-controls:not([hidden]) + .github-review-files-unavailable {
+  display: none;
 }
 
 #github-review-files-list pre {
+  box-sizing: border-box;
   max-inline-size: 100%;
   max-block-size: 24rem;
-  margin-block: 0.5rem;
-  padding: 0.5rem;
   overflow: auto;
+  overflow-wrap: normal;
   white-space: pre;
-  border: 1px solid currentColor;
+}
+
+.github-review-policy {
+  padding: 0.55rem 0.75rem;
+  border-inline-start: 2px solid var(--color-warning);
+  background: var(--color-canvas);
+}
+
+.github-review-policy p {
+  margin-block: 0.25rem 0;
 }
