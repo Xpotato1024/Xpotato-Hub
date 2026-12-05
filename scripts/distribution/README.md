@@ -4,10 +4,13 @@ Build from this checkout on Windows x64 with an official Node.js 26 build that s
 
 ```powershell
 node scripts/distribution/build.mjs C:\local-builds\hub
+& C:\local-builds\hub\xpotato-hub.exe init --data C:\hub-work\tasks.json
 & C:\local-builds\hub\xpotato-hub.exe --data C:\hub-work\tasks.json --port 4317
 ```
 
-The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. Supply an existing, valid Hub JSON file explicitly. UI updates use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. Read the URL from stdout when using `--port 0`. Press Ctrl+C to stop and remove the unpacked application files.
+On first run, use `init --data` with the absolute path to a new file in an existing directory. In the example, `C:\hub-work` must already exist. The command writes a blank Hub JSON v1 file with UTC timestamps and exits without starting HTTP. It refuses existing destinations, including symbolic links. If you already have a valid Hub JSON file, use its path directly in the Web command.
+
+The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. The Web command requires an explicit, existing Hub JSON file. UI updates use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. Read the URL from stdout when using `--port 0`. Press Ctrl+C to stop and remove the unpacked application files.
 
 ## ローカルの読み取り専用 MCP
 
@@ -28,7 +31,7 @@ MCP は標準入出力で通信します。HTTP リスナーは起動せず、�
 
 ## 実行ファイルのテスト
 
-`HUB_SEA_TEST_EXE` に実行ファイルの絶対パスを設定します。HTTP のスモークテストには `HUB_SEA_TEST_DATA` に有効なテスト用 Hub JSON を指定します。MCP の通信テストには `HUB_SEA_TEST_MCP_DATA` に、ワークフローがなく、異なる ID のタスクをちょうど 2 件含む有効な合成 Hub JSON を指定します。MCP テストはそのコピーを使い、公開ツールが `hub_tasks_list` のみで、空の引数 `{}` で呼び出すと許可した 1 件が実行状態 `unregistered` で返ることを確認します。許可範囲外の ID や存在しない ID を引数に渡した呼び出しと、更新の試行が拒否されることも確認します。
+`HUB_SEA_TEST_EXE` に実行ファイルの絶対パスを設定します。`init` のテストでは、絶対パスへの新規作成、引数や作成先が不正な場合の拒否、同じパスで再実行しても内容が変わらないこと、作成したファイルを Web で開けることを確認します。既存のテスト用 Hub JSON を使う追加の HTTP スモークテストには `HUB_SEA_TEST_DATA` を設定します。MCP の通信テストには `HUB_SEA_TEST_MCP_DATA` に、ワークフローがなく、異なる ID のタスクをちょうど 2 件含む有効な合成 Hub JSON を指定します。MCP テストはそのコピーを使い、公開ツールが `hub_tasks_list` のみで、空の引数 `{}` で呼び出すと許可した 1 件が実行状態 `unregistered` で返ることを確認します。許可範囲外の ID や存在しない ID を引数に渡した呼び出しと、更新の試行が拒否されることも確認します。
 
 ```powershell
 node --test scripts/distribution/sea.test.mjs

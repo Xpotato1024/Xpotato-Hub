@@ -3,9 +3,12 @@ const { createRequire } = require('node:module');
 const { getAsset, getAssetKeys, isSea } = require('node:sea');
 const { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { dirname, join } = require('node:path');
+const { dirname, join, parse: parsePath } = require('node:path');
 
-const usage = 'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]';
+const usage = [
+  'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]',
+  '       xpotato-hub.exe init --data <absolute new JSON file>',
+].join('\n');
 
 function parse(args) {
   const options = new Map();
@@ -25,12 +28,42 @@ function fail(message) {
   process.exitCode = 1;
 }
 
+function initialize(args) {
+  const [flag, dataPath] = args;
+  if (args.length !== 2 || flag !== '--data' || !dataPath) return fail(usage);
+
+  // Windows also treats a single leading slash as absolute, relative to the current drive.
+  const { root, base } = parsePath(dataPath);
+  if (root.length <= 1 || !base || /^[\\/]{2}\.[\\/]/.test(root) || dataPath.slice(root.length).includes(':')) {
+    return fail(usage);
+  }
+
+  const now = new Date().toISOString();
+  const data = {
+    schemaVersion: 1,
+    revision: 1,
+    seededAt: now,
+    updatedAt: now,
+    sourceNote: '',
+    sourceThread: null,
+    tasks: [],
+    history: [],
+  };
+  try {
+    writeFileSync(dataPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+  } catch {
+    fail('Could not initialize Hub data. The --data path must name a new file in an existing directory.');
+  }
+}
+
 async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return console.log(usage);
   const mcp = args[0] === 'mcp';
-  const options = mcp ? undefined : parse(args);
-  if (!mcp && !options) return fail(usage);
+  const init = args[0] === 'init';
+  const options = mcp || init ? undefined : parse(args);
+  if (!mcp && !init && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
+  if (init) return initialize(args.slice(1));
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();

@@ -39,13 +39,36 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   const run = args => runExe(work, env, args);
   const help = run(['--help']);
   assert.equal(help.status, 0);
-  assert.equal(help.stdout, 'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]\n');
+  assert.equal(help.stdout, [
+    'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]',
+    '       xpotato-hub.exe init --data <absolute new JSON file>',
+    '',
+  ].join('\n'));
   assertSeaStderr(help.stderr);
   assert.equal(run([]).status, 1);
   const missing = run(['--data', join(work, 'private-file.json'), '--port', '0']);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /must exist/);
   assert.doesNotMatch(missing.stdout + missing.stderr, /private-file/);
+}));
+
+test('SEA init rejects missing or invalid arguments and destinations', { skip: !exe }, () => withTemp((work, env) => {
+  const dataPath = join(work, 'tasks.json');
+  for (const args of [
+    ['init'],
+    ['init', '--data'],
+    ['init', '--data', 'relative.json'],
+    ['init', '--data', '\\drive-relative.json'],
+    ['init', '--data', dataPath, '--port', '0'],
+    ['init', '--data', work],
+    ['init', '--data', join(work, 'missing-parent', 'tasks.json')],
+  ]) {
+    const result = runExe(work, env, args);
+    assert.equal(result.status, 1, JSON.stringify(args));
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /Usage:|Could not initialize Hub data/);
+  }
+  assert.deepEqual(readdirSync(work), []);
 }));
 
 test('SEA executable rejects a wildcard MCP scope without writing to stdout', { skip: !exe }, () => withTemp((work, env) => {
@@ -119,8 +142,8 @@ test('SEA executable serves scoped read-only MCP over stdio', { skip: !exe || !m
   assert.ok(mutation.error || mutation.result?.isError === true, 'Expected the mutation attempt to be rejected.');
 }));
 
-test('SEA executable serves the embedded UI and explicit data over IPv4 loopback', { skip: !exe || !data }, () => withTemp(async (work, env) => {
-  const child = spawn(resolve(exe), ['--data', resolve(data), '--port', '0'], {
+async function assertServed(work, env, dataPath, expectedTasks) {
+  const child = spawn(resolve(exe), ['--data', dataPath, '--port', '0'], {
     cwd: work, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
   });
   const closed = new Promise(resolveClose => child.once('close', resolveClose));
@@ -135,12 +158,53 @@ test('SEA executable serves the embedded UI and explicit data over IPv4 loopback
     for (const path of ['/', '/app.mjs', '/model.mjs', '/style.css', '/api/tasks']) {
       const response = await fetch(base + path, { signal: AbortSignal.timeout(5_000) });
       assert.equal(response.status, 200, path);
-      if (path === '/api/tasks') assert.ok(Array.isArray((await response.json()).tasks));
-      else assert.ok((await response.text()).length > 0, path);
+      if (path === '/api/tasks') {
+        const { tasks } = await response.json();
+        assert.ok(Array.isArray(tasks));
+        if (expectedTasks !== undefined) assert.deepEqual(tasks, expectedTasks);
+      } else {
+        assert.ok((await response.text()).length > 0, path);
+      }
     }
   } finally {
     output.close();
     if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
     await closed;
   }
+}
+
+test('SEA executable serves the embedded UI and explicit data over IPv4 loopback', { skip: !exe || !data }, () => withTemp((work, env) => (
+  assertServed(work, env, resolve(data))
+)));
+
+test('SEA init creates a blank Hub file once and Web serves it', { skip: !exe }, () => withTemp(async (work, env) => {
+  const dataPath = join(work, 'new hub.json');
+  const args = ['init', '--data', dataPath];
+  const initialized = runExe(work, env, args);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  assert.equal(initialized.stdout, '');
+  assertSeaStderr(initialized.stderr);
+
+  const original = readFileSync(dataPath);
+  const blank = JSON.parse(original.toString('utf8'));
+  assert.equal(blank.seededAt, new Date(blank.seededAt).toISOString());
+  assert.deepEqual(blank, {
+    schemaVersion: 1,
+    revision: 1,
+    seededAt: blank.seededAt,
+    updatedAt: blank.seededAt,
+    sourceNote: '',
+    sourceThread: null,
+    tasks: [],
+    history: [],
+  });
+
+  const repeated = runExe(work, env, args);
+  assert.equal(repeated.status, 1);
+  assert.equal(repeated.stdout, '');
+  assert.match(repeated.stderr, /must name a new file/);
+  assert.deepEqual(readFileSync(dataPath), original);
+  assert.deepEqual(readdirSync(work), ['new hub.json']);
+
+  await assertServed(work, env, dataPath, []);
 }));
