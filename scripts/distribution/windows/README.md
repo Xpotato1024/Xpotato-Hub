@@ -33,10 +33,21 @@ if ((Get-FileHash -LiteralPath $dadsLicense -Algorithm SHA256).Hash -ne $dadsSou
     throw 'The DADS LICENSE does not match SOURCE.json.'
 }
 
+$hubLicense = Join-Path $buildDir 'LICENSE'
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$licenseText = $utf8.GetString([IO.File]::ReadAllBytes((Join-Path $repo 'LICENSE')))
+$licenseText = $licenseText.Replace("`r`n", "`n").Replace("`r", "`n")
+if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($licenseText))) -cne
+    'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30') {
+    throw 'The LICENSE file does not match the official Apache License 2.0 text.'
+}
+[IO.File]::WriteAllText($hubLicense, $licenseText, $utf8)
+
 $iss = Join-Path $repo 'scripts\distribution\windows\hub.iss'
 $defines = @(
     "/DHubExePath=$hubExe"
     "/DNodeLicensePath=$nodeLicense"
+    "/DHubLicensePath=$hubLicense"
     "/DHubOutputDir=$buildDir"
 )
 & $iscc @defines $iss
@@ -49,7 +60,9 @@ if ($LASTEXITCODE -ne 0) { throw "ISCC exited with code $LASTEXITCODE." }
 
 GUI では、通常ユーザーで検証済みのセットアップ実行ファイルを開き、ライセンス画面で Apache License 2.0 の全文を確認します。同意を選択して先に進むと、`%LOCALAPPDATA%\Xpotato\hub` にインストールできます。再インストールでも同じ画面で同意を選択します。
 
-CLI では、検証済みの `xpotato-hub-setup-x64.exe`、`install.ps1`、`LICENSE` を同じフォルダーにダウンロードし、通常ユーザーの PowerShell 7 で実行します。ライセンス全文の表示後、同意する場合は `yes` と入力します。空入力、その他の回答、入力終了で中止します。
+CLI では、検証済みの `xpotato-hub-setup-x64.exe`、`install.ps1`、`LICENSE` を同じフォルダーにダウンロードし、通常ユーザーの PowerShell 7 で実行します。CLI は対話・非対話の両方で `LICENSE` を UTF-8 として読み、改行を LF に揃えた全文の SHA-256 を公式原文の値と照合します。不一致の場合は終了コード `2` で中止します。この照合の対象はライセンス本文です。[Apache License 2.0 の公式原文](https://www.apache.org/licenses/LICENSE-2.0.txt)
+
+対話モードではライセンス全文の表示後、同意する場合は `yes` と入力します。空入力、その他の回答、入力終了で中止します。
 
 ```powershell
 .\install.ps1
@@ -81,7 +94,6 @@ if ($LASTEXITCODE -ne 0) { throw "ISCC exited with code $LASTEXITCODE." }
 $pilotSetup = Join-Path $buildDir 'xpotato-hub-pilot-setup-x64.exe'
 $setupLog = Join-Path $buildDir 'pilot-setup.log'
 $installScript = Join-Path $repo 'scripts\distribution\windows\install.ps1'
-$hubLicense = Join-Path $repo 'LICENSE'
 & $installScript -SetupPath $pilotSetup -LicensePath $hubLicense -LogPath $setupLog `
     -NonInteractive -AcceptLicense Apache-2.0
 if ($LASTEXITCODE -ne 0) { throw "Pilot setup exited with code $LASTEXITCODE. See $setupLog." }
@@ -93,6 +105,8 @@ if ($LASTEXITCODE -ne 0) { throw "Pilot setup exited with code $LASTEXITCODE. Se
 
 ## 対話操作の確認
 
-GitHub Actions では通常版とパイロット版をコンパイルし、同意引数が欠落または不正なサイレント実行、CLI のリダイレクト入力と同意引数の欠落・不正を検証します。パイロット版は CLI 経由で明示的に同意してインストールし、同梱ファイルのハッシュと再インストール・アンインストール後のデータを照合します。
+GitHub Actions では通常版とパイロット版をコンパイルし、同意引数が欠落または不正なサイレント実行、CLI のリダイレクト入力と同意引数の欠落・不正を検証します。改変した `LICENSE` を CLI に渡すと、対話モードを指定した呼び出しと、同意引数付きの非対話実行の両方が終了コード `2` を返し、セットアップログ、インストール先、データが作成されないことを確認します。パイロット版は CLI 経由で明示的に同意してインストールし、同梱ファイルのハッシュと再インストール・アンインストール後のデータを照合します。
+
+通常版とパイロット版の Inno Setup は、CI が SHA-256 で照合した同じ `LICENSE` ファイルをライセンス画面とインストール先へのコピーに使います。スモークテスト成功後、同じ出力から通常版の `xpotato-hub-setup-x64.exe`、`install.ps1`、`LICENSE`、`NOTICE` を `xpotato-hub-windows-x64-qa.zip` の直下にまとめます。プライベートリポジトリでは、ZIP を検証用の GitHub Actions 成果物として実行結果の Artifacts 欄に掲載します。保持期間は 3 日です。[アップロードアクションの固定コミット](https://github.com/actions/upload-artifact/commit/bbbca2ddaa5d8feaa63e36b76fdaad77386f024f)
 
 GUI は Windows の対話セッションで通常版を起動して確認します。`/ACCEPTLICENSE=Apache-2.0` を付けた場合もライセンス全文が表示され、初期状態のままでは先に進めないことを確認します。キャンセル後に Hub のインストール先とデータが作成されていないことを確認し、再度起動して同意を選択するとインストールできることを確認します。CLI の対話操作はインストール前の状態で実行し、全文が表示されることと、`no`、空入力、入力終了でインストール先とデータが作成されないことを確認します。

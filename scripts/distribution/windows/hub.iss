@@ -7,6 +7,9 @@
 #ifndef HubOutputDir
   #error Supply HubOutputDir as an absolute directory outside the checkout.
 #endif
+#ifndef HubLicensePath
+  #error Supply HubLicensePath as the absolute path to the verified Apache License 2.0 file.
+#endif
 
 #define HubVersion "1.0.0"
 #ifdef PilotDataRoot
@@ -27,7 +30,7 @@
 AppId={#HubAppId}
 AppName={#HubName}
 AppVersion={#HubVersion}
-LicenseFile=..\..\..\LICENSE
+LicenseFile={#HubLicensePath}
 DefaultDirName={#HubInstallDir}
 DefaultGroupName={#HubGroup}
 PrivilegesRequired=lowest
@@ -46,7 +49,7 @@ OutputBaseFilename={#HubOutputName}
 
 [Files]
 Source: "{#HubExePath}"; DestDir: "{app}"; DestName: "xpotato-hub.exe"; Flags: ignoreversion
-Source: "..\..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#HubLicensePath}"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
 Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#NodeLicensePath}"; DestDir: "{app}\licenses"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion

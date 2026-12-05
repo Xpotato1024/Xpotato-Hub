@@ -1,3 +1,8 @@
+param(
+    [Parameter(Mandatory)]
+    [string]$ArchivePath
+)
+
 $ErrorActionPreference = 'Stop'
 
 function Assert-FileHash {
@@ -24,12 +29,11 @@ function Invoke-InstallerCli {
     param([string[]]$Arguments, [int]$ExpectedExitCode, [string]$LogPath, [switch]$RedirectDecline)
 
     $shell = Join-Path $PSHOME 'pwsh.exe'
-    $script = Join-Path $PSScriptRoot 'install.ps1'
     $startInfo = [Diagnostics.ProcessStartInfo]::new($shell)
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $startInfo.RedirectStandardInput = $RedirectDecline.IsPresent
-    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $script) + $Arguments)) {
+    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $cliScript) + $Arguments)) {
         $startInfo.ArgumentList.Add($argument)
     }
     $process = [Diagnostics.Process]::Start($startInfo)
@@ -66,6 +70,13 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     throw 'Run this smoke test on the Windows GitHub Actions runner with an absolute RUNNER_TEMP.'
 }
 
+$expectedArchivePath = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'xpotato-hub-windows-x64-qa.zip'))
+if (-not [IO.Path]::IsPathFullyQualified($ArchivePath) -or
+    -not [string]::Equals([IO.Path]::GetFullPath($ArchivePath), $expectedArchivePath, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Supply the absolute path to xpotato-hub-windows-x64-qa.zip directly under RUNNER_TEMP.'
+}
+$ArchivePath = $expectedArchivePath
+
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $pilotDir = Join-Path $env:LOCALAPPDATA 'Xpotato\hub-pilot'
 $productionDir = Join-Path $env:LOCALAPPDATA 'Xpotato\hub'
@@ -101,9 +112,20 @@ try {
 
     $hubExe = Join-Path $output 'xpotato-hub.exe'
     $nodeLicense = Join-Path $nodeDir 'LICENSE'
+    $cliLicense = Join-Path $output 'LICENSE'
+    $cliScript = Join-Path $output 'install.ps1'
+    $notice = Join-Path $output 'NOTICE'
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $licenseText = $utf8.GetString([IO.File]::ReadAllBytes((Join-Path $repo 'LICENSE')))
+    $licenseText = $licenseText.Replace("`r`n", "`n").Replace("`r", "`n")
+    [IO.File]::WriteAllText($cliLicense, $licenseText, $utf8)
+    Assert-FileHash $cliLicense 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -Destination $cliScript
+    Copy-Item -LiteralPath (Join-Path $repo 'NOTICE') -Destination $notice
+
     $iscc = Join-Path $compilerDir 'ISCC.exe'
     $iss = Join-Path $PSScriptRoot 'hub.iss'
-    $defines = @("/DHubExePath=$hubExe", "/DNodeLicensePath=$nodeLicense", "/DHubOutputDir=$output")
+    $defines = @("/DHubExePath=$hubExe", "/DNodeLicensePath=$nodeLicense", "/DHubLicensePath=$cliLicense", "/DHubOutputDir=$output")
     & $iscc @defines $iss
     if ($LASTEXITCODE -ne 0) { throw "Production installer compilation exited with code $LASTEXITCODE." }
     $productionSetup = Join-Path $output 'xpotato-hub-setup-x64.exe'
@@ -128,8 +150,16 @@ try {
         Assert-NoHubInstallation $hubPaths
     }
 
-    $cliLicense = Join-Path $output 'LICENSE'
-    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination $cliLicense
+    $wrongLicense = Join-Path $work 'wrong LICENSE.txt'
+    [IO.File]::WriteAllText($wrongLicense, ($licenseText + 'Changed text.'), $utf8)
+    $wrongLicenseLog = Join-Path $work 'wrong license setup.log'
+    $wrongLicensePaths = @('-SetupPath', $pilotSetup, '-LicensePath', $wrongLicense, '-LogPath', $wrongLicenseLog)
+    Invoke-InstallerCli -Arguments $wrongLicensePaths -ExpectedExitCode 2 -RedirectDecline -LogPath $wrongLicenseLog
+    Assert-NoHubInstallation ($hubPaths + $wrongLicenseLog)
+    Invoke-InstallerCli -Arguments ($wrongLicensePaths + @('-NonInteractive', '-AcceptLicense', 'Apache-2.0')) `
+        -ExpectedExitCode 2 -LogPath $wrongLicenseLog
+    Assert-NoHubInstallation ($hubPaths + $wrongLicenseLog)
+
     $cliPaths = @('-SetupPath', $pilotSetup, '-LicensePath', $cliLicense)
     Invoke-InstallerCli -Arguments $cliPaths -ExpectedExitCode 3 -RedirectDecline
     Assert-NoHubInstallation $hubPaths
@@ -144,8 +174,8 @@ try {
 
     $installedFiles = @{
         'xpotato-hub.exe' = $hubExe
-        'LICENSE' = Join-Path $repo 'LICENSE'
-        'NOTICE' = Join-Path $repo 'NOTICE'
+        'LICENSE' = $cliLicense
+        'NOTICE' = $notice
         'THIRD_PARTY_NOTICES.md' = Join-Path $repo 'THIRD_PARTY_NOTICES.md'
         'licenses/Node-LICENSE.txt' = $nodeLicense
         'licenses/DADS-LICENSE.txt' = Join-Path $repo 'third_party/dads/LICENSE'
@@ -187,6 +217,9 @@ try {
     if (Test-Path -LiteralPath $pilotDir) {
         throw "The pilot installation directory remains after uninstall: $pilotDir"
     }
+    Assert-NoHubInstallation @($productionDir, $productionData)
+
+    Compress-Archive -LiteralPath @($productionSetup, $cliScript, $cliLicense, $notice) -DestinationPath $ArchivePath
 } finally {
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
