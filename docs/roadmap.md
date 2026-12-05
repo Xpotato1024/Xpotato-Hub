@@ -45,6 +45,8 @@ Cloudflare はローカルの入口を転送せず、本人限定 Access を通�
 
 #### Windows で確認できた範囲（正式リリース前）
 
+**最新の受入結果。** 本文の下に残る初回の制約に対し、Windowsの検証端末ではCodex起動時だけMXCサンドボックスを指定し、同じ隔離タスクで引き受けから編集、Codex自身によるテスト成功、結果提出、ブラウザーでの受理まで確認した。[運用手順のPR #53](https://github.com/Xpotato1024/Xpotato-Hub/pull/53) を参照。対話GUIも[隔離Windows CI](https://github.com/Xpotato1024/Xpotato-Hub/actions/runs/47524277159) で、拒否時の無変更、同意後の導入、アンインストール後の台帳保持を確認した。[PR #54](https://github.com/Xpotato1024/Xpotato-Hub/pull/54) はレビュー待ち。別端末・WSL上のCodexの自律実行は未確認。Cloudflare接続・正式配布・業務上の承認は対象外。
+
 - 今回追加した再接続復旧は、実際のネイティブ Codex で確認した。作業を取得して進捗を報告した最初のプロセスを終了し、同じ適格なローカル ID の第2プロセスで `ownRun` を読み取り、同じ run に結果を提出した。ブラウザーでは模擬の人間レビュアーとして結果を受理し、run ID と業務ステータスは変わらなかった。テストは全347件成功した。[PR #53](https://github.com/Xpotato1024/Xpotato-Hub/pull/53)
 - GUI 同意パイロットはドラフトで、Windows CI は未確認。LLM-01 では実際の非公開配布物をコマンドラインから実行し、Apache ライセンス条項を表示して同意を拒否すると、アプリも台帳も作成されなかった。[PR #54](https://github.com/Xpotato1024/Xpotato-Hub/pull/54)
 - ネイティブ Windows シェルは、LLM-01 では登録済み Core プロセスのパッケージ ID 欠落、WS-01 では App Runtime のプロビジョニングサービスが利用できずフォールバックが拒否されたことで起動できなかった。LLM-01 の WSL 認証も期限切れだった。ワークステーションでの試験が承認されたら、サンドボックスを維持し、当初の試験をネイティブ Codex が自律的にシェルを起動するところから実施する。試験範囲は当初の手順に限る。
