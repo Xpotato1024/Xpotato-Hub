@@ -1,45 +1,28 @@
 # Xpotato-Hub
 
-個人の作業と暮らしの情報を集約するローカルアプリです。現在は日本語のタスク一覧を提供します。将来はカレンダーや部屋のスマートデバイスなどを統合できる拠点を目指します。今回、スマートデバイス機能の実装や接続は行っていません。
+個人のタスクと作業履歴を管理するローカルアプリです。
 
-保存場所は **D:\Xpotato-apps\xpotato-hub**。Node.js 22以上で動くHTML/CSS/JavaScript構成で、追加frameworkやパッケージは不要です。
+- **ローカル Hub**では、同じ端末の `localhost:4317` からタスクを編集できます。設定済みの Tailscale IPv4 の入口は閲覧専用です。[起動・停止と確認手順](docs/runbooks/local-operations.md)
+- **プロジェクト概要デモ**では、架空データで進捗、PR・CI 表示、模擬レビューを試せます。[デモの操作と検証](project-overview/README.md)
+- **GitHub App の接続検証**は、運用担当者が別途行った読み取り専用の確認です。CLI はレビュー中の [PR #22](https://github.com/Xpotato1024/Xpotato-Hub/pull/22) にあり、概要画面への接続は未実施です。[検証結果](docs/architecture/overview.md#github-app-の読み取り専用検証)
 
-[文書一覧](docs/README.md)から設計・運用・判断記録を参照できます。[プロジェクト概要デモ](project-overview/README.md)では、架空データで進捗やPR・CI、模擬レビューを試せます。
+## デモを起動する
 
-## 起動・停止
+Node.js 24 を使い、リポジトリのルートから実行します。個人原本や Tailscale の設定は不要です。
 
-```powershell
-Set-Location 'D:\Xpotato-apps\xpotato-hub'
-powershell -NoProfile -File scripts/run.ps1 start
-powershell -NoProfile -File scripts/run.ps1 status
-powershell -NoProfile -File scripts/run.ps1 stop
+```sh
+cd project-overview
+node server.mjs
 ```
 
-localhost:4317は編集用、Tailscale IPv4:4319は閲覧専用です。現在の正確なURLと起動processはGit対象外のruntime/processes.jsonに記録します。Tailscale入口のアクセス範囲は既存ACLに従い、本人アカウント照合はありません。LAN/wildcardにはbindせず、ACL/firewall/service永続化を変更しません。再起動後は手動で起動します。
+既定では [http://127.0.0.1:4173/](http://127.0.0.1:4173/) で開けます。終了は Ctrl+C です。ビルド済み CSS を同梱しているため、起動に `npm install` は不要です。CSS を再生成するときは、先に `npm ci` を実行します。[CSS の再生成と検証](project-overview/README.md#検証とスタイル)
 
-## 原本とGitの境界
+## タスクを管理する
 
-runtime/data/tasks.jsonが唯一の個人原本です。タスクと変更前後の履歴を保持し、更新時にruntime/data/backupsへsnapshotを保存します。手入力・明示更新方式で、自動同期はありません。未確認を完了扱いにしません。
+個人原本は Git 管理外の `runtime/data/tasks.json` です。更新時のバックアップは `runtime/data/backups` に保存されます。タスクは手入力で明示的に更新し、自動同期は行いません。[タスクの更新手順](docs/runbooks/task-updates.md)
 
-コード・架空テストfixture・一般的な運用文書だけをGit管理します。個人原本、履歴、ネットワーク設定、ログ、スクリーンショット、旧運用記録はruntime/に置き、Gitから除外します。架空のconfig例は設定値を実環境に合わせてruntime/configに保存して使用します。
+「あなたの対応」から作業を確認し、「プロジェクト」で状態の内訳、「全タスク」で検索と絞り込みを確認できます。タスク詳細から戻ると、元の条件と位置に復帰します。[タスク画面の設計](docs/decisions/ADR-0102-task-navigation.md)
 
-```powershell
-node --test
-node scripts/data.mjs validate
-node scripts/check-text.mjs
-node scripts/verify-direct-view.mjs
-```
+実行台帳では、実行の登録、進捗、結果、本人による確認を、タスクの業務状態と分けて記録します。[実行台帳の操作・回復](docs/runbooks/execution-ledger.md)
 
-Git管理先は本人が作成したprivate repository [Xpotato1024/Xpotato-Hub](https://github.com/Xpotato1024/Xpotato-Hub)です。Git操作は親AGENTS.mdに従いWSLで行い、feature branchとPull Requestを使用します。GitHubの初期README・履歴を保持し、元のローカル実装履歴を残した別の送信用履歴で実接続先を一般化しています。ローカルcommitのauthorはrepo-localのCodex / codex@localhostで、global設定は変更しません。
-
-GitHubからcloneしたコードには個人task原本やruntime設定は含まれません。実データを使う場合は、本人が管理するローカル原本をGit対象外のruntime/data/tasks.jsonへ明示的に配置し、[更新手順](docs/runbooks/task-updates.md)に従って検証します。自動同期・MCP接続・外部公開は未実施です。
-
-[更新手順](docs/runbooks/task-updates.md)と[起動・移行・rollback](docs/runbooks/local-operations.md)を参照してください。
-
-画面はDADSの公式HTMLサンプルを部分採用しています。[採用元・license・設計判断・実測QA](docs/decisions/ADR-0101-dads-adoption.md)を参照してください。個人データの写るQA画像はruntime/qaに保存し、Gitから除外します。
-
-画面の入口は「あなたの対応」です。「プロジェクト」で状態の内訳、「全タスク」で検索と絞込を確認できます。task詳細から戻ると元の条件と位置へ復帰します。[再設計の理由と検証](docs/decisions/ADR-0102-task-navigation.md)に記録しています。比較画像はGit外のruntime/qa/redesign/report.htmlで閲覧できます。
-
-カンバン・実行台帳では、実行登録・claim・進捗・session・結果・本人確認とevent logを業務状態から分けて管理します。既存44件の実行履歴は推測せず未登録と表示します。[台帳の操作・回復](docs/runbooks/execution-ledger.md)と[MCP準備の記録](docs/history/execution-ledger-2026-10-07.md)を参照してください。外部通知・dot接続・自動実行は未接続です。
-
-既存UIの説明整理とreflowの判断は[ADR-0103（旧 ADR-003）](docs/decisions/ADR-0103-readable-ui.md)、架空fixtureによる実測と再現手順は[可読性QA](docs/history/ui-readability.md)に記録します。
+構成、設計判断、過去の検証記録は [文書一覧](docs/README.md) を参照してください。

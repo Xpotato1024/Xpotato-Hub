@@ -1,32 +1,46 @@
-# 起動・移行・rollback
+# ローカル Hub の運用
 
-## 通常運用
+## 初回の準備
 
-scripts/run.ps1のstartは原本を検証し、編集serverと閲覧専用serverを通常ユーザーprocessとして起動します。portが既に使われていたら二重起動しません。process ID、実scriptの絶対パス、正確な閲覧URLをruntime/processes.jsonへ保存し、ログをruntime/logsへ保存します。
+個人ファイルなしで画面を試す場合は、Node.js 24 で [プロジェクト概要デモ](../../project-overview/README.md) を起動します。
 
-stopは登録PIDだけを対象とし、実processがnode.exeでありcommand lineがこのrepositoryのscript絶対パスを含むことを確認します。PIDが再利用されていたら停止しません。既存サービス、他のnode、Tailscale serviceは対象外です。
+ローカル Hub を起動する場合は、Windows の PowerShell で `node.exe` を実行できるようにします。新規クローンには個人原本と実環境の設定は含まれません。次の前提がそろってから起動します。
+
+- `runtime/data/tasks.json` に本人が管理する既存の原本が利用できる状態にします。原本の配置・更新は本人が明示的に判断し、[タスクの更新手順](task-updates.md)に従います。
+- `runtime/config/tailnet-view.json` に、運用担当者が確認した実環境の設定を用意します。[設定例](../../config/tailnet-view.example.json)は項目の確認に使います。`listenIP` は対象端末に割り当て済みで利用が承認された Tailscale IPv4、`listenPort` は承認済みの閲覧用ポート、`backendPort` は編集サーバーの `4317` です。`4319` は閲覧ポートの例です。
+- 編集用の `4317` と設定した閲覧用ポートが空いていることを確認します。実環境の設定や閲覧経路の承認がそろっていない場合は、運用担当者に確認します。
+
+現行の `scripts/run.ps1` は操作を分岐する前に `runtime/config/tailnet-view.json` を読み込み、JSON として解析します。`start`、`status`、`stop` のすべてにこのファイルが必要です。
+
+## 検証と起動
+
+チェックアウトのルートから実行します。`start` も原本を検証し、失敗した場合や対象ポートが使用中の場合は起動を中止します。
 
 ```powershell
-Set-Location 'D:\Xpotato-apps\xpotato-hub'
+node scripts/data.mjs validate
 powershell -NoProfile -File scripts/run.ps1 start
+```
+
+起動処理は編集用の `server.mjs` と閲覧用の `tailnet-view.mjs` を通常ユーザーのプロセスとして開始します。PID、スクリプトの絶対パス、ポート、閲覧 URL は `runtime/processes.json`、標準出力と標準エラーは `runtime/logs/` に記録します。
+
+編集の入口は `http://localhost:4317/` です。閲覧の入口は設定済みの Tailscale IPv4 と閲覧用ポートで、GET と HEAD のみを受け付け、Host の IP・ポートと Origin を制限します。アクセス範囲は既存の tailnet ACL に従います。アプリでの本人アカウント照合はありません。LAN や全インターフェースへのバインド、ACL・ファイアウォールの変更、サービスの永続化には個別の承認が必要です。この手順では既存の入口を使い、端末の再起動後は手動で起動します。
+
+## 稼働確認と停止
+
+```powershell
 powershell -NoProfile -File scripts/run.ps1 status
+```
+
+`status` は保存済みの起動情報を表示します。停止後も記録は残ります。稼働を確認するには、記録した PID とスクリプトの絶対パスを Windows のプロセス情報と照合し、対象ポートの待ち受け PID が一致することを確認します。続けて同じ端末から編集 URL を開き、許可された tailnet 端末から記録済みの閲覧 URL を開きます。どちらも表示の確認までとし、原本を更新する必要はありません。応答しない場合は `runtime/logs/` の該当ロールのログを確認します。
+
+```powershell
 powershell -NoProfile -File scripts/run.ps1 stop
 ```
 
-localhost編集はserver.mjs、直接IP閲覧はtailnet-view.mjsです。閲覧用はGET/HEADだけ、exact IP:port HostとOriginの制限を保持します。アクセス範囲は既存tailnet ACLです。OS serviceやscheduled taskは新設していません。
+`stop` は記録済みの PID を対象に、`node.exe` とコマンドライン上のスクリプトパスを照合します。所有者の照合に失敗すると停止処理を中断します。停止後は、対象プロセスと待ち受けが終了したことを確認します。設定ファイルや起動記録が欠けている場合は、運用担当者と記録を確認してください。
 
-## 移行の記録
+## 復旧と切り戻し
 
-旧workspaceの原本・履歴・backup・ログをcopy-before-verifyでruntime/へコピーしました。runtime/migration-manifest.jsonにrevision、件数、履歴数、原本SHA-256、元workspaceの絶対パスを記録します。コードは個人原本に依存しない架空fixtureでテストします。
+新規セットアップの中止時は、この手順で起動したプロセスを停止し、個人原本とバックアップを保持します。原本を復旧する場合は、`runtime/data/backups` など本人が保持した復旧元を確認します。Git には個人原本が含まれていません。
 
-runtime/legacy-docとruntime/qaには旧操作記録が残ります。そこにある旧PIDや「待機中」という記述は過去のsnapshotです。現在のprocessはruntime/processes.jsonを参照してください。
-
-## Rollback
-
-1. このrepositoryのscripts/run.ps1 stopで移行後processだけを停止します。
-2. 移行後に原本を更新した場合、現在のruntime/data/tasks.jsonとbackupsを追加保存します。旧workspaceへ戻す前に差分を確認し、古い原本で新しい履歴を消さないでください。
-3. migration-manifest.jsonに記録した旧workspaceを開きます。旧原本は移行時の状態で残し、勝手に削除・上書きしていません。
-4. 更新がなければ旧server.mjsと旧tailnet-view.mjsを元の設定で起動します。既存portが空いていることを先に確認します。
-5. 原本のrevision・件数・履歴・SHA-256、localhost編集、同じ直接IP URLのreadonly応答、既存サービス維持を再検証します。
-
-Gitに個人原本はないため、git checkoutだけでは個人データを復旧できません。復旧元はruntime/data/backupsか、保持した旧workspaceです。
+実際に旧環境から移行した場合は、移行後の更新を保全したうえで [移行時の切り戻し手順](../history/local-migration.md#移行時の切り戻し) を参照します。
