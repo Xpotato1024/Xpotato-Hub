@@ -48,18 +48,24 @@ function indexExact(rows, ids, key) {
   return index
 }
 
-function evidenceFailure(snapshot, expected, ownerId) {
-  if (!hasBinding(snapshot?.binding) || !isId(snapshot.ownerId)) return 'unknown-evidence'
-  if (snapshot.ownerId !== ownerId || !sameFields(snapshot.binding, expected, targetFields)) {
-    return 'wrong-scope'
-  }
-  if (!sameFields(snapshot.binding, expected, revisionFields)) return 'stale-revision'
-  if (snapshot.binding.policyId !== expected.policyId) return 'changed-policy'
-  if (snapshot.binding.dependenciesId !== expected.dependenciesId) return 'changed-dependencies'
-  if (snapshot.binding.evidenceId !== expected.evidenceId) return 'changed-evidence'
+function hasTestedMerge(evidence, expected) {
+  return evidence?.kind === 'tested-merge' && evidence.verified === true &&
+    evidence.repositoryId === expected.repositoryId && evidence.baseSha === expected.baseSha &&
+    evidence.headSha === expected.headSha && isSha(evidence.testedSha) &&
+    evidence.testedSha !== expected.headSha && evidence.testedSha !== expected.baseSha
+}
 
-  const { requiredChecks, requiredApprovalIds, requiredDependencyIds } = snapshot.policy ?? {}
-  if (!Array.isArray(requiredChecks) || requiredChecks.length === 0 ||
+function ciFailure(snapshot, expected) {
+  const { ciScope, requiredChecks } = snapshot.policy ?? {}
+  if (ciScope?.verified !== true || ciScope.baseSha !== expected.baseSha ||
+      !Array.isArray(requiredChecks)) return 'unknown-ci'
+
+  if (ciScope.kind === 'verified-none') {
+    const ciLists = [requiredChecks, snapshot.checks, snapshot.ciTypeProofs]
+    return ciLists.every(list => Array.isArray(list) && list.length === 0) ? null : 'unknown-ci'
+  }
+
+  if (ciScope.kind !== 'verified-required' || requiredChecks.length === 0 ||
       !requiredChecks.every(check => isId(check?.id) && isId(check.ciType))) return 'unknown-ci'
 
   const ciTypes = [...new Set(requiredChecks.map(check => check.ciType))]
@@ -73,9 +79,27 @@ function evidenceFailure(snapshot, expected, ownerId) {
   if (!checks || requiredChecks.some(({ id, ciType }) => {
     const check = checks.get(id)
     return check.ciType !== ciType || check.headSha !== expected.headSha ||
-      check.verified !== true || check.conclusion !== 'success'
+      check.verified !== true || check.conclusion !== 'success' ||
+      !hasTestedMerge(check.testedEvidence, expected)
   })) return 'unverified-checks'
 
+  return null
+}
+
+function evidenceFailure(snapshot, expected, ownerId) {
+  if (!hasBinding(snapshot?.binding) || !isId(snapshot.ownerId)) return 'unknown-evidence'
+  if (snapshot.ownerId !== ownerId || !sameFields(snapshot.binding, expected, targetFields)) {
+    return 'wrong-scope'
+  }
+  if (!sameFields(snapshot.binding, expected, revisionFields)) return 'stale-revision'
+  if (snapshot.binding.policyId !== expected.policyId) return 'changed-policy'
+  if (snapshot.binding.dependenciesId !== expected.dependenciesId) return 'changed-dependencies'
+  if (snapshot.binding.evidenceId !== expected.evidenceId) return 'changed-evidence'
+
+  const reason = ciFailure(snapshot, expected)
+  if (reason) return reason
+
+  const { requiredApprovalIds, requiredDependencyIds } = snapshot.policy ?? {}
   const approvals = indexExact(snapshot.approvals, requiredApprovalIds, 'id')
   if (!approvals || approvals.size === 0 || [...approvals.values()].some(approval =>
     approval.decision !== 'approve' || approval.actionable !== true ||
