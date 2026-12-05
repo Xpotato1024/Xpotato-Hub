@@ -1,4 +1,4 @@
-const roles = ['implement', 'review', 'research', 'test'];
+const roles = Object.freeze(['implement', 'review', 'research', 'test']);
 const targetFields = ['projectId', 'repoId', 'revision', 'scope', 'intent', 'role'];
 const heartbeatMaxAgeMs = 60_000;
 const maxCapacity = 32;
@@ -8,6 +8,9 @@ const count = value => Number.isSafeInteger(value) && value >= 0;
 const list = (value, check) => Array.isArray(value) && Array.from(value).every(check);
 const uniqueIds = value => list(value, text) && new Set(value).size === value.length;
 const compareIds = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+
+export { roles as assignmentRoles, heartbeatMaxAgeMs as assignmentHeartbeatMaxAgeMs,
+  maxCapacity as assignmentMaxCapacity };
 
 function taskBlock(task) {
   if (task.status !== 'planned') return 'task-not-planned';
@@ -53,7 +56,8 @@ function dependencyBlock(task, tasks) {
 
 function agentBlock(agent, nowMs) {
   if (!uniqueIds(agent.roles) || !agent.roles.every(role => roles.includes(role)) ||
-      !list(agent.permissions, permission => text(permission?.projectId) && text(permission.repoId) && roles.includes(permission.role)) ||
+      !list(agent.permissions, permission => text(permission?.projectId) && text(permission.repoId) &&
+        roles.includes(permission.role) && (!Object.hasOwn(permission, 'scope') || text(permission.scope))) ||
       !['active', 'offline'].includes(agent.status) || !count(agent.heartbeatMs) ||
       !count(agent.capacity) || agent.capacity > maxCapacity || !count(agent.inUse) || agent.inUse > agent.capacity ||
       !agent.estimatedMinutes || !agent.roles.every(role => Object.hasOwn(agent.estimatedMinutes, role) &&
@@ -69,7 +73,8 @@ function candidateBlock(entry, task) {
   const { agent, proposed } = entry;
   if (!agent.roles.includes(task.role)) return 'capability';
   if (!agent.permissions.some(permission => permission.projectId === task.projectId &&
-      permission.repoId === task.repoId && permission.role === task.role)) return 'permission';
+      permission.repoId === task.repoId && permission.role === task.role &&
+      (!Object.hasOwn(permission, 'scope') || permission.scope === task.scope))) return 'permission';
   if (task.role === 'review' && task.originalImplementerIds.includes(agent.id)) return 'review-conflict';
   if (agent.inUse + proposed >= agent.capacity) return 'capacity';
   return null;
