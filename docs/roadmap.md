@@ -27,6 +27,6 @@
 | R2 作業取得と保存 | [#24](https://github.com/Xpotato1024/Xpotato-Hub/pull/24) の契約 → [#33](https://github.com/Xpotato1024/Xpotato-Hub/pull/33) の SQLite 試験 → [#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37) のローカル D1 試験。[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40) は検証用 OpenTofu と設定テンプレート、模擬 plan | 本番アダプターへの配線、実アカウントの plan・適用と動作確認 |
 | R2 復元 | [#38](https://github.com/Xpotato1024/Xpotato-Hub/pull/38)：形式検証、世代照合、運用権限を復活させない復元 | 実ストアの変換・復元、移行時の書き込み停止と切替 |
 | R2 エージェントへの配信 | [#35](https://github.com/Xpotato1024/Xpotato-Hub/pull/35)：合成アダプターで依頼と受領を照合、受領不明時の再送を防止 | Codex・Claude・Gemini の実際の受領経路、通知の実配信 |
-| R3 承認の対象版を固定 | [#36](https://github.com/Xpotato1024/Xpotato-Hub/pull/36)：一回限りの模擬判定 | 実レビュー画面・台帳の接続、承認された運用条件での実行 |
+| R3 承認の対象版を固定 | [#36](https://github.com/Xpotato1024/Xpotato-Hub/pull/36) 模擬許可、[#41](https://github.com/Xpotato1024/Xpotato-Hub/pull/41) CI証跡の照合、[#42](https://github.com/Xpotato1024/Xpotato-Hub/pull/42) ローカル合成レビュー（承認と差し戻しの通し検証） | 既存レビュー画面・永続台帳への接続、実ポリシー取得、承認された版だけの実行 |
 
 今は #34・#35・#36・#38・#39 を独立してレビューできます。作業取得の証拠は #24 → #33 → #37 の順に読みます。検証環境への接続と本番切替は実装やテストのマージと分け、別途対象と権限を確認します。
