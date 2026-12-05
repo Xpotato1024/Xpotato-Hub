@@ -45,6 +45,19 @@ powershell -NoProfile -File scripts/run.ps1 stop
 
 進捗や結果を送るときは、取得した `revision`、`runId`、`fence` と新しい `commandId` を使って明示的に送信します。リースや `revision` は変わるため、送信が拒否された場合は `hub_task_get` で状態を確認し直してください。`ownRun` が表示されない場合は、状態と承認を本人に確認してください。再接続や読み取りによる自動承認、再開、claim、リース更新はありません。
 
+## 検証端末 Windows での Dot 委譲
+
+Dot は親プロセス経由でネイティブ Codex を起動し、登録済みのデスクトップランタイムを継承する。既定の子 `exec` 経路ではパッケージ ID が付与されない。
+
+1. 検証端末 の同一 Windows アカウントで、公式のワークスペースサンドボックス事前確認を実行し、`MXC_OK` の出力を確認する。検証端末 では実行に成功した。 [Windows サンドボックス公式ドキュメント](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+
+   ```powershell
+   codex -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile :workspace -- cmd.exe /d /c echo MXC_OK
+   ```
+
+2. 委譲時は `codex -a never exec -s workspace-write -c 'windows.sandbox="mxc"' --json ...` で、その呼び出しに限って MXC を指定する。同じ 検証端末 の同じ一時フィクスチャで、編集前のテストが失敗し、実際のエージェントのシェルによるコード編集後に、テスト自体が未変更のまま同じテストが通過した。システム設定とユーザー設定は変更せず、権限昇格や保護の緩和も行わない。
+3. 引き継ぎを完了する条件は、実際のシェルコマンドの実行記録を確認し、編集前後のテスト結果とテスト自体が未変更であることを検証できた場合とする。プロセスの終了コードだけでは完了と判定しない。MXC が利用できない場合はその経路での委譲を中止し、権限付与済みで事前検証済みのランナーを使用する。保護を弱める設定への切り替えは禁止する。この確認の適用範囲は 検証端末 のネイティブ Windows Codex に限る。別の Windows 端末 と WSL 上の Codex の動作は未確認。
+
 ## 復旧と切り戻し
 
 新規セットアップの中止時は、この手順で起動したプロセスを停止し、個人原本とバックアップを保持します。原本を復旧する場合は、`runtime/data/backups` など本人が保持した復旧元を確認します。Git には個人原本が含まれていません。
