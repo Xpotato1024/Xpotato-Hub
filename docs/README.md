@@ -2,6 +2,7 @@
 
 | 確認したいこと | 参照先 |
 | --- | --- |
+| 通勤中の PR レビューに向けた実装順序と完了条件 | [実装ロードマップ](roadmap.md) |
 | ローカル Hub の構成と接続の境界 | [構成と接続状況](architecture/overview.md) |
 | ローカル Hub の初回準備、起動・停止、稼働確認 | [ローカル Hub の運用](runbooks/local-operations.md) |
 | タスクの状態・根拠の更新 | [明示更新の手順](runbooks/task-updates.md) |
@@ -16,7 +17,7 @@
 
 2026-12-05 の運用担当者向け GitHub App 検証では、専用インストールを 1 リポジトリに限定し、PR #21 を取得しました。チェック実行とコミットステータスはいずれも 0 件で、CI は未確認です。概要画面は引き続き合成データで動きます。[観測結果と適用範囲](architecture/overview.md#github-app-の読み取り専用検証)
 
-[PR #18](https://github.com/Xpotato1024/Xpotato-Hub/pull/18) の実接続設計と [PR #22](https://github.com/Xpotato1024/Xpotato-Hub/pull/22) の読み取り専用 CLI は、独立したレビュー中の PR です。
+[PR #18](https://github.com/Xpotato1024/Xpotato-Hub/pull/18) は実接続の設計提案です。[PR #22](https://github.com/Xpotato1024/Xpotato-Hub/pull/22) の読み取り専用 CLI と [PR #29](https://github.com/Xpotato1024/Xpotato-Hub/pull/29) のローカル用レビュー画面は main に取り込み済みです。
 
 ## 過去の検証記録
 
