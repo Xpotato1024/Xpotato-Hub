@@ -31,11 +31,6 @@ try {
         [Console]::Error.WriteLine('Installation cancelled. -NonInteractive requires -AcceptLicense Apache-2.0.')
         exit 3
     }
-    if (-not $nonInteractive -and
-        ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or [Console]::IsErrorRedirected)) {
-        [Console]::Error.WriteLine('Installation cancelled. Use a terminal or specify -NonInteractive -AcceptLicense Apache-2.0.')
-        exit 3
-    }
 
     $setupPath = $options['-SetupPath'] ?? (Join-Path $PSScriptRoot 'xpotato-hub-setup-x64.exe')
     $licensePath = $options['-LicensePath'] ?? (Join-Path $PSScriptRoot 'LICENSE')
@@ -45,10 +40,18 @@ try {
         throw 'Supply the verified setup executable and its LICENSE as file paths.'
     }
 
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $licenseText = $utf8.GetString([IO.File]::ReadAllBytes($license.FullName))
+    $licenseText = $licenseText.Replace("`r`n", "`n").Replace("`r", "`n")
+    $licenseHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($licenseText)))
+    if ($licenseHash -cne 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30') {
+        throw 'The LICENSE file does not match the official Apache License 2.0 text.'
+    }
+
     if (-not $nonInteractive) {
-        $licenseText = Get-Content -LiteralPath $license.FullName -Raw -Encoding utf8
-        if ([string]::IsNullOrWhiteSpace($licenseText)) {
-            throw 'The LICENSE file is empty.'
+        if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) {
+            [Console]::Error.WriteLine('Installation cancelled. Use a terminal or specify -NonInteractive -AcceptLicense Apache-2.0.')
+            exit 3
         }
         [Console]::WriteLine($licenseText)
         [Console]::Write('Type yes to accept Apache-2.0 and install Xpotato Hub [default: no]: ')

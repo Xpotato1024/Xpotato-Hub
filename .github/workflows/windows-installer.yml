@@ -31,6 +31,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Build installers and smoke-test the pilot
+      - name: Build installers, smoke-test the pilot, and package the QA archive
         shell: pwsh
-        run: ./scripts/distribution/windows/installer-smoke.ps1
+        run: |
+          $archivePath = Join-Path $env:RUNNER_TEMP 'xpotato-hub-windows-x64-qa.zip'
+          ./scripts/distribution/windows/installer-smoke.ps1 -ArchivePath $archivePath
+      - name: Upload private Windows QA archive
+        if: ${{ github.event.repository.private == true }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: ${{ runner.temp }}/xpotato-hub-windows-x64-qa.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 3
