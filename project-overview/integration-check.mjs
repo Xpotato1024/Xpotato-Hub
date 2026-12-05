@@ -345,7 +345,7 @@ async function clickAction(iframe, key, messages, { expectDisabled = false } = {
 }
 
 function checkActionSizes(doc, width, scale, messages) {
-  const keys = ["return", "submit-return", "cancel-return", "ack", "revise", "refresh", "review", "ci-pass", "approve", "permit", "merge",
+  const keys = ["return", "submit-return", "cancel-return", "ack", "revise", "refresh", "review", "ci-pass", "approve", "merge",
     "publish-codex", "publish-claude", "join"];
   for (const key of keys) {
     const button = action(doc, key);
@@ -506,16 +506,19 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   record(Boolean(root.querySelector(".lab-summary .lab-state[data-tone='good']")),
     "workflow: current revision human approval was not displayed", messages);
 
-  record(action(doc, "merge")?.closest("details")?.open === false && action(doc, "permit")?.closest("details")?.open === false,
+  record(root.querySelector('[data-panel="merge"]')?.closest("details")?.open === false,
     "workflow: human approval opened the optional simulated merge controls", messages);
+  record(!doc.querySelector('[data-action="permit"]'),
+    "workflow: integrated review exposes a separate permit action after approval", messages);
+  record(!root.querySelector(".lab-summary .lab-meta .lab-state")?.textContent.includes("模擬マージ済み"),
+    "workflow: human approval completed a mock merge before an explicit merge action", messages);
   await openPanel(iframe, "merge", messages);
+  record(!doc.querySelector('[data-action="permit"]'),
+    "workflow: opening the merge disclosure exposed a separate permit action", messages);
   let merge = await clickAction(iframe, "merge", messages, { expectDisabled: true });
-  record(/許可/.test(blockingReason(doc, merge)),
-    "workflow: merge gate does not display a blocked reason before permission", messages);
-  await clickAction(iframe, "permit", messages);
-  merge = await clickAction(iframe, "merge", messages, { expectDisabled: true });
-  record(/Gemini|合流|成果/.test(blockingReason(doc, merge)),
-    "workflow: merge gate does not explain that Codex and Claude must join before Gemini", messages);
+  const mergeBlocker = blockingReason(doc, merge);
+  record(/Gemini|合流|成果/.test(mergeBlocker) && !/許可/.test(mergeBlocker),
+    "workflow: merge gate does not identify the missing join as the blocker after approval", messages);
   let join = action(doc, "join");
   let codexGate = root.querySelector('[data-agent-gate="codex"]');
   let claudeGate = root.querySelector('[data-agent-gate="claude"]');

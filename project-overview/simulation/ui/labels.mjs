@@ -43,6 +43,7 @@ const eventNames = {
   "mockTransport.acknowledged": "意見の模擬受領", "hub.changesRequested": "修正を依頼",
   "mockReview.revisionAuthored": "新版を作成", "hub.reviewRequested": "再レビュー開始",
   "hub.reviewApproved": "模擬承認", "mockCI.reported": "CI 観測",
+  "hub.reviewApprovedAndMergePermitted": "模擬承認と模擬マージ許可を記録",
   "mockRuns.observed": "作業を観測", "mockWork.outputPublished": "成果を提出",
   "mockWork.joined": "成果が合流", "mockPolicy.mergeGranted": "模擬許可を発行",
   "hub.mergeSimulated": "模擬マージ", "sim.denied": "操作を保留",

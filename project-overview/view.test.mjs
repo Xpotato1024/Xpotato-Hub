@@ -639,10 +639,12 @@ test("the selected map PR completes a revision through the mounted review page a
   open("ci-pass");
   click("ci-pass");
   click("approve");
-  completeOutputs();
+  assert.doesNotMatch(host.textContent, /r2 のレビュー演習が完了/);
   open("merge");
+  assert.equal(findAction(host, "permit"), null);
   assert.ok(findAction(host, "merge").disabled);
-  click("permit");
+  completeOutputs();
+  assert.equal(findAction(host, "merge").disabled, false);
   click("merge");
   assert.match(host.textContent, /r2 のレビュー演習が完了/);
   click("back");

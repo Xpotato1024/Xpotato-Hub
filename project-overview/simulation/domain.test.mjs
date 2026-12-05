@@ -174,6 +174,39 @@ test("a new green CI observation replaces the grant, a restart or failure also r
   }
 });
 
+test("combined approval and permission are replayed as one strictly validated fact", () => {
+  const b = bench();
+  const command = { type: "hub.approveAndPermitMerge", target: SIM };
+  b.denied(command, "CI_REQUIRED");
+  const ci = b.ok("mockCI.report", { target: SIM, status: "passed" });
+  const previous = b.state;
+  const { approvalId, permissionId } = b.ok(command.type, { target: SIM });
+  const event = b.events.at(-1);
+  assert.equal(event.type, "hub.reviewApprovedAndMergePermitted");
+  assert.equal(approvalId, `approval:${event.seq}`);
+  assert.equal(permissionId, `permission:${event.seq}`);
+  assert.deepEqual(b.sim.approval, { id: approvalId, target: SIM });
+  assert.deepEqual(b.sim.permission, {
+    id: permissionId, target: SIM, approvalId, ciId: ci.id, expiresAt: event.at + PERMISSION_TTL,
+  });
+  assert.equal(b.sim.merged, false);
+  for (const data of [
+    { target: SIM, approvalId },
+    { ...event.data, approvalId: permissionId },
+    { ...event.data, permissionId: `permission:${event.seq + 1}` },
+    { ...event.data, id: permissionId },
+  ]) assert.throws(() => reduceEvent(previous, { ...event, data }), /INVALID_EVENT/);
+  b.denied(command, "REVIEW_REQUIRED");
+  b.denied({ type: "hub.merge", target: SIM, approvalId, permissionId }, "JOIN_REQUIRED");
+  b.ok("clock.advance", { to: PERMISSION_TTL });
+  assert.equal(b.sim.permission, null);
+  assert.equal(b.sim.approval.id, approvalId);
+  const renewed = b.ok(command.type, { target: SIM });
+  assert.notEqual(renewed.approvalId, approvalId);
+  assert.notEqual(renewed.permissionId, permissionId);
+  assert.deepEqual(b.events.reduce(reduceEvent, initialState()), b.state);
+});
+
 test("feedback preserves literal text, original target and distinct acknowledgment receipts", () => {
   const b = bench();
   const text = "  計測単位を確認\n<表1>  ";

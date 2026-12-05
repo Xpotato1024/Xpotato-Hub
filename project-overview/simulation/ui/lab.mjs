@@ -137,19 +137,9 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         : reason(result.code);
       render(outcome, focusTarget);
     }
-    function reviewActionCode(state, command) {
-      const domainError = decide(state, command).data.code;
-      if (domainError) return domainError;
-      if (fixedTask && command.type === "hub.approve" && state.tasks[command.target.taskId]?.ci.status !== "passed") return "CI_REQUIRED";
-      return domainError;
-    }
     function commandButton(key, label, command, primary = false) {
-      const error = reviewActionCode(frame.state, command);
+      const error = decide(frame.state, command).data.code;
       const el = button(key, label, () => {
-        if (fixedTask && command.type === "hub.approve" && reviewActionCode(session.frame().state, command) === "CI_REQUIRED") {
-          render("模擬 CI 成功を記録してください。", key);
-          return;
-        }
         const result = command.type.startsWith("hub.") ? session.dispatch(command) : session.mock(command);
         finish(result, result.event && describeEvent(result.event, frame.state.feedback));
       }, { disabled: past || Boolean(error), primary });
@@ -211,7 +201,8 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       const permissionId = task.permission?.id;
       const mergeCommand = { type: "hub.merge", target, approvalId, permissionId };
       const permitCommand = { type: "mockPolicy.grantMerge", target, approvalId };
-      const approveCode = reviewActionCode(frame.state, { type: "hub.approve", target });
+      const approveCommand = { type: fixedTask ? "hub.approveAndPermitMerge" : "hub.approve", target };
+      const approveCode = decide(frame.state, approveCommand).data.code;
       const joinCode = decideJoinContributors(frame.state, target).data.code;
       const permitCode = approvalId ? decide(frame.state, permitCommand).data.code : "APPROVAL_REQUIRED";
       const mergeCode = permitCode || (!permissionId ? "PERMISSION_REQUIRED" : decide(frame.state, mergeCommand).data.code);
@@ -220,7 +211,10 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         if (past) return "履歴を再生中のため操作できません。末尾へ戻るか初期化してください。";
         if (stale || code === "STALE_TARGET") return staleText;
         if (task.merged || code === "ALREADY_MERGED") return `r${task.target.revision} は模擬マージ済みです。`;
-        if (["approve", "return"].includes(action) && task.approval) {
+        if (action === "approve" && fixedTask && task.approval && task.permission) {
+          return `r${task.target.revision} の承認を記録済みです。模擬許可は模擬時計 ${task.permission.expiresAt} 秒まで有効です。`;
+        }
+        if ((action === "return" || (action === "approve" && !fixedTask)) && task.approval) {
           return `r${task.target.revision} の承認は記録済みです。`;
         }
         if (action === "join" && task.joined) return `r${task.target.revision} の成果は Gemini が受領済みです。`;
@@ -235,20 +229,24 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
             if (action === "return") return `${revision} を再レビューしてから差し戻してください。`;
             return `r${task.target.revision} を再レビューしてから承認してください。`;
           case "APPROVAL_REQUIRED": return `r${task.target.revision} の模擬レビュー承認が必要です。`;
-          case "PERMISSION_REQUIRED": return `r${task.target.revision} の模擬マージには別の許可が必要です。`;
+          case "PERMISSION_REQUIRED": return fixedTask
+            ? `r${task.target.revision} の有効な模擬許可がありません。「承認してマージを許可」を選んでください。`
+            : `r${task.target.revision} の模擬マージには別の許可が必要です。`;
           case "JOIN_REQUIRED": return `Codex と Claude の r${task.target.revision} の成果を Gemini に合流してください。`;
           case "OUTPUTS_REQUIRED": return `Codex と Claude の r${task.target.revision} の成果を個別に発行してください。`;
           case "READ_ONLY": return "履歴を再生中のため操作できません。";
           default:
             if (code) return reason(code);
-            if (action === "approve") return `${revision} を模擬承認できます。`;
+            if (action === "approve") return fixedTask
+              ? `${revision} の承認と模擬マージ許可を同時に記録できます。`
+              : `${revision} を模擬承認できます。`;
             if (action === "return") return note ? "記録済みの修正意見で差し戻せます。" : "差し戻し理由を入力できます。";
             if (action === "merge") return `${revision} を模擬マージできます。`;
             return `r${task.target.revision} の条件は満たされています。`;
         }
       };
       const statusText = {
-        approve: task.approval ? statusFor("approve") : statusFor("approve", approveCode),
+        approve: statusFor("approve", approveCode),
         merge: statusFor("merge", mergeCode),
         join: statusFor("join", joinCode),
         permit: statusFor("permit", permitCode),
@@ -290,9 +288,10 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         return entry.item;
       };
       addStatus(currentAction, statusText[currentAction]).dataset.currentBlocker = "true";
-      for (const action of ["approve", "merge", "join", "permit"]) {
+      for (const action of ["approve", "merge", "join"]) {
         if (action !== currentAction) addStatus(action, statusText[action]);
       }
+      if (!fixedTask) addStatus("permit", statusText.permit);
       if (fixedTask) addStatus("return", statusFor("return", canReturn ? undefined : "REVIEW_REQUIRED"));
       statusDetails.append(node("p", "", "条件は模擬エンジンの現在の記録から判定します。表示中の版が変わると、承認とマージの条件も更新されます。"));
       body.append(actionStatus);
@@ -366,16 +365,16 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         row(work, "表示した版が古くなりました",
           "新版を開くと操作を再開できます。",
           button("refresh", "新版を開く", () => selectTask(selected), { primary: true }));
-        const staleApprove = commandButton("approve", approvalLabel, { type: "hub.approve", target }).el;
+        const staleApprove = commandButton("approve", approvalLabel, approveCommand).el;
         staleApprove.setAttribute("aria-describedby", statusRefs.approve);
         row(work, revision + " の承認を停止", "この版の承認操作は停止しています。", staleApprove);
       } else if (task.merged) {
         row(work, "模擬マージ済み", revision + " のレビュー演習が完了しました。");
       } else {
         work.append(node(sectionTag, "", "この版のレビュー"));
-        const approve = task.approval
+        const approve = task.approval && (!fixedTask || task.permission)
           ? {el: button("approve", "承認済み", () => {}, {disabled: true})}
-          : commandButton("approve", approvalLabel, {type: "hub.approve", target}, fixedTask || target.revision > 1);
+          : commandButton("approve", approvalLabel, approveCommand, fixedTask || target.revision > 1);
         approve.el.setAttribute("aria-describedby", statusRefs.approve);
         if (fixedTask) {
           const startReturn = button("return", "差し戻す", () => {
@@ -387,7 +386,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           const pair = node("div", "lab-row lab-review-pair");
           pair.append(startReturn, approve.el);
           work.append(pair, node("p", "lab-review-help",
-            "この版にマージの許可を記録します。ここではマージを実行しません。"));
+            "この版の承認と期限付きの模擬マージ許可を同時に記録します。模擬マージの実行は別の操作です。"));
           if (returnComposer) work.append(returnComposer);
         } else {
           row(work, revision + " の模擬承認", "この版のレビュー内容を承認します。", approve.el);
@@ -527,10 +526,10 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           const prepare = button("prepare", "成果を合流", () => finish(prepareOutputs(session, task, target)), { disabled: task.joined });
           prepare.setAttribute("aria-describedby", statusRefs.join);
           row(optional, "成果の合流", "Codex と Claude の成果を Gemini に渡します。", prepare);
+          const permit = button("permit", "許可を発行", () => finish(session.mock(permitCommand)), { disabled: Boolean(permitCode) });
+          permit.setAttribute("aria-describedby", statusRefs.permit);
+          row(optional, "模擬許可", "この版に対する期限付きの許可を発行します。", permit);
         }
-        const permit = button("permit", "許可を発行", () => finish(session.mock(permitCommand)), { disabled: Boolean(permitCode) });
-        permit.setAttribute("aria-describedby", statusRefs.permit);
-        row(optional, "模擬許可", "この版に対する期限付きの許可を発行します。", permit);
         const merge = button("merge", "模擬マージ", () => finish(session.dispatch(mergeCommand)), { disabled: Boolean(mergeCode), primary: true });
         merge.setAttribute("aria-describedby", statusRefs.merge);
         row(optional, "模擬マージ", revision + " を演習内で統合します。", merge);

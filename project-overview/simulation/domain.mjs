@@ -57,7 +57,7 @@ export function initialState() {
   };
 }
 
-// Each accepted event retains its command fields and, where applicable, a receipt ID.
+// Each accepted event retains its command fields and any receipt IDs.
 const contracts = {
   "clock.advance": ["clock.advanced", "to"],
   "hub.feedback": ["hub.feedbackRecorded", "target", "text"],
@@ -66,6 +66,7 @@ const contracts = {
   "mockReview.authorRevision": ["mockReview.revisionAuthored", "target", "head", "base"],
   "hub.requestReview": ["hub.reviewRequested", "target"],
   "hub.approve": ["hub.reviewApproved", "target"],
+  "hub.approveAndPermitMerge": ["hub.reviewApprovedAndMergePermitted", "target"],
   "mockCI.report": ["mockCI.reported", "target", "status"],
   "mockRuns.observe": ["mockRuns.observed", "target", "agent", "status"],
   "mockWork.publish": ["mockWork.outputPublished", "target", "agent"],
@@ -121,8 +122,13 @@ function deniedReason(state, input, task) {
     case "hub.requestReview":
       return task.review === "needsReview" ? null : "REVIEW_UNAVAILABLE";
     case "hub.approve":
-      if (task.review !== "inReview") return "REVIEW_REQUIRED";
-      return ["failed", "stale"].includes(task.ci.status) ? "CI_UNHEALTHY" : null;
+    case "hub.approveAndPermitMerge": {
+      const combined = input.type === "hub.approveAndPermitMerge";
+      const canReapprove = combined && task.review === "approved" && !task.permission;
+      if (task.review !== "inReview" && !canReapprove) return "REVIEW_REQUIRED";
+      if (["failed", "stale"].includes(task.ci.status)) return "CI_UNHEALTHY";
+      return combined && task.ci.status !== "passed" ? "CI_REQUIRED" : null;
+    }
     case "mockRuns.observe":
       if (input.agent === joinAgent && !task.joined) return "JOIN_REQUIRED";
       if (task.runs[input.agent] === "ended") return "RUN_ENDED";
@@ -168,6 +174,10 @@ export function decide(state, input) {
   if (reason) return deny(reason);
   const data = Object.fromEntries(fields.map(key => [key, key === "target" ? { ...input.target } : input[key]]));
   if (has(receiptTypes, action)) data.id = receiptTypes[action] + ":" + (state.seq + 1);
+  if (action === "hub.approveAndPermitMerge") {
+    data.approvalId = "approval:" + (state.seq + 1);
+    data.permissionId = "permission:" + (state.seq + 1);
+  }
   if (action === "mockWork.join") data.agent = joinAgent;
   return makeEvent(state, eventType, data, action === "clock.advance" ? input.to : state.now);
 }
@@ -176,6 +186,10 @@ function invalidateApproval(task) {
   task.permission = null;
   task.approval = null;
   if (task.review === "approved") task.review = "needsReview";
+}
+
+function recordPermission(task, target, approvalId, id, at) {
+  task.permission = { id, target, approvalId, ciId: task.ci.id, expiresAt: at + PERMISSION_TTL };
 }
 
 function advanceClock(state, to) {
@@ -206,12 +220,14 @@ function validEvent(state, event) {
   const [, ...fields] = contracts[command];
   const expectedFields = [...fields];
   if (has(receiptTypes, command)) expectedFields.push("id");
+  if (command === "hub.approveAndPermitMerge") expectedFields.push("approvalId", "permissionId");
   if (command === "mockWork.join") expectedFields.push("agent");
   if (!exactKeys(d, expectedFields)) return false;
   const input = Object.fromEntries(fields.map(key => [key, d[key]]));
   const expected = decide(state, { ...input, type: command });
   return expected.type === event.type && expected.at === event.at &&
-    expected.data.id === d.id && expected.data.agent === d.agent;
+    expected.data.id === d.id && expected.data.agent === d.agent &&
+    expected.data.approvalId === d.approvalId && expected.data.permissionId === d.permissionId;
 }
 
 /** Fold one checked fact. A malformed or out-of-order raw log raises TypeError before mutation. */
@@ -249,6 +265,11 @@ export function reduceEvent(previous, event) {
       task.review = "approved";
       task.approval = { id: d.id, target: d.target };
       break;
+    case "hub.reviewApprovedAndMergePermitted":
+      task.review = "approved";
+      task.approval = { id: d.approvalId, target: d.target };
+      recordPermission(task, d.target, d.approvalId, d.permissionId, event.at);
+      break;
     case "mockCI.reported":
       task.permission = null;
       if (d.status === "failed" || (task.ci.status === "passed" && d.status === "pending")) invalidateApproval(task);
@@ -264,8 +285,7 @@ export function reduceEvent(previous, event) {
       task.joined = true;
       break;
     case "mockPolicy.mergeGranted":
-      task.permission = { id: d.id, target: d.target, approvalId: d.approvalId, ciId: task.ci.id,
-        expiresAt: event.at + PERMISSION_TTL };
+      recordPermission(task, d.target, d.approvalId, d.id, event.at);
       break;
     case "hub.mergeSimulated":
       task.merged = true;

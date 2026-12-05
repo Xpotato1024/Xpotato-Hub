@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEVICE, SIM } from "../fixtures.mjs";
-import { CI_TTL, initialState } from "../domain.mjs";
+import { CI_TTL, PERMISSION_TTL, initialState } from "../domain.mjs";
 import { createSession } from "../session.mjs";
 import { mountReviewLab } from "./lab.mjs";
 import {
@@ -51,8 +51,12 @@ test("failed CI stays associated with the approval control when a separate feedb
   const blocker = associated("approve");
   assert.match(blocker, /r1.*CI/);
   assert.equal(findAction(host, "approve").disabled, true);
+  const beforeApproval = session.frame();
+  findAction(host, "approve").click();
+  assert.deepEqual(session.frame(), beforeApproval);
+  assert.equal(beforeApproval.state.tasks[SIM.taskId].permission, null);
   assert.match(associated("join"), /Codex.*Claude/);
-  assert.ok(associated("permit") && associated("merge"));
+  assert.ok(associated("merge"));
   assert.equal(findField(host, "feedback"), null);
   assert.equal(findAction(host, "return").textContent, "差し戻す");
   assert.equal(findAction(host, "approve").textContent, "承認してマージを許可");
@@ -85,6 +89,66 @@ test("failed CI stays associated with the approval control when a separate feedb
   assert.equal(notice.attributes.get("aria-live"), "polite");
   assert.ok(notice.textContent && !notice.closest("[data-action-status]"));
   assert.notEqual(doc.activeElement, notice);
+  lab.unmount();
+});
+
+test("one fixed-task approval click records both receipts and keeps mock merge separate", () => {
+  const { host } = createHost();
+  const session = createSession();
+  const lab = mountReviewLab(host, { session, taskId: SIM.taskId, fixedTask: true });
+  assert.equal(findAction(host, "approve").disabled, true);
+  findAncestorTag(findAnyAction(host, "ci-pass"), "details").open = true;
+  clickAction(host, "ci-pass");
+  const beforeApproval = session.frame();
+  assert.equal(findAction(host, "approve").textContent, "承認してマージを許可");
+  clickAction(host, "approve");
+
+  let frame = session.frame();
+  const first = frame.events.at(-1);
+  const task = frame.state.tasks[SIM.taskId];
+  assert.equal(frame.length, beforeApproval.length + 1);
+  assert.equal(first.type, "hub.reviewApprovedAndMergePermitted");
+  assert.deepEqual(first.data, { target: SIM, approvalId: `approval:${first.seq}`, permissionId: `permission:${first.seq}` });
+  assert.deepEqual(task.approval, { id: first.data.approvalId, target: SIM });
+  assert.deepEqual(task.permission, {
+    id: first.data.permissionId, target: SIM, approvalId: task.approval.id,
+    ciId: task.ci.id, expiresAt: first.at + PERMISSION_TTL,
+  });
+  assert.equal(task.merged, false);
+  assert.equal(emitted(frame, "hub.mergeSimulated").length, 0);
+  assert.equal(findAnyAction(host, "merge").disabled, true, "permission alone cannot pass the join gate");
+  assert.ok(!findAnyAction(host, "permit"));
+  assert.match(host.textContent, /秒まで有効/);
+
+  clickAction(host, "ci-pass");
+  frame = session.frame();
+  assert.equal(frame.state.tasks[SIM.taskId].approval.id, first.data.approvalId);
+  assert.equal(frame.state.tasks[SIM.taskId].permission, null);
+  assert.doesNotMatch(host.textContent, /秒まで有効|別の許可が必要/);
+  assert.equal(findAction(host, "approve").disabled, false);
+  clickAction(host, "approve");
+  frame = session.frame();
+  assert.notEqual(frame.state.tasks[SIM.taskId].approval.id, first.data.approvalId);
+  assert.notEqual(frame.state.tasks[SIM.taskId].permission.id, first.data.permissionId);
+  assert.equal(frame.state.tasks[SIM.taskId].permission.ciId, frame.state.tasks[SIM.taskId].ci.id);
+
+  clickAction(host, "expire");
+  const stale = session.frame();
+  assert.equal(stale.state.tasks[SIM.taskId].ci.status, "stale");
+  assert.equal(stale.state.tasks[SIM.taskId].review, "needsReview");
+  assert.equal(stale.state.tasks[SIM.taskId].approval, null);
+  assert.equal(stale.state.tasks[SIM.taskId].permission, null);
+  assert.equal(findAction(host, "approve").disabled, true);
+  findAction(host, "approve").click();
+  assert.deepEqual(session.frame(), stale);
+  clickAction(host, "ci-pass");
+  assert.equal(findAction(host, "approve").disabled, true);
+  clickAction(host, "review");
+  clickAction(host, "approve");
+  assert.equal(session.frame().events.at(-1).type, "hub.reviewApprovedAndMergePermitted");
+  assert.ok(session.frame().state.tasks[SIM.taskId].permission);
+  assert.equal(session.frame().state.tasks[SIM.taskId].merged, false);
+  assert.ok(!findAnyAction(host, "permit"));
   lab.unmount();
 });
 
