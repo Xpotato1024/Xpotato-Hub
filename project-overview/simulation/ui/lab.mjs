@@ -162,25 +162,27 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       const note = record.findLast(item => item.target.revision === target.revision);
       const goChoose = () => { selected = pinned = lastAttempt = null; panels.clear(); render(); };
       if (!fixedTask) header.append(button("choose", "課題選択", goChoose, { small: true }));
+      heading.textContent = exercise.heading;
       const summary = node("section", "lab-summary");
-      summary.append(node(sectionTag, "", exercise.heading), node("p", "", exercise.prompt));
       const meta = node("div", "lab-meta");
       meta.append(node("strong", "", `${exercise.name} #${target.prNumber} · 表示 ${revision}`));
       pill(meta, stale ? "旧版" : task.merged ? "模擬マージ済み" : reviewLabel[task.review],
         stale ? "bad" : task.approval ? "good" : "neutral");
       if (!stale) pill(meta, "CI " + ciLabel[task.ci.status],
         { pending: "warn", passed: "good", failed: "bad", stale: "bad" }[task.ci.status]);
-      summary.append(meta);
+      summary.append(meta, node(sectionTag, "", "変更内容"), node("p", "", exercise.prompt));
       row(summary, "表の抜粋 · " + revision, exercise.field + "　" +
         exercise.values[Math.min(target.revision, exercise.values.length) - 1]);
+      body.append(summary);
+
+      const reference = node("div", "lab-reference");
       if (fixedTask) {
         const clock = node("p", "lab-clock", `演習内の模擬時計：${frame.state.now} 秒`);
         clock.dataset.simulatedClock = "true";
-        summary.append(clock);
+        reference.append(clock);
       }
-      const refs = detail(summary, "target", "対象の詳細");
+      const refs = detail(reference, "target", "対象の詳細");
       refs.append(node("p", "", task.title), node("pre", "", JSON.stringify(target, null, 2)));
-      body.append(summary);
 
       const statusRefs = {};
       const approvalId = task.approval?.id;
@@ -212,7 +214,11 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           case "JOIN_REQUIRED": return `Codex と Claude の r${task.target.revision} の成果を Gemini に合流してください。`;
           case "OUTPUTS_REQUIRED": return `Codex と Claude の r${task.target.revision} の成果を個別に発行してください。`;
           case "READ_ONLY": return "履歴を再生中のため操作できません。";
-          default: return code ? reason(code) : `r${task.target.revision} の条件は満たされています。`;
+          default:
+            if (code) return reason(code);
+            if (action === "approve") return `${revision} を模擬承認できます。`;
+            if (action === "merge") return `${revision} を模擬マージできます。`;
+            return `r${task.target.revision} の条件は満たされています。`;
         }
       };
       const statusText = {
@@ -221,47 +227,46 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         join: statusFor("join", joinCode),
         permit: statusFor("permit", permitCode),
       };
-      const currentAction = past || stale || task.merged ? "merge" :
-        !task.approval && approveCode === "REVIEW_REQUIRED" ? "approve" :
-          approveCode === "CI_UNHEALTHY" ? "approve" : "merge";
+      const currentAction = past || stale || task.merged || task.approval ? "merge" : "approve";
       const actionStatus = node("section", "lab-action-status");
       actionStatus.id = `${instanceId}-action-status`;
       actionStatus.dataset.actionStatus = "true";
       actionStatus.tabIndex = 0;
       actionStatus.setAttribute("role", "region");
-      const statusTitle = node(sectionTag, "lab-action-status-title", "この版の操作状況");
+      const statusTitle = node(sectionTag, "lab-action-status-title", "この版の判定");
       statusTitle.id = `${instanceId}-action-status-title`;
       actionStatus.setAttribute("aria-labelledby", statusTitle.id);
-      actionStatus.append(statusTitle);
       const statusList = node("div", "lab-action-status-list");
+      actionStatus.append(statusTitle, statusList);
+      const statusDetails = detail(actionStatus, "action-status-detail", "条件の詳細");
       const statusByText = new Map();
-      const addStatus = (action, text, current = false) => {
+      const addStatus = (action, text) => {
         let entry = statusByText.get(text);
         if (!entry) {
           const item = node("p", "lab-action-status-line", text);
           item.id = `${instanceId}-status-${action}`;
-          item.dataset.statusFor = action;
-          if (current) item.dataset.currentBlocker = "true";
           entry = { item, actions: [] };
           statusByText.set(text, entry);
+          if (action !== currentAction) {
+            item.className += " lab-action-status-description";
+            statusDetails.append(node("p", "lab-action-status-line", text));
+          }
           statusList.append(item);
         }
-        if (!entry.actions.includes(action)) entry.actions.push(action);
+        entry.actions.push(action);
         entry.item.dataset.statusFor = entry.actions.join(" ");
-        if (current) entry.item.dataset.currentBlocker = "true";
         statusRefs[action] = entry.item.id;
+        return entry.item;
       };
-      addStatus(currentAction, statusText[currentAction], true);
+      addStatus(currentAction, statusText[currentAction]).dataset.currentBlocker = "true";
       for (const action of ["approve", "merge", "join", "permit"]) {
-        addStatus(action, statusText[action]);
+        if (action !== currentAction) addStatus(action, statusText[action]);
       }
-      actionStatus.append(statusList);
-      const statusDetails = detail(actionStatus, "action-status-detail", "条件の詳細");
       statusDetails.append(node("p", "", "条件は模擬エンジンの現在の記録から判定します。表示中の版が変わると、承認とマージの条件も更新されます。"));
       body.append(actionStatus);
 
-      if (fixedTask) {
-        const agentWork = node("section", "lab-agent-work");
+      const agentWork = fixedTask ? node("section", "lab-agent-work") : null;
+      if (agentWork) {
         agentWork.append(node(sectionTag, "", "同じ版の成果"));
         agentWork.append(node("p", "lab-agent-help",
           `Codex と Claude が r${task.target.revision} の成果を個別に発行します。未開始なら開始と発行を記録し、Gemini への合流は別に行います。`));
@@ -299,7 +304,6 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         join.setAttribute("aria-describedby", statusRefs.join);
         row(joinGate, `Gemini · r${task.target.revision}`, task.joined ? "成果：受領済み" : "成果：未合流", join);
         agentWork.append(joinGate);
-        body.append(agentWork);
       }
 
       const work = node("section", "lab-work");
@@ -418,7 +422,8 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         const previous = detail(body, "earlier", `以前の意見 · ${older.length} 件`);
         for (const item of older) showReceipt(previous, item, false);
       }
-      if (!past && !stale && !task.merged) {
+      const canSimulate = !past && !stale && !task.merged;
+      if (canSimulate) {
         const ci = detail(body, "ci", "模擬 CI · " + ciLabel[task.ci.status],
           task.review === "needsReview" || task.ci.status === "failed" || task.ci.status === "stale");
         row(ci, revision + " の CI 結果", "この版で観測する結果を選びます。",
@@ -429,7 +434,10 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           `最新の成功から ${CI_TTL} 秒で承認も失効します。途中で新しい観測が届くと起点が変わります。`,
           button("expire", `＋${CI_TTL} 秒`, () => finish(session.advanceTo(frame.state.now + CI_TTL)),
             { disabled: frame.state.now + CI_TTL > MAX_TIME }));
+      }
+      if (agentWork) body.append(agentWork);
 
+      if (canSimulate) {
         // IDs belong to the presented frame; dispatch checks the same IDs again at click time.
         const optional = detail(body, "merge", "任意の模擬マージ");
         if (!fixedTask) {
@@ -444,6 +452,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         merge.setAttribute("aria-describedby", statusRefs.merge);
         row(optional, "模擬マージ", revision + " を演習内で統合します。", merge);
       }
+      body.append(reference);
     }
 
     if (selected || frame.length) {
