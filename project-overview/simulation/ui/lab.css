@@ -739,3 +739,28 @@ body.lab-page > main {
     flex-basis: 100%;
   }
 }
+
+.review-lab .lab-work > .lab-review-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  inline-size: min(100%, 20rem);
+  border-bottom: 0;
+}
+
+.review-lab .lab-review-pair > .lab-action {
+  inline-size: 100%;
+  font-size: 0.82rem;
+}
+
+.review-lab .lab-review-help {
+  margin: 0 0 0.55rem;
+  color: var(--color-muted);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.review-lab .lab-return-composer > .lab-action {
+  inline-size: auto;
+  margin-block: 0.45rem;
+  margin-inline-end: 0.4rem;
+}

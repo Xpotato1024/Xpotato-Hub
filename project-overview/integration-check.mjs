@@ -345,7 +345,7 @@ async function clickAction(iframe, key, messages, { expectDisabled = false } = {
 }
 
 function checkActionSizes(doc, width, scale, messages) {
-  const keys = ["send", "ack", "changes", "revise", "refresh", "review", "ci-pass", "approve", "permit", "merge",
+  const keys = ["return", "submit-return", "cancel-return", "ack", "revise", "refresh", "review", "ci-pass", "approve", "permit", "merge",
     "publish-codex", "publish-claude", "join"];
   for (const key of keys) {
     const button = action(doc, key);
@@ -404,6 +404,19 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
       `workflow: long title text overflows its heading at ${width}px`, messages);
   }
   checkActionSizes(doc, width, scale, messages);
+  record(!root.textContent.includes("この版の判定"), "workflow: redundant review status heading is visible", messages);
+  const returnAction = action(doc, "return");
+  const pendingApproval = action(doc, "approve");
+  const returnBox = returnAction?.getBoundingClientRect();
+  const approvalBox = pendingApproval?.getBoundingClientRect();
+  record(visible(returnAction) && visible(pendingApproval) &&
+    returnAction.textContent === "差し戻す" && pendingApproval.textContent === "承認してマージを許可" &&
+    returnAction.nextElementSibling === pendingApproval &&
+    Math.abs(returnBox.top - approvalBox.top) <= 1 && returnBox.right <= approvalBox.left &&
+    Math.abs(returnBox.width - approvalBox.width) <= 1 && Math.abs(returnBox.height - approvalBox.height) <= 1,
+  `workflow: ${width}/${scale} review actions are not an adjacent equal-sized pair`, messages);
+  record(Boolean(pendingApproval?.disabled && /CI/.test(blockingReason(doc, pendingApproval))),
+    "workflow: pending CI does not block human approval", messages);
 
   await openPanel(iframe, "ci", messages);
   await clickAction(iframe, "ci-fail", messages);
@@ -411,22 +424,25 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   const ciBlocker = blockingReason(doc, action(doc, "approve"));
   record(Boolean(action(doc, "approve")?.disabled && /CI/.test(ciBlocker)),
     "workflow: failed CI is not explained before touching the disabled approval", messages);
+  record(!root.querySelector('[data-field="feedback"]'), "workflow: return composer appeared before choosing return", messages);
+  await clickAction(iframe, "return", messages);
   const feedback = root.querySelector('[data-field="feedback"]');
-  record(Boolean(feedback && visible(feedback)), "workflow: feedback field is missing", messages);
+  record(Boolean(feedback && visible(feedback)), "workflow: return reason field is missing", messages);
   if (!feedback) return;
-  feedback.focus({ preventScroll: true });
-  record(doc.activeElement === feedback, "workflow: feedback field cannot receive keyboard focus", messages);
+  record(doc.activeElement === feedback, "workflow: choosing return did not focus the reason field", messages);
+  record(Boolean(action(doc, "submit-return")?.disabled), "workflow: an empty return reason can be submitted", messages);
   feedback.value = "Browser integration fixture: retain this synthetic review note.";
   feedback.dispatchEvent(new iframe.contentWindow.Event("input", { bubbles: true }));
   await paint(iframe.contentWindow);
   checkActionSizes(doc, width, scale, messages);
-  await clickAction(iframe, "send", messages);
-  checkStatusArea("feedback with failed CI");
-  record(blockingReason(doc, action(doc, "approve")) === ciBlocker,
-    "workflow: feedback announcement displaced an unresolved CI blocker", messages);
+  await clickAction(iframe, "submit-return", messages);
+  checkStatusArea("return with failed CI");
+  record(Boolean(action(doc, "approve")?.disabled && blockingReason(doc, action(doc, "approve")) === ciBlocker),
+    "workflow: returning the revision displaced or bypassed the failed CI guard", messages);
+  record(visible(action(doc, "revise")), "workflow: return submission did not enter the changes-requested state", messages);
   const outcome = root.querySelector(".lab-notice[role='status']");
-  record(Boolean(outcome?.textContent.trim() && !statusBox()?.contains(outcome)),
-    "workflow: immediate feedback outcome is missing or shares the blocker region", messages);
+  record(Boolean(outcome?.textContent.includes("差し戻しを記録しました") && !statusBox()?.contains(outcome)),
+    "workflow: immediate return outcome is missing or shares the blocker region", messages);
   record(Boolean(root.querySelector('[data-field="feedback"]') === null),
     "workflow: submitted note remains in the active composer", messages);
   const note = root.querySelector(".lab-feedback");
@@ -437,7 +453,6 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
     "workflow: explicit mock transport receipt was not shown", messages);
   record(!action(doc, "ack"), "workflow: acknowledged feedback still offers an acknowledgement action", messages);
 
-  await clickAction(iframe, "changes", messages);
   await clickAction(iframe, "revise", messages);
   let approve = action(doc, "approve");
   checkStatusArea("stale approval");
@@ -452,12 +467,15 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   record(root.querySelector(".lab-summary .lab-meta strong")?.textContent.includes("r2"),
     "workflow: opening the new head did not select r2", messages);
   await clickAction(iframe, "review", messages);
+  await clickAction(iframe, "approve", messages, { expectDisabled: true });
+  record(/r2.*CI/.test(blockingReason(doc, action(doc, "approve"))),
+    "workflow: r2 review bypassed the requirement for current CI", messages);
   await openPanel(iframe, "ci", messages);
   await clickAction(iframe, "ci-pass", messages);
   approve = action(doc, "approve");
   record(Boolean(approve && !approve.disabled), "workflow: current CI did not enable human approval", messages);
   const approvalBefore = approvalLayout(doc);
-  record(approvalBefore?.label === "この版を承認", "workflow: enabled approval caption is unexpected", messages);
+  record(approvalBefore?.label === "承認してマージを許可", "workflow: enabled approval caption is unexpected", messages);
   await clickAction(iframe, "approve", messages);
   const approvalAfter = approvalLayout(doc);
   checkStatusArea("current approval");
@@ -465,7 +483,7 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
     width,
     textPercent: scale,
     action: "approve",
-    transition: "この版を承認 → 承認済み",
+    transition: "承認してマージを許可 → 承認済み",
     toleranceCssPixels: 1,
     before: approvalBefore,
     after: approvalAfter,
@@ -488,6 +506,8 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   record(Boolean(root.querySelector(".lab-summary .lab-state[data-tone='good']")),
     "workflow: current revision human approval was not displayed", messages);
 
+  record(action(doc, "merge")?.closest("details")?.open === false && action(doc, "permit")?.closest("details")?.open === false,
+    "workflow: human approval opened the optional simulated merge controls", messages);
   await openPanel(iframe, "merge", messages);
   let merge = await clickAction(iframe, "merge", messages, { expectDisabled: true });
   record(/許可/.test(blockingReason(doc, merge)),

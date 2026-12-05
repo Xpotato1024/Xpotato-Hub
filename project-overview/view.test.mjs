@@ -9,7 +9,7 @@ import {pageNames} from "./application/map-route.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
 import {openReviewPage} from "./review.mjs";
-import {createHost, findAction, findAnyAction, findAncestorTag} from "./simulation/ui/fake-dom.mjs";
+import {createHost, findAction, findAnyAction, findAncestorTag, findField} from "./simulation/ui/fake-dom.mjs";
 import {updatePanel} from "./ui/panel.mjs";
 
 const shell = readFileSync(new URL("./index.html", import.meta.url), "utf8");
@@ -622,11 +622,16 @@ test("the selected map PR completes a revision through the mounted review page a
   };
   assert.ok(lab);
   completeOutputs();
-  click("send");
+  assert.equal(findField(host, "feedback"), null);
+  click("return");
+  const feedback = findField(host, "feedback");
+  feedback.value = "結果表に所要時間の単位を追記してください。";
+  feedback.dispatchEvent(new Event("input"));
+  click("submit-return");
   assert.match(host.textContent, /送信直後 · 未達/);
+  assert.ok(findAction(host, "revise"));
   click("ack");
   assert.match(host.textContent, /模擬受領済み/);
-  click("changes");
   click("revise");
   assert.ok(findAction(host, "approve").disabled);
   click("refresh");
@@ -644,7 +649,7 @@ test("the selected map PR completes a revision through the mounted review page a
   assert.match(host.textContent, /履歴を再生中/);
   click("latest");
   click("reset");
-  assert.ok(findAction(host, "send"));
+  assert.ok(findAction(host, "return"));
   assert.match(host.textContent, /Sim #122 · 表示 r1/);
   lab.unmount();
   const returnUrl = controls.get("back-to-map").href;

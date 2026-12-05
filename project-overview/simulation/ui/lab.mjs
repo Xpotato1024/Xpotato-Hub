@@ -46,6 +46,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
   let composing = false;
   let refreshAfterComposition = false;
   let lastAttempt = null;
+  let returnDraftKey = null;
   let actions = new Map();
   let panels = new Map();
   const drafts = new Map();
@@ -55,12 +56,13 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
     selected = id;
     pinned = session.frame().state.tasks[id].target;
     lastAttempt = null;
+    returnDraftKey = null;
     panels.clear();
     render();
     return true;
   }
 
-  function render(message = "") {
+  function render(message = "", focusTarget) {
     if (!mounted) return;
     const frame = session.frame();
     const past = frame.cursor < frame.length;
@@ -72,6 +74,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
     const open = new Map([...panels].map(([key, el]) => [key, el.open]));
     composing = refreshAfterComposition = false;
     let editorField;
+    let actionStatus;
     actions = new Map();
     panels = new Map();
     const body = node("div");
@@ -84,7 +87,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
     function button(key, label, click, { disabled = false, primary = false, small = false } = {}) {
       const el = node("button", (small ? "lab-small" : "lab-action") + (primary ? " is-primary" : ""));
       if (key === "approve") {
-        el.dataset.sizeLabel = "この版を承認";
+        el.dataset.sizeLabel = fixedTask ? "承認してマージを許可" : "この版を承認";
         el.append(node("span", "", label));
       } else {
         el.textContent = label;
@@ -128,13 +131,25 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       el.dataset.tone = tone;
       parent.append(el);
     }
-    function finish(result, success = "") {
-      const outcome = success || (result.event ? describeEvent(result.event, session.frame().state.feedback) : "");
-      render(result.ok ? outcome : reason(result.code));
+    function finish(result, success = "", focusTarget) {
+      const outcome = result.ok
+        ? success || (result.event ? describeEvent(result.event, session.frame().state.feedback) : "")
+        : reason(result.code);
+      render(outcome, focusTarget);
+    }
+    function reviewActionCode(state, command) {
+      const domainError = decide(state, command).data.code;
+      if (domainError) return domainError;
+      if (fixedTask && command.type === "hub.approve" && state.tasks[command.target.taskId]?.ci.status !== "passed") return "CI_REQUIRED";
+      return domainError;
     }
     function commandButton(key, label, command, primary = false) {
-      const error = decide(frame.state, command).data.code;
+      const error = reviewActionCode(frame.state, command);
       const el = button(key, label, () => {
+        if (fixedTask && command.type === "hub.approve" && reviewActionCode(session.frame().state, command) === "CI_REQUIRED") {
+          render("模擬 CI 成功を記録してください。", key);
+          return;
+        }
         const result = command.type.startsWith("hub.") ? session.dispatch(command) : session.mock(command);
         finish(result, result.event && describeEvent(result.event, frame.state.feedback));
       }, { disabled: past || Boolean(error), primary });
@@ -159,7 +174,14 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       const exercise = exercises.get(selected);
       const revision = "r" + target.revision;
       const record = frame.state.feedback.filter(item => item.target.taskId === selected);
-      const note = record.findLast(item => item.target.revision === target.revision);
+      const feedbackForTarget = state => state.feedback.findLast(item =>
+        Object.keys(target).every(key => item.target[key] === target[key]));
+      const note = fixedTask ? feedbackForTarget(frame.state) :
+        record.findLast(item => item.target.revision === target.revision);
+      const draftKey = selected + "/" + revision;
+      const canReturn = !past && !stale && !task.merged && !task.approval && task.review === "inReview";
+      if (fixedTask && !past && !canReturn) returnDraftKey = null;
+      const returnOpen = fixedTask && canReturn && returnDraftKey === draftKey;
       const goChoose = () => { selected = pinned = lastAttempt = null; panels.clear(); render(); };
       if (!fixedTask) header.append(button("choose", "課題選択", goChoose, { small: true }));
       heading.textContent = exercise.heading;
@@ -189,7 +211,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       const permissionId = task.permission?.id;
       const mergeCommand = { type: "hub.merge", target, approvalId, permissionId };
       const permitCommand = { type: "mockPolicy.grantMerge", target, approvalId };
-      const approveCode = decide(frame.state, { type: "hub.approve", target }).data.code;
+      const approveCode = reviewActionCode(frame.state, { type: "hub.approve", target });
       const joinCode = decideJoinContributors(frame.state, target).data.code;
       const permitCode = approvalId ? decide(frame.state, permitCommand).data.code : "APPROVAL_REQUIRED";
       const mergeCode = permitCode || (!permissionId ? "PERMISSION_REQUIRED" : decide(frame.state, mergeCommand).data.code);
@@ -198,7 +220,9 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         if (past) return "履歴を再生中のため操作できません。末尾へ戻るか初期化してください。";
         if (stale || code === "STALE_TARGET") return staleText;
         if (task.merged || code === "ALREADY_MERGED") return `r${task.target.revision} は模擬マージ済みです。`;
-        if (action === "approve" && task.approval) return `r${task.target.revision} の承認は記録済みです。`;
+        if (["approve", "return"].includes(action) && task.approval) {
+          return `r${task.target.revision} の承認は記録済みです。`;
+        }
         if (action === "join" && task.joined) return `r${task.target.revision} の成果は Gemini が受領済みです。`;
         if (action === "permit" && task.permission) return `模擬許可は模擬時計 ${task.permission.expiresAt} 秒まで有効です。`;
         if (["CI_REQUIRED", "CI_UNHEALTHY"].includes(code) ||
@@ -207,8 +231,9 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         }
         switch (code) {
           case "REVIEW_REQUIRED":
-            return task.review === "changesRequested" ? "修正版を作成してから再レビューしてください。" :
-              `r${task.target.revision} を再レビューしてから承認してください。`;
+            if (task.review === "changesRequested") return "修正版を作成してから再レビューしてください。";
+            if (action === "return") return `${revision} を再レビューしてから差し戻してください。`;
+            return `r${task.target.revision} を再レビューしてから承認してください。`;
           case "APPROVAL_REQUIRED": return `r${task.target.revision} の模擬レビュー承認が必要です。`;
           case "PERMISSION_REQUIRED": return `r${task.target.revision} の模擬マージには別の許可が必要です。`;
           case "JOIN_REQUIRED": return `Codex と Claude の r${task.target.revision} の成果を Gemini に合流してください。`;
@@ -217,6 +242,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           default:
             if (code) return reason(code);
             if (action === "approve") return `${revision} を模擬承認できます。`;
+            if (action === "return") return note ? "記録済みの修正意見で差し戻せます。" : "差し戻し理由を入力できます。";
             if (action === "merge") return `${revision} を模擬マージできます。`;
             return `r${task.target.revision} の条件は満たされています。`;
         }
@@ -227,17 +253,22 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         join: statusFor("join", joinCode),
         permit: statusFor("permit", permitCode),
       };
-      const currentAction = past || stale || task.merged || task.approval ? "merge" : "approve";
-      const actionStatus = node("section", "lab-action-status");
+      const currentAction = !fixedTask && (past || stale || task.merged || task.approval) ? "merge" : "approve";
+      actionStatus = node("section", "lab-action-status");
       actionStatus.id = `${instanceId}-action-status`;
       actionStatus.dataset.actionStatus = "true";
       actionStatus.tabIndex = 0;
       actionStatus.setAttribute("role", "region");
-      const statusTitle = node(sectionTag, "lab-action-status-title", "この版の判定");
-      statusTitle.id = `${instanceId}-action-status-title`;
-      actionStatus.setAttribute("aria-labelledby", statusTitle.id);
+      if (fixedTask) {
+        actionStatus.setAttribute("aria-label", "操作の条件");
+      } else {
+        const statusTitle = node(sectionTag, "lab-action-status-title", "この版の判定");
+        statusTitle.id = `${instanceId}-action-status-title`;
+        actionStatus.setAttribute("aria-labelledby", statusTitle.id);
+        actionStatus.append(statusTitle);
+      }
       const statusList = node("div", "lab-action-status-list");
-      actionStatus.append(statusTitle, statusList);
+      actionStatus.append(statusList);
       const statusDetails = detail(actionStatus, "action-status-detail", "条件の詳細");
       const statusByText = new Map();
       const addStatus = (action, text) => {
@@ -262,6 +293,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       for (const action of ["approve", "merge", "join", "permit"]) {
         if (action !== currentAction) addStatus(action, statusText[action]);
       }
+      if (fixedTask) addStatus("return", statusFor("return", canReturn ? undefined : "REVIEW_REQUIRED"));
       statusDetails.append(node("p", "", "条件は模擬エンジンの現在の記録から判定します。表示中の版が変わると、承認とマージの条件も更新されます。"));
       body.append(actionStatus);
 
@@ -307,6 +339,26 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       }
 
       const work = node("section", "lab-work");
+      const approvalLabel = fixedTask ? "承認してマージを許可" : "この版を承認";
+      const returnComposer = returnOpen ? node("div", "lab-return-composer") : null;
+      function submitReturn(text) {
+        // Recheck the caller-owned session in case feedback arrived after this render.
+        if (!feedbackForTarget(session.frame().state)) {
+          const recorded = session.dispatch({ type: "hub.feedback", target, text });
+          if (!recorded.ok) {
+            finish(recorded, "", "return-composer");
+            return;
+          }
+          lastAttempt = { id: recorded.event.data.id, kind: "sent" };
+          drafts.delete(draftKey);
+        }
+        const requested = session.dispatch({ type: "hub.requestChanges", target });
+        if (requested.ok) {
+          returnDraftKey = null;
+          drafts.delete(draftKey);
+        }
+        finish(requested, "差し戻しを記録しました。", requested.ok ? "revise" : "return-composer");
+      }
       body.append(work);
       if (past) {
         row(work, "履歴を再生中", "現在の記録を読み取り専用で表示しています。");
@@ -314,7 +366,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         row(work, "表示した版が古くなりました",
           "新版を開くと操作を再開できます。",
           button("refresh", "新版を開く", () => selectTask(selected), { primary: true }));
-        const staleApprove = commandButton("approve", "この版を承認", { type: "hub.approve", target }).el;
+        const staleApprove = commandButton("approve", approvalLabel, { type: "hub.approve", target }).el;
         staleApprove.setAttribute("aria-describedby", statusRefs.approve);
         row(work, revision + " の承認を停止", "この版の承認操作は停止しています。", staleApprove);
       } else if (task.merged) {
@@ -323,15 +375,29 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         work.append(node(sectionTag, "", "この版のレビュー"));
         const approve = task.approval
           ? {el: button("approve", "承認済み", () => {}, {disabled: true})}
-          : commandButton("approve", "この版を承認", {type: "hub.approve", target}, target.revision > 1);
+          : commandButton("approve", approvalLabel, {type: "hub.approve", target}, fixedTask || target.revision > 1);
         approve.el.setAttribute("aria-describedby", statusRefs.approve);
-        row(work, revision + " の模擬承認", "この版のレビュー内容を承認します。", approve.el);
+        if (fixedTask) {
+          const startReturn = button("return", "差し戻す", () => {
+            returnDraftKey = draftKey;
+            render("", "return-composer");
+          }, { disabled: !canReturn, primary: true });
+          startReturn.setAttribute("aria-describedby", statusRefs.return);
+          startReturn.setAttribute("aria-expanded", String(returnOpen));
+          const pair = node("div", "lab-row lab-review-pair");
+          pair.append(startReturn, approve.el);
+          work.append(pair, node("p", "lab-review-help",
+            "この版にマージの許可を記録します。ここではマージを実行しません。"));
+          if (returnComposer) work.append(returnComposer);
+        } else {
+          row(work, revision + " の模擬承認", "この版のレビュー内容を承認します。", approve.el);
+        }
         const showReviewInputs = task.review === "inReview" || Boolean(task.approval);
-        if (showReviewInputs && !note) {
-          const draftKey = selected + "/" + revision;
-          const composer = target.revision === 1 ? work : detail(work, "additional-note", "追加の修正意見");
+        if ((fixedTask ? returnOpen : showReviewInputs) && !note) {
+          const composer = fixedTask ? returnComposer :
+            target.revision === 1 ? work : detail(work, "additional-note", "追加の修正意見");
           const editor = node("label", "lab-text");
-          editor.append(node("strong", "", "修正意見"));
+          editor.append(node("strong", "", fixedTask ? "差し戻し理由" : "修正意見"));
           const field = node("textarea");
           field.dataset.field = "feedback";
           field.dataset.draft = draftKey;
@@ -339,11 +405,16 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           field.rows = 2;
           field.maxLength = NOTE_LIMIT;
           field.disabled = Boolean(task.approval);
-          field.value = drafts.get(draftKey) ?? (target.revision === 1 ? exercise.note : exercise.followup);
+          field.value = drafts.get(draftKey) ?? (fixedTask ? "" :
+            target.revision === 1 ? exercise.note : exercise.followup);
           const meter = node("small");
           editor.append(field, meter);
           composer.append(editor);
-          const send = button("send", "意見を送る", () => {
+          const send = button(fixedTask ? "submit-return" : "send", fixedTask ? "理由を送って差し戻す" : "意見を送る", () => {
+            if (fixedTask) {
+              submitReturn(field.value);
+              return;
+            }
             const result = session.dispatch({ type: "hub.feedback", target, text: field.value });
             if (result.ok) {
               lastAttempt = { id: result.event.data.id, kind: "sent" };
@@ -374,9 +445,21 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
             });
           });
           validateText();
-          row(composer, "修正を伝える", "例文をそのまま送れます。", send);
+          if (fixedTask) composer.append(send);
+          else row(composer, "修正を伝える", "例文をそのまま送れます。", send);
         }
-        if (note && showReviewInputs) {
+        if (returnComposer) {
+          if (note) {
+            showReceipt(returnComposer, note, true);
+            returnComposer.append(button("submit-return", "この理由で差し戻す", () => submitReturn(note.text),
+              { primary: true }));
+          }
+          returnComposer.append(button("cancel-return", "閉じる", () => {
+            returnDraftKey = null;
+            render("", "return");
+          }));
+        }
+        if (!fixedTask && note && showReviewInputs) {
           const changes = commandButton("changes", "修正を依頼", { type: "hub.requestChanges", target }, true).el;
           if (task.approval) changes.disabled = true;
           row(work, "レビューの判定", "記録した意見をもとに修正を依頼します。", changes);
@@ -412,7 +495,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
           button("silent" + suffix, "応答なし", () => receipt("silent")),
           button("ack" + suffix, "受領する", () => receipt("ack")));
       }
-      if (note) {
+      if (note && !returnOpen) {
         const delivery = node("section", "lab-work");
         showReceipt(delivery, note, true);
         body.append(delivery);
@@ -478,6 +561,7 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
       playback.append(button("reset", "初期化", () => {
         session.reset();
         drafts.clear();
+        returnDraftKey = null;
         panels.clear();
         selected = fixedTaskId;
         pinned = fixedTask ? session.frame().state.tasks[fixedTaskId].target : null;
@@ -488,7 +572,12 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
     }
     content.replaceChildren(body);
     notice.textContent = message;
-    if (hadFocus) {
+    if (focusTarget) {
+      const next = focusTarget === "return-composer"
+        ? editorField ?? actions.get("submit-return")
+        : actions.get(focusTarget);
+      (next && !next.disabled ? next : actionStatus ?? heading).focus({ preventScroll: true });
+    } else if (hadFocus) {
       if (editorField && oldFocus.dataset?.draft === editorField.dataset.draft) {
         editorField.focus({ preventScroll: true });
         if (typeof oldFocus.selectionStart === "number") {
@@ -496,7 +585,8 @@ export function mountReviewLab(host, { session = createSession(), taskId, fixedT
         }
       } else {
         const next = actions.get(actionKey);
-        (next && !next.disabled ? next : panels.get(panelKey)?.firstElementChild ?? heading).focus({ preventScroll: true });
+        const fallback = oldFocus.dataset?.actionStatus ? actionStatus : panels.get(panelKey)?.firstElementChild;
+        (next && !next.disabled ? next : fallback ?? heading).focus({ preventScroll: true });
       }
     }
   }

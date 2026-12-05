@@ -37,7 +37,8 @@ function gateAction(gate, action) {
 
 test("failed CI stays associated with the approval control when a separate feedback receipt is announced", () => {
   const { host, doc } = createHost();
-  const lab = mountReviewLab(host, { taskId: SIM.taskId, fixedTask: true });
+  const session = createSession();
+  const lab = mountReviewLab(host, { session, taskId: SIM.taskId, fixedTask: true });
   const associated = action => {
     const id = findAnyAction(host, action).attributes.get("aria-describedby");
     const paragraph = descendants(host).find(el => el.id === id);
@@ -52,13 +53,79 @@ test("failed CI stays associated with the approval control when a separate feedb
   assert.equal(findAction(host, "approve").disabled, true);
   assert.match(associated("join"), /Codex.*Claude/);
   assert.ok(associated("permit") && associated("merge"));
-  findAction(host, "send").focus();
-  clickAction(host, "send");
+  assert.equal(findField(host, "feedback"), null);
+  assert.equal(findAction(host, "return").textContent, "差し戻す");
+  assert.equal(findAction(host, "approve").textContent, "承認してマージを許可");
+  assert.doesNotMatch(host.textContent, /この版の判定/);
+  assert.match(associated("return"), /差し戻し理由/);
+  clickAction(host, "return");
+  let editor = findField(host, "feedback");
+  assert.equal(doc.activeElement, editor);
+  assert.equal(findAction(host, "submit-return").disabled, true);
+  editor.value = "単位を付ける";
+  editor.dispatchEvent(new Event("input"));
+  editor.setSelectionRange(1, 3, "forward");
+  lab.refresh();
+  editor = findField(host, "feedback");
+  assert.equal(doc.activeElement, editor);
+  assert.equal(editor.value, "単位を付ける");
+  assert.deepEqual([editor.selectionStart, editor.selectionEnd], [1, 3]);
+  clickAction(host, "submit-return");
+  const frame = session.frame();
+  assert.equal(frame.state.tasks[SIM.taskId].review, "changesRequested");
+  assert.equal(frame.state.tasks[SIM.taskId].ci.status, "failed");
+  assert.equal(frame.state.tasks[SIM.taskId].approval, null);
+  assert.deepEqual(frame.events.slice(-2).map(event => event.type), ["hub.feedbackRecorded", "hub.changesRequested"]);
+  assert.deepEqual(frame.state.feedback.map(({ target, text, delivery }) => ({ target, text, delivery })),
+    [{ target: SIM, text: "単位を付ける", delivery: "pending" }]);
+  assert.equal(findField(host, "feedback"), null);
+  assert.equal(findAction(host, "approve").disabled, true);
   assert.equal(associated("approve"), blocker);
   const notice = descendants(host).find(el => el.attributes.get("role") === "status");
   assert.equal(notice.attributes.get("aria-live"), "polite");
   assert.ok(notice.textContent && !notice.closest("[data-action-status]"));
   assert.notEqual(doc.activeElement, notice);
+  lab.unmount();
+});
+
+test("fixed-task return reuses recorded feedback and presents its actual delivery state", () => {
+  const { host } = createHost();
+  const session = createSession();
+  const recorded = session.dispatch({ type: "hub.feedback", target: SIM, text: "既存の修正意見" });
+  assert.equal(recorded.ok, true);
+  assert.equal(session.deliver(recorded.event.data.id, "ack").ok, true);
+  const lab = mountReviewLab(host, { session, taskId: SIM.taskId, fixedTask: true });
+
+  clickAction(host, "return");
+  assert.equal(findField(host, "feedback"), null);
+  assert.match(host.textContent, /既存の修正意見/);
+  assert.match(host.textContent, /模擬受領済み/);
+  clickAction(host, "submit-return");
+  const frame = session.frame();
+  assert.equal(frame.state.feedback.length, 1);
+  assert.equal(frame.state.feedback[0].delivery, "acknowledged");
+  assert.deepEqual(emitted(frame, "hub.changesRequested").map(event => event.data.target), [SIM]);
+  assert.match(host.textContent, /差し戻しを記録しました/);
+  lab.unmount();
+});
+
+test("fixed-task return reports a stale submission without claiming success", () => {
+  const { host } = createHost();
+  const session = createSession();
+  const lab = mountReviewLab(host, { session, taskId: SIM.taskId, fixedTask: true });
+  clickAction(host, "return");
+  const field = findField(host, "feedback");
+  field.value = "対象の単位を明示してください";
+  field.dispatchEvent(new Event("input"));
+  assert.equal(revise(session).ok, true);
+  clickAction(host, "submit-return");
+  const frame = session.frame();
+  assert.equal(frame.state.feedback.length, 0);
+  assert.equal(emitted(frame, "hub.changesRequested").length, 0);
+  assert.equal(emitted(frame, "sim.denied").at(-1).data.code, "STALE_TARGET");
+  assert.doesNotMatch(host.textContent, /差し戻しを記録しました/);
+  assert.equal(findAction(host, "approve").disabled, true);
+  assert.ok(findAction(host, "refresh"));
   lab.unmount();
 });
 
