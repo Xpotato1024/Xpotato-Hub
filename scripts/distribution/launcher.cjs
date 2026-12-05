@@ -87,7 +87,7 @@ async function main(args) {
       return;
     }
 
-    const { createServer } = fromApp('./server.mjs');
+    const { createServer, loadLocalReviewOptions } = fromApp('./server.mjs');
     const { loadData } = fromApp('./storage/store.mjs');
 
     error = 'The --data file must exist and contain valid Hub data.';
@@ -96,8 +96,12 @@ async function main(args) {
     await loadData(dataPath);
     if (shutdown.signal.aborted) return;
 
+    error = 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
+    const reviewOptions = await loadLocalReviewOptions();
+    if (shutdown.signal.aborted) return;
+
     error = 'Could not serve the application on the requested loopback port.';
-    const server = createServer(dataPath);
+    const server = createServer(dataPath, reviewOptions);
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.once('close', resolve);

@@ -71,18 +71,19 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
   });
 }
 
+export async function loadLocalReviewOptions() {
+  const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
+  if (reviewRepo === undefined) return {};
+  if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
+  const { createOverviewRequestHandler } = await import(new URL('project-overview/server.mjs', repositoryRoot).href);
+  return { reviewHandler: createOverviewRequestHandler({ reviewRepo }), reviewRepo };
+}
+
 export async function startServer() {
   const port = Number(process.env.PORT || 4317);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
   await loadData(defaultDataPath);
-  const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
-  let reviewHandler;
-  if (reviewRepo !== undefined) {
-    if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
-    const { createOverviewRequestHandler } = await import(new URL('project-overview/server.mjs', repositoryRoot).href);
-    reviewHandler = createOverviewRequestHandler({ reviewRepo });
-  }
-  const server = createServer(defaultDataPath, { reviewHandler, reviewRepo });
+  const server = createServer(defaultDataPath, await loadLocalReviewOptions());
   server.listen(port, '127.0.0.1', () => console.log(`Task desk: http://localhost:${port} (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });
 }

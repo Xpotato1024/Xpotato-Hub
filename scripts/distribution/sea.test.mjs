@@ -142,7 +142,7 @@ test('SEA executable serves scoped read-only MCP over stdio', { skip: !exe || !m
   assert.ok(mutation.error || mutation.result?.isError === true, 'Expected the mutation attempt to be rejected.');
 }));
 
-async function assertServed(work, env, dataPath, expectedTasks) {
+async function withServed(work, env, dataPath, check) {
   const child = spawn(resolve(exe), ['--data', dataPath, '--port', '0'], {
     cwd: work, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
   });
@@ -155,8 +155,18 @@ async function assertServed(work, env, dataPath, expectedTasks) {
     ]);
     assert.match(line, /^Task desk: http:\/\/127\.0\.0\.1:\d+$/);
     const base = line.slice('Task desk: '.length);
+    await check((path, options) => fetch(base + path, { signal: AbortSignal.timeout(5_000), ...options }));
+  } finally {
+    output.close();
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
+}
+
+async function assertServed(work, env, dataPath, expectedTasks) {
+  await withServed(work, env, dataPath, async request => {
     for (const path of ['/', '/app.mjs', '/model.mjs', '/style.css', '/api/tasks']) {
-      const response = await fetch(base + path, { signal: AbortSignal.timeout(5_000) });
+      const response = await request(path);
       assert.equal(response.status, 200, path);
       if (path === '/api/tasks') {
         const { tasks } = await response.json();
@@ -166,12 +176,86 @@ async function assertServed(work, env, dataPath, expectedTasks) {
         assert.ok((await response.text()).length > 0, path);
       }
     }
-  } finally {
-    output.close();
-    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
-    await closed;
-  }
+  });
 }
+
+test('SEA executable mounts task-scoped GitHub review only for a trusted repository', { skip: !exe || !mcpData }, () => withTemp(async (work, env) => {
+  const ledger = JSON.parse(readFileSync(resolve(mcpData), 'utf8'));
+  assert.equal(ledger.tasks.length, 2, 'Use a synthetic Hub fixture with exactly two tasks.');
+  const [trusted, other] = ledger.tasks;
+  for (const task of ledger.tasks) assert.match(task.id, /^[a-z0-9][a-z0-9-]{1,79}$/);
+  const missingTask = 'missing-sea-review-task';
+  assert.equal(new Set([trusted.id, other.id, missingTask]).size, 3);
+
+  const repo = 'fixture-owner/trusted-repo';
+  trusted.sourceUrl = `https://github.com/${repo}/pull/42`;
+  other.sourceUrl = 'https://github.com/fixture-owner/other-repo/pull/42';
+  const dataPath = join(work, 'review-tasks.json');
+  const original = Buffer.from(JSON.stringify(ledger));
+  writeFileSync(dataPath, original, { flag: 'wx' });
+
+  // Only serve static assets and exercise local scope checks. The fixture needs no GitHub API calls.
+  const isolatedEnv = { SystemRoot: env.SystemRoot, TMP: env.TMP, TEMP: env.TEMP, PATH: '' };
+  const reviewPath = (task, pr = 42) => `/local-review/review.html?${new URLSearchParams({ source: 'github', pr: String(pr), task })}`;
+  const trustedPath = reviewPath(trusted.id);
+  await withServed(work, isolatedEnv, dataPath, async request => {
+    const tasks = await request('/api/tasks');
+    assert.equal(tasks.status, 200);
+    assert.equal(tasks.headers.get('X-Hub-Local-Review-Repo'), null);
+    await tasks.text();
+    for (const path of [trustedPath, '/local-review/review.mjs']) {
+      const response = await request(path);
+      assert.equal(response.status, 404, path);
+      await response.text();
+    }
+  });
+
+  await withServed(work, { ...isolatedEnv, HUB_LOCAL_REVIEW_REPOSITORY: repo }, dataPath, async request => {
+    const tasks = await request('/api/tasks');
+    assert.equal(tasks.status, 200);
+    assert.equal(tasks.headers.get('X-Hub-Local-Review-Repo'), repo);
+    await tasks.text();
+
+    for (const path of [reviewPath(trusted.id, 43), reviewPath(other.id), reviewPath(missingTask)]) {
+      const response = await request(path);
+      assert.equal(response.status, 404, path);
+      await response.text();
+    }
+    const write = await request(trustedPath, { method: 'POST' });
+    assert.equal(write.status, 405);
+    assert.equal(write.headers.get('Allow'), 'GET, HEAD');
+    await write.text();
+
+    const page = await request(trustedPath);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('Content-Type') ?? '', /^text\/html\b/);
+    const html = await page.text();
+    assert.match(html, /id="github-review"/);
+    assert.match(html, /レビューポリシーは未確認です。レビュー判定は送信していません。/);
+    assert.doesNotMatch(html, /<form\b/i);
+    const buttons = html.match(/<button\b[^>]*>/gi) ?? [];
+    assert.equal(buttons.length, 1);
+    assert.match(buttons[0], /\bid="github-review-files-button"/);
+
+    for (const [asset, type] of [
+      ['review.mjs', /javascript/],
+      ['ui/github-review.mjs', /javascript/],
+      ['domain/github-review.mjs', /javascript/],
+      ['ui/review-context.mjs', /javascript/],
+      ['simulation/ui/lab.mjs', /javascript/],
+      ['styles.css', /^text\/css\b/],
+      ['ui/progress.css', /^text\/css\b/],
+      ['simulation/ui/lab.css', /^text\/css\b/],
+      ['ui/github-review.css', /^text\/css\b/],
+    ]) {
+      const response = await request(`/local-review/${asset}`);
+      assert.equal(response.status, 200, asset);
+      assert.match(response.headers.get('Content-Type') ?? '', type, asset);
+      assert.ok((await response.text()).length > 0, asset);
+    }
+  });
+  assert.deepEqual(readFileSync(dataPath), original);
+}));
 
 test('SEA executable serves the embedded UI and explicit data over IPv4 loopback', { skip: !exe || !data }, () => withTemp((work, env) => (
   assertServed(work, env, resolve(data))
