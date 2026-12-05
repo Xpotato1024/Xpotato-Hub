@@ -64,6 +64,35 @@ function checkFocusHistory(doc, {repositoryId, repositoryName, pr, ciText, ciSta
       `${label}: missing CI history is not identified`, messages);
   }
 }
+function checkCurrentCIHistory(doc, taskId, {repository, pr, status, attempt, observations = true}, label, messages) {
+  const row = doc.querySelector(`#review-list .history-row[data-task-id="${CSS.escape(taskId)}"]`);
+  record(Boolean(row), `${label}: task-scoped CI/history row ${taskId} is missing`, messages);
+  const primary = row?.querySelector(".history-current");
+  record(Boolean(primary && visible(primary)), `${label}: current CI block is missing`, messages);
+  const ci = primary?.querySelector("[data-ci]");
+  record(Boolean(ci && visible(ci)), `${label}: normalized current CI status is missing or hidden`, messages);
+  if (status) record(ci?.getAttribute("data-ci") === status,
+    `${label}: current CI status must be ${status}`, messages);
+  const visibleText = normalizedText(primary);
+  if (repository) record(visibleText.includes(repository), `${label}: current CI lost repository identity`, messages);
+  if (pr !== null && pr !== undefined) record(visibleText.includes(`PR #${pr}`),
+    `${label}: current CI lost evaluated target PR #${pr}`, messages);
+  const currentAttempt = primary?.querySelector("details");
+  if (attempt !== null && attempt !== undefined && currentAttempt && !currentAttempt.open) {
+    currentAttempt.querySelector("summary")?.click();
+  }
+  const expandedText = normalizedText(primary);
+  if (attempt !== null && attempt !== undefined) record(expandedText.includes(`試行 ${attempt}`),
+    `${label}: current CI lost attempt ${attempt}`, messages);
+  const old = row?.querySelector("details.history-observations");
+  if (observations) {
+    record(Boolean(old && !old.open && old.querySelector("summary")),
+      `${label}: legacy observations must stay in a collapsed disclosure`, messages);
+  } else {
+    record(!old, `${label}: current-only CI must not invent legacy observations`, messages);
+  }
+  return {row, primary, old, visibleText, expandedText};
+}
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 
 function currentURL(iframe) {
@@ -703,6 +732,21 @@ async function runCase(width, scale) {
     checkOmitted(url, ["scope"], `${width}/${scale} history route`, messages);
     record(doc.querySelectorAll("#review-list .history-row").length > 0,
       `${width}/${scale}: project history has no review rows`, messages);
+    const viewerHistoryRows = [...doc.querySelectorAll("#review-list .history-row[data-task-id]")];
+    record(viewerHistoryRows.length === viewerTasks.size && viewerHistoryRows.every(row => viewerTasks.has(row.dataset.taskId)),
+      `${width}/${scale}: PR/CI history escaped the selected project or omitted a current target`, messages);
+    const viewerRow = (taskId, options, label) => checkCurrentCIHistory(doc, taskId, options,
+      `${width}/${scale} ${label}`, messages);
+    const viewCI = viewerRow("VIEW-012", {repository:"record-viewer", pr:122, status:"success", attempt:1}, "VIEW-012 current CI");
+    record(/skipped|skip|スキップ/i.test(normalizedText(viewCI.primary)),
+      `${width}/${scale}: skipped current job was hidden from VIEW-012`, messages);
+    const simCI = viewerRow(simTask, {repository:"Sim", pr:122, status:"unknown", attempt:1}, "Sim #122 current CI");
+    const deviceCI = viewerRow(deviceTask, {repository:"Device", pr:122, status:"success", attempt:1}, "Device #122 current CI");
+    record(!normalizedText(simCI.primary).includes("Device") && !normalizedText(deviceCI.primary).includes("Sim"),
+      `${width}/${scale}: duplicate PR #122 evidence crossed repository boundaries`, messages);
+    const paperCI = viewerRow(paperTask, {repository:"Paper", pr:126, status:"required", attempt:null}, "Paper #126 current CI");
+    record(/missing|必須|不足|未実行|未確認/i.test(normalizedText(paperCI.primary)),
+      `${width}/${scale}: required missing CI job is not visible`, messages);
     const agentsURL = makeURL("./index.html", {project: "viewer", view: "agents"});
     await waitForHistory(iframe, "back", agentsURL, "agents", `${width}/${scale} browser Back from history`, messages);
     doc = iframe.contentDocument;
@@ -717,6 +761,18 @@ async function runCase(width, scale) {
     await reloadFrame(iframe, scale, `${width}/${scale} direct history`);
     doc = iframe.contentDocument;
     assertPage(doc, "history", `${width}/${scale} reloaded project history`, messages);
+
+    const hubHistory = makeURL("./index.html", {view: "history", project: "hub"});
+    doc = await loadDirect(iframe, hubHistory, scale, `${width}/${scale} direct Hub CI history`);
+    const hub024CI = checkCurrentCIHistory(doc, "HUB-024", {
+      repository:"project-overview", pr:24, status:"running", attempt:1,
+    }, `${width}/${scale} HUB-024 current attempt`, messages);
+    record(normalizedText(hub024CI.old).includes("success"),
+      `${width}/${scale}: earlier successful attempts are missing from collapsed observations`, messages);
+    const hub026CI = checkCurrentCIHistory(doc, "HUB-026", {
+      repository:"project-overview", pr:26, status:"excluded", attempt:null, observations:false,
+    }, `${width}/${scale} HUB-026 current-only CI`, messages);
+    record(Boolean(hub026CI.primary), `${width}/${scale}: current CI without legacy observations was omitted`, messages);
 
     const bareDefault = new URL("./index.html", location.href);
     doc = await loadDirect(iframe, bareDefault, scale, `${width}/${scale} bare default after stored history`);

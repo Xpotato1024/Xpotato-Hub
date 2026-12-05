@@ -3,7 +3,7 @@ import {branchLayout, routeBranchEdges} from "./branch-layout.mjs";
 import {createBranchZoom} from "./branch-zoom.mjs";
 import {
   taskStatusLabel,
-  evidenceLabel,
+  compactCI,
   agentProviderLabel,
   agentRunStatusLabel,
   agentFreshnessLabel,
@@ -143,12 +143,19 @@ export function createBranchDiagram(plot, onSelect) {
 
     const heading = element(doc, "span", "branch-node-heading");
     const repository = catalog?.repos?.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
-    const code = element(doc, "span", "branch-node-code", `${repository} / ${task.code || task.id}`);
+    const taskId = String(task.id);
+    const displayCode = task.code || taskId;
+    const visibleIdentity = `${repository} / ${displayCode}`;
+    const accessibleIdentity = displayCode === taskId
+      ? visibleIdentity
+      : `${visibleIdentity}（タスクID ${taskId}）`;
+    const repositoryLine = element(doc, "span", "branch-node-repo", repository);
+    const code = element(doc, "span", "branch-node-code", displayCode);
     const status = element(doc, "span", "branch-task-status");
     const structure = element(doc, "span", "branch-node-structure");
     const title = element(doc, "strong", "branch-node-title", task.title || "タイトル不明");
     structure.setAttribute("aria-hidden", "true");
-    heading.append(code, status, structure);
+    heading.append(repositoryLine, code, status, structure);
 
     const signalGroup = element(doc, "span", "branch-agent-group");
     const signalHeadingRow = element(doc, "span", "branch-agent-heading-row");
@@ -164,6 +171,7 @@ export function createBranchDiagram(plot, onSelect) {
     bar.setAttribute("aria-hidden", "true");
     ciLine.append(ciCount, bar);
     button.append(heading, title, ciLine, signalGroup);
+    button.title = `${accessibleIdentity}。${task.title || "タイトル不明"}`;
     button.addEventListener("click", () => {
       // Explicit focus keeps touch activation and keyboard selection aligned.
       reveal(task.id, true);
@@ -171,7 +179,7 @@ export function createBranchDiagram(plot, onSelect) {
     });
 
     const record = {entry, task, button, status, structure, ciCount, bar, signalHeading, signalCount, signalList, signalSignature: null,
-      identity: `${repository} / ${task.code || task.id}`};
+      identity: accessibleIdentity, visibleIdentity};
     nodes.set(task.id, record);
     if (resizeObserver) resizeObserver.observe(button);
     return button;
@@ -185,12 +193,10 @@ export function createBranchDiagram(plot, onSelect) {
     const checking = ci?.status === "running";
     const failed = ci?.status === "failure";
     const activityLabel = taskStatusLabel(kind);
-    const ciLabel = evidenceLabel(ci);
+    const {label: ciLabel, count, estimate} = compactCI(ci);
     record.button.dataset.cardState = failed ? "failure" : checking ? "ci" : working ? "working" : "neutral";
     record.status.textContent = failed || checking ? ciLabel : activityLabel;
     record.status.dataset.status = failed ? "failure" : checking ? "ci" : kind;
-    const count = ci?.progress ? `CI ${ci.progress.done}/${ci.progress.total}` : "";
-    const estimate = ci?.etaMinutes > 0 ? `残り約${ci.etaMinutes}分` : "";
     record.ciCount.textContent = [failed || checking ? "" : ciLabel, count, estimate].filter(Boolean).join(" · ");
     record.bar.hidden = !ci?.progress;
     if (ci?.progress) {

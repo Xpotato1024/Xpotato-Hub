@@ -60,12 +60,12 @@ function estimate(history, run, now) {
 /** Resolve only the current target. Legacy PR records and agent activity are separate facts. */
 export function ciEvidence(input, task, now) {
   const result = {status:"unknown", jobs:[], progress:null, etaMinutes:null, remediation:null,
-    workflow:null, revision:null, sha:null, attempt:null, observedAt:null};
+    pr:null, workflow:null, revision:null, sha:null, attempt:null, observedAt:null};
   if (!input || !timestamp(now)) return result;
   const targets = list(input.targets).filter(row => row?.repositoryId === task.repositoryId && row.taskId === task.id);
   if (targets.length !== 1 || !validTarget(targets[0])) return result;
   const target = targets[0];
-  Object.assign(result, {workflow:target.workflow, revision:target.revision, sha:target.sha,
+  Object.assign(result, {pr:target.pr, workflow:target.workflow, revision:target.revision, sha:target.sha,
     attempt:positive(target.attempt) ? target.attempt : null});
   const policy = target.policy?.source === "synthetic-policy" ? target.policy : null;
   const required = validKeys(policy?.requiredJobs) ? policy.requiredJobs : [];

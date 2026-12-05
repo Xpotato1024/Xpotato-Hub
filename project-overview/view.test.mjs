@@ -238,6 +238,28 @@ function historyRows(element) {
   return descendants(element).filter(child => child.tagName === "LI");
 }
 
+function historyArticleMarkup(markup, taskId) {
+  const article = markup.split("</article>").find(row => row.includes('class="history-row"') &&
+    row.includes(`data-task-id="${taskId}"`));
+  return article ? article + "</article>" : "";
+}
+
+function historyCurrentMarkup(article) {
+  return article.match(/<section class="history-current[^"]*">[\s\S]*?<\/section>/)?.[0] ?? "";
+}
+
+function historyObservationsMarkup(article) {
+  return article.match(/<details class="history-observations[^"]*"[\s\S]*?<\/details>/)?.[0] ?? "";
+}
+
+function simpleMarkupText(markup) {
+  return markup.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function primaryCIStatus(markup) {
+  return markup.match(/<[^>]+\bdata-ci="([^"]+)"/i)?.[1] ?? null;
+}
+
 function eventCursor(event, taskId = null) {
   return {projectId:event.projectId, taskId, at:event.at, seq:event.seq};
 }
@@ -826,6 +848,98 @@ test("project controls filter both work and history and preserve task selection 
   assert.equal(source.searchParams.get("view"), "progress");
   assert.equal(source.searchParams.get("task"), sourceTask);
   stop();
+});
+
+test("the PR and CI route scopes duplicate PR numbers and separates current from legacy evidence", () => {
+  const view = openView(false, "?project=viewer&view=history");
+  try {
+    assert.equal(view.get("history").hidden, false);
+    assert.equal(new URLSearchParams(view.win.location.search).get("view"), "history");
+    const markup = view.get("review-list").innerHTML;
+    const rows = markup.match(/<article class="history-row"/g) ?? [];
+    assert.equal(rows.length, 4, "viewer history must contain only its four current/recorded task rows");
+    const row = id => historyArticleMarkup(markup, id);
+    const current = id => historyCurrentMarkup(row(id));
+    const observations = id => historyObservationsMarkup(row(id));
+    const status = id => primaryCIStatus(current(id));
+    const collapsed = id => {
+      const older = observations(id);
+      assert.ok(older, `${id} should keep older records in a disclosure`);
+      assert.doesNotMatch(older.slice(0, older.indexOf(">") + 1), /\bopen(?:\s|=|$)/);
+      return simpleMarkupText(older);
+    };
+
+    const viewTask = task("VIEW-012"), viewCI = readTask(frame, viewTask).ci;
+    assert.equal(status(viewTask.id), viewCI.status);
+    assert.equal(viewCI.status, "skipped", "current skipped job must not be replaced by its old success");
+    assert.match(current(viewTask.id), /PR #122/);
+    assert.ok(collapsed(viewTask.id).includes("CI 成功"), "the old success remains available as an observation");
+    assert.ok(current(viewTask.id).includes('data-ci="skipped"'));
+
+    const simId = "task:viewer:sim:pr:122", deviceId = "task:viewer:device:pr:122";
+    assert.equal(status(simId), readTask(frame, task(simId)).ci.status);
+    assert.equal(status(simId), "unknown");
+    assert.equal(status(deviceId), "success");
+    assert.match(current(simId), /Sim \/ PR #122/);
+    assert.match(current(deviceId), /Device \/ PR #122/);
+
+    const paperId = "task:viewer:paper:pr:126", paperCI = readTask(frame, task(paperId)).ci;
+    assert.equal(status(paperId), paperCI.status);
+    assert.equal(status(paperId), "required");
+    assert.ok(current(paperId).includes('data-ci="missing"'), "required missing job must stay visible in current CI");
+  } finally {
+    view.stop();
+  }
+
+  const hub = openView(false, "?project=hub&view=history");
+  try {
+    const currentOnly = historyArticleMarkup(hub.get("review-list").innerHTML, "HUB-026");
+    assert.ok(currentOnly, "a validated current target renders without legacy observations");
+    assert.equal(primaryCIStatus(historyCurrentMarkup(currentOnly)), "excluded");
+    assert.equal(historyObservationsMarkup(currentOnly), "");
+  } finally {
+    hub.stop();
+  }
+});
+
+test("a newer unknown target attempt stays primary over a successful older PR", () => {
+  const rerun = structuredClone(frame);
+  const selected = task("HUB-021");
+  const target = rerun.state.ciEvidence.targets.find(row => row.taskId === selected.id);
+  target.pr = 211;
+  target.attempt = 2;
+  target.runId = "demo-hub021-rerun";
+  target.snapshotVersion = 2;
+  const currentCI = readTask(rerun, selected).ci;
+  assert.equal(currentCI.status, "unknown");
+  assert.equal(currentCI.pr, 211);
+  assert.equal(currentCI.attempt, 2);
+
+  const rendered = historyHTML([selected], rerun, new Map(repositories.map(repo => [repo.id, repo]))).html;
+  const row = historyArticleMarkup(rendered, selected.id);
+  const primary = historyCurrentMarkup(row), older = historyObservationsMarkup(row);
+  assert.equal(primaryCIStatus(primary), "unknown");
+  assert.match(primary, /PR #211/);
+  assert.match(primary, /試行 2/);
+  assert.doesNotMatch(simpleMarkupText(primary), /CI 成功/);
+  assert.match(older, /PR #21/);
+  assert.match(simpleMarkupText(older), /CI 成功/);
+});
+
+test("stale CI history has no progress denominator or ETA", () => {
+  const stale = structuredClone(frame);
+  const selected = task("HUB-024");
+  const snapshot = stale.state.ciEvidence.snapshots.find(row => row.taskId === selected.id);
+  snapshot.observedAt = stale.now - 6 * 60_000;
+  const currentCI = readTask(stale, selected).ci;
+  assert.equal(currentCI.status, "stale");
+  assert.equal(currentCI.progress, null);
+  assert.equal(currentCI.etaMinutes, null);
+
+  const rendered = historyHTML([selected], stale, new Map(repositories.map(repo => [repo.id, repo]))).html;
+  const primary = historyCurrentMarkup(historyArticleMarkup(rendered, selected.id));
+  assert.equal(primaryCIStatus(primary), "stale");
+  assert.doesNotMatch(simpleMarkupText(primary), /\b\d+\/\d+\b|残り|ETA/);
 });
 
 test("a live tick keeps list row DOM identity, order and keyboard focus", () => {

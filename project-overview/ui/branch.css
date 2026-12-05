@@ -126,8 +126,7 @@
     align-items: start;
     gap: .42rem;
     min-inline-size: 0;
-    block-size: var(--branch-row-min);
-    overflow: hidden;
+    min-block-size: var(--branch-row-min);
     align-self: stretch;
     padding: .68rem .72rem .62rem;
     border: 1px solid var(--color-rule);
@@ -176,27 +175,37 @@
   }
   .branch-node-heading {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     align-items: start;
     gap: .18rem .35rem;
     min-block-size: 2.7em;
     min-inline-size: 0;
   }
   .branch-node-code {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    display: block;
+    grid-column: 1 / -1;
+    white-space: normal;
     min-inline-size: 0;
+    color: var(--color-ink);
+    font: 600 .72rem/1.35 var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  .branch-node-repo {
+    display: block;
+    grid-column: 1 / -1;
+    min-inline-size: 0;
+    overflow: hidden;
     color: var(--color-muted);
     font: 550 .68rem/1.35 var(--font-mono);
-    overflow-wrap: anywhere;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .branch-task-status {
     display: inline-flex;
     align-items: center;
-    justify-self: end;
     gap: .3rem;
     max-inline-size: 100%;
+    justify-self: start;
     color: var(--color-muted);
     font-size: .68rem;
     font-weight: 680;

@@ -1,10 +1,11 @@
-import {demoFrame, edges, tasks} from "./demo.mjs";
+import {demoFrame, edges, repositories, tasks} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 
 const output = document.getElementById("result");
 const failures = [];
 const measurements = [];
 const taskById = new Map(tasks.map(task => [task.id, task]));
+const repositoryById = new Map(repositories.map(repository => [repository.id, repository]));
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 const record = (ok, message, target = failures) => { if (!ok) target.push(message); };
 const rect = element => {
@@ -104,6 +105,86 @@ function reportCheck(target, ok, message) {
   record(ok, message, target);
 }
 
+function checkIdentityCard(doc, node, task, label, localFailures) {
+  const repository = repositoryById.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
+  const displayCode = task.code || task.id;
+  const visibleIdentity = `${repository} / ${displayCode}`;
+  const accessibleIdentity = displayCode === task.id
+    ? visibleIdentity
+    : `${visibleIdentity}（タスクID ${task.id}）`;
+  const repositoryLine = node.querySelector(".branch-node-repo");
+  const identity = node.querySelector(".branch-node-code");
+  const title = node.querySelector(".branch-node-title");
+  const accessible = node.getAttribute("aria-label") || "";
+  reportCheck(localFailures, normalizedText(repositoryLine) === repository &&
+    normalizedText(identity) === displayCode,
+    `${label}: ${task.id} does not show its repository and task code`);
+  reportCheck(localFailures, node.title.startsWith(`${accessibleIdentity}。`) &&
+    accessible.includes(accessibleIdentity) && accessible.includes(task.id),
+    `${label}: ${task.id} has no full canonical accessible identity`);
+  reportCheck(localFailures, Boolean(title?.textContent.includes(task.title) && accessible.includes(task.title)),
+    `${label}: ${task.id} task title is missing from visible or accessible card text`);
+
+  const identityBox = identity ? rect(identity) : null;
+  const cardBox = rect(node);
+  const range = doc.createRange();
+  if (identity) range.selectNodeContents(identity);
+  const textRects = identity ? [...range.getClientRects()] : [];
+  const visibleLinesFit = Boolean(identityBox && textRects.length && textRects.every(line =>
+    line.left >= identityBox.left - 1 && line.right <= identityBox.right + 1 &&
+    line.top >= identityBox.top - 1 && line.bottom <= identityBox.bottom + 1 &&
+    line.left >= cardBox.left - 1 && line.right <= cardBox.right + 1 &&
+    line.top >= cardBox.top - 1 && line.bottom <= cardBox.bottom + 1));
+  reportCheck(localFailures, Boolean(identity && identity.scrollWidth <= identity.clientWidth + 1 &&
+    identity.scrollHeight <= identity.clientHeight + 1 && visibleLinesFit),
+    `${label}: task code or ID is clipped inside the branch card`);
+  return {visibleIdentity, box: cardBox};
+}
+
+function checkIdentityCards(doc, label, localFailures) {
+  const visibleIdentities = [];
+  const boxes = [];
+  for (const node of mapNodes(doc)) {
+    const task = taskById.get(node.dataset.branchTask);
+    if (!task) continue;
+    const checked = checkIdentityCard(doc, node, task, label, localFailures);
+    visibleIdentities.push(checked.visibleIdentity);
+    boxes.push(checked.box);
+  }
+  reportCheck(localFailures, new Set(visibleIdentities).size === visibleIdentities.length,
+    `${label}: repository and task IDs do not uniquely identify the visible cards`);
+  if (boxes.length) {
+    const widths = boxes.map(box => box.width), heights = boxes.map(box => box.height);
+    reportCheck(localFailures, Math.max(...widths) - Math.min(...widths) <= 1,
+      `${label}: canonical identity cards vary in width`);
+    reportCheck(localFailures, Math.max(...heights) - Math.min(...heights) <= 2,
+      `${label}: canonical identity cards vary in height`);
+  }
+}
+
+function checkScaleControls(doc, label, localFailures) {
+  const plot = doc.querySelector("#branch-plot");
+  const frame = plot?.closest(".branch-diagram-frame");
+  const controls = frame?.querySelector(".branch-scale-controls");
+  reportCheck(localFailures, Boolean(frame && controls), `${label}: responsive scale controls are missing`);
+  if (!frame || !controls) return;
+  const frameBox = rect(frame), controlsBox = rect(controls);
+  reportCheck(localFailures, controlsBox.width > 0 && controlsBox.height > 0 &&
+    controlsBox.left >= frameBox.left - 1 && controlsBox.right <= frameBox.right + 1 &&
+    controlsBox.top >= frameBox.top - 1 && controlsBox.bottom <= frameBox.bottom + 1,
+    `${label}: scale controls escape the graph frame`);
+  reportCheck(localFailures, controls.scrollWidth <= controls.clientWidth + 1 &&
+    controls.scrollHeight <= controls.clientHeight + 1,
+    `${label}: scale controls overflow their wrapped surface`);
+  const buttons = [...controls.querySelectorAll("button[data-zoom]")];
+  reportCheck(localFailures, buttons.length === 4 && buttons.every(button => {
+    const box = rect(button);
+    return box.width > 0 && box.height > 0 && box.left >= controlsBox.left - 1 &&
+      box.right <= controlsBox.right + 1 && box.top >= controlsBox.top - 1 &&
+      box.bottom <= controlsBox.bottom + 1 && button.getAttribute("aria-controls") === plot.id;
+  }), `${label}: scale buttons are clipped or disconnected from the plot`);
+}
+
 function checkGraphGeometry(doc, win, width, scale, localFailures, measurement) {
   const plot = doc.querySelector("#branch-plot");
   const nodeIds = new Set(mapNodes(doc).map(node => node.dataset.branchTask));
@@ -160,6 +241,7 @@ function checkGraphGeometry(doc, win, width, scale, localFailures, measurement) 
     reportCheck(localFailures, Math.max(...heights) - Math.min(...heights) <= 2,
       `${width}/${scale}: task node heights vary within one graph`);
   }
+  checkScaleControls(doc, `${width}/${scale}`, localFailures);
   measurement.graphNodes = boxes;
   measurement.svgEdges = paths.map(path => ({from: path.dataset.from, to: path.dataset.to,
     markerEnd: path.getAttribute("marker-end"), length: path.getTotalLength()}));
@@ -182,7 +264,7 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
     const longTask = {...taskById.get("HUB-024"),
       title: "分岐図の長い作業名を折り返して最後まで読めることを確認する確認用ラベルです。".repeat(2)};
     const scoped = tasks.filter(task => task.projectId === "hub").map(task => task.id === longTask.id ? longTask : task);
-    const catalog = {edges, byId: new Map(baseById).set(longTask.id, longTask)};
+    const catalog = {edges, repos: repositoryById, byId: new Map(baseById).set(longTask.id, longTask)};
     renderer.setGraph(catalog, scoped);
     renderer.update(demoFrame(0), longTask.id);
     await paint(doc.defaultView);
@@ -206,6 +288,33 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
       reportCheck(localFailures, longNode.scrollHeight <= longNode.clientHeight + 1,
         `${width}/${scale}: long branch label is clipped vertically`);
     }
+
+    const shortIdentityTask = taskById.get("task:viewer:device:pr:122");
+    const longId = "task:viewer:device:pull-request:122:reviewed-2026-12-05";
+    const longIdentityTask = {...shortIdentityTask, id: longId, code: "", title: "Long task identifier probe"};
+    const identityTasks = [shortIdentityTask, longIdentityTask];
+    const identityCatalog = {edges: [], repos: repositoryById,
+      byId: new Map(identityTasks.map(task => [task.id, task]))};
+    renderer.setGraph(identityCatalog, identityTasks);
+    renderer.update(demoFrame(0), longId);
+    await paint(doc.defaultView);
+    const identityNodes = [...host.querySelectorAll("[data-branch-task]")];
+    const identityBoxes = [];
+    reportCheck(localFailures, identityNodes.length === identityTasks.length,
+      `${width}/${scale}: long-identifier probe did not render both identity cases`);
+    for (const task of identityTasks) {
+      const node = identityNodes.find(candidate => candidate.dataset.branchTask === task.id);
+      if (node) {
+        identityBoxes.push(checkIdentityCard(doc, node, task, `${width}/${scale} direct renderer`, localFailures).box);
+      }
+    }
+    if (identityBoxes.length === identityTasks.length) {
+      const widths = identityBoxes.map(box => box.width), heights = identityBoxes.map(box => box.height);
+      reportCheck(localFailures, Math.max(...widths) - Math.min(...widths) <= 1 &&
+        Math.max(...heights) - Math.min(...heights) <= 2,
+        `${width}/${scale}: short and long identifier cards have different dimensions`);
+    }
+    measurement.directRenderer.longIdentity = {id: longId, boxes: identityBoxes};
 
     renderer.setGraph(catalog, []);
     renderer.update(demoFrame(0), undefined);
@@ -321,6 +430,7 @@ async function runCase(width, scale) {
       reportCheck(localFailures, node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1,
         `${label}: branch task ${node.dataset.branchTask} clips its label`);
     }
+    checkIdentityCards(doc, label, localFailures);
     await waitFor(() => {
       const paths = [...doc.querySelectorAll("#branch-plot svg path[data-from][data-to]")];
       return paths.length >= 4 && paths.every(path => {
@@ -376,6 +486,8 @@ async function runCase(width, scale) {
     reportCheck(localFailures, setSelect(doc, win, "#project", "viewer"), `${label}: project selector is unavailable`);
     await paint(win);
     const viewerSelected = currentTask(doc);
+    checkIdentityCards(doc, `${label} viewer`, localFailures);
+    checkScaleControls(doc, `${label} viewer`, localFailures);
     reportCheck(localFailures, Boolean(viewerSelected && selectedNode(doc, viewerSelected) && markedSelected(selectedNode(doc, viewerSelected))),
       `${label}: changing project did not select a task in the new graph`);
     const candidateFrom = "task:viewer:device:pr:122", candidateTo = "task:viewer:paper:pr:126";

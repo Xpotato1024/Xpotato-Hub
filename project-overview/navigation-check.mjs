@@ -71,6 +71,16 @@ async function checkMap(frame, percent, measurements) {
   const selector = get("project");
   const toggle = get("project-changes-toggle");
   const rows = get("project-changes-rows");
+  const tabs = [...nav.querySelectorAll("#nav a, #secondary-nav a")];
+  check(tabs.length === 4, "上部ナビの4タブ");
+  const first = rect(tabs[0]);
+  for (const tab of tabs) {
+    const box = rect(tab);
+    check(Math.abs(box.top - first.top) <= 1 && Math.abs(box.width - first.width) <= 1,
+      "同じ行に等幅で表示 " + tab.textContent);
+    check(tab.scrollWidth <= tab.clientWidth + 1 && tab.scrollHeight <= tab.clientHeight + 1,
+      "タブ内にラベルを表示 " + tab.textContent);
+  }
   check(selector.options.length > 1 && rect(selector).height >= 44, "プロジェクト選択");
   check(nav.querySelectorAll('a[aria-current="page"]').length === 1 &&
     nav.querySelector('[aria-current="page"]').dataset.page === "overview", "現在地");

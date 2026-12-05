@@ -30,7 +30,7 @@
   }
   .hub-pages {
     display: grid;
-    grid-template-columns: 5.5rem 7rem 9.5rem 5rem;
+    grid-template-columns: repeat(4, minmax(44px, 1fr));
   }
   .hub-pages > div { display: contents; }
   .hub-pages a {
@@ -49,7 +49,6 @@
   }
   @container (max-width: 32rem) {
     .hub-pages {
-      grid-template-columns: minmax(44px, 2fr) minmax(44px, 4fr) minmax(44px, 6fr) minmax(44px, 3fr);
       padding-inline: max(.25rem, env(safe-area-inset-left)) max(.25rem, env(safe-area-inset-right));
     }
     .hub-pages svg { display: none; }
@@ -345,10 +344,22 @@
   .full-path .edge-state { width: auto; min-height: var(--spacing-meta); height: auto; }
   .full-path .provenance { display: block; }
   .full-path .provenance strong { display: inline; font: inherit; }
-  .history-row > div { overflow: hidden; }
-  .history-row { grid-template-rows: minmax(0,1fr); }
-  .history-events { display: grid; grid-template-columns: minmax(0,1fr); gap: .12rem; }
-  .history-pr-line, .history-ci-line { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .78rem; }
+  #review-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+  #review-list:not(:has(details[open])) { grid-auto-rows: 1fr; }
+  .history-row {
+    height: auto; grid-template-rows: auto; align-content: start;
+    padding: var(--spacing-inset) .4rem; overflow-wrap: anywhere;
+  }
+  .history-current { padding: 0; border: 0; }
+  .history-current h3 { white-space: normal; overflow: visible; }
+  .history-row summary {
+    width: fit-content; max-width: 100%; min-height: var(--spacing-target);
+    padding-block: .45rem; align-content: center; cursor: pointer;
+  }
+  .history-task, .history-observations { color: var(--color-muted); }
+  .history-task { margin-block-start: .25rem; }
+  .history-observations { margin-block-start: .3rem; }
+  .history-observations p { margin-block: .25rem; }
   .full-path .stage { padding-block-end: 1rem; }
   #agent-map .agent-empty { color: var(--color-muted); font-size: .86rem; }
   @container (max-width: 42rem) {
@@ -359,6 +370,7 @@
     .list-summary .summary { grid-template-columns: minmax(0, 1fr); }
   }
   @container (max-width: 26rem) {
+    .history-current li { grid-template-columns: minmax(0, 1fr); gap: 0; padding-block: .25rem; }
     .focus-relations { grid-template-columns: minmax(0, 1fr); }
     .focus-history-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "identity" "repo" "status" "time"; }
     .focus-history-status { justify-self: start; text-align: start; }

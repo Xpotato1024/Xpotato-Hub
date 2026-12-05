@@ -70,6 +70,14 @@ export function evidenceLabel(ci) {
   return evidenceLabels[ci?.status] ?? evidenceLabels.unknown;
 }
 
+export function compactCI(ci) {
+  return {
+    label: evidenceLabel(ci),
+    count: ci?.progress ? `完了 ${ci.progress.done}/${ci.progress.total}` : "",
+    estimate: ci?.etaMinutes > 0 ? `残り約${ci.etaMinutes}分` : "",
+  };
+}
+
 const safeKinds = new Set(Object.keys(kinds));
 const clockFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", hourCycle:"h23", hour:"2-digit", minute:"2-digit", second:"2-digit"});
 const dayFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", month:"2-digit", day:"2-digit"});
@@ -173,10 +181,13 @@ function actionLabel(record) {
   return ciLabels[record?.status] || ciLabels.unknown;
 }
 
-function evidenceHTML(ci, now) {
-  const progress = ci.progress;
-  const count = progress ? ` · 完了 ${progress.done}/${progress.total}（成功 ${progress.passed}）` : "";
-  const estimate = ci.etaMinutes === null ? "" : ` · 残り約${ci.etaMinutes}分`;
+function evidenceSummaryHTML(ci) {
+  const {label, count, estimate} = compactCI(ci);
+  return ['<strong data-ci="' + esc(ci.status) + '">' + label + '</strong>',
+    count && count + `（成功 ${ci.progress.passed}）`, estimate].filter(Boolean).join(" · ");
+}
+
+function evidenceDetailsHTML(ci, now) {
   const revision = {"pr-head":"PR head", "merge-candidate":"マージ候補", "merge-group":"マージグループ"}[ci.revision];
   const identity = ci.sha ? `${esc(ci.workflow)} · ${revision} <code>${esc(ci.sha.slice(0, 8))}</code>` +
     (ci.attempt === null ? "" : ` · 試行 ${ci.attempt}`) : "";
@@ -185,11 +196,14 @@ function evidenceHTML(ci, now) {
   const rows = sorted.slice(0, 5).map(job => '<li><span>' + esc(job.name) + '</span><span data-ci="' +
     esc(job.status) + '">' + esc(jobLabels[job.status]) + '</span><span>' + observed(job.at, now) + '</span></li>');
   const more = sorted.length > rows.length ? `<p>ほか ${sorted.length - rows.length} 件</p>` : "";
-  return '<section class="ci-evidence"><h3>GitHub CI <small>合成データ</small></h3>' +
-    '<p><strong data-ci="' + esc(ci.status) + '">' + evidenceLabel(ci) + '</strong>' + count + estimate + '</p>' +
-    (ci.sha ? '<p class="ci-origin">' + identity +
+  return (ci.sha ? '<p class="ci-origin">' + identity +
       (ci.observedAt === null ? '' : ' · 確認 ' + observed(ci.observedAt, now)) + '</p>' : '') +
-    (rows.length ? '<ul aria-label="ジョブの状態と最終更新">' + rows.join("") + '</ul>' : '') + more + '</section>';
+    (rows.length ? '<ul aria-label="ジョブの状態と最終更新">' + rows.join("") + '</ul>' : '') + more;
+}
+
+function evidenceHTML(ci, now) {
+  return '<section class="ci-evidence"><h3>GitHub CI <small>合成データ</small></h3>' +
+    '<p>' + evidenceSummaryHTML(ci) + '</p>' + evidenceDetailsHTML(ci, now) + '</section>';
 }
 
 function reviewHTML(record, now) {
@@ -491,30 +505,43 @@ export function agentMapHTML(scoped, frame, catalog) {
 }
 
 function historyCILine(record, now) {
-  if (!record) return '<p class="history-ci-line"><span class="field-label">CI履歴</span>記録なし</p>';
+  if (!record) return "";
   const source = record.source || "GitHub Actions";
   const check = record.checkName || record.check || "CIチェック";
-  return '<p class="history-ci-line"><span class="field-label">CI履歴</span>' + esc(source) + ' · ' +
+  const pr = record.pr ? 'PR ' + esc(record.pr) + ' · ' : '';
+  return '<p class="history-ci-line">' + pr + esc(source) + ' · ' +
     esc(check) + ' · ' + esc(actionLabel(record)) + ' · ' + observed(record.observedAt, now) + '</p>';
 }
 
 function historyPRLine(record, now) {
-  if (!record) return '<p class="history-pr-line"><span class="field-label">最新PR</span>記録なし</p>';
+  if (!record) return "";
   const ci = (record.ci || actionLabel({status:record.ciStatus})).replace(/^CI\s+/i, "");
-  return '<p class="history-pr-line"><span class="field-label">最新PR</span>PR ' + esc(record.pr) +
+  return '<p class="history-pr-line">PR ' + esc(record.pr) +
     ' · CI ' + esc(ci) + ' · ' + observed(record.observedAt, now) + '</p>';
 }
 
 export function historyHTML(tasks, frame, repositories) {
   const rows = [];
   for (const task of tasks) {
-    const {actions:latestCI, review:latestPR} = readTask(frame, task);
-    if (!latestCI && !latestPR) continue;
+    const {ci, actions, review} = readTask(frame, task);
+    if (ci.pr === null && !actions && !review) continue;
     const repo = repositories.get(task.repositoryId)?.name || task.repositoryId;
-    rows.push('<article class="history-row" data-detail-key="task:' + esc(task.id) + ':history"><div class="history-title">' +
-      '<span class="node-code">' + esc(repo + " / " + (task.code || task.id)) + '</span>' +
-      '<h3 title="' + esc(task.title) + '">' + esc(task.title) + '</h3></div><div class="history-events">' +
-      historyPRLine(latestPR, frame.now) + historyCILine(latestCI, frame.now) + '</div></article>');
+    const pr = ci.pr === null ? '評価対象PR未確認' : 'PR #' + ci.pr;
+    const taskLabel = 'タスク ' + (task.code || task.id) + (task.title ? ' · ' + task.title : '');
+    const details = evidenceDetailsHTML(ci, frame.now);
+    const summary = evidenceSummaryHTML(ci);
+    const id = esc(task.id);
+    const current = details
+      ? '<details data-detail-key="ci:' + id + '"><summary data-focus-key="ci:' + id + ':summary">' +
+        summary + '</summary>' + details + '</details>'
+      : '<p>' + summary + '</p>';
+    const observations = historyPRLine(review, frame.now) + historyCILine(actions, frame.now);
+    rows.push('<article class="history-row" data-task-id="' + id + '">' +
+      '<section class="history-current ci-evidence"><h3>' + esc(repo) + ' / ' + pr + '</h3>' +
+      current + '<p class="history-task">' + esc(taskLabel) + '</p></section>' +
+      (observations ? '<details class="history-observations" data-detail-key="observations:' + id + '">' +
+        '<summary data-focus-key="observations:' + id + ':summary">過去の観測</summary>' + observations + '</details>' : '') +
+      '</article>');
   }
   return {count: rows.length, html: rows.join("") || '<p class="empty">この範囲にPR・CIの記録はありません。</p>'};
 }
