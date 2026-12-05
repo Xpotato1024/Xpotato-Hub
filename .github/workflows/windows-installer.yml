@@ -2,7 +2,7 @@ name: Windows installer
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/hub-windows-installer-license]
     paths:
       - '.github/workflows/windows-installer.yml'
       - 'scripts/distribution/**'
@@ -11,6 +11,7 @@ on:
       - 'apps/**'
       - 'packages/**'
       - 'public/**'
+      - '**/project-overview/**'
       - 'LICENSE'
       - 'NOTICE'
       - 'THIRD_PARTY_NOTICES.md'
