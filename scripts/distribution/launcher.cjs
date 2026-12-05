@@ -27,13 +27,14 @@ function fail(message) {
 
 async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return console.log(usage);
-  const options = parse(args);
-  if (!options) return fail(usage);
+  const mcp = args[0] === 'mcp';
+  const options = mcp ? undefined : parse(args);
+  if (!mcp && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();
-  const signals = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+  const signals = mcp ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
   let work;
   let error = 'Could not unpack or load the embedded application.';
@@ -46,6 +47,13 @@ async function main(args) {
       writeFileSync(path, Buffer.from(getAsset(name)), { flag: 'wx' });
     }
     const fromApp = createRequire(join(work, 'apps/local-hub/server.mjs'));
+    if (mcp) {
+      const { runReadOnlyStdio } = fromApp('./mcp/stdio-readonly.mjs');
+      error = 'Read-only MCP stdio transport failed.';
+      await runReadOnlyStdio(args.slice(1));
+      return;
+    }
+
     const { createServer } = fromApp('./server.mjs');
     const { loadData } = fromApp('./storage/store.mjs');
 

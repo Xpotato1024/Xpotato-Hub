@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,6 +9,23 @@ import test from 'node:test';
 
 const exe = process.platform === 'win32' && process.env.HUB_SEA_TEST_EXE;
 const data = process.env.HUB_SEA_TEST_DATA;
+const mcpData = process.env.HUB_SEA_TEST_MCP_DATA;
+
+function runExe(work, env, args, input) {
+  const isolatedEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== 'path'));
+  isolatedEnv.PATH = '';
+  const result = spawnSync(resolve(exe), args, {
+    cwd: work, env: isolatedEnv, input, encoding: 'utf8', timeout: 10_000, windowsHide: true,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  return result;
+}
+
+function assertSeaStderr(stderr) {
+  if (stderr === '') return;
+  assert.match(stderr, /^\(node:\d+\) ExperimentalWarning: Single executable application is an experimental feature and might change at any time\r?\n\(Use `(?:node|xpotato-hub(?:\.exe)?) --trace-warnings \.\.\.` to show where the warning was created\)\r?\n(?![\s\S])/);
+}
 
 function withTemp(run) {
   const work = mkdtempSync(join(tmpdir(), 'hub-sea-test-'));
@@ -19,15 +36,87 @@ function withTemp(run) {
 }
 
 test('SEA executable requires an explicit existing data file and redacts errors', { skip: !exe }, () => withTemp((work, env) => {
-  const run = args => spawnSync(resolve(exe), args, { env, encoding: 'utf8', timeout: 10_000 });
+  const run = args => runExe(work, env, args);
   const help = run(['--help']);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /--data.*--port/);
+  assert.equal(help.stdout, 'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]\n');
+  assertSeaStderr(help.stderr);
   assert.equal(run([]).status, 1);
   const missing = run(['--data', join(work, 'private-file.json'), '--port', '0']);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /must exist/);
   assert.doesNotMatch(missing.stdout + missing.stderr, /private-file/);
+}));
+
+test('SEA executable rejects a wildcard MCP scope without writing to stdout', { skip: !exe }, () => withTemp((work, env) => {
+  const result = runExe(work, env, ['mcp', '--data', resolve(exe), '--task-id', '*'], '');
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /explicit task IDs are required/);
+  assert.deepEqual(readdirSync(work), []);
+}));
+
+test('SEA executable serves scoped read-only MCP over stdio', { skip: !exe || !mcpData }, () => withTemp((work, env) => {
+  const original = readFileSync(resolve(mcpData));
+  const { tasks } = JSON.parse(original.toString('utf8'));
+  assert.equal(tasks.length, 2, 'Use a synthetic Hub fixture with exactly two tasks.');
+  const [allowed, outsideScope] = tasks.map(task => task.id);
+  assert.ok(allowed && outsideScope && allowed !== outsideScope);
+  const unknown = 'missing-sea-test-task';
+  assert.ok(unknown !== allowed && unknown !== outsideScope);
+
+  const dataPath = join(work, 'tasks.json');
+  writeFileSync(dataPath, original, { flag: 'wx' });
+  const args = ['mcp', '--data', dataPath, '--task-id', allowed];
+  const handshake = [
+    {
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'sea-test', version: '1' } },
+    },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+  ];
+
+  function exchange(requests) {
+    const input = [...handshake, ...requests].map(message => JSON.stringify(message) + '\n').join('');
+    const result = runExe(work, env, args, input);
+    assert.equal(result.status, 0, result.stderr);
+    assertSeaStderr(result.stderr);
+    const lines = result.stdout.split('\n');
+    assert.equal(lines.pop(), '');
+    assert.equal(lines.length, requests.length + 1);
+    const [initialized, ...responses] = lines.map(line => JSON.parse(line));
+    assert.equal(initialized.jsonrpc, '2.0');
+    assert.equal(initialized.id, 1);
+    assert.equal(typeof initialized.result?.protocolVersion, 'string');
+    for (const [index, response] of responses.entries()) {
+      assert.equal(response.jsonrpc, '2.0');
+      assert.equal(response.id, requests[index].id);
+    }
+    assert.deepEqual(readdirSync(work), ['tasks.json']);
+    assert.deepEqual(readFileSync(dataPath), original);
+    return responses;
+  }
+
+  const [listed] = exchange([{ jsonrpc: '2.0', id: 2, method: 'tools/list' }]);
+  assert.equal(listed.error, undefined);
+  assert.deepEqual(listed.result?.tools.map(({ name }) => name), ['hub_tasks_list']);
+
+  const calls = [
+    { name: 'hub_tasks_list', arguments: {} },
+    { name: 'hub_tasks_list', arguments: { taskId: outsideScope } },
+    { name: 'hub_tasks_list', arguments: { taskId: unknown } },
+    { name: 'hub_tasks_update', arguments: { taskId: allowed, title: 'Unexpected update' } },
+  ];
+  const [scoped, denied, missing, mutation] = exchange(calls.map((params, index) => ({
+    jsonrpc: '2.0', id: index + 3, method: 'tools/call', params,
+  })));
+  assert.equal(scoped.error, undefined);
+  assert.ok(scoped.result && scoped.result.isError !== true);
+  assert.deepEqual(scoped.result.structuredContent?.tasks, [{ id: allowed, executionState: 'unregistered' }]);
+
+  assert.ok(denied.error || denied.result?.isError === true, 'Expected out-of-scope task arguments to be rejected.');
+  assert.ok(missing.error || missing.result?.isError === true, 'Expected nonexistent task arguments to be rejected.');
+  assert.ok(mutation.error || mutation.result?.isError === true, 'Expected the mutation attempt to be rejected.');
 }));
 
 test('SEA executable serves the embedded UI and explicit data over IPv4 loopback', { skip: !exe || !data }, () => withTemp(async (work, env) => {

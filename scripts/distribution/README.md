@@ -9,7 +9,26 @@ node scripts/distribution/build.mjs C:\local-builds\hub
 
 The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. Supply an existing, valid Hub JSON file explicitly. UI updates use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. Read the URL from stdout when using `--port 0`. Press Ctrl+C to stop and remove the unpacked application files.
 
-To exercise the actual output from a test runner, set `HUB_SEA_TEST_EXE` to the absolute executable path and optionally set `HUB_SEA_TEST_DATA` to a valid test JSON file for the read-only HTTP smoke test. The smoke test uses an isolated temporary directory because Windows child-process termination is abrupt.
+## ローカルの読み取り専用 MCP
+
+対応する MCP クライアントの設定で、同じ `xpotato-hub.exe` をローカルの stdio サーバーとして登録します。`--data` には既存の Hub JSON ファイルの絶対パスを指定します。アクセスを許可するタスクの ID を完全一致で指定し、複数の場合は `--task-id` を繰り返します。
+
+```json
+{
+  "mcpServers": {
+    "xpotato-hub": {
+      "command": "C:\\local-builds\\hub\\xpotato-hub.exe",
+      "args": ["mcp", "--data", "C:\\hub-work\\tasks.json", "--task-id", "task-123"]
+    }
+  }
+}
+```
+
+MCP は標準入出力で通信します。HTTP リスナーは起動せず、読み取り専用で動作します。認証情報は不要です。標準入力が閉じると、展開したアプリケーションファイルを削除して終了します。Web のタスクデスクと MCP は、明示したローカル Hub JSON を参照します。実際の GitHub データを使うプロジェクト概要ページは今回の配布範囲外です。
+
+## 実行ファイルのテスト
+
+`HUB_SEA_TEST_EXE` に実行ファイルの絶対パスを設定します。HTTP のスモークテストには `HUB_SEA_TEST_DATA` に有効なテスト用 Hub JSON を指定します。MCP の通信テストには `HUB_SEA_TEST_MCP_DATA` に、ワークフローがなく、異なる ID のタスクをちょうど 2 件含む有効な合成 Hub JSON を指定します。MCP テストはそのコピーを使い、公開ツールが `hub_tasks_list` のみで、空の引数 `{}` で呼び出すと許可した 1 件が実行状態 `unregistered` で返ることを確認します。許可範囲外の ID や存在しない ID を引数に渡した呼び出しと、更新の試行が拒否されることも確認します。
 
 ```powershell
 node --test scripts/distribution/sea.test.mjs

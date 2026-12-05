@@ -1,5 +1,7 @@
+import { realpathSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createDispatcher } from './server.mjs';
 import { createSession, parseError } from './stdio-readonly-session.mjs';
 
@@ -76,11 +78,11 @@ async function serve(receive) {
   if (length > 0 || oversized) await write(parseError());
 }
 
-async function main() {
+export async function runReadOnlyStdio(argv) {
   let dataPath;
   let taskIds;
   try {
-    const options = readOptions(process.argv.slice(2));
+    const options = readOptions(argv);
     dataPath = await realpath(options.dataPath);
     taskIds = options.taskIds;
     if (!(await stat(dataPath)).isFile()) throw new Error('Expected a regular file');
@@ -100,14 +102,28 @@ async function main() {
       return dispatch(message, actor);
     }
   });
-  // The write callback propagates stream failures to the transport handler below.
-  process.stdout.on('error', () => {});
-  await serve(receive);
+  // The write callback propagates stream failures to the entry point.
+  const onStdoutError = () => {};
+  process.stdout.on('error', onStdoutError);
+  try {
+    await serve(receive);
+  } finally {
+    process.stdout.off('error', onStdoutError);
+  }
 }
 
-try {
-  await main();
-} catch {
-  process.stderr.write('Read-only MCP stdio transport failed.\n');
-  process.exitCode = 1;
+function isDirectInvocation() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
+  runReadOnlyStdio(process.argv.slice(2)).catch(() => {
+    process.stderr.write('Read-only MCP stdio transport failed.\n');
+    process.exitCode = 1;
+  });
 }
