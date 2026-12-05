@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | R1A 実 PR の差分と版照合 | [#34](https://github.com/Xpotato1024/Xpotato-Hub/pull/34)：実 PR の取得・画面と CI | 本人の iPhone からの実運用 |
 | R1B 本人限定のスマホ閲覧 | [#39](https://github.com/Xpotato1024/Xpotato-Hub/pull/39)：架空データの Worker、認証失敗と別ホストの拒否 | Access 設定、実機 Safari、認証済みステージング、実データ接続 |
-| R2 作業取得と保存 | [#24](https://github.com/Xpotato1024/Xpotato-Hub/pull/24) の契約 → [#33](https://github.com/Xpotato1024/Xpotato-Hub/pull/33) の SQLite 試験 → [#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37) のローカル D1 試験 | 本番アダプターへの配線、D1 実環境と非公開ステージングの OpenTofu plan・適用 |
+| R2 作業取得と保存 | [#24](https://github.com/Xpotato1024/Xpotato-Hub/pull/24) の契約 → [#33](https://github.com/Xpotato1024/Xpotato-Hub/pull/33) の SQLite 試験 → [#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37) のローカル D1 試験。[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40) は検証用 OpenTofu と設定テンプレート、模擬 plan | 本番アダプターへの配線、実アカウントの plan・適用と動作確認 |
 | R2 復元 | [#38](https://github.com/Xpotato1024/Xpotato-Hub/pull/38)：形式検証、世代照合、運用権限を復活させない復元 | 実ストアの変換・復元、移行時の書き込み停止と切替 |
 | R2 エージェントへの配信 | [#35](https://github.com/Xpotato1024/Xpotato-Hub/pull/35)：合成アダプターで依頼と受領を照合、受領不明時の再送を防止 | Codex・Claude・Gemini の実際の受領経路、通知の実配信 |
 | R3 承認の対象版を固定 | [#36](https://github.com/Xpotato1024/Xpotato-Hub/pull/36)：一回限りの模擬判定 | 実レビュー画面・台帳の接続、承認された運用条件での実行 |
