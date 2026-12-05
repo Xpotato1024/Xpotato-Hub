@@ -1,6 +1,6 @@
 # 第三者コンポーネントのライセンス
 
-Windows 版の `xpotato-hub.exe` には Node.js ランタイムと、Hub の画面で使用するデジタル庁デザインシステム由来の CSS が含まれます。Hub 本体の MIT ライセンスはルートの `LICENSE` を参照してください。
+Windows 版の `xpotato-hub.exe` には Node.js ランタイムと、Hub の画面で使用するデジタル庁デザインシステム由来の CSS が含まれます。Hub 本体の Apache-2.0 ライセンスはルートの `LICENSE` を参照してください。
 
 | コンポーネント | インストール先での表示 |
 | --- | --- |
