@@ -1,0 +1,80 @@
+'use strict';
+const { createRequire } = require('node:module');
+const { getAsset, getAssetKeys, isSea } = require('node:sea');
+const { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { dirname, join } = require('node:path');
+
+const usage = 'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]';
+
+function parse(args) {
+  const options = new Map();
+  for (let index = 0; index < args.length; index += 2) {
+    const [flag, value] = [args[index], args[index + 1]];
+    if (!['--data', '--port'].includes(flag) || options.has(flag) || !value || value.startsWith('--')) return;
+    options.set(flag, value);
+  }
+  const port = options.get('--port') ?? '4317';
+  if (options.has('--data') && /^\d{1,5}$/.test(port) && (+port === 0 || (+port >= 1024 && +port <= 65535))) {
+    return { data: options.get('--data'), port: Number(port) };
+  }
+}
+
+function fail(message) {
+  console.error(message);
+  process.exitCode = 1;
+}
+
+async function main(args) {
+  if (args.length === 1 && ['--help', '-h'].includes(args[0])) return console.log(usage);
+  const options = parse(args);
+  if (!options) return fail(usage);
+  if (!isSea()) return fail('Run the built Windows executable.');
+
+  const shutdown = new AbortController();
+  const stop = () => shutdown.abort();
+  const signals = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+  for (const signal of signals) process.on(signal, stop);
+  let work;
+  let error = 'Could not unpack or load the embedded application.';
+  try {
+    work = mkdtempSync(join(tmpdir(), 'hub-sea-run-'));
+    // The build supplies these keys from its fixed source allowlist.
+    for (const name of getAssetKeys()) {
+      const path = join(work, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, Buffer.from(getAsset(name)), { flag: 'wx' });
+    }
+    const fromApp = createRequire(join(work, 'apps/local-hub/server.mjs'));
+    const { createServer } = fromApp('./server.mjs');
+    const { loadData } = fromApp('./storage/store.mjs');
+
+    error = 'The --data file must exist and contain valid Hub data.';
+    const dataPath = realpathSync(options.data);
+    if (!statSync(dataPath).isFile()) throw new Error();
+    await loadData(dataPath);
+    if (shutdown.signal.aborted) return;
+
+    error = 'Could not serve the application on the requested loopback port.';
+    const server = createServer(dataPath);
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.once('close', resolve);
+      server.listen({ host: '127.0.0.1', port: options.port, signal: shutdown.signal }, () => {
+        console.log(`Task desk: http://127.0.0.1:${server.address().port}`);
+      });
+    });
+  } catch {
+    fail(error);
+  } finally {
+    try {
+      if (work) rmSync(work, { recursive: true, force: true });
+    } catch {
+      fail('Could not remove the temporary application files.');
+    } finally {
+      for (const signal of signals) process.off(signal, stop);
+    }
+  }
+}
+
+main(process.argv.slice(2));
