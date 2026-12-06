@@ -90,34 +90,30 @@ export function httpsEndpoint(value) {
 
 export function runnerRequest(config, action, body = {}, agent = false) {
   if (!config.ca) fail(400, 'A pinned CA or server certificate is required');
-  return requestRunner(httpsEndpoint(config.url), {
+  return requestRunner(httpsEndpoint(config.url), () => ({
     minVersion: 'TLSv1.3', ca: config.ca, cert: config.cert, key: config.key,
-  }, agent, action, body);
+  }), agent, action, body);
 }
 
 export function createRunnerClient({ url, ca, cert, key }) {
   if (!ca) fail(400, 'A pinned CA or server certificate is required');
   const endpoint = httpsEndpoint(url);
   let tlsOptions;
-  return (action, body = {}) => {
-    // Initialize on the request path so TLS setup errors follow the same retry policy.
-    // The caller owns an immutable identity. HTTPS still authenticates each new socket.
-    try {
-      tlsOptions ??= { secureContext: createSecureContext({ minVersion: 'TLSv1.3', ca, cert, key }) };
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return requestRunner(endpoint, tlsOptions, false, action, body);
-  };
+  // Initialize on the request path so TLS setup errors follow the same retry policy.
+  // The caller owns an immutable identity. HTTPS still authenticates each new socket.
+  const getTlsOptions = () => tlsOptions ??= { secureContext: createSecureContext({ minVersion: 'TLSv1.3', ca, cert, key }) };
+  return (action, body = {}) => requestRunner(endpoint, getTlsOptions, false, action, body);
 }
 
-function requestRunner(endpoint, tlsOptions, agent, action, body) {
+function requestRunner(endpoint, getTlsOptions, agent, action, body) {
   const payload = Buffer.from(JSON.stringify(body));
   return new Promise((resolve, reject) => {
-    const req = request(new URL(PREFIX + action, endpoint), {
-      ...tlsOptions, method: 'POST', agent, rejectUnauthorized: true,
+    const url = new URL(PREFIX + action, endpoint);
+    const signal = AbortSignal.timeout(20000);
+    const req = request(url, {
+      ...getTlsOptions(), method: 'POST', agent, rejectUnauthorized: true,
       headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length },
-      signal: AbortSignal.timeout(20000),
+      signal,
     }, async (res) => {
       try {
         const limit = action === 'claim' && body.reviewProfile === REVIEW_PROFILE ? MAX_TEXT_BYTES * 2 + 4096 : 4096;
