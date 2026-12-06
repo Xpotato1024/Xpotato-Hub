@@ -2,6 +2,7 @@ export const PROFILE = 'pilot-codex-sum-v1';
 export const SCOPE = Object.freeze({ workspaceId: 'local-pilot', projectId: 'synthetic-qa', repoId: 'synthetic-input' });
 export const PREFIX = '/runner/v1/';
 export const MAX_BODY = 2048;
+export const RECONCILIATION_DISPOSITIONS = Object.freeze(['not-started-confirmed', 'stopped-confirmed']);
 const BRIEF_PREFIX = '隔離試験用の整数を合計してください: ';
 const INTEGER = '-?(?:0|[1-9][0-9]{0,3})';
 const ADDENDS = new RegExp(`^${INTEGER}(?:, ${INTEGER}){1,7}$`, 'u');

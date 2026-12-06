@@ -1,11 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
-import { encodeResult, expectedAnswer, fail, PROFILE, SCOPE, validId } from './protocol.mjs';
+import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
+const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL';
 
 export function openHub(path, clock = Date.now) {
   const db = openDatabase(path, `
@@ -22,7 +23,6 @@ export function openHub(path, clock = Date.now) {
       brief TEXT NOT NULL, attempt_id TEXT NOT NULL UNIQUE,
       claim_receipt TEXT, started_at INTEGER, result TEXT, completed_at INTEGER
     ) STRICT;
-    CREATE UNIQUE INDEX IF NOT EXISTS one_open_task_per_runner ON tasks(runner) WHERE result IS NULL;
     CREATE TABLE IF NOT EXISTS document_review_grants (
       runner TEXT PRIMARY KEY REFERENCES runners(runner)
     ) STRICT;
@@ -44,6 +44,20 @@ export function openHub(path, clock = Date.now) {
       throw error;
     }
   };
+  const hasReconciliation = () => get("SELECT name FROM pragma_table_info('tasks') WHERE name = 'reconciliation'");
+  try {
+    if (!hasReconciliation()) tx(() => {
+      if (hasReconciliation()) return;
+      db.exec(`
+        ALTER TABLE tasks ADD COLUMN reconciliation TEXT;
+        DROP INDEX IF EXISTS one_open_task_per_runner;
+        CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE ${OPEN_TASK};
+      `);
+    });
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   const byRunner = (runner) => get('SELECT * FROM runners JOIN invitations USING (runner) WHERE runner = ?', runner);
   const reviewApproved = (runner) => Boolean(get('SELECT runner FROM document_review_grants WHERE runner = ?', runner));
   const view = ({ runner, fingerprint, state }) => ({
@@ -91,7 +105,7 @@ export function openHub(path, clock = Date.now) {
         }
         return { workId, runner };
       }
-      if (get('SELECT work_id FROM tasks WHERE runner = ? AND result IS NULL', runner)) fail(409, 'Runner already has an open assignment');
+      if (get(`SELECT work_id FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, runner)) fail(409, 'Runner already has an open assignment');
       run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
       if (snapshot) run('INSERT INTO document_review_inputs VALUES (?, ?)', workId, JSON.stringify(snapshot));
       return { workId, runner };
@@ -163,11 +177,27 @@ export function openHub(path, clock = Date.now) {
     dispatchReview(runner, workId, snapshot) {
       return dispatch(runner, workId, REVIEW_PROFILE, validateSnapshot(snapshot));
     },
+    reconcile(runner, workId, attemptId, disposition, reason) {
+      if (![runner, workId, attemptId].every(validId)) fail(400, 'Invalid reconciliation identifiers');
+      if (!RECONCILIATION_DISPOSITIONS.includes(disposition)) fail(400, 'Invalid reconciliation disposition');
+      if (typeof reason !== 'string' || !reason.trim() || reason.length > 300 || /[\x00-\x1f\x7f]/u.test(reason)) {
+        fail(400, 'Expected a one-line reconciliation reason of up to 300 characters');
+      }
+      return tx((now) => {
+        const task = owned(workId, attemptId, runner);
+        if (task.result !== null) fail(409, 'Result already recorded');
+        const prior = JSON.parse(task.reconciliation);
+        if (prior && prior.disposition !== disposition) fail(409, 'Conflicting reconciliation disposition');
+        const reconciliation = prior ?? { status: 'reconciled', disposition, reason: reason.trim(), reconciledAt: now };
+        if (!prior) run('UPDATE tasks SET reconciliation = ? WHERE work_id = ?', JSON.stringify(reconciliation), workId);
+        return { runner, workId, attemptId, ...reconciliation };
+      });
+    },
     claim(identity, reviewProfile) {
       if (reviewProfile !== undefined && reviewProfile !== REVIEW_PROFILE) fail(400, 'Unknown review profile');
       return tx((now) => {
         const row = authorized(identity, now);
-        const task = get('SELECT * FROM tasks WHERE runner = ? AND result IS NULL', row.runner);
+        const task = get(`SELECT * FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, row.runner);
         if (!task) return null;
         const review = task.brief === REVIEW_PROFILE;
         if (review && (!reviewApproved(row.runner) || reviewProfile !== REVIEW_PROFILE)) return null;
@@ -189,6 +219,7 @@ export function openHub(path, clock = Date.now) {
       return tx((now) => {
         const task = owned(workId, attemptId, authorized(identity, now).runner);
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
+        if (task.reconciliation !== null) fail(409, 'Assignment reconciled');
         if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
         run('UPDATE tasks SET started_at = ? WHERE work_id = ?', now, workId);
         return { startedAt: now };
@@ -198,6 +229,12 @@ export function openHub(path, clock = Date.now) {
       return tx((now) => {
         const task = owned(workId, attemptId, authorized(identity, now).runner);
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
+        if (task.reconciliation !== null) {
+          const { disposition, reconciledAt } = JSON.parse(task.reconciliation);
+          throw Object.assign(new Error('Assignment reconciled'), { status: 409, receipt: {
+            workId, attemptId, status: 'reconciled', disposition, reconciledAt,
+          } });
+        }
         if (task.started_at === null) fail(409, 'Start was not recorded');
         const snapshot = snapshotFor(task);
         const payload = snapshot ? encodeReviewResult(result, snapshot) : encodeResult(result, task.brief);
@@ -213,6 +250,7 @@ export function openHub(path, clock = Date.now) {
         runners: all('SELECT runner, fingerprint, state FROM runners ORDER BY runner').map(view),
         tasks: all('SELECT * FROM tasks ORDER BY work_id').map((task) => ({
           ...assignment(task, snapshotFor(task), false), runner: task.runner, result: JSON.parse(task.result), completedAt: task.completed_at,
+          ...(task.reconciliation !== null ? { reconciliation: JSON.parse(task.reconciliation) } : {}),
         })),
       };
     },

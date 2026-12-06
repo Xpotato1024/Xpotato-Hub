@@ -131,6 +131,22 @@ Hub 側の `& $Node $Hub $Db inspect` で、両端末の割り当ての受領、
 
 終了時は試験用 Hub を Ctrl+C で停止し、両端末の Runner が終了したことを確認します。保存した証跡が不要になったら、各端末で今回の `$Base` の絶対パスを確認してから試験用ファイルを削除します。
 
+### 開始が不確かな割り当てを閉じる
+
+Hub の配信プロセス、ローカル管理 CLI、対象 Runner をこの手順に対応した版へ揃えてから実施します。
+
+1. Hub の `inspect` から対象行の `runner`、`workId`、`attemptId` を控えます。対象 Runner の `watch` や `run` を停止し、端末の実行記録と該当試行の作業ディレクトリを照合します。子プロセスが起動していた場合は、端末側で停止させて終了を確認します。
+2. 子プロセスが一度も起動していないことを確認できたら `not-started-confirmed`、起動していて終了を確認できたら `stopped-confirmed` を指定します。タイムアウト、応答やハートビートの欠落、`startedAt` の空欄だけでは判断できません。判断できなければ割り当てを保留します。
+3. Hub 管理端末のローカル CLI で、確認した三つの ID と、確認根拠を示す短い一行を指定します。文書本文、資格情報、個人情報を理由に含めないでください。
+
+```powershell
+& $Node $Hub $Db inspect
+& $Node $Hub $Db reconcile $RunnerId $WorkId $AttemptId $Disposition $Reason
+& $Node $Hub $Db inspect
+```
+
+`inspect` の `reconciliation` に終了状態 `reconciled`、処置、理由、照合時刻が記録され、元の割り当てと開始時刻も残ります。同じ処置を繰り返すと最初の記録が返ります。作業を引き続き投入する場合は、新しい作業 ID を指定して手動で割り当てます。Runner に残った旧試行の結果は、同じ作業 ID・試行 ID の終了受領を Hub が返した時点で送信待ちから外れます。
+
 ## 5. 前景で割り当てを待つ
 
 LLM-01 と WS-01 の各端末で、承認済みの同じ設定ファイルと状態ディレクトリを使って手動で起動します。
@@ -160,15 +176,15 @@ $Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
 
 選択できる入力は、管理端末のローカルディスクにある UTF-8 の `.md`、`.txt` ファイル一つです。サイズは 8 KiB 以下、300 行までです。端末に保存済みの通常ファイルを選び、ネットワークドライブや同期サービスのオンライン専用ファイルは避けます。Hub は内容、サイズ、SHA-256、形式バージョンを試験 DB に保存します。`inspect` で表示する入力情報は形式バージョン、サイズ、SHA-256 です。レビュー結果は最大 5 件の行番号と指摘コードで、前提不足、手順の曖昧さ、参照先の不明確さ、完了条件の不足を示します。
 
+割り当てを照合で閉じた後も、文書スナップショットの原文は SQLite に残ります。実データを投入する前に、原文と DB のコピー・バックアップの保存期間、アクセス範囲、廃棄方法を別途確定し、検証する必要があります。
+
 ## 自動試験と配布候補
 
 ```powershell
 $env:HUB_PILOT_OPENSSL = $OpenSSL
-& $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs')
-& $Node --test (Join-Path $Repo 'apps/local-runner/practical.test.mjs')
-# ディスク上の再起動試験も行う場合は、登録済みの使い捨て一時ルートを指定して再実行
+# SQLite の再起動・照合を含めるには、登録済みの使い捨て一時ルートを指定
 $env:HUB_PILOT_TEST_ROOT = $RegisteredTempRoot
-& $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs')
+& $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs') (Join-Path $Repo 'apps/local-runner/practical.test.mjs')
 ```
 
 自動試験は架空の証明書と処理結果を使用します。上記の実機手順で、OS の HTTPS リスナー、端末間接続、両端末の Codex 実行を確認します。

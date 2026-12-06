@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expectedAnswer, fail, fields, PROFILE, SCOPE, validId } from './protocol.mjs';
+import { expectedAnswer, fail, fields, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 
 const MAX_STDOUT = 256 * 1024;
@@ -98,7 +98,18 @@ export async function launchCodex(config, task, signal) {
 }
 
 async function postResult(request, outbox, envelope) {
-  const receipt = await request('result', envelope);
+  let receipt;
+  try {
+    receipt = await request('result', envelope);
+  } catch (error) {
+    const terminal = error.receipt;
+    if (error.status !== 409 || terminal?.status !== 'reconciled'
+      || terminal.workId !== envelope.workId || terminal.attemptId !== envelope.attemptId
+      || !RECONCILIATION_DISPOSITIONS.includes(terminal.disposition)
+      || !Number.isSafeInteger(terminal.reconciledAt)) throw error;
+    outbox.ack(envelope.attemptId);
+    return terminal.disposition;
+  }
   if (receipt?.workId !== envelope.workId || receipt?.attemptId !== envelope.attemptId
     || !Number.isSafeInteger(receipt?.completedAt)) fail(502, 'Result acknowledgement unavailable');
   outbox.ack(envelope.attemptId);
@@ -148,6 +159,7 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
   }
   const envelope = { workId, attemptId, result };
   outbox.save(envelope);
-  await postResult(request, outbox, envelope);
+  const disposition = await postResult(request, outbox, envelope);
+  if (disposition) return { state: 'reconciled', workId, disposition };
   return { state: 'returned', workId, result };
 }

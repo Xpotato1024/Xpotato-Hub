@@ -16,6 +16,7 @@ const usage = `Pilot only: node hub.mjs <absolute SQLite path> <command>
   revoke <runner>
   dispatch <runner> <work-id> <"integer, integer, ...">
   dispatch-review <runner> <work-id> <absolute local .md or .txt file>
+  reconcile <runner> <work-id> <attempt-id> <not-started-confirmed|stopped-confirmed> <reason>
   inspect`;
 
 function absolute(path) {
@@ -29,7 +30,7 @@ async function main([dbPath, command, ...args]) {
     return;
   }
   const arity = { init: 0, serve: 4, invite: 1, approve: 2, 'approve-review': 2,
-    revoke: 1, dispatch: 3, 'dispatch-review': 3, inspect: 0 };
+    revoke: 1, dispatch: 3, 'dispatch-review': 3, reconcile: 5, inspect: 0 };
   if (!Object.hasOwn(arity, command) || args.length !== arity[command]) throw new Error(usage);
   absolute(dbPath);
   if (command === 'init') closeSync(openSync(dbPath, 'wx', 0o600));

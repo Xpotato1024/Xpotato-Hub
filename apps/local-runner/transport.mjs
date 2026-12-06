@@ -68,6 +68,7 @@ export function createRunnerServer(hub, { key, cert }) {
     } catch (error) {
       status = error.status || 500;
       payload = { error: status === 500 ? 'Pilot Hub storage or server error' : error.message };
+      if (status === 409 && error.receipt) payload.receipt = error.receipt;
     }
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
@@ -100,6 +101,9 @@ export function runnerRequest(config, action, body = {}, agent = false) {
       try {
         const limit = action === 'claim' && body.reviewProfile === REVIEW_PROFILE ? MAX_TEXT_BYTES * 2 + 4096 : 4096;
         const data = await readJson(res, limit);
+        if (action === 'result' && res.statusCode === 409 && data?.receipt) {
+          throw Object.assign(new Error(data.error || 'Runner request rejected'), { status: 409, receipt: data.receipt });
+        }
         if (res.statusCode !== 200) fail(res.statusCode, data.error || 'Runner request rejected');
         resolve(data);
       } catch (error) {
