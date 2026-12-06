@@ -25,8 +25,9 @@ export function createLocalEvidencePilot({ dataPath, readCurrent }) {
   if (!dataPath || typeof readCurrent !== 'function') throw new TypeError('dataPath と readCurrent が必要です');
   return Object.freeze({
     async approve({ revision, taskId, runId, repoId, ref, runnerId, workspaceId, expiresAt,
-      beforeTreeHash, afterTreeHash, reviewedPatchDigest, checks, baselineExit }) {
+      beforeTreeHash, afterTreeHash, reviewedPatchDigest, checks, baselineExit, testCriterion, expectedNodeTest }) {
       const approvedChecks = structuredClone(checks);
+      const approvedNodeTest = structuredClone(expectedNodeTest);
       return transaction(dataPath, data => {
         const now = Date.now();
         const context = currentRun(data, taskId, runId);
@@ -36,7 +37,9 @@ export function createLocalEvidencePilot({ dataPath, readCurrent }) {
         const plan = {
           binding: { repoId, workId: taskId, runId, ref, runnerId, workspaceId, actorId: run.actor.id },
           notBefore: now, expiresAt, beforeTreeHash, afterTreeHash, reviewedPatchDigest, checks: approvedChecks,
-          ...(baselineExit === undefined ? {} : { baselineExit })
+          ...(baselineExit === undefined ? {} : { baselineExit }),
+          ...(testCriterion === undefined ? {} : { testCriterion }),
+          ...(approvedNodeTest === undefined ? {} : { expectedNodeTest: approvedNodeTest })
         };
         if (classifyDelegatedExecutionEvidence(plan, [], now).code !== 'BEFORE_TREE_MISSING' ||
             JSON.stringify(plan).length > 16000) fail('証拠計画の形式が不正です');

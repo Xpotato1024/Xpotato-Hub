@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import { classifyDelegatedExecutionEvidence } from './delegated-execution-evidence.mjs';
 
@@ -154,6 +155,48 @@ test('reports inner exits, launch errors and timeouts separately', () => {
     'blocked', 'EXEC_LAUNCH_FAILED');
   expectResult([before, baseline, after, { ...checked, outcome: 'timeout', exitCode: undefined }],
     'failed', 'EXEC_TIMED_OUT');
+});
+
+test('only the plan opt-in requires a valid Node summary and matching pass on the post-edit receipt', () => {
+  const summary = { success: true, counts: { tests: 2, passed: 1, failed: 0, cancelled: 0, skipped: 1, todo: 0 } };
+  const expectedNodeTest = { file: resolve('subject.test.mjs'), name: 'known test' };
+  const optedIn = { ...plan, testCriterion: 'node-test-summary-v1', expectedNodeTest };
+  const withSummary = nodeTestSummary => [before, baseline, after, { ...checked, nodeTestSummary }];
+  const withPass = nodeTestPass => [before, baseline, after, { ...checked, nodeTestSummary: summary, nodeTestPass }];
+  expectResult(withPass(expectedNodeTest), 'verified-for-review', 'EVIDENCE_VERIFIED', optedIn);
+  expectResult(withSummary(summary), 'missing', 'NODE_TEST_PASS_MISSING', optedIn);
+  expectResult([before, { ...baseline, nodeTestSummary: summary, nodeTestPass: expectedNodeTest }, after, checked],
+    'missing', 'NODE_TEST_SUMMARY_MISSING', optedIn);
+  expectResult([before, { ...baseline, nodeTestPass: expectedNodeTest }, after, { ...checked, nodeTestSummary: summary }],
+    'missing', 'NODE_TEST_PASS_MISSING', optedIn);
+  for (const nodeTestPass of [
+    { ...expectedNodeTest, name: 'other test' },
+    { ...expectedNodeTest, file: resolve('other.test.mjs') }
+  ]) expectResult(withPass(nodeTestPass), 'blocked', 'NODE_TEST_PASS_MISMATCH', optedIn);
+  const wrapper = { ...expectedNodeTest, name: expectedNodeTest.file };
+  expectResult(withPass(wrapper), 'blocked', 'INVALID_NODE_TEST_PASS', optedIn);
+  expectResult(withPass(null), 'blocked', 'INVALID_NODE_TEST_PASS', optedIn);
+  expectResult(withPass({ ...expectedNodeTest, skip: true }), 'blocked', 'INVALID_NODE_TEST_PASS', optedIn);
+  for (const expected of [undefined, wrapper, { ...expectedNodeTest, file: 'subject.test.mjs' }]) {
+    expectResult(receipts, 'blocked', 'INVALID_PLAN', { ...optedIn, expectedNodeTest: expected });
+  }
+  expectResult(withSummary(null), 'verified-for-review', 'EVIDENCE_VERIFIED');
+  expectResult(withPass(null), 'verified-for-review', 'EVIDENCE_VERIFIED');
+  expectResult(receipts, 'blocked', 'INVALID_PLAN', { ...plan, testCriterion: 'unknown' });
+  for (const value of [-1, 0.5, '1', Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, undefined, 2]) {
+    expectResult(withSummary({ ...summary, counts: { ...summary.counts, passed: value } }),
+      'blocked', 'INVALID_NODE_TEST_SUMMARY', optedIn);
+  }
+  for (const nodeTestSummary of [null, {}, { ...summary, success: 'true' }, { ...summary, counts: [] }]) {
+    expectResult(withSummary(nodeTestSummary), 'blocked', 'INVALID_NODE_TEST_SUMMARY', optedIn);
+  }
+  for (const field of ['failed', 'cancelled']) {
+    expectResult(withSummary({ ...summary, counts: { ...summary.counts, skipped: 0, [field]: 1 } }),
+      'failed', 'NODE_TEST_FAILED', optedIn);
+  }
+  expectResult(withSummary({ ...summary, success: false }), 'failed', 'NODE_TEST_FAILED', optedIn);
+  expectResult(withSummary({ ...summary, counts: { ...summary.counts, passed: 0, skipped: 0, todo: 2 } }),
+    'failed', 'NODE_TEST_NO_PASS', optedIn);
 });
 
 test('malformed inputs fail closed and results only expose the status and fixed code', () => {

@@ -4,10 +4,11 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
-import { mock, test } from 'node:test';
+import { mock, run, suite, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { seed } from './fixture.mjs';
 
 // This mode calls the actual HTTP handlers without sockets or disk artifacts.
@@ -24,7 +25,7 @@ if (memory) {
     if (files.has(path)) throw fileError('EEXIST');
     files.set(path, '');
   }
-  mock.module('node:fs/promises', { exports: {
+  mock.module('node:fs/promises', { namedExports: {
     readFile: async path => read(path),
     mkdir: async () => {},
     open: async path => {
@@ -42,6 +43,7 @@ const { createDispatcher, createMCPServer, protocolVersion } = await import('../
 const { createSession } = await import('../apps/local-hub/mcp/stdio-readonly-session.mjs');
 const { loadData, writeData } = await import('../apps/local-hub/storage/store.mjs');
 const { createLocalEvidencePilot } = await import('../apps/local-hub/storage/local-evidence-pilot.mjs');
+const { approvedPlanDigest } = await import('../apps/local-hub/domain/workflow.mjs');
 
 const taskId = 'demo-unknown';
 const agent = { kind: 'agent', id: 'fixture-agent', taskIds: [taskId], allowedEnvironments: ['local-future'] };
@@ -51,6 +53,50 @@ const beforeTreeHash = hash(beforeSource), afterTreeHash = hash(afterSource);
 const reviewedPatchDigest = hash(`- ${beforeSource}+ ${afterSource}`);
 const argv = [process.execPath, '--input-type=module', '--eval',
   `${afterSource}import assert from 'node:assert/strict'; assert.equal(answer, 42);`];
+const knownTestName = 'known pilot test';
+const otherTestName = 'other pilot test';
+const observerFixtureMode = process.env.HUB_PILOT_OBSERVER_FIXTURE;
+const observerInvocation = process.argv[2] === '--observe-pilot-test';
+const pilotTest = (name, callback) => {
+  if (!observerInvocation && !observerFixtureMode) test(name, callback);
+};
+
+if (observerFixtureMode) {
+  const checkAnswer = () => assert.match(afterSource, /answer = 42/);
+  if (observerFixtureMode === 'suite') {
+    suite(knownTestName, () => test(otherTestName, checkAnswer));
+  } else {
+    const skip = observerFixtureMode === 'skip', todo = observerFixtureMode === 'todo';
+    if (observerFixtureMode !== 'wrong') test(knownTestName, { skip, todo }, checkAnswer);
+    if (observerFixtureMode === 'wrong' || skip || todo) test(otherTestName, checkAnswer);
+  }
+}
+
+function nodeTestArgv(mode, { file, name }) {
+  return [process.execPath, fileURLToPath(import.meta.url), '--observe-pilot-test', mode, file, name];
+}
+
+if (observerInvocation) {
+  const [, , , mode, file, name] = process.argv;
+  process.env.HUB_PILOT_OBSERVER_FIXTURE = mode;
+  const events = run({ files: mode === 'zero' ? [] : [file] });
+  const summaries = [];
+  let nodeTestPass, sawFileWrapper = false;
+  for await (const { type, data } of events) {
+    if (type === 'test:summary' && data.file === undefined) summaries.push(data);
+    if (type !== 'test:pass') continue;
+    if (data.file === file && data.name === data.file) sawFileWrapper = true;
+    if (data.details?.type === 'test' && data.skip === undefined && data.todo === undefined &&
+        !isAbsolute(data.name) && data.name === name && data.file === file) {
+      nodeTestPass = { name: data.name, file: data.file };
+    }
+  }
+  if (mode === 'empty') assert.equal(sawFileWrapper, true);
+  assert.equal(summaries.length, 1);
+  const { success, counts } = summaries[0];
+  const nodeTestSummary = mode === 'missing' ? undefined : { success, counts };
+  process.stdout.write(JSON.stringify({ nodeTestSummary, nodeTestPass }));
+}
 
 async function waitForTimestamp(minimum) {
   const deadline = performance.now() + 1000;
@@ -90,7 +136,7 @@ async function endpoint(t, server) {
   } };
 }
 
-async function fixture(t, pilotMode = true) {
+async function fixture(t, pilotMode = true, nodeTestMode) {
   const dir = memory ? join(tmpdir(), `memory-${randomUUID()}`) : await mkdtemp(join(tmpdir(), 'hub-evidence-pilot-'));
   const dataPath = join(dir, 'tasks.json');
   if (!memory) t.after(() => rm(dir, { recursive: true, force: true }));
@@ -134,10 +180,17 @@ async function fixture(t, pilotMode = true) {
   const claimResult = (changes = {}) => call('tools/call', 'hub_execution_result', { ...owned, ...changes });
 
   async function approve(revision = 3, changes = {}) {
+    const expectedNodeTest = nodeTestMode ? {
+      file: fileURLToPath(nodeTestMode === 'empty' ? new URL('./fixture.mjs', import.meta.url) : import.meta.url),
+      name: knownTestName
+    } : undefined;
+    const checkArgv = nodeTestMode ? nodeTestArgv(nodeTestMode, expectedNodeTest) : argv;
     const approved = await pilot.approve({ revision, taskId, runId, repoId: 'fixture-repo', ref: 'refs/heads/fixture',
       runnerId: 'fixture-runner', workspaceId: 'fixture-workspace', expiresAt: Date.now() + 120000,
-      beforeTreeHash, afterTreeHash, reviewedPatchDigest, checks: { test: argv }, ...changes });
-    const { plan, planDigest } = approved.data.workflow.items[0].runs.at(-1).evidenceApproval;
+      beforeTreeHash, afterTreeHash, reviewedPatchDigest, checks: { test: checkArgv },
+      ...(nodeTestMode ? { testCriterion: 'node-test-summary-v1', expectedNodeTest } : {}), ...changes });
+    const approval = approved.data.workflow.items[0].runs.at(-1).evidenceApproval;
+    const { plan, planDigest } = approval;
     const { binding, notBefore: at } = plan;
     const snapshot = { binding, treeHash: afterTreeHash, patchDigest: reviewedPatchDigest };
     current = structuredClone(snapshot);
@@ -145,17 +198,18 @@ async function fixture(t, pilotMode = true) {
     const afterAt = await waitForTimestamp(at + 1);
     const startedAt = await waitForTimestamp(afterAt + 1);
     // The fixture host invokes a single fixed check and observes the child exit.
-    const execution = spawnSync(process.execPath, argv.slice(1), { env: {}, timeout: 10000 });
+    const execution = spawnSync(checkArgv[0], checkArgv.slice(1), { env: {}, timeout: 10000, encoding: 'utf8' });
     assert.equal(execution.error, undefined);
-    assert.equal(execution.status, 0, execution.stderr?.toString());
+    assert.equal(execution.status, 0, execution.stderr);
     const finishedAt = await waitForTimestamp(startedAt);
     const receipts = [
       { kind: 'tree', phase: 'before', receiptId: 'before', binding, at, treeHash: beforeTreeHash },
       { kind: 'tree', phase: 'after', receiptId: 'after', binding, at: afterAt, treeHash: afterTreeHash, patchDigest: reviewedPatchDigest },
-      { kind: 'exec', phase: 'test', receiptId: 'test', binding, argv, startedAt, finishedAt,
-        outcome: 'exited', exitCode: execution.status, startTreeHash: hash(afterSource), endTreeHash: hash(afterSource) }
+      { kind: 'exec', phase: 'test', receiptId: 'test', binding, argv: checkArgv, startedAt, finishedAt,
+        outcome: 'exited', exitCode: execution.status, startTreeHash: hash(afterSource), endTreeHash: hash(afterSource),
+        ...(nodeTestMode ? JSON.parse(execution.stdout) : {}) }
     ];
-    return { snapshot, evidence: { taskId, runId, planDigest, receipts } };
+    return { approval, snapshot, evidence: { taskId, runId, planDigest, receipts } };
   }
   return { dataPath, item, call, webPost, webCommand, command, claimResult, approve, openPilot, openWeb, pilot, runId,
     setCurrent: value => { current = value; } };
@@ -163,7 +217,60 @@ async function fixture(t, pilotMode = true) {
 
 const operator = { 'x-test-operator': 'fixture-only' };
 
-test('MCP申告は証拠待ちとなり、照合とJSON再読込の後に本人だけが受け入れる', async t => {
+pilotTest('Node の最終集計と承認済みのテストの合格を照合する', async t => {
+  for (const [mode, expectedCode, counts] of [
+    ['pass', null, { tests: 1, passed: 1, skipped: 0 }],
+    ['empty', 'NODE_TEST_PASS_MISSING', { tests: 1, passed: 1 }],
+    ['wrong', 'NODE_TEST_PASS_MISSING', { tests: 1, passed: 1 }],
+    ['zero', 'NODE_TEST_NO_PASS', { tests: 0, passed: 0, skipped: 0 }],
+    ['skip', 'NODE_TEST_PASS_MISSING', { tests: 2, passed: 1, skipped: 1 }],
+    ['todo', 'NODE_TEST_PASS_MISSING', { tests: 2, passed: 1, todo: 1 }],
+    ['suite', 'NODE_TEST_PASS_MISSING', { tests: 1, passed: 1, suites: 1 }],
+    ['missing', 'NODE_TEST_SUMMARY_MISSING', null]
+  ]) {
+    await t.test(mode, async sub => {
+      const f = await fixture(sub, true, mode);
+      const { approval, evidence } = await f.approve();
+      const { testCriterion, expectedNodeTest, ...planWithoutCriterion } = approval.plan;
+      assert.equal(testCriterion, 'node-test-summary-v1');
+      const legacyDigest = approvedPlanDigest({ ...approval, plan: planWithoutCriterion });
+      assert.notEqual(evidence.planDigest, legacyDigest);
+      for (const field of ['name', 'file']) {
+        const changedIdentity = { ...expectedNodeTest, [field]: `${expectedNodeTest[field]}-changed` };
+        const changedPlan = { ...approval.plan, expectedNodeTest: changedIdentity };
+        assert.notEqual(evidence.planDigest, approvedPlanDigest({ ...approval, plan: changedPlan }));
+      }
+      const { exitCode, nodeTestSummary, nodeTestPass } = evidence.receipts.at(-1);
+      assert.equal(exitCode, 0);
+      assert.deepEqual(nodeTestPass, ['pass', 'missing'].includes(mode) ? expectedNodeTest : undefined);
+      if (counts) {
+        assert.equal(nodeTestSummary.success, true);
+        for (const [key, value] of Object.entries(counts)) assert.equal(nodeTestSummary.counts[key], value);
+        assert.equal(nodeTestSummary.counts.failed, 0);
+      } else {
+        assert.equal(nodeTestSummary, undefined);
+      }
+
+      assert.ok((await f.claimResult()).body.result);
+      const pending = await loadData(f.dataPath);
+      assert.equal(pending.workflow.items[0].state, 'evidence-pending');
+      if (expectedCode) {
+        await assert.rejects(f.pilot.submit(evidence), { message: expectedCode, status: 409 });
+        assert.deepEqual(await loadData(f.dataPath), pending);
+        assert.equal((await f.webCommand(pending.revision, 'accept', { proof: '集計の確認' }, operator)).status, 409);
+      } else {
+        await assert.rejects(f.pilot.submit({ ...evidence, planDigest: legacyDigest }), { status: 409 });
+        const { data } = await f.pilot.submit(evidence);
+        assert.equal((await f.item()).state, 'evidence-review'); // JSON 再読込も照合する。
+        assert.equal((await f.webCommand(data.revision, 'accept', { proof: '集計の確認' })).status, 409);
+        assert.equal((await f.webCommand(data.revision, 'accept', { proof: '集計の確認' }, operator)).status, 200);
+        assert.equal((await f.item()).state, 'accepted');
+      }
+    });
+  }
+});
+
+pilotTest('MCP申告は証拠待ちとなり、照合とJSON再読込の後に本人だけが受け入れる', async t => {
   const f = await fixture(t);
   const { snapshot, evidence } = await f.approve();
   const receive = createSession({ dispatch: createDispatcher({ dataPath: f.dataPath }), taskIds: [taskId] });
@@ -239,7 +346,7 @@ test('MCP申告は証拠待ちとなり、照合とJSON再読込の後に本人�
   assert.equal(final.workflow.items[0].runs[0].review.actorId, 'local-owner');
 });
 
-test('承認根拠の変更と回復後の旧runは現在の台帳を進めない', async t => {
+pilotTest('承認根拠の変更と回復後の旧runは現在の台帳を進めない', async t => {
   const f = await fixture(t);
   const { evidence } = await f.approve();
   assert.ok((await f.claimResult()).body.result);
@@ -260,7 +367,7 @@ test('承認根拠の変更と回復後の旧runは現在の台帳を進めな�
   assert.deepEqual(await loadData(f.dataPath), retried);
 });
 
-test('未指定の台帳は従来どおり本人確認を記録できる', async t => {
+pilotTest('未指定の台帳は従来どおり本人確認を記録できる', async t => {
   const f = await fixture(t, false);
   await assert.rejects(f.approve(), { status: 409 });
   assert.ok((await f.claimResult()).body.result);
@@ -271,7 +378,7 @@ test('未指定の台帳は従来どおり本人確認を記録できる', async
   assert.equal((await f.item()).state, 'accepted');
 });
 
-test('ホスト計画がない成功申告は受入できず、申告後の計画承認も拒否する', async t => {
+pilotTest('ホスト計画がない成功申告は受入できず、申告後の計画承認も拒否する', async t => {
   const f = await fixture(t);
   assert.ok((await f.claimResult({ revision: 3 })).body.result);
   await assert.rejects(f.approve(4), { status: 409 });
@@ -280,7 +387,7 @@ test('ホスト計画がない成功申告は受入できず、申告後の計�
 });
 
 for (const leaseFirst of [false, true]) {
-  test(`${leaseFirst ? '現行 lease' : '承認済み計画'}が先に失効すると、境界から本人の受入を拒否し回復確認を許可する`, async t => {
+  pilotTest(`${leaseFirst ? '現行 lease' : '承認済み計画'}が先に失効すると、境界から本人の受入を拒否し回復確認を許可する`, async t => {
     const f = await fixture(t);
     const { snapshot, evidence } = await f.approve();
     let revision = 4;
