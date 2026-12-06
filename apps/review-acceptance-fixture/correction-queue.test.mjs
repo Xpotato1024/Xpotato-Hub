@@ -1,150 +1,326 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 import { applyCorrection } from './correction-queue.mjs'
 
+const locator = { projectId: 'project-example', repositoryId: 'repo-example', taskId: 'task-example' }
+const target = {
+  ...locator, prId: 'pr-55', reviewId: 'review-example', reviewedRevision: 7,
+  headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40),
+}
 const review = {
-  taskId: 'task-example',
-  authorId: 'codex-example',
-  runId: 'submitted-run',
-  fence: 1,
-  result: { id: 'result-example', summary: '合成の提出結果' },
-  reviewedRevision: 7,
-  headSha: 'a'.repeat(40),
+  ...target, authorId: 'original-submitter', runId: 'submitted-run', fence: 3,
+  resultId: 'private-result-reference',
 }
-const current = { reviewedRevision: review.reviewedRevision, headSha: review.headSha }
-const reviewer = { kind: 'human', id: 'human-example', taskId: review.taskId }
-const author = { kind: 'codex', id: review.authorId, taskId: review.taskId, correctionGrant: true }
-const activeRun = { runId: 'correction-run', fence: 2, actorId: author.id, taskId: review.taskId }
-const humanContext = { actor: reviewer, review, current }
-const authorContext = { actor: author, review, current, activeRun }
-const request = { taskId: review.taskId, requestId: 'return-example' }
-const queue = { operation: 'queue', ...request, ...current, feedback: '確認結果を追記してください。', findingId: 'finding-1' }
-const read = { operation: 'read', ...request, runId: activeRun.runId, fence: activeRun.fence }
-const acknowledge = { ...read, operation: 'ack' }
-const enqueue = () => applyCorrection([], humanContext, queue)
-
-test('human queueing preserves the submitted review and creates no acknowledgement', () => {
-  const { state, result } = enqueue()
-  assert.deepEqual(result, { status: 'queued', ...request, replay: false })
-  assert.deepEqual(state[0].request.review, review)
-  assert.equal(state[0].request.feedback, queue.feedback)
-  assert.equal(state[0].request.findingId, queue.findingId)
-  assert.equal(state[0].receipt, null)
+const ref = { ...locator, requestId: 'return-example' }
+const policy = { mode: 'mediated', version: 4, residentId: 'desk', recipientId: 'router' }
+const direct = { mode: 'direct', version: 5, recipientId: policy.recipientId }
+const context = (role, id) => ({
+  actor: { role, id, scope: target, correctionGrant: true }, review, current: target,
 })
-
-async function verifyRestart({ save, load }) {
-  await save(enqueue().state)
-  const queued = await load()
-  assert.throws(() => applyCorrection(queued, { ...authorContext, activeRun: null }, read), /run mismatch/)
-  const first = applyCorrection(queued, authorContext, read)
-  assert.equal(first.result.status, 'available')
-  assert.deepEqual(first.result.request, queued[0].request)
-  first.result.request.feedback = '変更'
-  first.result.request.review.result.summary = '変更'
-  const reread = applyCorrection(queued, authorContext, read)
-  assert.equal(reread.result.request.feedback, queue.feedback)
-  assert.deepEqual(reread.result.request.review, review)
-  assert.equal(reread.state[0].receipt, null)
-
-  const accepted = applyCorrection(await load(), authorContext, acknowledge)
-  const receipt = { ...request, actorId: author.id, runId: activeRun.runId, fence: activeRun.fence }
-  assert.deepEqual(accepted.result, { status: 'acknowledged', receipt, replay: false })
-  assert.deepEqual(accepted.state[0].request, queued[0].request)
-  assert.equal(queued[0].receipt, null)
-
-  await save(accepted.state)
-  const restored = await load()
-  assert.deepEqual(applyCorrection(restored, authorContext, acknowledge), {
-    state: restored,
-    result: { status: 'acknowledged', receipt, replay: true },
-  })
-  const newerRun = { ...activeRun, runId: 'another-run', fence: 3 }
-  const newerContext = { ...authorContext, activeRun: newerRun }
-  for (const command of [read, acknowledge]) {
-    const newerCommand = { ...command, runId: newerRun.runId, fence: newerRun.fence }
-    assert.throws(() => applyCorrection(restored, newerContext, newerCommand), /already acknowledged/)
-  }
+const human = { ...context('human', 'reviewer'), routePolicy: policy }
+const resident = context('resident', policy.residentId)
+const orchestrator = context('orchestrator', policy.recipientId)
+const queue = {
+  ...ref, operation: 'queue', commandId: 'queue-example', target,
+  feedback: '合成の差し戻し原文', findingId: 'finding-example',
 }
+const read = { ...ref, operation: 'read' }
+const release = {
+  ...ref, operation: 'release', commandId: 'release-example', expectedVersion: 1,
+  mode: 'resident', recipientId: policy.recipientId, note: '合成の窓口追記',
+}
+const override = {
+  ...ref, operation: 'release', commandId: 'override-example', expectedVersion: 1,
+  mode: 'human_direct', recipientId: policy.recipientId,
+}
+const assignment = {
+  ...ref, target, id: 'assignment-example', releaseCommandId: release.commandId,
+  runnerId: 'runner-example', workerId: 'subsequent-worker', hostId: 'host-example',
+  recipientId: policy.recipientId, executionAllowed: true,
+}
+const activeRun = {
+  ...ref, target, assignmentId: assignment.id, runnerId: assignment.runnerId, workerId: assignment.workerId,
+  hostId: assignment.hostId, recipientId: assignment.recipientId, runId: 'correction-run', fence: 4, status: 'active',
+}
+const runner = { ...context('runner', assignment.runnerId), assignment, activeRun }
+const runnerRead = { ...read, runId: activeRun.runId, fence: activeRun.fence }
+const ack = { ...runnerRead, operation: 'ack', commandId: 'ack-example', expectedVersion: 2 }
+const json = value => JSON.parse(JSON.stringify(value))
+const queued = () => applyCorrection([], human, queue)
+const released = () => applyCorrection(queued().state, resident, release)
+const readAs = (state, ctx) => applyCorrection(state, ctx, read)
+const unavailable = /^Error: request unavailable$/
+const conflict = /conflict/
 
-test('JSON restart preserves scoped read, acknowledgement, and replay', async () => {
-  let serialized
-  await verifyRestart({
-    save: state => { serialized = JSON.stringify(state) },
-    load: () => JSON.parse(serialized),
-  })
-})
+test('registration preserves the original review and policy across snapshots and replays', () => {
+  const input = json(queue)
+  const settings = json(human)
+  const { state, result } = applyCorrection([], settings, input)
+  input.feedback = '変更'
+  settings.routePolicy.recipientId = '変更'
+  settings.review.resultId = '変更'
 
-test('file restart round-trips the queue and receipt through one temporary file', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'hub-correction-'))
-  const file = join(root, 'queue.json')
-  t.after(async () => {
-    await rm(file, { force: true })
-    await rmdir(root)
+  assert.deepEqual(result, {
+    state: 'awaiting_intake', receipt: { ...ref, commandId: queue.commandId, version: 1 },
   })
-  await verifyRestart({
-    save: state => writeFile(file, JSON.stringify(state), 'utf8'),
-    load: async () => JSON.parse(await readFile(file, 'utf8')),
-  })
-})
-
-test('queue retries are idempotent and cannot replace feedback or reuse an ID', () => {
-  const { state } = enqueue()
-  assert.deepEqual(applyCorrection(state, humanContext, { ...queue }), {
-    state,
-    result: { status: 'queued', ...request, replay: true },
-  })
-  for (const change of [{ feedback: '変更' }, { findingId: 'finding-2' }]) {
-    assert.throws(() => applyCorrection(state, humanContext, { ...queue, ...change }), /request ID conflict/)
+  const [saved] = state
+  assert.deepEqual(saved.request.review, review)
+  assert.equal(saved.request.feedback, queue.feedback)
+  assert.equal(saved.request.findingId, queue.findingId)
+  assert.equal(saved.request.reviewerId, human.actor.id)
+  assert.deepEqual(saved.route, policy)
+  assert.equal(saved.releaseReceipt, null)
+  assert.equal(saved.acknowledgementReceipt, null)
+  const restored = json(state)
+  assert.deepEqual(applyCorrection(restored, { ...human, routePolicy: direct }, queue), { state: restored, result })
+  result.receipt.version = 999
+  assert.equal(applyCorrection(restored, human, queue).result.receipt.version, 1)
+  for (const change of [{ feedback: '変更' }, { findingId: 'other' }, { requestId: 'other' },
+    { commandId: 'another-command' }, { requestId: 'another-request', commandId: 'another-command' }]) {
+    assert.throws(() => applyCorrection(restored, human, { ...queue, ...change }), conflict)
   }
-  assert.throws(() => applyCorrection(state, humanContext, { ...queue, requestId: 'another' }), /already queued/)
-  assert.equal(state[0].request.feedback, queue.feedback)
+  assert.throws(() => applyCorrection(restored, context('human', 'other-reviewer'), queue), conflict)
 })
 
-test('delivery and acknowledgement require the trusted same task, author, grant and fresh run', () => {
-  const { state } = enqueue()
-  for (const command of [read, acknowledge]) {
-    for (const change of [{ id: 'other-author' }, { correctionGrant: false }, { kind: 'read-only' }]) {
-      const context = { ...authorContext, actor: { ...author, ...change } }
-      assert.throws(() => applyCorrection(state, context, command), /author scope mismatch/)
+test('pending visibility is role-scoped, exact for the orchestrator, and read-only', () => {
+  const { state } = queued()
+  const before = json(state)
+  for (const ctx of [human, resident]) {
+    const view = readAs(state, ctx)
+    assert.equal(view.state, state)
+    assert.equal(view.result.request.feedback, queue.feedback)
+    view.result.request.feedback = '変更'
+  }
+  const pending = { ...ref, state: 'awaiting_intake' }
+  assert.deepEqual(readAs(state, orchestrator).result, pending)
+  // The same identity can be named on both sides without inheriting the resident role.
+  const dualRolePolicy = { ...policy, residentId: orchestrator.actor.id }
+  const dual = applyCorrection([], { ...human, routePolicy: dualRolePolicy }, queue).state
+  assert.deepEqual(readAs(dual, orchestrator).result, pending)
+  assert.throws(() => applyCorrection(dual, orchestrator, release), unavailable)
+
+  for (const ctx of [context('resident', 'other'), context('orchestrator', 'other'),
+    context('runner', 'host-example'), runner, { ...human, actor: { ...human.actor, correctionGrant: false } }]) {
+    for (const snapshot of [state, []]) {
+      assert.throws(() => applyCorrection(snapshot, ctx, runnerRead), unavailable)
     }
-    const otherTask = { ...authorContext, actor: { ...author, taskId: 'other-task' } }
-    assert.throws(() => applyCorrection(state, otherTask, command), /task mismatch/)
-    assert.throws(() => applyCorrection(state, authorContext, { ...command, taskId: 'other-task' }), /task mismatch/)
-    assert.throws(() => applyCorrection(state, authorContext, { ...command, fence: 99 }), /run mismatch/)
-    for (const change of [{ actorId: 'other-author' }, { taskId: 'other-task' }, { fence: review.fence },
-      { runId: review.runId }]) {
-      const run = { ...activeRun, ...change }
-      const context = { ...authorContext, activeRun: run }
-      const requestRun = { ...command, runId: run.runId, fence: run.fence }
-      assert.throws(() => applyCorrection(state, context, requestRun), /run mismatch/)
-    }
   }
-  assert.equal(state[0].receipt, null)
+  assert.throws(() => applyCorrection(state, context('resident', 'other'), release), unavailable)
+  assert.throws(() => applyCorrection(state, orchestrator, override), unavailable)
+  assert.throws(() => applyCorrection(state, orchestrator, { ...read, operation: 'claim' }), /unsupported operation/)
+  assert.deepEqual(state, before)
 })
 
-test('stale head or reviewed revision rejects queueing, delivery, and acknowledgement', () => {
-  const { state } = enqueue()
-  for (const change of [{ reviewedRevision: 8 }, { headSha: 'b'.repeat(40) }]) {
-    assert.throws(() => applyCorrection([], humanContext, { ...queue, ...change }), /stale review/)
-    for (const command of [queue, read, acknowledge]) {
-      const context = command === queue ? humanContext : authorContext
-      const staleContext = { ...context, current: { ...current, ...change } }
-      assert.throws(() => applyCorrection(state, staleContext, command), /stale review/)
-    }
-  }
-  assert.equal(state[0].receipt, null)
+test('resident release freezes the destination and keeps the original and attributed note separate', () => {
+  const input = json(release)
+  const pending = queued().state
+  const result = applyCorrection(pending, { ...resident, routePolicy: { ...direct, recipientId: 'new-router' } }, input)
+  input.note = '変更'
+  result.result.receipt.recipientId = '変更'
+
+  const restored = json(result.state)
+  const view = readAs(restored, orchestrator)
+  assert.equal(view.result.state, 'released')
+  assert.equal(view.result.request.feedback, queue.feedback)
+  assert.deepEqual(view.result.addendum, { text: release.note, actorId: resident.actor.id, role: 'resident' })
+  assert.equal(view.result.releaseReceipt.recipientId, policy.recipientId)
+  assert.equal(view.result.releaseReceipt.mode, 'resident')
+  assert.equal(view.result.acknowledgementReceipt, null)
+  view.result.addendum.text = '変更'
+  view.result.request.review.resultId = '変更'
+  assert.equal(readAs(restored, orchestrator).result.addendum.text, release.note)
+  assert.equal(readAs(restored, orchestrator).result.request.review.resultId, review.resultId)
+  assert.throws(() => readAs(restored, context('orchestrator', 'new-router')), unavailable)
+  assert.equal(pending[0].releaseReceipt, null)
 })
 
-test('agent cannot queue, edit original review, or accept its own result', () => {
-  const { state } = enqueue()
-  const original = structuredClone(state)
-  assert.throws(() => applyCorrection(state, authorContext, queue), /human reviewer required/)
-  for (const operation of ['editReview', 'accept']) {
-    assert.throws(() => applyCorrection(state, authorContext, { ...read, operation }), /unsupported operation/)
+test('human override is explicit and direct submit requires the configured destination', () => {
+  let { state } = queued()
+  state = json(state)
+  const reconnected = { ...orchestrator, now: '2099-01-01T00:00:00Z' }
+  assert.deepEqual(readAs(state, reconnected), { state, result: { ...ref, state: 'awaiting_intake' } })
+  assert.throws(() => applyCorrection(state, human, { ...override, mode: undefined }), /invalid release/)
+  assert.throws(() => applyCorrection(state, human, { ...override, recipientId: 'other' }), /invalid release/)
+  assert.throws(() => applyCorrection(state, human, { ...override, note: '偽の窓口追記' }), /invalid release/)
+  const handed = applyCorrection(state, human, override)
+  assert.equal(handed.result.receipt.mode, 'human_direct')
+  assert.equal(readAs(handed.state, orchestrator).result.addendum, null)
+
+  const directContext = { ...human, routePolicy: direct }
+  const immediate = { ...queue, releaseTo: direct.recipientId }
+  assert.equal(applyCorrection([], directContext, queue).result.state, 'awaiting_intake')
+  assert.throws(() => applyCorrection([], human, immediate), /invalid release/)
+  assert.throws(() => applyCorrection([], directContext, { ...immediate, releaseTo: 'other' }), /invalid release/)
+  const empty = []
+  assert.throws(() => applyCorrection(empty, { ...human, routePolicy: undefined }, immediate), /invalid route/)
+  assert.deepEqual(empty, [])
+  const directResult = applyCorrection(empty, directContext, immediate)
+  assert.equal(directResult.result.state, 'released')
+  assert.equal(directResult.result.receipt.version, 2)
+  assert.equal(directResult.result.releaseReceipt.mode, 'human_direct')
+  assert.deepEqual(applyCorrection(json(directResult.state), directContext, immediate).result, directResult.result)
+  const directRunner = { ...runner, assignment: { ...assignment, releaseCommandId: immediate.commandId } }
+  assert.equal(applyCorrection(directResult.state, directRunner, runnerRead).result.request.feedback, queue.feedback)
+})
+
+test('competing releases have one winner in either order and replay survives lost responses', () => {
+  for (const [first, second] of [[[resident, release], [human, override]], [[human, override], [resident, release]]]) {
+    const firstWrite = applyCorrection(queued().state, ...first)
+    const restored = json(firstWrite.state)
+    assert.deepEqual(applyCorrection(restored, ...first), { state: restored, result: firstWrite.result })
+    const incomplete = json(restored)
+    delete incomplete[0].releaseReceipt.recipientId
+    assert.throws(() => applyCorrection(incomplete, ...first), unavailable)
+    assert.throws(() => applyCorrection(restored, ...second), conflict)
+    assert.throws(() => applyCorrection(restored, first[0], { ...first[1], expectedVersion: 2 }), conflict)
+    const revoked = { ...first[0], actor: { ...first[0].actor, correctionGrant: false } }
+    assert.throws(() => applyCorrection(restored, revoked, first[1]), unavailable)
+    assert.equal(restored[0].releaseReceipt.commandId, first[1].commandId)
+    assert.equal(restored[0].addendum?.text, first[1].note)
+    assert.equal(restored[0].acknowledgementReceipt, null)
+    assert.throws(() => applyCorrection([], ...first), unavailable)
+    assert.deepEqual(restored, firstWrite.state)
   }
-  assert.deepEqual(state, original)
-  assert.deepEqual(state[0].request.review, review)
+})
+
+test('stale head, base, review identity and version cannot be substituted and repo is private', () => {
+  const pending = queued().state
+  const handed = released().state
+  for (const change of [{ headSha: 'c'.repeat(40) }, { baseSha: 'd'.repeat(40) },
+    { prId: 'pr-other' }, { reviewId: 'replacement' }, { reviewedRevision: 8 }]) {
+    const current = { ...target, ...change }
+    assert.throws(() => applyCorrection([], human, { ...queue, target: current }), /stale review/)
+    for (const [state, ctx, command] of [[pending, human, queue], [pending, resident, release],
+      [handed, orchestrator, read], [handed, runner, runnerRead], [handed, runner, ack]]) {
+      assert.throws(() => applyCorrection(state, { ...ctx, current }, command), unavailable)
+      assert.throws(() => applyCorrection(state, { ...ctx, current, review: { ...review, ...change },
+        actor: { ...ctx.actor, scope: current } }, command), unavailable)
+    }
+  }
+  const otherRepo = { repositoryId: 'other-repo' }
+  const otherTarget = { ...target, ...otherRepo }
+  const otherCtx = ctx => ({
+    ...ctx, current: otherTarget, review: { ...review, ...otherRepo },
+    actor: { ...ctx.actor, scope: otherTarget },
+  })
+  for (const [state, ctx, command] of [[pending, orchestrator, read], [pending, resident, release],
+    [handed, runner, runnerRead], [handed, runner, ack]]) {
+    assert.throws(() => applyCorrection(state, otherCtx(ctx), { ...command, ...otherRepo }), unavailable)
+  }
+  assert.throws(() => applyCorrection([], human, { ...queue, ...otherRepo }), unavailable)
+  const otherQueue = { ...queue, ...otherRepo, target: otherTarget, requestId: 'other-request', commandId: 'other-queue' }
+  assert.equal(applyCorrection(pending, otherCtx(human), otherQueue).state.length, 2)
+  assert.equal(pending[0].request.review.repositoryId, target.repositoryId)
+})
+
+test('assigned Runner reads for its eligible worker without claiming, then acknowledges once across JSON restart', () => {
+  const { state } = released()
+  const restored = json(state)
+  const view = applyCorrection(restored, runner, runnerRead)
+  assert.equal(view.state, restored)
+  assert.equal(view.result.request.feedback, queue.feedback)
+  assert.equal(view.result.acknowledgementReceipt, null)
+  assert.equal(restored[0].acknowledgementReceipt, null)
+  const write = applyCorrection(restored, runner, ack)
+  const restarted = json(write.state)
+  assert.deepEqual(write.result, {
+    state: 'acknowledged',
+    receipt: { ...ref, commandId: ack.commandId, version: 3, actorId: assignment.runnerId,
+      assignmentId: assignment.id, workerId: assignment.workerId, hostId: assignment.hostId,
+      runId: activeRun.runId, fence: activeRun.fence },
+  })
+  assert.deepEqual(applyCorrection(restarted, runner, ack), { state: restarted, result: write.result })
+  assert.throws(() => applyCorrection(restarted, { ...runner, activeRun: null }, ack), unavailable)
+  const incomplete = json(restarted)
+  delete incomplete[0].acknowledgementReceipt.runId
+  assert.throws(() => applyCorrection(incomplete, runner, ack), unavailable)
+  assert.equal(applyCorrection(restarted, runner, runnerRead).result.acknowledgementReceipt.commandId, ack.commandId)
+  assert.throws(() => applyCorrection(restarted, runner, { ...ack, expectedVersion: 3 }), conflict)
+  assert.throws(() => applyCorrection(restarted, runner, { ...ack, commandId: 'new-ack' }), conflict)
+  const later = { ...activeRun, runId: 'later', fence: 5 }
+  const laterContext = { ...runner, activeRun: later }
+  const laterAck = { ...ack, commandId: 'later-command', runId: later.runId, fence: later.fence }
+  const laterWins = json(applyCorrection(restored, laterContext, laterAck).state)
+  assert.throws(() => applyCorrection(laterWins, runner, ack), unavailable)
+  assert.equal(laterWins[0].acknowledgementReceipt.runId, later.runId)
+  const workerId = 'replacement-worker'
+  const reassigned = { ...runner, assignment: { ...assignment, workerId }, activeRun: { ...activeRun, workerId } }
+  for (const command of [runnerRead, ack]) {
+    assert.throws(() => applyCorrection(restarted, { ...runner, activeRun: later },
+      { ...command, commandId: 'later-command', runId: later.runId, fence: later.fence }), unavailable)
+    assert.throws(() => applyCorrection(restarted, reassigned, command), unavailable)
+  }
+  assert.equal(restarted[0].releaseReceipt.commandId, release.commandId)
+})
+
+test('Runner scope and execution eligibility apply to both read and ack', () => {
+  const { state } = released()
+  for (const command of [runnerRead, ack]) {
+    assert.throws(() => applyCorrection(queued().state, runner, command), unavailable)
+    assert.throws(() => applyCorrection(state, { ...runner, assignment: undefined },
+      { ...command, assignment }), unavailable)
+    for (const change of [
+      { actor: { ...runner.actor, id: review.authorId } }, { actor: { ...runner.actor, correctionGrant: false } },
+      { assignment: undefined }, { activeRun: undefined },
+      ...[{ hostId: 'other' }, { workerId: 'other' }, { taskId: 'other' }, { requestId: 'other' },
+        { target: { ...target, baseSha: 'e'.repeat(40) } }, { releaseCommandId: 'other' },
+        { executionAllowed: false }].map(fields => ({ assignment: { ...assignment, ...fields } })),
+      ...[{ status: 'submitted' }, { status: 'expired' }, { assignmentId: 'other' }, { hostId: 'other' },
+        { workerId: 'other' }, { taskId: 'other' }, { requestId: 'other' }, { recipientId: 'other' },
+        { target: { ...target, reviewId: 'other' } }].map(fields => ({ activeRun: { ...activeRun, ...fields } })),
+    ]) {
+      assert.throws(() => applyCorrection(state, { ...runner, ...change }, command), unavailable)
+    }
+    for (const fields of [{ recipientId: 'other' }, { workerId: undefined }]) {
+      assert.throws(() => applyCorrection(state, {
+        ...runner, assignment: { ...assignment, ...fields }, activeRun: { ...activeRun, ...fields },
+      }, command), unavailable)
+    }
+    for (const change of [{ fence: review.fence }, { fence: review.fence - 1 }, { runId: review.runId }]) {
+      assert.throws(() => applyCorrection(state, { ...runner, activeRun: { ...activeRun, ...change } },
+        { ...command, ...change }), unavailable)
+    }
+    assert.throws(() => applyCorrection(state, runner, { ...command, fence: 99 }), unavailable)
+  }
+  assert.equal(state[0].acknowledgementReceipt, null)
+})
+
+test('direct worker calls and Runner identity mismatches cannot read or acknowledge', () => {
+  const { state } = released()
+  const acknowledged = applyCorrection(state, runner, ack).state
+  const otherRunner = 'other-runner'
+  const denied = [
+    ...[assignment.workerId, assignment.runnerId].map(id => ({ ...runner, ...context('worker', id) })),
+    { ...runner, ...context('runner', otherRunner) },
+    { ...runner, assignment: { ...assignment, runnerId: otherRunner } },
+    { ...runner, activeRun: { ...activeRun, runnerId: otherRunner } },
+    { ...runner, assignment: { ...assignment, runnerId: undefined } },
+    { ...runner, activeRun: { ...activeRun, runnerId: undefined } },
+  ]
+  for (const snapshot of [state, acknowledged]) {
+    const before = json(snapshot)
+    for (const ctx of denied) {
+      assert.throws(() => applyCorrection(snapshot, ctx, runnerRead), unavailable)
+      assert.throws(() => applyCorrection(snapshot, ctx, ack), unavailable)
+    }
+    assert.deepEqual(snapshot, before)
+  }
+})
+
+test('legacy snapshots, CI lifecycle and approval operations cannot advance human returns', () => {
+  const pending = queued().state
+  const handed = released().state
+  const legacy = [{ request: { ...ref, review, feedback: queue.feedback }, receipt: null }]
+  for (const [ctx, command] of [[human, queue], [human, override], [orchestrator, read],
+    [runner, runnerRead], [runner, ack]]) {
+    assert.throws(() => applyCorrection(legacy, ctx, command), unavailable)
+  }
+  for (const [state, ctx] of [[pending, human], [handed, runner]]) {
+    const before = json(state)
+    for (const operation of ['ciFailed', 'ciRerun', 'ciPassed', 'accept', 'merge']) {
+      assert.throws(() => applyCorrection(state, ctx, { ...ref, operation, headSha: target.headSha }),
+        /unsupported operation/)
+    }
+    assert.deepEqual(state, before)
+  }
 })
