@@ -87,6 +87,12 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 
 [#64](https://github.com/Xpotato1024/Xpotato-Hub/pull/64) は、ローカル Hub が起動中に固定間隔で検証用タスクを割り当てる。LLM-01 と WS-01 の GPT-6.2 Sol の結果を一つの台帳で確認した。接続が途絶えた端末へ割り当て済みの未起動ジョブに対する開始期限は後続。[#65](https://github.com/Xpotato1024/Xpotato-Hub/pull/65) は別スタックの Windows x64 Runner 単体ビルド。LLM-01 の Node がない PATH で実際の exe から割当取得と結果返却まで確認した。どちらも #63 を親とし、合成タスクのみ。main への取り込み、正式配布、実文書の実行は行っていない。
 
+### ローカルの運用条件と開発準備
+
+- [#66](https://github.com/Xpotato1024/Xpotato-Hub/pull/66)：未起動の定期割当のみ期限切れとし、開始許可が保存済みなら手動照合を維持。移行、再起動、競合、遅延した起動要求をテストした。
+- [#67](https://github.com/Xpotato1024/Xpotato-Hub/pull/67)：#65 から独立して Windows 単体 Runner の待機時のCPUとメモリを計測できる。短時間の実機試験は完了。30分の基準判定は未確認。
+- [#68](https://github.com/Xpotato1024/Xpotato-Hub/pull/68)：#66 の上で Runner の事前許可を受けた通常の Git チェックアウトのコミットと変更の有無を確認する。隔離した実 Git で結果が Hub に戻ることを確認。書込み・AI実行・linked worktreeへの対応はこの PR には含めない。
+
 ## 後続のモバイル・クラウド検証
 
 スマホ閲覧の適用はローカル受入の後です。Cloudflare の Worker（[#39](https://github.com/Xpotato1024/Xpotato-Hub/pull/39)）、Wrangler dry-run（[#46](https://github.com/Xpotato1024/Xpotato-Hub/pull/46)）、OpenTofu（[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40)）、D1（[#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37)）は検討・試験の範囲に置きます。別途承認された段階で、localhost を転送せず、本人限定の Access が画面・API・保護対象アセットを覆う構成を検証します。本人の実機アクセス、対象外利用者の拒否、失効後の再アクセス拒否を確認します。[受入・運用手順（Draft）](runbooks/mobile-review-staging.md)
