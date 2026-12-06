@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+import { createHash, X509Certificate } from 'node:crypto';
+import { closeSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { launchCodex, runOnce } from './runner.mjs';
+import { httpsEndpoint, runnerRequest } from './transport.mjs';
+import { openOutbox } from './sqlite.mjs';
+import { fields } from './protocol.mjs';
+
+const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run>
+  join reads the invitation token from stdin. run handles one assignment.`;
+
+function absolute(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('Config paths must be absolute');
+  return path;
+}
+
+function nested(parent, path) {
+  const child = relative(parent, path);
+  return child === '' || (child !== '..' && !child.startsWith('..' + sep) && !isAbsolute(child));
+}
+
+function loadConfig(path) {
+  const data = JSON.parse(readFileSync(absolute(path), 'utf8').replace(/^\uFEFF/u, ''));
+  const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'codexHome', 'workspaceRoot', 'stateDir'];
+  fields(data, ['url', ...paths]);
+  for (const name of paths) absolute(data[name]);
+  const url = httpsEndpoint(data.url).origin;
+  const ca = readFileSync(data.caFile);
+  const cert = readFileSync(data.certFile);
+  const key = readFileSync(data.keyFile);
+  const fingerprint = new X509Certificate(cert).fingerprint256;
+  return { ...data, url, ca, cert, key, fingerprint };
+}
+
+function prepareOutbox(config, configPath) {
+  for (const name of ['codexHome', 'workspaceRoot', 'stateDir']) {
+    config[name] = realpathSync(config[name]);
+    if (!lstatSync(config[name]).isDirectory()) throw new Error(`${name} must be a directory`);
+  }
+  for (const directory of [config.stateDir, config.codexHome]) {
+    if (nested(config.workspaceRoot, directory) || nested(directory, config.workspaceRoot)) {
+      throw new Error('Use separate workspace, Codex home and Runner state directories');
+    }
+  }
+  for (const path of [config.keyFile, configPath]) {
+    const real = realpathSync(path);
+    if (nested(config.workspaceRoot, real) || nested(config.codexHome, real)) {
+      throw new Error('Keep Runner credentials and config outside the workspace and Codex home');
+    }
+  }
+  if (nested(config.codexHome, config.stateDir) || nested(config.stateDir, config.codexHome)) {
+    throw new Error('Keep Runner state outside the Codex home');
+  }
+  if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
+    throw new Error('Use a fixed Codex .exe path');
+  }
+  const identity = createHash('sha256').update(config.url + '\n' + config.fingerprint + '\n').update(config.ca).digest('hex');
+  const path = join(config.stateDir, `outbox-${identity}.sqlite`);
+  try {
+    closeSync(openSync(path, 'wx', 0o600));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
+  return openOutbox(path);
+}
+
+async function invitationFromStdin() {
+  if (process.stdin.isTTY) throw new Error('Pipe the invitation securely through stdin');
+  let input = '';
+  for await (const chunk of process.stdin.setEncoding('utf8')) {
+    input += chunk;
+    if (input.length > 64) throw new Error('Invalid invitation input');
+  }
+  const token = input.trim();
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(token)) throw new Error('Invalid invitation input');
+  return token;
+}
+
+async function main([configPath, command, ...extra]) {
+  if (configPath === '--help' || configPath === undefined) {
+    console.log(usage);
+    return;
+  }
+  if (extra.length || !['fingerprint', 'join', 'status', 'run'].includes(command)) throw new Error(usage);
+  const config = loadConfig(configPath);
+  const request = (action, body) => runnerRequest(config, action, body);
+  if (command === 'fingerprint') {
+    console.log(config.fingerprint);
+    return;
+  }
+  if (command === 'run') {
+    const outbox = prepareOutbox(config, configPath);
+    try {
+      console.log(JSON.stringify(await runOnce(request, outbox, (task) => launchCodex(config, task))));
+    } finally {
+      outbox.close();
+    }
+    return;
+  }
+  console.log(JSON.stringify(command === 'join' ? await request('join', { token: await invitationFromStdin() }) : await request('status')));
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
