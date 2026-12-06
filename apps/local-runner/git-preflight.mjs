@@ -1,17 +1,18 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, normalize } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { fields, validId } from './protocol.mjs';
 import { encodeGitResult, gitInput } from './git-contract.mjs';
 
 const MAX_OUTPUT = 1024 * 1024;
+const MAX_POINTER = 4096;
 const TIMEOUT_MS = 5000;
 const WINDOWS = process.platform === 'win32';
 const DISABLED_CONFIG = /^(?:include(?:if)?\.|filter\.|extensions\.(?!objectformat$)|core\.(?:worktree|sparsecheckout(?:cone)?)$)/iu;
 const INDEX_ENTRY = /^[HM] (?:100644|100755|120000) [0-9a-f]+ [0-3]\t/u;
 const GIT_OPTIONS = ['--no-pager', '--no-optional-locks', '--no-replace-objects', '--no-lazy-fetch',
   '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.ignoreStat=false',
-  '-c', 'core.attributesFile=/dev/null', '-c', 'core.excludesFile=/dev/null'];
+  '-c', 'core.attributesFile=/dev/null', '-c', 'core.excludesFile=/dev/null', '-c', 'core.hooksPath=/dev/null'];
 
 const fault = (code) => Object.assign(new Error('Git preflight failed'), { preflightCode: code });
 const errorResult = (code) => ({ status: 'error', code });
@@ -23,31 +24,88 @@ function localPath(path) {
 }
 
 function identify(path, type) {
-  const canonical = localPath(realpathSync.native(path));
-  if (path !== canonical) throw fault('checkout-identity');
-  const stat = lstatSync(canonical, { bigint: true });
-  if (!stat[type]() || stat.ino === 0n) throw fault('checkout-identity');
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat[type]() || stat.ino === 0n || path !== localPath(realpathSync.native(path))) throw fault('checkout-identity');
   return { id: String(stat.dev) + ':' + String(stat.ino), stat };
 }
 
-function checkoutIdentity(checkout) {
-  const gitDir = join(checkout, '.git');
-  const root = identify(checkout, 'isDirectory').id;
-  const metadata = identify(gitDir, 'isDirectory').id;
-  const config = identify(join(gitDir, 'config'), 'isFile');
-  for (const name of ['commondir', 'gitdir', 'config.worktree']) {
-    if (lstatSync(join(gitDir, name), { throwIfNoEntry: false })) throw fault('unsupported-checkout');
+const fileVersion = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+
+function readPointer(path) {
+  const { stat } = identify(path, 'isFile');
+  if (stat.size < 1n || stat.size > MAX_POINTER) throw fault('unsupported-checkout');
+  const version = fileVersion(stat);
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    if (fileVersion(fstatSync(fd, { bigint: true })) !== version) throw fault('checkout-changed');
+    const buffer = Buffer.alloc(MAX_POINTER + 1);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    if (BigInt(length) !== stat.size || fileVersion(fstatSync(fd, { bigint: true })) !== version) {
+      throw fault('checkout-changed');
+    }
+    const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+      .decode(buffer.subarray(0, length)).replace(/\r?\n$/u, '');
+    if (!value || /[\x00-\x1f\x7f]/u.test(value)) throw fault('checkout-identity');
+    return { value, version };
+  } finally {
+    closeSync(fd);
   }
-  return { root, metadata, config: [config.id, config.stat.size, config.stat.mtimeNs, config.stat.ctimeNs].join(':') };
 }
 
-function readGit(executable, checkout, args, deadline, signal) {
+function pointerPath(value) {
+  const path = localPath(value);
+  if (path !== (WINDOWS ? value.replaceAll('/', '\\') : value)) throw fault('checkout-identity');
+  return path;
+}
+
+function rejectMetadata(dir, names) {
+  for (const name of names) {
+    if (lstatSync(join(dir, name), { throwIfNoEntry: false })) throw fault('unsupported-checkout');
+  }
+}
+
+function checkoutIdentity({ checkout, commonGitDir }) {
+  const dotGit = join(checkout, '.git');
+  const root = identify(checkout, 'isDirectory').id;
+  if (commonGitDir === undefined) {
+    const metadata = identify(dotGit, 'isDirectory').id;
+    rejectMetadata(dotGit, ['commondir', 'gitdir', 'config.worktree']);
+    const configPath = join(dotGit, 'config');
+    return { gitDir: dotGit, configPath, layout: JSON.stringify([root, metadata]),
+      configVersion: fileVersion(identify(configPath, 'isFile').stat) };
+  }
+
+  const common = identify(commonGitDir, 'isDirectory').id;
+  const worktrees = join(commonGitDir, 'worktrees');
+  const pointer = readPointer(dotGit);
+  if (!pointer.value.startsWith('gitdir: ')) throw fault('checkout-identity');
+  const gitDir = pointerPath(pointer.value.slice('gitdir: '.length));
+  if (dirname(gitDir) !== worktrees) throw fault('checkout-identity');
+  const container = identify(worktrees, 'isDirectory').id;
+  const admin = identify(gitDir, 'isDirectory').id;
+  const commonLink = readPointer(join(gitDir, 'commondir'));
+  if (commonLink.value !== '../..' && pointerPath(commonLink.value) !== commonGitDir) throw fault('checkout-identity');
+  const backlink = readPointer(join(gitDir, 'gitdir'));
+  if (pointerPath(backlink.value) !== dotGit) throw fault('checkout-identity');
+  rejectMetadata(gitDir, ['config', 'config.worktree']);
+  rejectMetadata(commonGitDir, ['commondir', 'gitdir', 'config.worktree']);
+  const objects = identify(join(commonGitDir, 'objects'), 'isDirectory').id;
+  const info = identify(join(commonGitDir, 'objects', 'info'), 'isDirectory').id;
+  const pack = identify(join(commonGitDir, 'objects', 'pack'), 'isDirectory').id;
+  rejectMetadata(join(commonGitDir, 'objects', 'info'), ['alternates', 'http-alternates']);
+  const configPath = join(commonGitDir, 'config');
+  return { gitDir, configPath, layout: JSON.stringify([root, common, container, admin, gitDir, objects, info, pack,
+    pointer, commonLink, backlink]), configVersion: fileVersion(identify(configPath, 'isFile').stat) };
+}
+
+function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline, signal) {
   if (signal?.aborted) throw fault('aborted');
   const remaining = Math.ceil(deadline - performance.now());
   if (remaining <= 0) throw fault('timeout');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:systemroot|windir)$/iu.test(key))),
-    GIT_DIR: join(checkout, '.git'), GIT_WORK_TREE: checkout,
+    GIT_DIR: gitDir, GIT_WORK_TREE: checkout,
+    ...(commonGitDir === undefined ? {} : { GIT_COMMON_DIR: commonGitDir }),
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
     GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '', LC_ALL: 'C',
   };
@@ -81,11 +139,17 @@ export function createGitPreflight(config, { timeoutMs = TIMEOUT_MS } = {}) {
   if (!config.checkouts || typeof config.checkouts !== 'object' || Array.isArray(config.checkouts)) {
     throw new Error('Expected a local Git checkout map');
   }
-  const approved = new Map(Object.entries(config.checkouts).map(([repoId, path]) => {
+  const approved = new Map(Object.entries(config.checkouts).map(([repoId, entry]) => {
     if (!validId(repoId)) throw new Error('Invalid local Git repository ID');
-    const checkout = localPath(path);
+    let grant;
+    if (typeof entry === 'string') {
+      grant = { checkout: localPath(entry) };
+    } else {
+      fields(entry, ['worktree', 'commonGitDir']);
+      grant = { checkout: pointerPath(entry.worktree), commonGitDir: pointerPath(entry.commonGitDir) };
+    }
     try {
-      return [repoId, { checkout, ...checkoutIdentity(checkout) }];
+      return [repoId, { ...grant, ...checkoutIdentity(grant) }];
     } catch (error) {
       return [repoId, { error: error.preflightCode ?? 'checkout-identity' }];
     }
@@ -96,30 +160,37 @@ export function createGitPreflight(config, { timeoutMs = TIMEOUT_MS } = {}) {
     const grant = approved.get(repoId);
     if (!grant) return errorResult('local-grant-missing');
     if (grant.error) return errorResult(grant.error);
-    const { checkout, root, metadata } = grant;
-    const gitDir = join(checkout, '.git');
+    const { checkout, gitDir, commonGitDir, layout } = grant;
     const deadline = performance.now() + timeoutMs;
-    const git = (args) => readGit(executable, checkout, args, deadline, signal);
     try {
-      const before = checkoutIdentity(checkout);
-      if (before.root !== root || before.metadata !== metadata || identify(executable, 'isFile').id !== executableId) {
+      const before = checkoutIdentity(grant);
+      if (before.layout !== layout || identify(executable, 'isFile').id !== executableId) {
         throw fault('checkout-identity');
       }
-      validateConfig(await git(['config', '--file', join(gitDir, 'config'), '--no-includes', '--null', '--list']));
+      // A path below the regular config file cannot be a repository. This keeps
+      // Git's config builtin from setting up the checkout before checking the file.
+      const configProbe = { checkout, gitDir: join(before.configPath, '.git') };
+      validateConfig(await readGit(executable, configProbe,
+        ['config', '--file', before.configPath, '--no-includes', '--null', '--list'], deadline, signal));
       const verifyIdentity = () => {
-        const after = checkoutIdentity(checkout);
-        if (after.root !== root || after.metadata !== metadata || after.config !== before.config) throw fault('checkout-changed');
+        const after = checkoutIdentity(grant);
+        if (after.layout !== layout || after.configVersion !== before.configVersion
+          || identify(executable, 'isFile').id !== executableId) throw fault('checkout-changed');
       };
-      verifyIdentity();
-      const identity = (await git(['rev-parse', '--show-toplevel', '--absolute-git-dir'])).replace(/\r?\n$/u, '').split(/\r?\n/u);
-      if (identity.length !== 2 || localPath(identity[0]) !== checkout || localPath(identity[1]) !== gitDir) {
+      const git = (args) => {
+        verifyIdentity();
+        return readGit(executable, grant, args, deadline, signal);
+      };
+      const identity = (await git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir']))
+        .replace(/\r?\n$/u, '').split(/\r?\n/u);
+      if (identity.length !== 3 || localPath(identity[0]) !== checkout || localPath(identity[1]) !== gitDir
+        || localPath(identity[2]) !== (commonGitDir ?? gitDir)) {
         throw fault('checkout-identity');
       }
       const head = () => git(['rev-parse', '--verify', 'HEAD^{commit}']);
       const headBefore = await head();
       const index = await git(['ls-files', '-v', '--stage', '-z']);
       if (index.split('\0').some((entry) => entry && !INDEX_ENTRY.test(entry))) throw fault('unsupported-checkout');
-      verifyIdentity();
       const porcelain = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all', '--no-renames']);
       if (headBefore !== await head()) throw fault('checkout-changed');
       verifyIdentity();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { GIT_PROFILE, gitScope } from './git-contract.mjs';
@@ -51,7 +51,8 @@ test('Git grants bind dispatch, claim, and result to one authenticated Runner an
   const task = hub.claim(a, undefined, GIT_PROFILE);
   assert.deepEqual(task.scope, gitScope('intended'));
   assert.deepEqual(hub.claim(a, undefined, GIT_PROFILE), task);
-  for (const extra of [{ cwd: 'C:/outside' }, { argv: [] }, { executable: 'git' }, { url: 'https://outside' }, { shell: true }]) {
+  for (const extra of [{ cwd: 'C:/outside' }, { argv: [] }, { executable: 'git' }, { url: 'https://outside' },
+    { shell: true }, { worktree: 'C:/outside', commonGitDir: 'C:/outside/.git' }]) {
     await assert.rejects(runOnce(async () => ({ ...task, ...extra }), outbox, noCodex, { launchGit: noCodex }), { status: 400 });
   }
   assert.throws(() => hub.start(b, task.workId, task.attemptId), { status: 404 });
@@ -139,4 +140,90 @@ test('disposable checkout uses real Git for match, dirty, scope denial, exit and
   assert.deepEqual(await fastDeadline(task('intended')), { status: 'error', code: 'timeout' });
   git('-C', intended, 'config', 'filter.fixture.clean', 'fixture-command-must-not-run');
   assert.deepEqual(await launchGit(task('intended')), { status: 'error', code: 'unsupported-checkout' });
+  git('-C', intended, 'config', '--unset', 'filter.fixture.clean');
+
+  const linked = join(dir, 'linked checkout');
+  const commonGitDir = join(intended, '.git');
+  git('-C', intended, 'worktree', 'add', '--detach', linked, headSha);
+  assert.equal(git('-C', linked, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD');
+  const gitDir = await realpath(git('-C', linked, 'rev-parse', '--absolute-git-dir').trim());
+  const linkedEntry = { worktree: linked, commonGitDir };
+  const approveLocal = (entry = linkedEntry) => createGitPreflight({ executable, checkouts: { linked: entry } });
+  const linkedTask = task('linked');
+  const identityError = { status: 'error', code: 'checkout-identity' };
+  const unsupported = { status: 'error', code: 'unsupported-checkout' };
+  assert.deepEqual(await approveLocal(linked)(linkedTask), identityError);
+  assert.throws(() => approveLocal({ worktree: linked }), { status: 400 });
+  assert.deepEqual(await approveLocal({ ...linkedEntry, commonGitDir: join(foreign, '.git') })(linkedTask), identityError);
+  const alias = join(dir, 'alias');
+  await symlink(commonGitDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await approveLocal({ ...linkedEntry, commonGitDir: alias })(linkedTask), identityError);
+
+  const launchLinked = approveLocal();
+  assert.throws(() => fixture.hub.dispatchGit('runner-a', 'linked-before-grant', 'linked', headSha), { status: 403 });
+  fixture.hub.approveGit('runner-a', fixture.a.fingerprint, 'linked');
+  assert.deepEqual(await run('linked-hub-only', 'linked', headSha), { status: 'error', code: 'local-grant-missing' });
+  fixture.hub.dispatchGit('runner-a', 'linked-approved', 'linked', headSha);
+  const indexPath = join(gitDir, 'index');
+  const linkedIndex = await readFile(indexPath);
+  const proof = await runOnce(fixture.request, fixture.outbox, noCodex, { launchGit: launchLinked });
+  assert.deepEqual(proof.result, { status: 'matched', headSha, dirty: false });
+  assert.deepEqual(await launchLinked({ ...linkedTask, expectedSha: OTHER }), { status: 'mismatch', headSha, dirty: false });
+  const untracked = join(linked, 'untracked.txt');
+  await writeFile(untracked, 'untracked\n');
+  assert.deepEqual(await launchLinked(linkedTask), { status: 'dirty', headSha, dirty: true });
+  await rm(untracked);
+  await writeFile(join(linked, 'tracked.txt'), 'modified\n');
+  assert.deepEqual(await launchLinked(linkedTask), { status: 'dirty', headSha, dirty: true });
+  assert.deepEqual(await readFile(indexPath), linkedIndex);
+
+  const pointer = join(linked, '.git');
+  const originalPointer = join(linked, '.git-fixture-original');
+  const pointerBytes = await readFile(pointer);
+  const pointerId = await stat(pointer, { bigint: true });
+  // Git for Windows can mark .git hidden, which prevents opening it for truncation.
+  await rename(pointer, originalPointer);
+  try {
+    await writeFile(pointer, `gitdir: ${join(foreign, '.git')}\n`, { flag: 'wx' });
+    assert.deepEqual(await approveLocal()(linkedTask), identityError);
+    await writeFile(pointer, 'x'.repeat(4097));
+    assert.deepEqual(await approveLocal()(linkedTask), unsupported);
+
+    await writeFile(pointer, pointerBytes);
+    const replacementId = await stat(pointer, { bigint: true });
+    assert.notEqual(replacementId.ino, pointerId.ino);
+    assert.deepEqual(await approveLocal()(linkedTask), { status: 'dirty', headSha, dirty: true });
+    assert.deepEqual(await launchLinked(linkedTask), identityError);
+  } finally {
+    await rm(pointer, { force: true });
+    await rename(originalPointer, pointer);
+  }
+
+  for (const [path, value] of [
+    [join(gitDir, 'commondir'), `${join(foreign, '.git')}\n`],
+    [join(gitDir, 'gitdir'), `${join(intended, '.git')}\n`],
+  ]) {
+    const original = await readFile(path);
+    await writeFile(path, value);
+    try {
+      assert.deepEqual(await approveLocal()(linkedTask), identityError);
+    } finally {
+      await writeFile(path, original);
+    }
+  }
+
+  const commonConfig = join(commonGitDir, 'config');
+  for (const [key, value] of [['include.path', join(foreign, '.git', 'config')], ['extensions.worktreeConfig', 'true']]) {
+    const preflight = approveLocal();
+    git('config', '--file', commonConfig, key, value);
+    assert.deepEqual(await preflight(linkedTask), unsupported);
+    git('config', '--file', commonConfig, '--unset', key);
+  }
+  const worktreeConfig = join(gitDir, 'config.worktree');
+  await writeFile(worktreeConfig, '[core]\n\tbare = true\n');
+  assert.deepEqual(await approveLocal()(linkedTask), unsupported);
+  await rm(worktreeConfig);
+  const alternates = join(commonGitDir, 'objects', 'info', 'alternates');
+  await writeFile(alternates, `${join(foreign, '.git', 'objects')}\n`);
+  assert.deepEqual(await approveLocal()(linkedTask), unsupported);
 });
