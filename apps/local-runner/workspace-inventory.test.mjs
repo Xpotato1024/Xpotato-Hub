@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID, X509Certificate } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +23,16 @@ const cert = '-----BEGIN CERTIFICATE-----\n' + [
 ].join('\n') + '\n-----END CERTIFICATE-----\n';
 const cli = fileURLToPath(new URL('cli.mjs', import.meta.url));
 const durableRoot = process.env.HUB_PILOT_TEST_ROOT;
+const diskFixture = { skip: !durableRoot && 'set HUB_PILOT_TEST_ROOT to a registered disposable root' };
 const runCli = (path, ...args) => spawnSync(process.execPath, ['--no-warnings', cli, path, ...args], { encoding: 'utf8' });
+
+function assertUnavailable(configPath, id) {
+  const result = runCli(configPath, 'workspace-inventory', id);
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr.trim(), 'Workspace inventory unavailable: check the local Runner config, journal, and canonical paths');
+}
 
 test('inventory validates exactly one canonical Runner UUID before reading config', () => {
   const id = randomUUID();
@@ -65,12 +74,10 @@ test('inventory reads only the selected attempt and treats pending results as lo
   assert.throws(() => readAttemptRecord(db, id), /Invalid Runner attempt record/u);
 });
 
-test('inventory observes one real attempt and distinguishes residual, unsupported and unsafe paths', {
-  skip: !durableRoot && 'set HUB_PILOT_TEST_ROOT to a registered disposable root',
-}, (t) => {
+function inventoryFixture(t) {
   assert.ok(isAbsolute(durableRoot));
   const parent = realpathSync.native(durableRoot);
-  const root = mkdtempSync(join(parent, 'workspace-inventory-'));
+  const root = mkdtempSync(join(parent, 'inv-'));
   t.after(() => {
     assert.equal(realpathSync.native(root), root);
     rmSync(root, { recursive: true });
@@ -90,6 +97,12 @@ test('inventory observes one real attempt and distinguishes residual, unsupporte
   const dbPath = join(stateDir, runnerOutboxName({
     url, fingerprint: new X509Certificate(cert).fingerprint256, ca: Buffer.from(cert),
   }));
+  return { config, configPath, dbPath, foreign };
+}
+
+test('inventory observes one real attempt and distinguishes residual, unsupported and unsafe paths', diskFixture, (t) => {
+  const { config, configPath, dbPath, foreign } = inventoryFixture(t);
+  const { workspaceRoot, stateDir } = config;
   const [sum, uncertain, git, residual, missing, unsafe] = Array.from({ length: 6 }, () => randomUUID());
   const report = (id) => inventoryFromConfig(configPath, id);
   for (const id of [sum, uncertain, residual]) mkdirSync(join(workspaceRoot, id));
@@ -150,4 +163,84 @@ test('inventory observes one real attempt and distinguishes residual, unsupporte
   assert.deepEqual(readdirSync(foreign), []);
   writeFileSync(configPath, JSON.stringify({ ...config, workspaceRoot: foreign + '/.' }));
   assert.throws(() => report(sum), /Workspace inventory unavailable/u);
+});
+
+test('inventory CLI refuses equal, nested or aliased Runner state and Codex home paths', diskFixture, (t) => {
+  const { config, configPath, dbPath, foreign } = inventoryFixture(t);
+  const { codexHome, stateDir } = config;
+  const id = randomUUID();
+  openOutbox(dbPath).close();
+  const before = readFileSync(dbPath);
+  const stateUnderHome = join(codexHome, 'state');
+  const homeUnderState = join(stateDir, 'home');
+  mkdirSync(stateUnderHome);
+  mkdirSync(homeUnderState);
+  const dotCodex = join(codexHome, '.codex');
+  mkdirSync(dotCodex);
+  const sentinel = join(dotCodex, 'private.txt');
+  writeFileSync(sentinel, 'private Codex fixture');
+  const homeAlias = join(foreign, 'home-alias');
+  symlinkSync(stateDir, homeAlias, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const overlaps = [
+    { codexHome: stateDir },
+    { stateDir: stateUnderHome },
+    { codexHome: homeUnderState },
+    { codexHome: homeAlias },
+  ];
+  for (const paths of overlaps) {
+    writeFileSync(configPath, JSON.stringify({ ...config, ...paths }));
+    assertUnavailable(configPath, id);
+  }
+  assert.deepEqual(readFileSync(dbPath), before);
+  assert.deepEqual(readdirSync(stateUnderHome), []);
+  assert.deepEqual(readdirSync(homeUnderState), []);
+  assert.deepEqual(readdirSync(dotCodex), ['private.txt']);
+  assert.equal(readFileSync(sentinel, 'utf8'), 'private Codex fixture');
+});
+
+test('inventory CLI refuses SQLite WAL mode even after the writer removes its sidecars', diskFixture, (t) => {
+  const { config, configPath, dbPath } = inventoryFixture(t);
+  openOutbox(dbPath).close();
+  const db = new DatabaseSync(dbPath);
+  try {
+    assert.equal(db.prepare('PRAGMA journal_mode = WAL').get().journal_mode, 'wal');
+  } finally {
+    db.close();
+  }
+  const before = readFileSync(dbPath);
+  assert.equal(before[18], 2);
+  assert.equal(before[19], 2);
+  assert.deepEqual(readdirSync(config.stateDir), [basename(dbPath)]);
+
+  assertUnavailable(configPath, randomUUID());
+
+  assert.deepEqual(readFileSync(dbPath), before);
+  assert.deepEqual(readdirSync(config.stateDir), [basename(dbPath)]);
+});
+
+test('inventory CLI refuses each SQLite sidecar and leaves the original files intact', diskFixture, (t) => {
+  const { config, configPath, dbPath } = inventoryFixture(t);
+  openOutbox(dbPath).close();
+  const before = readFileSync(dbPath);
+  const id = randomUUID();
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    const sidecar = dbPath + suffix;
+    const contents = Buffer.from('private sidecar fixture');
+    writeFileSync(sidecar, contents);
+
+    assertUnavailable(configPath, id);
+
+    assert.deepEqual(readFileSync(dbPath), before);
+    assert.deepEqual(readFileSync(sidecar), contents);
+    assert.deepEqual(readdirSync(config.stateDir).sort(), [basename(dbPath), basename(sidecar)].sort());
+    unlinkSync(sidecar);
+  }
+
+  unlinkSync(dbPath);
+  const orphan = dbPath + '-journal';
+  writeFileSync(orphan, 'orphaned journal fixture');
+  assertUnavailable(configPath, id);
+  assert.deepEqual(readdirSync(config.stateDir), [basename(orphan)]);
+  assert.equal(readFileSync(orphan, 'utf8'), 'orphaned journal fixture');
 });

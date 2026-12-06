@@ -82,6 +82,7 @@ const inside = (root, path) => {
   const child = relative(root, path);
   return child !== '..' && !child.startsWith('..' + sep) && !isAbsolute(child);
 };
+const overlap = (a, b) => inside(a, b) || inside(b, a);
 
 function openChecked(path, stat) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -121,16 +122,17 @@ export function readAttemptRecord(db, attemptId) {
   return { journal: 'result-pending', arithmeticResult };
 }
 
-function readJournal(path, stat, attemptId) {
-  if (!stat) return { journal: 'missing' };
-  // Runner uses rollback-journal SQLite. Limit this diagnostic to a stable
-  // main DB with no recovery sidecars.
-  function checkSidecars() {
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      if (lstatSync(path + suffix, { throwIfNoEntry: false })) throw new Error('Runner journal is busy or unsupported');
-    }
+function checkSidecars(path) {
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    if (lstatSync(path + suffix, { throwIfNoEntry: false })) throw new Error('Runner journal is busy or unsupported');
   }
-  checkSidecars();
+}
+
+function readJournal(path, stat, attemptId) {
+  // Runner uses rollback-journal SQLite. Even when the main DB is missing,
+  // a sidecar means the journal state cannot be determined here.
+  checkSidecars(path);
+  if (!stat) return { journal: 'missing' };
   const fd = openChecked(path, stat);
   try {
     const header = Buffer.alloc(20);
@@ -141,24 +143,19 @@ function readJournal(path, stat, attemptId) {
   } finally {
     closeSync(fd);
   }
-  // Immutable mode also prevents SQLite from creating sidecars if the journal
-  // mode changes between the header check and SQLite opening the database.
-  // It disables SQLite locking, so reject observed changes around the read.
+  // Immutable mode prevents SQLite from creating sidecars during a racing
+  // open. It bypasses locking, so these checks only detect observed changes.
   const uri = pathToFileURL(path);
   uri.searchParams.set('immutable', '1');
   const db = new DatabaseSync(uri.href, { readOnly: true, allowExtension: false });
-  let record;
   try {
-    checkSidecars();
+    checkSidecars(path);
     if (version(lstatSync(path, { bigint: true })) !== version(stat)) throw unsafePath();
     db.exec('PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;');
-    record = readAttemptRecord(db, attemptId);
+    return readAttemptRecord(db, attemptId);
   } finally {
     db.close();
   }
-  checkSidecars();
-  if (version(inspect(path, 'isFile')) !== version(stat)) throw unsafePath();
-  return record;
 }
 
 function observe(workspaceRoot, stateDir, dbPath, attemptId) {
@@ -180,6 +177,7 @@ function observe(workspaceRoot, stateDir, dbPath, attemptId) {
     || identity(root) !== identity(inspect(workspaceRoot, 'isDirectory'))
     || identity(state) !== identity(inspect(stateDir, 'isDirectory'))
     || version(db) !== version(inspect(dbPath, 'isFile', { optional: true }))) throw unsafePath();
+  checkSidecars(dbPath);
 
   return {
     attemptId,
@@ -202,8 +200,9 @@ export function inventoryFromConfig(configPath, attemptId) {
     const { workspaceRoot, stateDir, codexHome } = Object.fromEntries(['workspaceRoot', 'stateDir', 'codexHome']
       .map((name) => [name, localPath(config[name])]));
     if (parse(workspaceRoot).root === workspaceRoot || parse(stateDir).root === stateDir
-      || [stateDir, codexHome].some((dir) => inside(dir, workspaceRoot) || inside(workspaceRoot, dir))
+      || overlap(workspaceRoot, stateDir) || overlap(workspaceRoot, codexHome) || overlap(stateDir, codexHome)
       || inside(workspaceRoot, path) || inside(codexHome, path)) throw unsafePath();
+    inspect(codexHome, 'isDirectory');
     const url = httpsEndpoint(config.url).origin;
     const ca = readLocalFile(localPath(config.caFile));
     const fingerprint = new X509Certificate(readLocalFile(localPath(config.certFile))).fingerprint256;
