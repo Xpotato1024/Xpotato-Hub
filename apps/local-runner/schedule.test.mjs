@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { PROFILE, sumBrief } from './protocol.mjs';
 import { runOnce } from './runner.mjs';
 import { openOutbox } from './sqlite.mjs';
@@ -83,6 +85,8 @@ test('scheduled assignment stays scoped and a lost start requires confirmation',
   }, outbox, () => assert.fail('must wait for acknowledgement')), /start response lost/);
   at(due + interval);
   assert.equal(hub.tickSchedules()[0].status, 'skipped-busy');
+  assert.throws(() => hub.start(target, assignment.workId, assignment.attemptId), { status: 409 });
+  assert.equal(hub.claim(target).startedAt, due);
   assert.equal((await runOnce(request, outbox, () => assert.fail('must not relaunch'))).state, 'start-uncertain');
   hub.reconcile('target', assignment.workId, assignment.attemptId, 'not-started-confirmed', 'Fixture verified no child');
   at(due + 2 * interval);
@@ -92,6 +96,52 @@ test('scheduled assignment stays scoped and a lost start requires confirmation',
   at(due);
   assert.deepEqual(hub.tickSchedules(), []);
   assert.deepEqual(hub.listSchedules('test').occurrences.map(({ status }) => status), ['assigned', 'skipped-busy', 'assigned']);
+});
+
+test('a delayed start expires the scheduled attempt and preserves its claim receipt', async (t) => {
+  const { hub, at } = setup(t);
+  const target = enroll(hub, 'target');
+  const outbox = openOutbox(':memory:');
+  t.after(() => outbox.close());
+  hub.createSchedule('test', 'target', first, '60');
+  const [occurrence] = hub.tickSchedules();
+  assert.equal(occurrence.latestStartMs, due + 30_000);
+  const claimed = hub.claim(target);
+  const { workId, attemptId } = claimed;
+  const outcome = await runOnce(async (action) => {
+    if (action === 'claim') return hub.claim(target);
+    assert.equal(action, 'start');
+    at(due + 30_001);
+    return hub.start(target, workId, attemptId);
+  }, outbox, () => assert.fail('expired attempt must never launch'));
+  assert.deepEqual(outcome, { state: 'expired-unstarted', workId });
+  const expected = { workId, attemptId, status: 'expired-unstarted', expiredAtMs: due + 30_001 };
+  at(due);
+  assert.throws(() => hub.start(target, workId, attemptId), { status: 409, receipt: expected });
+  assert.equal(hub.claim(target), null);
+  const [task] = hub.inspect().tasks;
+  assert.deepEqual(task.receipt, claimed.receipt);
+  assert.equal(task.startedAt, null);
+  assert.equal(task.expiredAtMs, expected.expiredAtMs);
+  assert.deepEqual(hub.listSchedules('test').occurrences, [{
+    ...occurrence, status: 'expired-unstarted', expiredAtMs: expected.expiredAtMs,
+  }]);
+});
+
+test('the exact latest-start is allowed, and the deadline never applies to manual work', (t) => {
+  const { hub, at } = setup(t);
+  const target = enroll(hub, 'target');
+  const manual = enroll(hub, 'manual');
+  hub.dispatch('manual', 'manual-work', brief);
+  hub.createSchedule('test', 'target', first, '60');
+  at(due + 30_000);
+  assert.equal(hub.tickSchedules()[0].status, 'assigned');
+  const { workId, attemptId } = hub.claim(target);
+  assert.deepEqual(hub.start(target, workId, attemptId), { startedAt: due + 30_000 });
+  at(due + interval);
+  assert.equal(hub.tickSchedules()[0].status, 'skipped-busy');
+  const manualTask = hub.claim(manual);
+  assert.deepEqual(hub.start(manual, manualTask.workId, manualTask.attemptId), { startedAt: due + interval });
 });
 
 test('tick coalesces missed intervals, records offline and revoked cases, and has a fixed batch bound', (t) => {
@@ -115,12 +165,80 @@ test('tick coalesces missed intervals, records offline and revoked cases, and ha
   assert.equal(outcomes.offline.firstDueMs, due);
   assert.equal(outcomes.offline.earlierSkipped, 10);
   at(due + 11 * interval);
-  assert.equal(hub.tickSchedules().find(({ scheduleId }) => scheduleId === 'offline').status, 'skipped-busy');
-  assert.equal(hub.claim(offline).workId, outcomes.offline.workId);
+  const next = hub.tickSchedules().find(({ scheduleId }) => scheduleId === 'offline');
+  assert.equal(next.status, 'assigned');
+  assert.notEqual(next.workId, outcomes.offline.workId);
+  assert.equal(hub.claim(offline).workId, next.workId);
+  const expired = hub.listSchedules('offline').occurrences.find(({ workId }) => workId === outcomes.offline.workId);
+  assert.equal(expired.status, 'expired-unstarted');
+  assert.equal(expired.expiredAtMs, due + 11 * interval);
   for (let i = 0; i < 40; i++) hub.createSchedule('bound-' + i, 'offline', first, '60');
   assert.equal(hub.tickSchedules().length, 32);
   assert.equal(hub.tickSchedules().length, 8);
   assert.deepEqual(hub.tickSchedules(), []);
+});
+
+test('reopen and concurrent ticks expire a #64 assignment once and schedule one replacement', async (t) => {
+  const dbPath = 'file:/runner-schedule-upgrade?vfs=memdb';
+  const keeper = new DatabaseSync(dbPath);
+  t.after(() => keeper.close());
+  let now = due;
+  const hub = openHub(dbPath, () => now);
+  let target, claimed;
+  try {
+    target = enroll(hub, 'target');
+    hub.createSchedule('test', 'target', first, '60');
+    hub.tickSchedules();
+    claimed = hub.claim(target);
+  } finally {
+    hub.close();
+  }
+  keeper.exec(`
+    DROP INDEX one_open_task_per_runner;
+    ALTER TABLE tasks DROP COLUMN expired_at_ms;
+    CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner)
+      WHERE result IS NULL AND reconciliation IS NULL;
+    ALTER TABLE runner_schedule_occurrences DROP COLUMN latest_start_ms;
+  `);
+
+  now = due + interval;
+  const { workId, attemptId } = claimed;
+  const tick = `
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { openHub } = require(workerData.modulePath);
+    const hub = openHub(workerData.dbPath, () => workerData.now);
+    try { parentPort.postMessage(hub.tickSchedules()); } finally { hub.close(); }
+  `;
+  const modulePath = fileURLToPath(new URL('storage.mjs', import.meta.url));
+  const ticks = await Promise.allSettled(Array.from({ length: 4 }, async () => {
+    const worker = new Worker(tick, { eval: true, workerData: { modulePath, dbPath, now } });
+    const message = once(worker, 'message');
+    const exited = once(worker, 'exit');
+    const [[rows], [exitCode]] = await Promise.all([message, exited]);
+    assert.equal(exitCode, 0);
+    return rows;
+  }));
+  const assignments = ticks.flatMap((tick) => {
+    assert.equal(tick.status, 'fulfilled', tick.reason?.stack);
+    return tick.value;
+  });
+  assert.equal(assignments.length, 1);
+  const [next] = assignments;
+  assert.notEqual(next.workId, workId);
+  assert.equal(next.status, 'assigned');
+  const reopened = openHub(dbPath, () => now);
+  t.after(() => reopened.close());
+  assert.equal(reopened.claim(target).workId, next.workId);
+  assert.throws(() => reopened.start(target, workId, attemptId), {
+    status: 409, receipt: { status: 'expired-unstarted', workId, attemptId, expiredAtMs: now },
+  });
+  assert.deepEqual(reopened.inspect().tasks.find((task) => task.workId === workId).receipt, claimed.receipt);
+  assert.equal(reopened.listSchedules('test').occurrences[1].latestStartMs, due + 30_000);
+  reopened.disableSchedule('test');
+  now += interval;
+  assert.deepEqual(reopened.tickSchedules(), []);
+  reopened.dispatch('target', 'manual-after-expiry', brief);
+  assert.equal(reopened.claim(target).workId, 'manual-after-expiry');
 });
 
 test('CLI and independent concurrent SQLite connections commit one durable occurrence and task', {
@@ -177,23 +295,42 @@ test('CLI and independent concurrent SQLite connections commit one durable occur
     const tick = `const hub = (await import(${JSON.stringify(moduleUrl)})).openHub(process.argv[1], () => Number(process.argv[2]));
       try { console.log(JSON.stringify(hub.tickSchedules())); } finally { hub.close(); }`;
     const exec = promisify(execFile);
-    const children = await Promise.allSettled([1, 2, 3, 4].map(() => exec(process.execPath, [
-      '--input-type=module', '-e', tick, dbPath, String(firstMs),
-    ])));
-    const outcomes = children.map((child) => {
-      assert.equal(child.status, 'fulfilled', child.reason?.message);
-      return JSON.parse(child.value.stdout);
-    });
-    const [occurrence] = outcomes.flat();
-    assert.equal(outcomes.flat().length, 1);
-    hub = openHub(dbPath);
+    const concurrentTicks = async (ms) => {
+      const children = await Promise.allSettled([1, 2, 3, 4].map(() => exec(process.execPath, [
+        '--input-type=module', '-e', tick, dbPath, String(ms),
+      ])));
+      const outcomes = children.flatMap((child) => {
+        assert.equal(child.status, 'fulfilled', child.reason?.message);
+        return JSON.parse(child.value.stdout);
+      });
+      assert.equal(outcomes.length, 1);
+      return outcomes[0];
+    };
+    const occurrence = await concurrentTicks(firstMs);
+    hub = openHub(dbPath, () => now);
     const saved = manage('schedule-list', 'durable');
     assert.deepEqual(saved.occurrences, [occurrence]);
     assert.equal(saved.schedule.nextDueMs, firstMs + interval);
     assert.equal(hub.inspect().tasks.length, 2);
+    const prior = hub.claim(target);
+    assert.equal(prior.workId, occurrence.workId);
+    hub.close();
+    hub = undefined;
+
+    const nextDue = firstMs + interval;
+    const next = await concurrentTicks(nextDue);
+    assert.equal(next.status, 'assigned');
+    assert.notEqual(next.workId, prior.workId);
+    hub = openHub(dbPath, () => nextDue);
+    assert.equal(hub.claim(target).workId, next.workId);
+    assert.throws(() => hub.start(target, prior.workId, prior.attemptId), { status: 409, receipt: {
+      status: 'expired-unstarted', workId: prior.workId, attemptId: prior.attemptId, expiredAtMs: nextDue,
+    } });
+    assert.deepEqual(hub.inspect().tasks.find(({ workId }) => workId === prior.workId).receipt, prior.receipt);
     assert.equal(manage('schedule-disable', 'durable').enabled, false);
-    assert.equal(hub.claim(target).workId, occurrence.workId);
-    assert.deepEqual(manage('schedule-list', 'durable').occurrences, [occurrence]);
+    assert.deepEqual(manage('schedule-list', 'durable').occurrences, [
+      next, { ...occurrence, status: 'expired-unstarted', expiredAtMs: nextDue },
+    ]);
   } finally {
     hub?.close();
     const owned = await realpath(dir);

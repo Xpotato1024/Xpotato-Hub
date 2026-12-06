@@ -2,7 +2,7 @@ import { fail } from './protocol.mjs';
 
 export const SCHEDULE_TICK_MS = 1000;
 export const SCHEDULE_BATCH_SIZE = 32;
-const GRACE_MS = 30_000;
+export const SCHEDULE_GRACE_MS = 30_000;
 
 export function parseScheduleTiming(firstUtc, intervalSeconds) {
   if (typeof firstUtc !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(firstUtc)) {
@@ -24,5 +24,6 @@ export function parseScheduleTiming(firstUtc, intervalSeconds) {
 export function planScheduleOccurrence(firstDueMs, intervalMs, now) {
   const earlierSkipped = Math.floor((now - firstDueMs) / intervalMs);
   const dueMs = firstDueMs + earlierSkipped * intervalMs;
-  return { dueMs, earlierSkipped, nextDueMs: dueMs + intervalMs, late: now - dueMs > GRACE_MS };
+  const latestStartMs = dueMs + SCHEDULE_GRACE_MS;
+  return { dueMs, earlierSkipped, nextDueMs: dueMs + intervalMs, latestStartMs, late: now > latestStartMs };
 }

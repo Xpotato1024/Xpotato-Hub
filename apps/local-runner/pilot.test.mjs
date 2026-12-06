@@ -97,7 +97,8 @@ test('separate pilot CLI entry points reject unsupported arguments', () => {
 test('pilot HTTPS flow pairs two independent workers and restricts both to their assignment', {
   skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
 }, async (t) => {
-  const hub = openHub(':memory:');
+  let scheduleClock;
+  const hub = openHub(':memory:', () => scheduleClock ?? Date.now());
   t.after(() => hub.close());
   const tls = certificate();
   const server = createRunnerServer(hub, tls);
@@ -200,7 +201,8 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
     return result(42);
   }), { state: 'returned', workId: 'fresh-work', result: result(42) });
   assert.deepEqual(aOutbox.pending(), []);
-  const due = new Date().toISOString();
+  scheduleClock = Date.now();
+  const due = new Date(scheduleClock).toISOString();
   hub.createSchedule('tls-sum', 'llm-01', due, '60');
   const [scheduled] = hub.tickSchedules();
   assert.equal(scheduled.dueMs, Date.parse(due));
@@ -209,6 +211,19 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
     state: 'returned', workId: scheduled.workId, result: result(42),
   });
   assert.deepEqual(hub.tickSchedules(), []);
+  scheduleClock += 60_000;
+  const [next] = hub.tickSchedules();
+  const nextTask = await a('claim');
+  const nextAddress = { workId: next.workId, attemptId: nextTask.attemptId };
+  const expired = await runOnce((action, body) => {
+    if (action === 'start') scheduleClock = next.latestStartMs + 1;
+    return a(action, body);
+  }, aOutbox, () => assert.fail('expired assignment must never launch'));
+  assert.deepEqual(expired, { state: 'expired-unstarted', workId: next.workId });
+  await assert.rejects(a('start', nextAddress), { status: 409, receipt: {
+    ...nextAddress, status: 'expired-unstarted', expiredAtMs: scheduleClock,
+  } });
+  await assert.rejects(b('start', nextAddress), { status: 404 });
   await assert.rejects(a('schedule-list'), { status: 404 });
   hub.revoke('llm-01');
   await assert.rejects(a('status'), { status: 403 });

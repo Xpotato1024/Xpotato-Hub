@@ -3,16 +3,14 @@ import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, sumBrief, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
-import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE } from './schedule.mjs';
+import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
 
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
-const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL';
+const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL AND expired_at_ms IS NULL';
 const SCHEDULE_BRIEF = sumBrief('17, 25');
 const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS firstDueMs,
   interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
-const OCCURRENCE_COLUMNS = `schedule_id AS scheduleId, due_ms AS dueMs, first_due_ms AS firstDueMs,
-  earlier_skipped AS earlierSkipped, decided_at_ms AS decidedAtMs, status, work_id AS workId`;
 const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
 
 export function openHub(path, clock = Date.now) {
@@ -45,6 +43,7 @@ export function openHub(path, clock = Date.now) {
     CREATE TABLE IF NOT EXISTS runner_schedule_occurrences (
       schedule_id TEXT NOT NULL REFERENCES runner_schedules(schedule_id), due_ms INTEGER NOT NULL,
       first_due_ms INTEGER NOT NULL, earlier_skipped INTEGER NOT NULL, decided_at_ms INTEGER NOT NULL,
+      latest_start_ms INTEGER NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('assigned', 'skipped-busy', 'skipped-late', 'skipped-runner-unavailable')),
       work_id TEXT UNIQUE REFERENCES tasks(work_id),
       CHECK ((status = 'assigned') = (work_id IS NOT NULL)),
@@ -65,15 +64,24 @@ export function openHub(path, clock = Date.now) {
       throw error;
     }
   };
-  const hasReconciliation = () => get("SELECT name FROM pragma_table_info('tasks') WHERE name = 'reconciliation'");
+  const hasTaskColumn = (name) => get("SELECT name FROM pragma_table_info('tasks') WHERE name = ?", name);
+  const hasDeadline = () => get("SELECT name FROM pragma_table_info('runner_schedule_occurrences') WHERE name = 'latest_start_ms'");
   try {
-    if (!hasReconciliation()) tx(() => {
-      if (hasReconciliation()) return;
-      db.exec(`
-        ALTER TABLE tasks ADD COLUMN reconciliation TEXT;
-        DROP INDEX IF EXISTS one_open_task_per_runner;
-        CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE ${OPEN_TASK};
-      `);
+    if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline()) tx(() => {
+      const needsReconciliation = !hasTaskColumn('reconciliation');
+      const needsExpiry = !hasTaskColumn('expired_at_ms');
+      if (needsReconciliation) db.exec('ALTER TABLE tasks ADD COLUMN reconciliation TEXT');
+      if (needsExpiry) db.exec('ALTER TABLE tasks ADD COLUMN expired_at_ms INTEGER');
+      if (needsReconciliation || needsExpiry) {
+        db.exec(`
+          DROP INDEX IF EXISTS one_open_task_per_runner;
+          CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE ${OPEN_TASK};
+        `);
+      }
+      if (!hasDeadline()) {
+        db.exec('ALTER TABLE runner_schedule_occurrences ADD COLUMN latest_start_ms INTEGER');
+        run('UPDATE runner_schedule_occurrences SET latest_start_ms = due_ms + ?', SCHEDULE_GRACE_MS);
+      }
     });
   } catch (error) {
     db.close();
@@ -85,6 +93,11 @@ export function openHub(path, clock = Date.now) {
     return row?.state === 'active' && now < row.cert_until;
   };
   const openTask = (runner) => get(`SELECT * FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, runner);
+  const expireUnstarted = (now, scope = '1', ...args) => run(`
+    UPDATE tasks SET expired_at_ms = ?
+    WHERE ${OPEN_TASK} AND started_at IS NULL AND ${scope}
+      AND (SELECT latest_start_ms FROM runner_schedule_occurrences WHERE work_id = tasks.work_id) < ?
+  `, now, ...args, now).changes;
   const insertAssignment = (runner, workId, brief) => {
     run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
   };
@@ -140,6 +153,7 @@ export function openHub(path, clock = Date.now) {
         }
         return { workId, runner };
       }
+      expireUnstarted(now, 'runner = ?', runner);
       if (openTask(runner)) fail(409, 'Runner already has an open assignment');
       insertAssignment(runner, workId, brief);
       if (snapshot) run('INSERT INTO document_review_inputs VALUES (?, ?)', workId, JSON.stringify(snapshot));
@@ -233,7 +247,11 @@ export function openHub(path, clock = Date.now) {
       }
       return tx(() => ({
         schedule: scheduleView(requireSchedule(scheduleId)),
-        occurrences: all(`SELECT ${OCCURRENCE_COLUMNS} FROM runner_schedule_occurrences
+        occurrences: all(`SELECT schedule_id AS scheduleId, due_ms AS dueMs, first_due_ms AS firstDueMs,
+          earlier_skipped AS earlierSkipped, decided_at_ms AS decidedAtMs, latest_start_ms AS latestStartMs,
+          CASE WHEN expired_at_ms IS NULL THEN status ELSE 'expired-unstarted' END AS status,
+          o.work_id AS workId, expired_at_ms AS expiredAtMs
+          FROM runner_schedule_occurrences o LEFT JOIN tasks ON tasks.work_id = o.work_id
           WHERE schedule_id = ? ORDER BY due_ms DESC LIMIT 50`, scheduleId).map((row) => ({ ...row })),
       }), true);
     },
@@ -246,10 +264,11 @@ export function openHub(path, clock = Date.now) {
     },
     tickSchedules() {
       return tx((now) => {
+        expireUnstarted(now);
         const due = all(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules
           WHERE enabled = 1 AND next_due_ms <= ? ORDER BY next_due_ms, schedule_id LIMIT ?`, now, SCHEDULE_BATCH_SIZE);
         return due.map(({ scheduleId, runner, nextDueMs: firstDueMs, intervalMs }) => {
-          const { dueMs, earlierSkipped, nextDueMs, late } = planScheduleOccurrence(firstDueMs, intervalMs, now);
+          const { dueMs, earlierSkipped, nextDueMs, latestStartMs, late } = planScheduleOccurrence(firstDueMs, intervalMs, now);
           let status = 'assigned';
           let workId = null;
           if (!runnerAvailable(runner, now)) status = 'skipped-runner-unavailable';
@@ -259,10 +278,11 @@ export function openHub(path, clock = Date.now) {
             workId = randomUUID();
             insertAssignment(runner, workId, SCHEDULE_BRIEF);
           }
-          run(`INSERT INTO runner_schedule_occurrences (schedule_id, due_ms, first_due_ms, earlier_skipped, decided_at_ms, status, work_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`, scheduleId, dueMs, firstDueMs, earlierSkipped, now, status, workId);
+          run(`INSERT INTO runner_schedule_occurrences
+            (schedule_id, due_ms, first_due_ms, earlier_skipped, decided_at_ms, latest_start_ms, status, work_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, scheduleId, dueMs, firstDueMs, earlierSkipped, now, latestStartMs, status, workId);
           run('UPDATE runner_schedules SET next_due_ms = ? WHERE schedule_id = ?', nextDueMs, scheduleId);
-          return { scheduleId, dueMs, firstDueMs, earlierSkipped, decidedAtMs: now, status, workId };
+          return { scheduleId, dueMs, firstDueMs, earlierSkipped, decidedAtMs: now, latestStartMs, status, workId, expiredAtMs: null };
         });
       });
     },
@@ -274,6 +294,7 @@ export function openHub(path, clock = Date.now) {
       }
       return tx((now) => {
         const task = owned(workId, attemptId, runner);
+        if (task.expired_at_ms !== null) fail(409, 'Assignment expired before start');
         if (task.result !== null) fail(409, 'Result already recorded');
         const prior = JSON.parse(task.reconciliation);
         if (prior && prior.disposition !== disposition) fail(409, 'Conflicting reconciliation disposition');
@@ -286,6 +307,7 @@ export function openHub(path, clock = Date.now) {
       if (reviewProfile !== undefined && reviewProfile !== REVIEW_PROFILE) fail(400, 'Unknown review profile');
       return tx((now) => {
         const row = authorized(identity, now);
+        expireUnstarted(now, 'runner = ?', row.runner);
         const task = openTask(row.runner);
         if (!task) return null;
         const review = task.brief === REVIEW_PROFILE;
@@ -305,14 +327,23 @@ export function openHub(path, clock = Date.now) {
       });
     },
     start(identity, workId, attemptId) {
-      return tx((now) => {
+      const outcome = tx((now) => {
         const task = owned(workId, attemptId, authorized(identity, now).runner);
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
+        if (task.expired_at_ms !== null) return { expiredAtMs: task.expired_at_ms };
+        if (expireUnstarted(now, 'work_id = ?', workId)) return { expiredAtMs: now };
         if (task.reconciliation !== null) fail(409, 'Assignment reconciled');
         if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
         run('UPDATE tasks SET started_at = ? WHERE work_id = ?', now, workId);
         return { startedAt: now };
       });
+      // Commit the expiry before returning the refusal, including for retries of the same attempt.
+      if (outcome.expiredAtMs !== undefined) {
+        throw Object.assign(new Error('Assignment expired before start'), { status: 409, receipt: {
+          workId, attemptId, status: 'expired-unstarted', expiredAtMs: outcome.expiredAtMs,
+        } });
+      }
+      return outcome;
     },
     result(identity, workId, attemptId, result) {
       return tx((now) => {
@@ -339,6 +370,7 @@ export function openHub(path, clock = Date.now) {
         runners: all('SELECT runner, fingerprint, state FROM runners ORDER BY runner').map(view),
         tasks: all('SELECT * FROM tasks ORDER BY work_id').map((task) => ({
           ...assignment(task, snapshotFor(task), false), runner: task.runner, result: JSON.parse(task.result), completedAt: task.completed_at,
+          ...(task.expired_at_ms !== null ? { expiredAtMs: task.expired_at_ms } : {}),
           ...(task.reconciliation !== null ? { reconciliation: JSON.parse(task.reconciliation) } : {}),
         })),
       };

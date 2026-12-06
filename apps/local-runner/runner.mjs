@@ -146,6 +146,12 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
     fields(start, ['startedAt']);
     if (!Number.isSafeInteger(start.startedAt)) fail(409, 'Start acknowledgement missing');
   } catch (error) {
+    const terminal = error.receipt;
+    if (error.status === 409 && terminal?.status === 'expired-unstarted' && terminal.workId === workId
+      && terminal.attemptId === attemptId && Number.isSafeInteger(terminal.expiredAtMs)) {
+      outbox.ack(attemptId);
+      return { state: 'expired-unstarted', workId };
+    }
     // Keep the local intent even if the request was lost before reaching the Hub.
     throw Object.assign(new Error(error.message, { cause: error }), { startUncertain: workId });
   }
