@@ -1,0 +1,83 @@
+# Windows x64 Runner の単体ビルド
+
+Windows x64 上で `--build-sea` 対応の公式 Node.js 26 を使います。既に利用できる Node の実行ファイルを指定してください。追加の npm 依存はありません。生成物は `xpotato-runner.exe` です。リポジトリ外の既存ディレクトリに出力し、同名ファイルがある場合は失敗します。
+
+```powershell
+$Node26 = 'C:\path\to\node-v26-win-x64\node.exe'
+$Output = 'C:\path\to\disposable-output'
+$Scratch = 'C:\path\to\disposable-temp'
+# $Output と $Scratch は事前に用意した、リポジトリ外の使い捨て領域。
+# 以下は検証専用の PowerShell セッションで実行する。
+$env:TEMP = $Scratch
+$env:TMP = $Scratch
+& $Node26 scripts/distribution/runner/build.mjs $Output
+if ($LASTEXITCODE -ne 0) { throw 'Runner のビルドに失敗' }
+$env:RUNNER_SEA_TEST_EXE = Join-Path $Output 'xpotato-runner.exe'
+& $Node26 --test scripts/distribution/runner/sea.test.mjs
+if ($LASTEXITCODE -ne 0) { throw 'Runner の実行ファイル検証に失敗' }
+```
+
+実行端末では Node.js は不要です。前景で `& $Runner --help`、または `& $Runner $Config status` のように、`$Runner` に exe、`$Config` に Runner 設定 JSON の絶対パスを指定します。接続先 HTTPS オリジン、CA、端末証明書と秘密鍵は既存の [Runner パイロット手順](../../../apps/local-runner/README.md) に従います。`run` と `watch` には既存設定で指定した別途用意済みの `codex.exe`、専用の Codex ホーム、ジョブ用ワークスペース、Runner 状態ディレクトリが必要です。招待は `join` の標準入力に渡します。
+
+スモークテストは子プロセスの PATH を空にし、`--help` が終了コード `0`、相対パスの設定が `1` になることを確認します。既存 Runner の合成証明書によるインメモリ HTTPS テストは、既に利用できる OpenSSL の exe を `$env:HUB_PILOT_OPENSSL` に指定して実行できます。
+
+```powershell
+& $Node26 --test --test-name-pattern 'pilot HTTPS flow' apps/local-runner/pilot.test.mjs
+```
+
+通常はビルド終了時と CLI の読み込み直後に一時ソースを削除します。強制終了や削除エラー後はプロセスの終了を確認し、今回の使い捨て領域に残った `runner-sea-build-*` または `runner-sea-run-*` の該当ディレクトリだけを確認して削除します。検証が終わったら、不要になった exe と検証用ディレクトリを削除します。`watch` が `start-uncertain` で終了コード `2` を返した場合は状態ディレクトリを保全し、再実行前に既存の復旧手順を確認してください。
+
+## Windows Runner の待機時リソース計測
+
+Windows 上の PowerShell 7 で、既に稼働している `xpotato-runner.exe` の PID を指定します。計測対象は指定したプロセス 1 個です。子プロセス、設定ファイル、認証情報、Hub への接続は参照しません。各サンプルの取得時に、同じ Windows プロセスハンドルで実行ファイルの絶対パスと起動時刻を照合し、読み取りの前後で終了を確認します。管理者権限への昇格は不要です。
+
+### 事前確認と実行
+
+- **正常待機**。登録済み Runner の `watch` が稼働し、通常の接続とポーリングが続いていて、保留中・実行中の割り当てがないことを既存の運用表示で確認します。計測中に割り当て、切断、再接続が発生した回は待機時の基準判定から外します。計測スクリプト自身はこれらの状態を判定しません。
+- **再接続**。同じプロセスが切断中に再試行している場合や、通常の運用で生じる切断からの回復を観測する場合は `reconnect` を指定します。運用側で確認した切断・回復の UTC 時刻を計測結果と一緒に記録します。計測のために接続や Runner を操作する必要はありません。
+
+PID と実行ファイルのパスは対象 Runner の起動記録やタスク マネージャーで確認してください。起動時刻は以下のように一度だけ取得し、計測が終わるまで同じ値を渡します。
+
+```powershell
+Import-Module ./scripts/distribution/runner/measure-idle.psm1
+$runnerPid = 12345
+$runnerExe = 'C:\path\to\xpotato-runner.exe'
+$runnerStart = [datetimeoffset](Get-Process -Id $runnerPid -ErrorAction Stop).StartTime
+```
+
+目的に合うコマンドを 1 つ実行します。正常待機の基準計測は既定で 30 分、5 秒間隔です。
+
+```powershell
+Measure-RunnerIdle -RunnerPid $runnerPid -RunnerExecutablePath $runnerExe `
+    -RunnerStartTime $runnerStart -MeasurementKind healthy-idle
+```
+
+再接続を観測する場合も既定では 30 分、5 秒間隔です。
+
+```powershell
+Measure-RunnerIdle -RunnerPid $runnerPid -RunnerExecutablePath $runnerExe `
+    -RunnerStartTime $runnerStart -MeasurementKind reconnect
+```
+
+読み取りと出力だけを確認する場合は 5 秒、1 秒間隔で実行します。
+
+```powershell
+Measure-RunnerIdle -RunnerPid $runnerPid -RunnerExecutablePath $runnerExe `
+    -RunnerStartTime $runnerStart -MeasurementKind smoke -DurationSeconds 5 -IntervalSeconds 1
+```
+
+### 結果の読み方
+
+- 標準出力に JSON を 1 件返します。`startedUtc` と `endedUtc` は計測処理の開始・終了時刻です。`measured.elapsedSeconds` は最初と最後の有効サンプル間の単調時計による経過時間です。CPU はその間のプロセス CPU 時間（ユーザー + カーネル）の増分を経過時間で割った値で、論理 1 コアの全使用を 100% とします。
+- Working Set の p95 はバイト単位で、値を昇順に並べたときの `ceil(0.95 × 件数)` 番目です。Private Bytes も取得できたサンプルから同じ方法で求め、利用できた件数を併記します。計測時間は 1–1800 秒、間隔は 1–60 秒です。遅延で過ぎた採取時刻は飛ばします。開始・終了を含め最大 1801 サンプルで、JSON には個別サンプルを含めません。
+- 正常待機の基準は **Working Set p95 50 MiB 以下、平均 CPU 0.5% 以下**です。`baselineTarget` が基準値、`measured` が観測値です。`baselineTarget.met` は正常待機として指定された 30 分が完了し、予定件数を取得できた場合のみ判定します。短時間スモーク、再接続、欠測・中断時は `null` です。
+- `completed` は指定時間の取得完了です。`process-missing` は初回の PID 不在、`process-exited` は対象の終了、`process-restarted` は PID の起動時刻が指定と異なる状態、`executable-mismatch` は実行ファイルのパス不一致です。別 PID での再起動は自動追跡しません。`query-failed` には Win32 エラー番号が付きます。`invalid-counters` と `sample-limit` は計測異常です。結果の利用前に `status` を確認してください。
+- 対話コンソールでは **Q** または **Ctrl+C** で `interrupted` と有効サンプル分の集計を返します。ホストによる強制終了やリダイレクト実行の強制中断では JSON が残らない場合があります。
+
+### 計測器のスモーク
+
+```powershell
+pwsh -NoProfile -NonInteractive -File ./scripts/distribution/runner/measure-idle.test.ps1
+```
+
+集計、サンプル上限、終了と中断、PID と実行ファイルの照合を検証します。Windows の実測スモークにはテストを実行している PowerShell プロセスを使い、2 秒間の JSON を出力します。Runner の待機性能を確認するには、登録済み Runner で別途 30 分計測します。
