@@ -59,6 +59,20 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 
 通し受入では隔離した Windows 導入先と架空の台帳を使い、同じタスクから承認範囲内の実 PR の CI・変更ファイル・差分を開き、選択と履歴を保ったまま戻れることも確認します。差分の取得前後でリポジトリ ID、PR 番号、base/head SHA を照合し、版が変われば取得結果を破棄します。件数・容量・時間による打ち切りと個別パッチの欠落を表示します。実 PR の読み取り、実行証跡の検証、人間のレビュー、差し戻しの引き渡しはそれぞれ確認します。
 
+## Runner の接続と導入（設計更新・未配備）
+
+人間の依頼は窓口エージェントが受け、許可範囲付きで Hub に渡す。定期タスクでは Hub が時刻を判定して一回分を登録する。どちらも Hub が設定済みの Runner に割り当て、Runner がそのホストでオーケストレーターまたはワーカーを起動する。固定作業は機械処理またはワーカー直接起動を選び、分担や追加判断が必要な場合だけオーケストレーターを起動する。MCP は台帳の参照と割当要求の経路であり、Runner の取得・受領・結果返却には専用 API を使う。
+
+| 運用 | 初回準備の目標（以下のコマンド名は案） |
+| --- | --- |
+| ローカルで同一端末 | ユーザー領域に導入後、`xpotato-hub start`。画面で発行した使い捨て登録コードを Runner の対話入力へ渡す。同一端末は loopback、別端末は先に HTTPS 付きのプライベート経路を用意。公開ドメイン、管理者権限、OS のタスクスケジューラを必須にしない。 |
+| Cloudflare | 管理者が初回だけ `xpotato-hub setup cloudflare`（案）で既存ゾーンとホスト名を指定し、計画を確認した後で適用。OpenTofu はドメイン接続・Access・D1 の構成、Wrangler は同じ版の Worker を配備。リソースの管理元を二重化しない。外部公開 URL は一つ、Runner 用の新しいサブドメインは必須にしない。 |
+| 別端末・自己管理 VM | ユーザー領域に Runner を展開し、`xpotato-runner join --hub <URL>`（案）で登録・疎通確認。ローカルと Cloudflare で同じ Runner を利用。クラウドの場合は管理者が安全な経路で渡した端末ごとの登録情報を使う。コマンド引数・チャット・実行ログに秘密を書かない。VM 側は Cloudflare 管理権限不要。管理型の一時 VM にはインストールを前提にしない。 |
+
+同じ Cloudflare ホスト名で、人間用画面・API と Runner API を別の Access アプリにする。`/runner/v1` 配下は **Service Auth**（端末ごとの Access サービストークン）と Hub の端末認証の両方を要求。人間のログインセッションを流用せず、機械用トークンで GUI・レビュー API に入れない。アクセス資格は AI の子プロセスに渡さない。オーケストレーター起動時は Runner 側のローカル MCP ブリッジを候補とし、Hub の短命な実行スコープで台帳にアクセスする。別ホストの常駐エージェントを直接接続する場合は、Runner 資格を流用せず、個別の機械経路と Hub 権限を用意する。Access アプリごとの署名・発行元・audience・有効期限を確認し、意図しないドメイン・プレビュー経路から迂回できないことを負例で検証する。端末ごとのトークンを失効可能にし、秘密を IaC state や配布物に入れない。[Access のアプリ選択](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)・[機械用トークン](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+
+まずローカルで登録・実行・返却・失効を通し、次に別端末で再現する。定期タスクは「ジョブ ID ＋ 予定 UTC 時刻」で一意とし、その回の設定版を保持する。受領や起動の結果が不明なら同一試行を照合し、無応答だけでは予備端末へ切り替えない。二重 tick、オフライン復帰、受領応答の消失、再起動、実行中の設定変更を試す。Cloudflare 版は後続として、同じ判定処理を単一の Cron 起動に接続し、D1 から期限到来分だけを読む。実際の DNS・Access 設定、Runner 導入、定期実行は本ドキュメントの変更には含まない。
+
 ## 後続のモバイル・クラウド検証
 
 スマホ閲覧の適用はローカル受入の後です。Cloudflare の Worker（[#39](https://github.com/Xpotato1024/Xpotato-Hub/pull/39)）、Wrangler dry-run（[#46](https://github.com/Xpotato1024/Xpotato-Hub/pull/46)）、OpenTofu（[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40)）、D1（[#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37)）は検討・試験の範囲に置きます。別途承認された段階で、localhost を転送せず、本人限定の Access が画面・API・保護対象アセットを覆う構成を検証します。本人の実機アクセス、対象外利用者の拒否、失効後の再アクセス拒否を確認します。[受入・運用手順（Draft）](runbooks/mobile-review-staging.md)
