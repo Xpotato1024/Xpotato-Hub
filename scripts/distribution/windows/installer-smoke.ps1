@@ -1,0 +1,227 @@
+param(
+    [Parameter(Mandatory)]
+    [string]$ArchivePath
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Assert-FileHash {
+    param([string]$Path, [string]$Expected)
+
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Expected) {
+        throw "SHA256 mismatch for $Path"
+    }
+}
+
+function Invoke-InstallerProcess {
+    param([string]$Path, [string]$Arguments, [string]$LogPath, [switch]$ExpectFailure)
+
+    $process = Start-Process -FilePath $Path -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
+    if (($process.ExitCode -ne 0) -ne $ExpectFailure.IsPresent) {
+        if (Test-Path -LiteralPath $LogPath -PathType Leaf) {
+            Get-Content -LiteralPath $LogPath -Tail 40 | Write-Host
+        }
+        throw "$Path exited with unexpected code $($process.ExitCode)."
+    }
+}
+
+function Invoke-InstallerCli {
+    param([string[]]$Arguments, [int]$ExpectedExitCode, [string]$LogPath, [switch]$RedirectDecline)
+
+    $shell = Join-Path $PSHOME 'pwsh.exe'
+    $startInfo = [Diagnostics.ProcessStartInfo]::new($shell)
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardInput = $RedirectDecline.IsPresent
+    foreach ($argument in (@('-NoProfile', '-NonInteractive', '-File', $cliScript) + $Arguments)) {
+        $startInfo.ArgumentList.Add($argument)
+    }
+    $process = [Diagnostics.Process]::Start($startInfo)
+    try {
+        if ($RedirectDecline) {
+            $process.StandardInput.WriteLine('no')
+            $process.StandardInput.Close()
+        }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne $ExpectedExitCode) {
+            if ($LogPath -and (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
+                Get-Content -LiteralPath $LogPath -Tail 40 | Write-Host
+            }
+            throw "install.ps1 exited with code $($process.ExitCode), expected $ExpectedExitCode."
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Assert-NoHubInstallation {
+    param([string[]]$Paths)
+
+    foreach ($path in $Paths) {
+        if (Test-Path -LiteralPath $path) {
+            throw "Unexpected installation or data path: $path"
+        }
+    }
+}
+
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
+    [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or
+    -not [IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP)) {
+    throw 'Run this smoke test on the Windows GitHub Actions runner with an absolute RUNNER_TEMP.'
+}
+
+$expectedArchivePath = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'xpotato-hub-windows-x64-qa.zip'))
+if (-not [IO.Path]::IsPathFullyQualified($ArchivePath) -or
+    -not [string]::Equals([IO.Path]::GetFullPath($ArchivePath), $expectedArchivePath, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Supply the absolute path to xpotato-hub-windows-x64-qa.zip directly under RUNNER_TEMP.'
+}
+$ArchivePath = $expectedArchivePath
+
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+$pilotDir = Join-Path $env:LOCALAPPDATA 'Xpotato\hub-pilot'
+$productionDir = Join-Path $env:LOCALAPPDATA 'Xpotato\hub'
+$productionData = Join-Path $env:LOCALAPPDATA 'Xpotato\data\hub'
+Assert-NoHubInstallation @($pilotDir, $productionDir, $productionData)
+
+$work = Join-Path $env:RUNNER_TEMP "hub-installer-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $work | Out-Null
+$previousTemp = $env:TEMP
+$previousTmp = $env:TMP
+try {
+    $env:TEMP = $work
+    $env:TMP = $work
+    $innoSetup = Join-Path $work 'innosetup-6.7.4.exe'
+    $nodeZip = Join-Path $work 'node-v26.14.0-win-x64.zip'
+    $compilerDir = Join-Path $work 'inno'
+    $nodeDir = Join-Path $work 'node-v26.14.0-win-x64'
+    $output = Join-Path $work 'setup output'
+    $pilotData = Join-Path $work 'pilot-data'
+
+    Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $innoSetup
+    Assert-FileHash $innoSetup 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+    Invoke-WebRequest -Uri 'https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip' -OutFile $nodeZip
+    Assert-FileHash $nodeZip '3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c'
+
+    $compilerLog = Join-Path $work 'inno-install.log'
+    Invoke-InstallerProcess $innoSetup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /PORTABLE=1 /DIR=`"$compilerDir`" /LOG=`"$compilerLog`"" $compilerLog
+    Expand-Archive -LiteralPath $nodeZip -DestinationPath $work
+    New-Item -ItemType Directory -Path $output | Out-Null
+
+    & (Join-Path $nodeDir 'node.exe') (Join-Path $repo 'scripts/distribution/build.mjs') $output
+    if ($LASTEXITCODE -ne 0) { throw "SEA build exited with code $LASTEXITCODE." }
+
+    $hubExe = Join-Path $output 'xpotato-hub.exe'
+    $nodeLicense = Join-Path $nodeDir 'LICENSE'
+    $cliLicense = Join-Path $output 'LICENSE'
+    $cliScript = Join-Path $output 'install.ps1'
+    $notice = Join-Path $output 'NOTICE'
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $licenseText = $utf8.GetString([IO.File]::ReadAllBytes((Join-Path $repo 'LICENSE')))
+    $licenseText = $licenseText.Replace("`r`n", "`n").Replace("`r", "`n")
+    [IO.File]::WriteAllText($cliLicense, $licenseText, $utf8)
+    Assert-FileHash $cliLicense 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -Destination $cliScript
+    Copy-Item -LiteralPath (Join-Path $repo 'NOTICE') -Destination $notice
+
+    $iscc = Join-Path $compilerDir 'ISCC.exe'
+    $iss = Join-Path $PSScriptRoot 'hub.iss'
+    $defines = @("/DHubExePath=$hubExe", "/DNodeLicensePath=$nodeLicense", "/DHubLicensePath=$cliLicense", "/DHubOutputDir=$output")
+    & $iscc @defines $iss
+    if ($LASTEXITCODE -ne 0) { throw "Production installer compilation exited with code $LASTEXITCODE." }
+    $productionSetup = Join-Path $output 'xpotato-hub-setup-x64.exe'
+    if (-not (Test-Path -LiteralPath $productionSetup -PathType Leaf)) {
+        throw 'The production installer was not created.'
+    }
+    & $iscc @defines "/DPilotDataRoot=$pilotData" $iss
+    if ($LASTEXITCODE -ne 0) { throw "Pilot installer compilation exited with code $LASTEXITCODE." }
+
+    $pilotSetup = Join-Path $output 'xpotato-hub-pilot-setup-x64.exe'
+    $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    $hubPaths = @($pilotDir, $pilotData, $productionDir, $productionData)
+    Assert-NoHubInstallation $hubPaths
+    foreach ($setupPath in @($productionSetup, $pilotSetup)) {
+        $setupName = [IO.Path]::GetFileNameWithoutExtension($setupPath)
+        $missingLog = Join-Path $work "$setupName-missing-consent.log"
+        Invoke-InstallerProcess $setupPath "$silent /LOG=`"$missingLog`"" $missingLog -ExpectFailure
+        Assert-NoHubInstallation $hubPaths
+
+        $wrongLog = Join-Path $work "$setupName-wrong-consent.log"
+        Invoke-InstallerProcess $setupPath "/SILENT /SUPPRESSMSGBOXES /NORESTART /ACCEPTLICENSE=Apache-2.0-extra /LOG=`"$wrongLog`"" $wrongLog -ExpectFailure
+        Assert-NoHubInstallation $hubPaths
+    }
+
+    $wrongLicense = Join-Path $work 'wrong LICENSE.txt'
+    [IO.File]::WriteAllText($wrongLicense, ($licenseText + 'Changed text.'), $utf8)
+    $wrongLicenseLog = Join-Path $work 'wrong license setup.log'
+    $wrongLicensePaths = @('-SetupPath', $pilotSetup, '-LicensePath', $wrongLicense, '-LogPath', $wrongLicenseLog)
+    Invoke-InstallerCli -Arguments $wrongLicensePaths -ExpectedExitCode 2 -RedirectDecline -LogPath $wrongLicenseLog
+    Assert-NoHubInstallation ($hubPaths + $wrongLicenseLog)
+    Invoke-InstallerCli -Arguments ($wrongLicensePaths + @('-NonInteractive', '-AcceptLicense', 'Apache-2.0')) `
+        -ExpectedExitCode 2 -LogPath $wrongLicenseLog
+    Assert-NoHubInstallation ($hubPaths + $wrongLicenseLog)
+
+    $cliPaths = @('-SetupPath', $pilotSetup, '-LicensePath', $cliLicense)
+    Invoke-InstallerCli -Arguments $cliPaths -ExpectedExitCode 3 -RedirectDecline
+    Assert-NoHubInstallation $hubPaths
+    Invoke-InstallerCli -Arguments ($cliPaths + '-NonInteractive') -ExpectedExitCode 3
+    Assert-NoHubInstallation $hubPaths
+    Invoke-InstallerCli -Arguments ($cliPaths + @('-NonInteractive', '-AcceptLicense', 'Apache-2.0-extra')) -ExpectedExitCode 2
+    Assert-NoHubInstallation $hubPaths
+
+    $installLog = Join-Path $output 'pilot install.log'
+    Invoke-InstallerCli -Arguments ($cliPaths + @('-NonInteractive', '-AcceptLicense', 'Apache-2.0', '-LogPath', $installLog)) `
+        -ExpectedExitCode 0 -LogPath $installLog
+
+    $installedFiles = @{
+        'xpotato-hub.exe' = $hubExe
+        'LICENSE' = $cliLicense
+        'NOTICE' = $notice
+        'THIRD_PARTY_NOTICES.md' = Join-Path $repo 'THIRD_PARTY_NOTICES.md'
+        'licenses/Node-LICENSE.txt' = $nodeLicense
+        'licenses/DADS-LICENSE.txt' = Join-Path $repo 'third_party/dads/LICENSE'
+        'licenses/DADS-SOURCE.json' = Join-Path $repo 'third_party/dads/SOURCE.json'
+    }
+    foreach ($file in $installedFiles.GetEnumerator()) {
+        $expected = (Get-FileHash -LiteralPath $file.Value -Algorithm SHA256).Hash
+        Assert-FileHash (Join-Path $pilotDir $file.Key) $expected
+    }
+
+    $tasksPath = Join-Path $pilotData 'tasks.json'
+    $initialJson = Get-Content -LiteralPath $tasksPath -Raw
+    $initialData = ConvertFrom-Json -InputObject $initialJson -AsHashtable -NoEnumerate
+    $tasks = $initialData
+    if ($initialData -is [System.Collections.IDictionary]) { $tasks = $initialData['tasks'] }
+    if ($tasks -isnot [array] -or $tasks.Count -ne 0) {
+        throw 'The pilot installer did not initialize an empty JSON task collection.'
+    }
+
+    & (Join-Path $pilotDir 'xpotato-hub.exe') --help
+    if ($LASTEXITCODE -ne 0) { throw "The installed Hub help command exited with code $LASTEXITCODE." }
+
+    # Add valid JSON whitespace so rewriting the empty store is detectable by hash.
+    [IO.File]::AppendAllText($tasksPath, "`n  ")
+    $marker = Join-Path $pilotData 'smoke-marker.txt'
+    [IO.File]::WriteAllText($marker, 'Preserve pilot data across reinstall and uninstall.')
+    $tasksHash = (Get-FileHash -LiteralPath $tasksPath -Algorithm SHA256).Hash
+    $markerHash = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+
+    $reinstallLog = Join-Path $work 'pilot-reinstall.log'
+    Invoke-InstallerProcess $pilotSetup "$silent /acceptlicense=apache-2.0 /LOG=`"$reinstallLog`"" $reinstallLog
+    Assert-FileHash $tasksPath $tasksHash
+    Assert-FileHash $marker $markerHash
+
+    $uninstallLog = Join-Path $work 'pilot-uninstall.log'
+    Invoke-InstallerProcess (Join-Path $pilotDir 'unins000.exe') "$silent /LOG=`"$uninstallLog`"" $uninstallLog
+    Assert-FileHash $tasksPath $tasksHash
+    Assert-FileHash $marker $markerHash
+    if (Test-Path -LiteralPath $pilotDir) {
+        throw "The pilot installation directory remains after uninstall: $pilotDir"
+    }
+    Assert-NoHubInstallation @($productionDir, $productionData)
+
+    Compress-Archive -LiteralPath @($productionSetup, $cliScript, $cliLicense, $notice) -DestinationPath $ArchivePath
+} finally {
+    $env:TEMP = $previousTemp
+    $env:TMP = $previousTmp
+    # The GitHub-hosted runner destroys its temporary workspace after the job.
+}

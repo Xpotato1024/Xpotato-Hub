@@ -1,0 +1,60 @@
+import { spawnSync } from 'node:child_process';
+import { constants, copyFileSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const assets = [
+  'apps/local-hub/server.mjs',
+  'apps/local-hub/storage/store.mjs',
+  'apps/local-hub/domain/workflow.mjs',
+  'apps/local-hub/mcp/stdio-readonly.mjs',
+  'apps/local-hub/mcp/stdio-readonly-session.mjs',
+  'apps/local-hub/mcp/server.mjs',
+  'apps/local-hub/mcp/events.mjs',
+  'apps/local-hub/mcp/delegation-contract.mjs',
+  'public/index.html',
+  'public/app.mjs',
+  'public/model.mjs',
+  'public/style.css',
+];
+
+function build() {
+  if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '26') {
+    throw new Error('Use a compatible official Node.js 26 Windows x64 executable.');
+  }
+  const [directory, ...extra] = process.argv.slice(2);
+  if (!directory || extra.length || !isAbsolute(directory)) throw new Error('Provide an absolute output directory.');
+  const repo = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
+  const outputDir = realpathSync(directory);
+  const fromRepo = relative(repo, outputDir);
+  if (!fromRepo || (!isAbsolute(fromRepo) && fromRepo !== '..' && !fromRepo.startsWith(`..${sep}`))) {
+    throw new Error('The output directory must be outside the repository.');
+  }
+  if (!statSync(outputDir).isDirectory()) throw new Error('The output directory must already exist.');
+
+  const work = mkdtempSync(join(tmpdir(), 'hub-sea-build-'));
+  try {
+    const output = join(work, 'xpotato-hub.exe');
+    const config = join(work, 'sea-config.json');
+    writeFileSync(config, JSON.stringify({
+      main: fileURLToPath(new URL('./launcher.cjs', import.meta.url)),
+      output,
+      execArgvExtension: 'none',
+      assets: Object.fromEntries(assets.map(path => [path, join(repo, path)])),
+    }), { flag: 'wx' });
+    const result = spawnSync(process.execPath, ['--build-sea', config], { cwd: work, stdio: 'ignore' });
+    if (result.status !== 0) throw new Error('SEA build failed. Check Node.js compatibility and source files.');
+    copyFileSync(output, join(outputDir, 'xpotato-hub.exe'), constants.COPYFILE_EXCL);
+    console.log('Created xpotato-hub.exe.');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+try {
+  build();
+} catch (error) {
+  console.error(error.code ? 'Build failed. Check the output directory, permissions, and existing executable.' : error.message);
+  process.exitCode = 1;
+}

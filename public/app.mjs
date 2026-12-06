@@ -1,4 +1,4 @@
-import { statuses, stale, overdue, filterTasks, sortTasks, projectSummaries } from './model.mjs';
+import { statuses, stale, overdue, filterTasks, sortTasks, projectSummaries, localReviewHref } from './model.mjs';
 history.scrollRestoration = 'manual';
 const $ = s => document.querySelector(s);
 function element(tag, attrs = {}, text = '') {
@@ -13,7 +13,7 @@ const text = (value, className = '') => element('span', { class: className }, va
 const button = (label, action, attrs = {}) => { const b = element('button', attrs, label); b.onclick = action; return b; };
 const format = (value, full = false) => value ? new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo', year: full ? 'numeric' : undefined, month: '2-digit', day: '2-digit', ...(full ? { hour: '2-digit', minute: '2-digit' } : {}) }).format(new Date(value)) : '未確認';
 const statusClass = { '作業中':'working', '本人待ち':'owner', '判断待ち':'decision', '準備済':'ready', '未確認':'unknown', '完了':'done', '保留':'hold', '稼働中':'working' };
-const state = { data:null, readOnly:false, loadedAt:null, failed:false, homeStatus:'本人待ち', filters:new Map(), positions:new Map(), route:null, editing:null, revision:null, editorOpener:null, saving:false };
+const state = { data:null, readOnly:false, reviewRepo:null, loadedAt:null, failed:false, homeStatus:'本人待ち', filters:new Map(), positions:new Map(), route:null, editing:null, revision:null, editorOpener:null, saving:false };
 function filtersFor(scope) { if (!state.filters.has(scope)) state.filters.set(scope, { q:'', status:'', sort:'priority', completed:false, stale:false, overdue:false }); return state.filters.get(scope); }
 function parseRoute() {
   const hash = location.hash || '#focus';
@@ -136,6 +136,8 @@ function taskScreen(id) {
   append(info,element('h2',{id:'evidence-heading'},'根拠と進捗'));
   const links=element('div',{class:'evidence-links'});
   for(const [label,url] of [['根拠URL',t.sourceUrl],['進捗thread',t.progressThread]]) { const box=element('div');box.append(element('h3',{},label));if(url)box.append(externalLink('リンクを開く（新しいタブ）',url),append(element('details'),element('summary',{},'URLを確認'),element('p',{class:'source-url'},url)));else box.append(element('p',{class:'muted'},'リンク未取得'));links.append(box); }
+  const reviewHref=localReviewHref(t,state.reviewRepo);
+  if(reviewHref)links.append(element('a',{href:reviewHref},'このタスクの PR レビューを開く'));
   info.append(links);
   if(t.notes)append(info,element('h2',{},'補足・残っている条件'),element('p',{class:'notes'},t.notes));
   if(t.completionNote)append(info,element('h2',{},'完了の根拠'),element('p',{class:'notes'},t.completionNote));
@@ -178,7 +180,7 @@ function updateDataInfo() {
 }
 async function load() {
   $('#reload').disabled=true;
-  try { const response=await fetch('/api/tasks');if(!response.ok)throw Error((await response.json()).error);rememberPosition();state.readOnly=response.headers.get('x-task-desk-access')==='read-only';state.data=await response.json();state.loadedAt=new Date().toISOString();state.failed=false;$('#notice').hidden=true;updateDataInfo();renderScreen(!!state.route); }
+  try { const response=await fetch('/api/tasks');if(!response.ok)throw Error((await response.json()).error);rememberPosition();state.readOnly=response.headers.get('x-task-desk-access')==='read-only';state.data=await response.json();state.reviewRepo=response.headers.get('X-Hub-Local-Review-Repo');state.loadedAt=new Date().toISOString();state.failed=false;$('#notice').hidden=true;updateDataInfo();renderScreen(!!state.route); }
   catch(error){state.failed=true;$('#notice').textContent=`読込失敗：${error.message}。${state.data?'前回の表示を残しています。最新情報として扱わず、再読込してください。':'再読込してください。'}`;$('#notice').hidden=false;}
   finally{$('#reload').disabled=false;}
 }
@@ -312,8 +314,8 @@ function openExecution(task, operation) {
     control.required=required;fields.append(append(element('label'),text(label),control));return control;
   }
   if(['register','plan'].includes(operation)){
-    field('environment','実行環境',item?.environment || 'LLM-01','text',true,['LLM-01','cloud-existing','local-future'].map(v=>[v,v]));
-    field('actorKind','実行する担当種別',item?.authorizedKinds[0] || 'human','text',true,[['human','本人'],['dot','dot（接続未受入）'],['agent','将来のlocal agent（未接続）']]);
+    field('environment','実行環境',item?.environment || 'LLM-01','text',true,['LLM-01','cloud-existing','local-future'].map(v=>[v,v==='local-future'?'ローカル（MCP）':v]));
+    field('actorKind','実行する担当種別',item?.authorizedKinds[0] || 'human','text',true,[['human','本人'],['dot','dot（接続未受入）'],['agent','ローカルMCPエージェント']]);
     field('scope','許可する範囲（登録は権限を新設しません）',item?.scope || '','textarea');field('nextAction','次action',item?.nextAction || task.nextAction,'textarea');field('approvalRef','既存の実行許可の根拠',item?.approvalRef || '','text',false);field('executionApproved','許可範囲と接続先の承認を確認した',item?.executionApproved || false,'checkbox',false);
   }
   if(['plan','progress'].includes(operation)){
@@ -324,7 +326,9 @@ function openExecution(task, operation) {
   if(operation==='reconcile'){field('proof','旧session停止・結果確認の根拠（未確認なら操作しない）','','textarea');field('retry','次のclaimを明示許可（処理を自動起動しません）',false,'checkbox',false);field('nextAction','次action',item.nextAction,'textarea');}
   if(operation==='accept')field('proof','結果を検証した根拠（業務完了は別途更新）','','textarea');
   field('reason','今回の更新理由','','textarea');
-  $('#execution-note').textContent=operation==='claim'?'台帳の所有権を5分間claimします。コードやcloud taskは実行しません。':'許可済みの事実だけ記録。秘密値・メール本文・内部memoryは入力しないでください。';
+  $('#execution-note').textContent=operation==='claim'?'台帳の所有権を5分間claimします。コードやcloud taskは実行しません。':['register','plan'].includes(operation)
+    ?'タスクの実行許可を記録します。この操作で処理は起動しません。ローカルMCPでの実行を許可する場合は、実行環境で「ローカル（MCP）」を選んでください。秘密値・メール本文・内部memoryは入力しないでください。'
+    :'許可済みの事実だけ記録。秘密値・メール本文・内部memoryは入力しないでください。';
   $('#execution-editor').showModal();fields.querySelector('input:not([type=checkbox]),select,textarea')?.focus();
 }
 function closeExecution(){const opener=executionEditing?.opener;$('#execution-editor').close();executionEditing=null;pendingCommand=null;document.getElementById(opener)?.focus({preventScroll:true});}

@@ -3,12 +3,16 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
+import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
 const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', repositoryRoot));
 
-export function createServer(dataPath = defaultDataPath) {
+const reviewMount = '/local-review';
+
+export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo } = {}) {
+  const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   let writing = false;
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
@@ -18,8 +22,37 @@ export function createServer(dataPath = defaultDataPath) {
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
     try {
+      if (req.url.startsWith(`${reviewMount}/`)) {
+        if (!['GET', 'HEAD'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        if (!reviewEnabled) return reply(404, '{"error":"見つかりません"}');
+        const target = req.url.slice(reviewMount.length);
+        const queryAt = target.indexOf('?');
+        if (queryAt >= 0 && target.slice(0, queryAt) === '/review.html') {
+          const params = new URLSearchParams(target.slice(queryAt + 1));
+          if (params.has('task')) {
+            const id = params.get('task');
+            if (params.size !== 3 || params.get('source') !== 'github' || !/^[a-z0-9][a-z0-9-]{1,79}$/.test(id)) {
+              return reply(400, '{"error":"レビューURLが不正です"}');
+            }
+            const { tasks } = await loadData(dataPath);
+            const task = tasks.find(task => task.id === id);
+            const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
+            if (number === null || params.get('pr') !== String(number)) {
+              return reply(404, '{"error":"タスクと一致するレビューが見つかりません"}');
+            }
+          }
+        }
+        return await reviewHandler(req, res, target);
+      }
       const url = new URL(req.url, `http://${host}`);
-      if (url.pathname === '/api/tasks' && req.method === 'GET') return reply(200, JSON.stringify(await loadData(dataPath)));
+      if (url.pathname === '/api/tasks' && req.method === 'GET') {
+        const data = await loadData(dataPath);
+        if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
+        return reply(200, JSON.stringify(data));
+      }
       if (url.pathname === '/api/tasks' && req.method === 'PUT' || url.pathname === '/api/execution' && req.method === 'POST') {
         if (req.headers.origin !== `http://${host}` || !req.headers['content-type']?.startsWith('application/json')) return reply(403, '{"error":"同一originのJSON更新のみ許可"}');
         if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
@@ -42,7 +75,14 @@ export async function startServer() {
   const port = Number(process.env.PORT || 4317);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
   await loadData(defaultDataPath);
-  const server = createServer();
+  const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
+  let reviewHandler;
+  if (reviewRepo !== undefined) {
+    if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
+    const { createOverviewRequestHandler } = await import(new URL('project-overview/server.mjs', repositoryRoot).href);
+    reviewHandler = createOverviewRequestHandler({ reviewRepo });
+  }
+  const server = createServer(defaultDataPath, { reviewHandler, reviewRepo });
   server.listen(port, '127.0.0.1', () => console.log(`Task desk: http://localhost:${port} (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });
 }
