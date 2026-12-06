@@ -83,6 +83,10 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 
 初回参加は、短命の招待、端末鍵を使った登録申請、管理者による有効化の三段階とする。申請中には作業を配信しない。個人端末・自己管理 VM と研究室の共有端末・短命 VM を区別し、端末が接続しているだけでは割り当てない。[登録契約と参加条件](architecture/runner-enrollment.md)
 
+### 定期実行とRunner単体配布のパイロット
+
+[#64](https://github.com/Xpotato1024/Xpotato-Hub/pull/64) は、ローカル Hub が起動中に固定間隔で検証用タスクを割り当てる。LLM-01 と WS-01 の GPT-6.2 Sol の結果を一つの台帳で確認した。接続が途絶えた端末へ割り当て済みの未起動ジョブに対する開始期限は後続。[#65](https://github.com/Xpotato1024/Xpotato-Hub/pull/65) は別スタックの Windows x64 Runner 単体ビルド。LLM-01 の Node がない PATH で実際の exe から割当取得と結果返却まで確認した。どちらも #63 を親とし、合成タスクのみ。main への取り込み、正式配布、実文書の実行は行っていない。
+
 ## 後続のモバイル・クラウド検証
 
 スマホ閲覧の適用はローカル受入の後です。Cloudflare の Worker（[#39](https://github.com/Xpotato1024/Xpotato-Hub/pull/39)）、Wrangler dry-run（[#46](https://github.com/Xpotato1024/Xpotato-Hub/pull/46)）、OpenTofu（[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40)）、D1（[#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37)）は検討・試験の範囲に置きます。別途承認された段階で、localhost を転送せず、本人限定の Access が画面・API・保護対象アセットを覆う構成を検証します。本人の実機アクセス、対象外利用者の拒否、失効後の再アクセス拒否を確認します。[受入・運用手順（Draft）](runbooks/mobile-review-staging.md)
