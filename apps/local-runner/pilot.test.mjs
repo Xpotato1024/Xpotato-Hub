@@ -17,6 +17,7 @@ import { openOutbox } from './sqlite.mjs';
 import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
 import { PROFILE, sumBrief } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
+import { GIT_PROFILE, gitScope } from './git-contract.mjs';
 
 const briefA = sumBrief('17, 25');
 const briefB = sumBrief('101, -9, 8');
@@ -56,6 +57,40 @@ function memoryAgent(server) {
   };
   return agent;
 }
+
+test('Git profile crosses the certificate-authenticated transport with scoped metadata', {
+  skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
+}, async (t) => {
+  const hub = openHub(':memory:');
+  const outbox = openOutbox(':memory:');
+  const tls = certificate();
+  const runner = certificate();
+  const server = createRunnerServer(hub, tls);
+  const agent = memoryAgent(server);
+  t.after(() => { agent.destroy(); outbox.close(); hub.close(); });
+  const config = { url: 'https://127.0.0.1:48443', ca: tls.cert };
+  const send = (action, body) => runnerRequest({ ...config, ...runner }, action, body, agent);
+  const fingerprint = new X509Certificate(runner.cert).fingerprint256;
+  await send('join', { token: hub.invite('git-runner').token });
+  hub.approve('git-runner', fingerprint);
+  hub.approveGit('git-runner', fingerprint, 'fixture');
+  const expectedSha = 'a'.repeat(40);
+  hub.dispatchGit('git-runner', 'git-work', 'fixture', expectedSha);
+  assert.equal(await send('claim'), null);
+  await assert.rejects(send('claim', { gitProfile: GIT_PROFILE, argv: [] }), { status: 400 });
+  await assert.rejects(send('claim', { gitProfile: GIT_PROFILE, reviewProfile: REVIEW_PROFILE }), { status: 400 });
+  await assert.rejects(runnerRequest({ ...config, ...certificate() }, 'claim', { gitProfile: GIT_PROFILE }, agent), { status: 403 });
+  const result = { status: 'error', code: 'local-grant-missing' };
+  const outcome = await runOnce(send, outbox, () => assert.fail('Codex invoked'), {
+    launchGit: async (task) => {
+      assert.deepEqual(task.scope, gitScope('fixture'));
+      assert.equal(task.expectedSha, expectedSha);
+      return result;
+    },
+  });
+  assert.deepEqual(outcome, { state: 'returned', workId: 'git-work', result });
+  assert.deepEqual(hub.inspect().tasks[0].result, result);
+});
 
 test('pilot profile passes only bounded synthetic data through stdin', () => {
   for (const input of ['1, 2\n', '1, 2; whoami', '秘密', '1, 2, '.repeat(1000), '001, 1']) {

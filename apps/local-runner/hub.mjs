@@ -14,9 +14,11 @@ const usage = `Pilot only: node hub.mjs <absolute SQLite path> <command>
   invite <runner>
   approve <runner> <SHA-256 certificate fingerprint>
   approve-review <runner> <SHA-256 certificate fingerprint>
+  approve-git <runner> <SHA-256 certificate fingerprint> <repo-id>
   revoke <runner>
   dispatch <runner> <work-id> <"integer, integer, ...">
   dispatch-review <runner> <work-id> <absolute local .md or .txt file>
+  dispatch-git <runner> <work-id> <repo-id> <expected-full-commit-sha>
   reconcile <runner> <work-id> <attempt-id> <not-started-confirmed|stopped-confirmed> <reason>
   schedule-create <schedule-id> <runner> <first-due-UTC> <interval-seconds>
   schedule-list [schedule-id]
@@ -34,7 +36,7 @@ async function main([dbPath, command, ...args]) {
     return;
   }
   const arity = { init: [0], serve: [4, 5], invite: [1], approve: [2], 'approve-review': [2],
-    revoke: [1], dispatch: [3], 'dispatch-review': [3], reconcile: [5], inspect: [0],
+    revoke: [1], dispatch: [3], 'dispatch-review': [3], 'approve-git': [3], 'dispatch-git': [4], reconcile: [5], inspect: [0],
     'schedule-create': [4], 'schedule-list': [0, 1], 'schedule-disable': [1] };
   if (!Object.hasOwn(arity, command) || !arity[command].includes(args.length)
     || (command === 'serve' && args.length === 5 && args[4] !== '--enable-schedules')) throw new Error(usage);
@@ -79,6 +81,8 @@ async function main([dbPath, command, ...args]) {
     else if (command === 'dispatch') console.log(JSON.stringify(hub.dispatch(args[0], args[1], sumBrief(args[2]))));
     else if (command === 'approve-review') console.log(JSON.stringify(hub.approveReview(...args)));
     else if (command === 'dispatch-review') console.log(JSON.stringify(hub.dispatchReview(args[0], args[1], readReviewFile(args[2]))));
+    else if (command === 'approve-git') console.log(JSON.stringify(hub.approveGit(...args)));
+    else if (command === 'dispatch-git') console.log(JSON.stringify(hub.dispatchGit(...args)));
     else if (command === 'schedule-create') console.log(JSON.stringify(hub.createSchedule(...args)));
     else if (command === 'schedule-list') console.log(JSON.stringify(hub.listSchedules(...args)));
     else if (command === 'schedule-disable') console.log(JSON.stringify(hub.disableSchedule(...args)));

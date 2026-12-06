@@ -1,6 +1,6 @@
 # Xpotato-Hub ローカル Runner パイロット
 
-LLM-01 上の試験用 Hub に、LLM-01 と WS-01 の Runner を別々の端末証明書で登録します。各 Runner は隔離した空の作業ディレクトリで Codex CLI の GPT-6.2 Sol を一度起動し、架空の整数の合計を同じ Hub に返します。対象は個人管理の Windows 端末と固定プロファイル `pilot-codex-sum-v1` です。
+LLM-01 上の試験用 Hub に、LLM-01 と WS-01 の Runner を別々の端末証明書で登録します。基本プロファイル `pilot-codex-sum-v1` では、各 Runner が隔離した空の作業ディレクトリで Codex CLI の GPT-6.2 Sol を一度起動し、架空の整数の合計を同じ Hub に返します。開発支援用の `local-git-preflight-v1` を使う場合は、[Runner の Git 事前確認](../../docs/runbooks/local-runner-git-preflight.md) に従って Hub と Runner の両方で対象を設定します。
 
 試験用 Hub は専用 SQLite と `/runner/v1/` の HTTPS ポートを使います。管理 CLI は LLM-01 上で SQLite に直接アクセスするため、保存先は信頼済み OS ユーザーだけが読み書きできる場所に作ります。既存 Hub の localhost 編集、Tailscale 閲覧、MCP、業務台帳とは独立して起動します。
 
