@@ -146,6 +146,16 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
   await runOnce(a, aOutbox, () => assert.fail('duplicate launch'));
   assert.deepEqual(hub.inspect().tasks.map(task => task.result), [result(42), result(100)]);
   await assert.rejects(a('result', { ...addressA, result: result(43) }), { status: 409 });
+  hub.dispatch('llm-01', 'start-retry', briefA);
+  const uncertain = async (action, body) => {
+    const reply = await a(action, body);
+    if (action === 'start') throw new Error('synthetic lost start acknowledgement');
+    return reply;
+  };
+  await assert.rejects(runOnce(uncertain, aOutbox, () => assert.fail('missing launch permit')), /lost start acknowledgement/);
+  assert.deepEqual(await runOnce(a, aOutbox, () => assert.fail('duplicate launch')), {
+    state: 'start-uncertain', workId: 'start-retry',
+  });
   hub.revoke('llm-01');
   await assert.rejects(a('status'), { status: 403 });
   await assert.rejects(a('result', { ...addressA, result: result(42) }), { status: 403 });
