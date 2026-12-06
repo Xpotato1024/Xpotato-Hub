@@ -128,11 +128,29 @@ test('scoped stdio agent uses owner approval, revisions and run ownership', asyn
       ...command(claimed.revision, 'agent-result'), ...active, summary: 'finished',
       outcome: 'success', nextAction: 'owner review https://example.invalid/private'
     };
-    // Exercise a stored run whose environment differs from its approved item.
     const localBefore = await loadData(dataPath);
+    const expired = structuredClone(localBefore);
+    expired.workflow.items[0].runs[0].leaseUntil = at;
+    await writeData(dataPath, expired);
+    assert.deepEqual(content(await agent.call(get, { taskId })), {
+      ...ready, revision: claimed.revision, executionState: 'recovery'
+    });
+
+    const withdrawn = structuredClone(localBefore);
+    withdrawn.workflow.items[0].executionApproved = false;
+    await writeData(dataPath, withdrawn);
+    const { scope: sanitizedScope, ...publicSummary } = ready;
+    assert.deepEqual(content(await agent.call(get, { taskId })), {
+      ...publicSummary, revision: claimed.revision, executionState: 'claimed'
+    });
+
+    // Exercise a stored run whose environment differs from its approved item.
     const mismatched = structuredClone(localBefore);
     mismatched.workflow.items[0].runs[0].environment = 'cloud-existing';
     await writeData(dataPath, mismatched);
+    assert.deepEqual(content(await agent.call(get, { taskId })), {
+      ...publicSummary, scope: sanitizedScope, revision: claimed.revision, executionState: 'claimed'
+    });
     denied(await agent.call(progress, progressArgs));
     denied(await agent.call(result, resultArgs));
     assert.deepEqual(await loadData(dataPath), mismatched);
@@ -147,12 +165,38 @@ test('scoped stdio agent uses owner approval, revisions and run ownership', asyn
     const updated = content(await agent.call(progress, progressArgs));
     assert.equal(updated.revision, 7);
     assert.equal(content(await agent.call(get, { taskId })).executionState, 'running');
-    const reconnected = await openSession(dispatch, [taskId], 'worker-one');
-    assert.deepEqual(content(await reconnected.call(claim, claimArgs)), { ...claimed, replay: true });
-    const currentResultArgs = { ...resultArgs, revision: updated.revision };
+    const beforeReconnect = await loadData(dataPath);
+    const running = { ...ready, revision: updated.revision, executionState: 'running' };
+    const reconnected = await openSession(createDispatcher({ dataPath }), [taskId], 'worker-one');
+    const reply = await reconnected.call(get, { taskId });
+    const restored = content(reply);
+    assert.deepEqual(restored, {
+      ...running,
+      ownRun: {
+        runId: claimed.runId,
+        fence: claimed.fence,
+        leaseUntil: beforeReconnect.workflow.items[0].runs[0].leaseUntil
+      }
+    });
+    assert.deepEqual(reply.result.content, [{ type: 'text', text: JSON.stringify(restored) }]);
+    assert.deepEqual(content(await other.call(get, { taskId })), running);
+    assert.deepEqual((await readOnly.call(get, { taskId })).error, { code: -32602, message: 'Unknown tool' });
+    assert.deepEqual(content(await readOnly.call('hub_tasks_list', {})), {
+      tasks: [{ id: taskId, executionState: 'running' }]
+    });
+    assert.deepEqual(await loadData(dataPath), beforeReconnect);
+    assert.deepEqual(content(await agent.call(claim, claimArgs)), { ...claimed, replay: true });
+
+    const { runId, fence } = restored.ownRun;
+    const currentResultArgs = {
+      ...command(restored.revision, 'reconnected-result'), runId, fence,
+      summary: 'finished', outcome: 'success', nextAction: 'owner review https://example.invalid/private'
+    };
     denied(await other.call(result, currentResultArgs));
-    denied(await reconnected.call(result, { ...currentResultArgs, fence: claimed.fence + 1 }));
-    assert.equal(content(await reconnected.call(result, currentResultArgs)).revision, 8);
+    denied(await reconnected.call(result, { ...currentResultArgs, fence: fence + 1 }));
+    assert.deepEqual(content(await reconnected.call(result, currentResultArgs)), {
+      revision: 8, runId, fence, replay: false
+    });
     assert.deepEqual(content(await agent.call(get, { taskId })), {
       ...ready, revision: 8, executionState: 'verification', nextAction: 'owner review [link]'
     });
@@ -161,7 +205,12 @@ test('scoped stdio agent uses owner approval, revisions and run ownership', asyn
     assert.equal(persisted.revision, 8);
     assert.equal(persisted.tasks[0].status, task.status);
     assert.equal(persisted.workflow.items[0].state, 'verification');
-    assert.equal(persisted.workflow.items[0].runs[0].review, undefined);
+    const runs = persisted.workflow.items[0].runs;
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].id, runId);
+    assert.equal(runs[0].fence, fence);
+    assert.equal(runs[0].result.outcome, 'success');
+    assert.equal(runs[0].review, undefined);
   } finally {
     await rm(root, { recursive: true });
   }
