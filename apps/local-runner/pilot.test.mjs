@@ -6,16 +6,17 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Duplex } from 'node:stream';
-import { Agent } from 'node:https';
+import { Agent, createServer } from 'node:https';
 import { connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { createRunnerServer, runnerRequest } from './transport.mjs';
+import { createRunnerClient, createRunnerServer, runnerRequest } from './transport.mjs';
 import { openHub } from './storage.mjs';
 import { openOutbox } from './sqlite.mjs';
 import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
-import { PROFILE, sumBrief } from './protocol.mjs';
+import { PREFIX, PROFILE, sumBrief } from './protocol.mjs';
+import { watchRunner } from './watch.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
 
 const briefA = sumBrief('17, 25');
@@ -38,22 +39,24 @@ function certificate() {
   return { key, cert };
 }
 
+function memoryConnection(server) {
+  const side = () => new Duplex({
+    read() {},
+    write(chunk, encoding, callback) { this.peer.push(chunk); callback(); },
+    final(callback) { this.peer.push(null); callback(); },
+    destroy(error, callback) { this.peer?.push(null); callback(error); },
+  });
+  const client = side();
+  const peer = side();
+  client.peer = peer;
+  peer.peer = client;
+  server.emit('connection', peer);
+  return client;
+}
+
 function memoryAgent(server) {
   const agent = new Agent({ maxCachedSessions: 0 });
-  agent.createConnection = (options) => {
-    const side = () => new Duplex({
-      read() {},
-      write(chunk, encoding, callback) { this.peer.push(chunk); callback(); },
-      final(callback) { this.peer.push(null); callback(); },
-      destroy(error, callback) { this.peer?.push(null); callback(error); },
-    });
-    const client = side();
-    const peer = side();
-    client.peer = peer;
-    peer.peer = client;
-    server.emit('connection', peer);
-    return tlsConnect({ ...options, socket: client });
-  };
+  agent.createConnection = (options) => tlsConnect({ ...options, socket: memoryConnection(server) });
   return agent;
 }
 
@@ -92,6 +95,78 @@ test('separate pilot CLI entry points reject unsupported arguments', () => {
     assert.equal(unknown.status, 1, unknown.stderr);
     assert.match(unknown.stderr, /Pilot only/);
   }
+});
+
+test('watch transport uses fresh authenticated TLS sockets with its isolated client context', {
+  skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
+}, async (t) => {
+  const serverIdentity = certificate();
+  const clientIdentity = certificate();
+  const untrustedServer = certificate();
+  const fingerprint = new X509Certificate(clientIdentity.cert).fingerprint256;
+  const sockets = [];
+  const server = createServer({
+    ...serverIdentity, ca: clientIdentity.cert, requestCert: true, rejectUnauthorized: true,
+  }, (req, res) => {
+    const socket = req.socket;
+    sockets.push({
+      socket, protocol: socket.getProtocol(), resumed: socket.isSessionReused(),
+      authorized: socket.authorized, fingerprint: socket.getPeerX509Certificate().fingerprint256,
+    });
+    if (req.url === PREFIX + 'claim') res.end('null');
+    else res.writeHead(404).end('{}');
+  });
+  const agents = new Set();
+  const contexts = new Set();
+  const createConnection = Agent.prototype.createConnection;
+  t.mock.method(Agent.prototype, 'createConnection', function (options) {
+    agents.add(this);
+    contexts.add(options.secureContext);
+    return createConnection.call(this, { ...options, socket: memoryConnection(server) });
+  });
+  const config = { ...clientIdentity, ca: serverIdentity.cert, url: 'https://127.0.0.1:48443' };
+  const request = createRunnerClient(config);
+  const outbox = openOutbox(':memory:');
+  t.after(() => outbox.close());
+  const controller = new AbortController();
+  const delays = [];
+  let stepError;
+  const step = () => runOnce(request, outbox, () => assert.fail('unexpected launch')).catch((error) => {
+    stepError = error;
+    throw error;
+  });
+  assert.deepEqual(await watchRunner(step, {
+    signal: controller.signal,
+    report: () => { throw stepError; },
+    sleep: async (delay) => {
+      delays.push(delay);
+      if (delays.length === 3) controller.abort();
+    },
+  }), { state: 'stopped' });
+  assert.deepEqual(delays, [1000, 2000, 4000]);
+  assert.equal(agents.size, 3);
+  assert.equal(contexts.size, 1);
+  assert.ok([...contexts][0]);
+  assert.equal(new Set(sockets.map(({ socket }) => socket)).size, 3);
+  for (const observed of sockets) {
+    assert.equal(observed.protocol, 'TLSv1.3');
+    assert.equal(observed.resumed, false);
+    assert.equal(observed.authorized, true);
+    assert.equal(observed.fingerprint, fingerprint);
+  }
+
+  await assert.rejects(createRunnerClient({ ...config, ca: untrustedServer.cert })('claim'), {
+    code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  });
+  await assert.rejects(createRunnerClient({ ...config, url: 'https://127.0.0.2:48443' })('claim'), {
+    code: 'ERR_TLS_CERT_ALTNAME_INVALID',
+  });
+  // The same warmed client must reject a peer that replaces the original server identity.
+  server.setSecureContext({ ...untrustedServer, ca: clientIdentity.cert });
+  await assert.rejects(request('claim'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' });
+  assert.equal(sockets.length, 3);
+  server.setSecureContext({ ...serverIdentity, ca: clientIdentity.cert });
+  assert.equal(await request('claim'), null);
 });
 
 test('pilot HTTPS flow pairs two independent workers and restricts both to their assignment', {

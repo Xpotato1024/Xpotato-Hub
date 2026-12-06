@@ -1,5 +1,6 @@
 import { constants } from 'node:crypto';
 import { createServer, request } from 'node:https';
+import { createSecureContext } from 'node:tls';
 import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
 
@@ -89,12 +90,32 @@ export function httpsEndpoint(value) {
 
 export function runnerRequest(config, action, body = {}, agent = false) {
   if (!config.ca) fail(400, 'A pinned CA or server certificate is required');
-  const endpoint = httpsEndpoint(config.url);
+  return requestRunner(httpsEndpoint(config.url), {
+    minVersion: 'TLSv1.3', ca: config.ca, cert: config.cert, key: config.key,
+  }, agent, action, body);
+}
+
+export function createRunnerClient({ url, ca, cert, key }) {
+  if (!ca) fail(400, 'A pinned CA or server certificate is required');
+  const endpoint = httpsEndpoint(url);
+  let tlsOptions;
+  return (action, body = {}) => {
+    // Initialize on the request path so TLS setup errors follow the same retry policy.
+    // The caller owns an immutable identity. HTTPS still authenticates each new socket.
+    try {
+      tlsOptions ??= { secureContext: createSecureContext({ minVersion: 'TLSv1.3', ca, cert, key }) };
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return requestRunner(endpoint, tlsOptions, false, action, body);
+  };
+}
+
+function requestRunner(endpoint, tlsOptions, agent, action, body) {
   const payload = Buffer.from(JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = request(new URL(PREFIX + action, endpoint), {
-      method: 'POST', agent, minVersion: 'TLSv1.3', rejectUnauthorized: true,
-      ca: config.ca, cert: config.cert, key: config.key,
+      ...tlsOptions, method: 'POST', agent, rejectUnauthorized: true,
       headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length },
       signal: AbortSignal.timeout(20000),
     }, async (res) => {

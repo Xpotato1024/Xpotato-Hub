@@ -3,7 +3,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { launchCodex, runOnce } from './runner.mjs';
-import { httpsEndpoint, runnerRequest } from './transport.mjs';
+import { createRunnerClient, httpsEndpoint, runnerRequest } from './transport.mjs';
 import { openOutbox } from './sqlite.mjs';
 import { fields } from './protocol.mjs';
 import { watchRunner } from './watch.mjs';
@@ -87,7 +87,9 @@ async function main([configPath, command, ...extra]) {
   }
   if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch'].includes(command)) throw new Error(usage);
   const config = loadConfig(configPath);
-  const request = (action, body) => runnerRequest(config, action, body);
+  const request = command === 'watch'
+    ? createRunnerClient(config)
+    : (action, body) => runnerRequest(config, action, body);
   if (command === 'fingerprint') {
     console.log(config.fingerprint);
     return;
