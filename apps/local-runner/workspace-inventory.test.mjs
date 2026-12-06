@@ -130,8 +130,21 @@ test('inventory observes one real attempt and distinguishes residual, unsupporte
   assert.equal(readFileSync(join(workspaceRoot, sum, 'ignored-sentinel'), 'utf8'), 'private-ignored-fixture');
   assert.equal(readFileSync(join(workspaceRoot, sum, 'unknown-file'), 'utf8'), 'private-unknown-fixture');
 
-  writeFileSync(join(workspaceRoot, sum, '.git'), 'gitdir: path-must-never-be-read\n');
-  assert.equal(report(sum).git.verification, 'unsupported');
+  // A well-formed empty Git worktree still has no Runner ownership record.
+  const lookup = join(workspaceRoot, git);
+  mkdirSync(join(lookup, '.git', 'objects'), { recursive: true });
+  mkdirSync(join(lookup, '.git', 'refs'));
+  writeFileSync(join(lookup, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  writeFileSync(join(lookup, '.gitignore'), 'ignored-sentinel\n');
+  writeFileSync(join(lookup, 'ignored-sentinel'), 'private-ignored-fixture');
+  writeFileSync(join(lookup, 'unknown-file'), 'private-unknown-fixture');
+  const foreignReport = report(git);
+  assert.equal(foreignReport.workspace, 'present-unverified');
+  assert.equal(foreignReport.git.verification, 'unsupported');
+  assert.equal(foreignReport.git.ignored, 'unknown');
+  assert.equal(foreignReport.git.untracked, 'unknown');
+  assert.equal(readFileSync(join(lookup, 'ignored-sentinel'), 'utf8'), 'private-ignored-fixture');
+  assert.equal(readFileSync(join(lookup, 'unknown-file'), 'utf8'), 'private-unknown-fixture');
   symlinkSync(foreign, join(workspaceRoot, unsafe), process.platform === 'win32' ? 'junction' : 'dir');
   assert.throws(() => report(unsafe), /Workspace inventory unavailable/u);
   assert.deepEqual(readdirSync(foreign), []);
