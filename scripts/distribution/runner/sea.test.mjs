@@ -14,7 +14,7 @@ test('Runner SEA assets exactly cover CLI static imports', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('Runner SEA help and invalid config with an empty PATH', {
+test('Runner SEA help and argument rejection with an empty PATH', {
   skip: !executable && 'Set RUNNER_SEA_TEST_EXE to the built Windows executable',
 }, () => {
   assert.equal(process.platform, 'win32');
@@ -32,7 +32,13 @@ test('Runner SEA help and invalid config with an empty PATH', {
 
   const help = invoke(['--help'], 0);
   assert.match(help.stdout, /Usage: xpotato-runner\.exe .*<fingerprint\|join\|status\|run\|watch>/);
+  assert.match(help.stdout, /xpotato-runner\.exe <absolute Runner config JSON> workspace-inventory <attempt UUID>/u);
   const invalid = invoke(['relative-runner.json', 'status'], 1);
   assert.match(invalid.stderr, /^Config paths must be absolute\s*$/m);
   assert.equal(invalid.stdout, '');
+
+  const invalidAttempt = invoke(['relative-runner.json', 'workspace-inventory', '../foreign'], 1);
+  assert.match(invalidAttempt.stderr, /^Expected a lowercase Runner attempt UUID\s*$/mu);
+  assert.equal(invalidAttempt.stdout, '');
+  assert.doesNotMatch(invalidAttempt.stderr, /relative-runner\.json|foreign/u);
 });

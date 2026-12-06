@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -59,6 +59,7 @@ async function smoke(dir, runner, gitExe, openssl) {
       const recorded = hub.inspect().tasks.find(task => task.workId === workId);
       assert.ok(Number.isSafeInteger(recorded.startedAt), `Missing start receipt for ${workId}`);
       assert.deepEqual(recorded.result, result);
+      return recorded.attemptId;
     };
     hub.dispatchGit(runnerId, 'linked-proof', 'fixture', headSha);
     await runAssignment('linked-proof', { status: 'matched', headSha, dirty: false });
@@ -67,9 +68,44 @@ async function smoke(dir, runner, gitExe, openssl) {
     console.log(`Linked worktree read-only result recorded by Hub at ${headSha}.`);
 
     hub.dispatch(runnerId, 'sum-proof', arithmeticBrief);
-    await runAssignment('sum-proof', { status: 'completed', answer: 42 });
-    assert.equal(readdirSync(workspaceRoot).length, 1, 'Expected one isolated arithmetic job');
+    const attemptId = await runAssignment('sum-proof', { status: 'completed', answer: 42 });
+    assert.deepEqual(readdirSync(workspaceRoot), [attemptId], 'Expected the workspace for the single recorded arithmetic attempt');
     console.log('Arithmetic result 42 recorded by Hub using the synthetic Codex executable.');
+
+    const { stateDir } = JSON.parse(readFileSync(configPath, 'utf8'));
+    const [journal, ...otherState] = readdirSync(stateDir);
+    assert.match(journal, /^outbox-[0-9a-f]{64}\.sqlite$/u);
+    assert.deepEqual(otherState, [], 'Expected a stopped Runner with one journal');
+    const stateBefore = checkoutSnapshot(stateDir);
+    const workspaceBefore = checkoutSnapshot(workspaceRoot);
+    const inventory = () => spawnSync(runner, [configPath, 'workspace-inventory', attemptId], {
+      cwd: dir, env, encoding: 'utf8', timeout: 25000,
+    });
+    const report = inventory();
+    assert.ifError(report.error);
+    assert.equal(report.status, 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), {
+      attemptId, journal: 'no-attempt-record', execution: 'not-verified', handoff: 'unproven',
+      workspace: 'residual-unverified', attemptEvidence: 'unknown',
+      git: { verification: 'unsupported', ignored: 'unknown', untracked: 'unknown', detached: 'unknown', unpublished: 'unknown' },
+    });
+    assert.deepEqual(checkoutSnapshot(stateDir), stateBefore);
+    assert.deepEqual(checkoutSnapshot(workspaceRoot), workspaceBefore);
+
+    writeFileSync(join(stateDir, `${journal}-journal`), 'synthetic busy marker\n', { flag: 'wx' });
+    const busyState = checkoutSnapshot(stateDir);
+    const rejected = inventory();
+    assert.ifError(rejected.error);
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(rejected.stdout, '');
+    // Node 26 SEA can prepend this warning and its trace hint to the application error.
+    const seaWarning = /^\(node:\d+\) ExperimentalWarning: Single executable application is an experimental feature and might change at any time\r?\n\(Use `(?:node|xpotato-runner(?:\.exe)?) --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/u;
+    assert.equal(rejected.stderr.replace(seaWarning, '').trimEnd(),
+      'Workspace inventory unavailable: check the local Runner config, journal, and canonical paths');
+    assert.deepEqual(checkoutSnapshot(stateDir), busyState);
+    assert.deepEqual(checkoutSnapshot(workspaceRoot), workspaceBefore);
+    console.log('Workspace inventory inspected the stopped Runner journal and refused a synthetic sidecar with PATH empty.');
+
     assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('runner-sea-run-')), [],
       'Runner left extracted SEA sources behind');
   });

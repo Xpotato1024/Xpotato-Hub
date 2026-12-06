@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash, X509Certificate } from 'node:crypto';
+import { X509Certificate } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { launchCodex, runOnce } from './runner.mjs';
@@ -8,8 +8,10 @@ import { openOutbox } from './sqlite.mjs';
 import { fields } from './protocol.mjs';
 import { watchRunner } from './watch.mjs';
 import { createGitPreflight } from './git-preflight.mjs';
+import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
+  node cli.mjs <absolute Runner config JSON> workspace-inventory <attempt UUID>
   join reads the invitation token from stdin. run handles one assignment.
   watch polls in the foreground until Ctrl+C or an uncertain start.`;
 
@@ -58,8 +60,7 @@ function prepareOutbox(config, configPath) {
   if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
     throw new Error('Use a fixed Codex .exe path');
   }
-  const identity = createHash('sha256').update(config.url + '\n' + config.fingerprint + '\n').update(config.ca).digest('hex');
-  const path = join(config.stateDir, `outbox-${identity}.sqlite`);
+  const path = join(config.stateDir, runnerOutboxName(config));
   try {
     closeSync(openSync(path, 'wx', 0o600));
   } catch (error) {
@@ -84,6 +85,10 @@ async function invitationFromStdin() {
 async function main([configPath, command, ...extra]) {
   if (configPath === '--help' || configPath === undefined) {
     console.log(usage);
+    return;
+  }
+  if (command === 'workspace-inventory' && extra.length === 1) {
+    console.log(JSON.stringify(inventoryFromConfig(configPath, extra[0])));
     return;
   }
   if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch'].includes(command)) throw new Error(usage);
