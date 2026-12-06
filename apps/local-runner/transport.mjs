@@ -1,6 +1,7 @@
 import { constants } from 'node:crypto';
 import { createServer, request } from 'node:https';
 import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
+import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
 
 async function readJson(stream, limit) {
   const chunks = [];
@@ -37,6 +38,10 @@ async function handle(hub, req) {
   if (action === 'join') {
     fields(body, ['token']);
     return hub.join(identity, body.token);
+  }
+  if (action === 'claim' && body?.reviewProfile !== undefined) {
+    fields(body, ['reviewProfile']);
+    return hub.claim(identity, body.reviewProfile);
   }
   if (action === 'status' || action === 'claim') {
     fields(body, []);
@@ -93,7 +98,8 @@ export function runnerRequest(config, action, body = {}, agent = false) {
       signal: AbortSignal.timeout(20000),
     }, async (res) => {
       try {
-        const data = await readJson(res, 4096);
+        const limit = action === 'claim' && body.reviewProfile === REVIEW_PROFILE ? MAX_TEXT_BYTES * 2 + 4096 : 4096;
+        const data = await readJson(res, limit);
         if (res.statusCode !== 200) fail(res.statusCode, data.error || 'Runner request rejected');
         resolve(data);
       } catch (error) {

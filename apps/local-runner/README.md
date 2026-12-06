@@ -127,15 +127,45 @@ LLM-01 と WS-01 の Runner 側でそれぞれ一回実行します。
 
 Hub 側の `& $Node $Hub $Db inspect` で、両端末の割り当ての受領、`startedAt`、`completedAt`、`result` を確認します。期待値は `sum-llm` が 42、`sum-ws` が 100 です。`startedAt` は Hub が起動を許可した時刻です。子プロセスの起動成功は返却結果と合わせて確認します。Codex の標準出力から数値だけを検証して提出します。外部に送る入力は、この試験の架空データに限ります。
 
-返却が通信エラーになったら、同じ設定と同じ状態ディレクトリのまま `run` を実行します。Runner は保存済みの結果を先に再送します。`start-uncertain` は起動許可後の結果が Hub に届いていない状態です。Runner と作業ディレクトリを確認し、Hub の台帳と Runner の状態を保持します。起動許可の応答消失や Runner 停止を理由に、同じ課題を別端末で起動する動作はありません。管理側で `revoke <runner>` を実行すると、次の API 操作から拒否されます。すでに起動したプロセスの停止は端末側で確認します。期限切れ・失効後の再登録には、新しい端末名と鍵を使います。
+返却が通信エラーになったら、同じ設定と同じ状態ディレクトリのまま `run` を実行します。Runner は保存済みの結果を先に再送します。`start-uncertain` は、開始要求を送る段階に達し、返却できる結果が Runner に残っていない状態です。Hub の `startedAt` が空欄の場合もあります。Runner、作業ディレクトリ、Hub の台帳を確認し、状態ディレクトリを保持します。該当する割り当ては前景監視を起動し直しても自動で再実行されません。管理側で `revoke <runner>` を実行すると、次の API 操作から拒否されます。すでに起動したプロセスの停止は端末側で確認します。期限切れ・失効後の再登録には、新しい端末名と鍵を使います。
 
 終了時は試験用 Hub を Ctrl+C で停止し、両端末の Runner が終了したことを確認します。保存した証跡が不要になったら、各端末で今回の `$Base` の絶対パスを確認してから試験用ファイルを削除します。
+
+## 5. 前景で割り当てを待つ
+
+LLM-01 と WS-01 の各端末で、承認済みの同じ設定ファイルと状態ディレクトリを使って手動で起動します。
+
+```powershell
+& $Node $Runner $Config watch
+```
+
+空き時間は 1、2、4、8、10 秒間隔で取得し、以降は 10 秒間隔です。再試行可能な通信エラーは 2 秒から最大 30 秒まで間隔を延ばします。確定した認可エラーや不正な割り当てで停止します。開始許可が確認できない場合は `start-uncertain` を表示し、終了コード 2 で停止します。
+
+Ctrl+C で新規取得を停止します。通信中は応答またはタイムアウトを待ちます。実行中の Codex 子プロセスには終了を要求し、終了を待ってから結果を保存・返却します。返却の受領が確認できない場合は、次の起動時に保存済みの結果を再送します。
+
+実機スモークでは、両端末で `watch` を起動してから、LLM-01 の管理側で第 4 節と同じ合成データを新しい課題 ID で投入します。台帳で各宛先の `startedAt` と `completedAt`、結果 42 と 100 を確認します。両端末をアイドル状態にして Ctrl+C を押し、プロンプトに戻ることを確認します。処理中の Ctrl+C も確認する場合は別の合成課題を使い、台帳で一度だけ完了したことを確認します。中止が処理完了より先なら結果は `worker-failed` です。
+
+## 文書レビューの Hub 側検証
+
+`local-document-review-v1` は、固定スコープ `local-pilot / document-review / inline-text` の文書レビューです。現時点では Hub と試験用の処理関数で契約を検証できます。前景 Runner CLI から GPT-6.2 Sol を呼ぶには、モデル側のツールを無効化する実行経路の確認が必要です。実文書の投入は保留してください。
+
+試験専用の Hub で、承認済み端末の照合済み指紋を指定し、付属の架空文書だけを投入できます。未完了の文書レビューも端末ごとに一件です。処理関数を接続していない試験ではこの割り当てが未完了のままになるため、算術のスモークとは別の試験用 DB を使います。
+
+```powershell
+& $Node $Hub $Db approve-review llm-01 (Read-Host 'LLM-01 の照合済み指紋')
+$Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
+& $Node $Hub $Db dispatch-review llm-01 review-llm $Sample
+& $Node $Hub $Db inspect
+```
+
+選択できる入力は、管理端末のローカルディスクにある UTF-8 の `.md`、`.txt` ファイル一つです。サイズは 8 KiB 以下、300 行までです。端末に保存済みの通常ファイルを選び、ネットワークドライブや同期サービスのオンライン専用ファイルは避けます。Hub は内容、サイズ、SHA-256、形式バージョンを試験 DB に保存します。`inspect` で表示する入力情報は形式バージョン、サイズ、SHA-256 です。レビュー結果は最大 5 件の行番号と指摘コードで、前提不足、手順の曖昧さ、参照先の不明確さ、完了条件の不足を示します。
 
 ## 自動試験と配布候補
 
 ```powershell
 $env:HUB_PILOT_OPENSSL = $OpenSSL
 & $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs')
+& $Node --test (Join-Path $Repo 'apps/local-runner/practical.test.mjs')
 # ディスク上の再起動試験も行う場合は、登録済みの使い捨て一時ルートを指定して再実行
 $env:HUB_PILOT_TEST_ROOT = $RegisteredTempRoot
 & $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs')
@@ -143,4 +173,4 @@ $env:HUB_PILOT_TEST_ROOT = $RegisteredTempRoot
 
 自動試験は架空の証明書と処理結果を使用します。上記の実機手順で、OS の HTTPS リスナー、端末間接続、両端末の Codex 実行を確認します。
 
-Runner の配布候補は `cli.mjs`、`runner.mjs`、`protocol.mjs`、`sqlite.mjs`、`transport.mjs` とこの README です。Node と Codex CLI は端末で用意します。試験用 Hub の `hub.mjs` と `storage.mjs` は現行リポジトリの作業取得契約を参照します。
+Runner の配布候補は `cli.mjs`、`runner.mjs`、`protocol.mjs`、`sqlite.mjs`、`transport.mjs`、`watch.mjs`、`document-review.mjs` とこの README です。Node と Codex CLI は端末で用意します。試験用 Hub の `hub.mjs` と `storage.mjs` は現行リポジトリの作業取得契約を参照します。

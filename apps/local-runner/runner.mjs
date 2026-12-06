@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expectedAnswer, fail, PROFILE, SCOPE, validId } from './protocol.mjs';
+import { expectedAnswer, fail, fields, PROFILE, SCOPE, validId } from './protocol.mjs';
+import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
@@ -40,7 +41,7 @@ export function parseOutput(output, brief) {
   return { status: 'completed', answer: Number(answer) };
 }
 
-export async function launchCodex(config, task) {
+export async function launchCodex(config, task, signal) {
   // The Hub has validated these identifiers. Validate again before using one as a directory name.
   if (!validId(task.attemptId)) fail(400, 'Invalid attempt ID');
   const cwd = join(config.workspaceRoot, task.attemptId);
@@ -51,6 +52,10 @@ export async function launchCodex(config, task) {
   }
   const invocation = codexInvocation(config, cwd, task);
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ status: 'worker-failed' });
+      return;
+    }
     let child;
     try {
       child = spawn(invocation.executable, invocation.args, invocation.options);
@@ -61,6 +66,11 @@ export async function launchCodex(config, task) {
     let size = 0;
     let failure;
     const chunks = [];
+    const stop = () => {
+      failure ??= 'worker-failed';
+      child.kill();
+    };
+    signal?.addEventListener('abort', stop, { once: true });
     const timeout = setTimeout(() => {
       failure ??= 'timed-out';
       child.kill();
@@ -79,6 +89,7 @@ export async function launchCodex(config, task) {
     });
     child.on('close', (code) => {
       clearTimeout(timeout);
+      signal?.removeEventListener('abort', stop);
       if (failure || code !== 0) resolve({ status: failure ?? 'worker-failed' });
       else resolve(parseOutput(Buffer.concat(chunks).toString('utf8'), task.brief));
     });
@@ -86,27 +97,57 @@ export async function launchCodex(config, task) {
   });
 }
 
-export async function runOnce(request, outbox, launch) {
+async function postResult(request, outbox, envelope) {
+  const receipt = await request('result', envelope);
+  if (receipt?.workId !== envelope.workId || receipt?.attemptId !== envelope.attemptId
+    || !Number.isSafeInteger(receipt?.completedAt)) fail(502, 'Result acknowledgement unavailable');
+  outbox.ack(envelope.attemptId);
+}
+
+export async function runOnce(request, outbox, launch, { reviewEnabled = false, signal } = {}) {
+  const stopped = { state: 'stopped' };
   let replayed = 0;
   for (const envelope of outbox.pending()) {
-    await request('result', envelope);
-    outbox.ack(envelope.attemptId);
+    if (signal?.aborted) return stopped;
+    await postResult(request, outbox, envelope);
     replayed++;
   }
-  const task = await request('claim');
+  if (signal?.aborted) return stopped;
+  const task = await request('claim', reviewEnabled ? { reviewProfile: REVIEW_PROFILE } : undefined);
+  if (signal?.aborted) return stopped;
   if (task === null) return { state: 'idle', replayed };
-  if (!validId(task.workId) || !validId(task.attemptId) || task.profile !== PROFILE
-    || Object.keys(SCOPE).some((key) => task.scope?.[key] !== SCOPE[key])
-    || task.receipt?.status !== 'claimed' || task.receipt.requestId !== task.attemptId) fail(400, 'Invalid Hub assignment');
-  expectedAnswer(task.brief);
+  const review = reviewEnabled && task?.profile === REVIEW_PROFILE;
+  const scope = review ? REVIEW_SCOPE : SCOPE;
+  fields(task, ['workId', 'attemptId', 'profile', 'scope', 'receipt', 'startedAt', review ? 'snapshot' : 'brief']);
+  fields(task.scope, Object.keys(scope));
+  if (!validId(task.workId) || !validId(task.attemptId) || task.profile !== (review ? REVIEW_PROFILE : PROFILE)
+    || Object.keys(scope).some((key) => task.scope[key] !== scope[key])
+    || task.receipt?.status !== 'claimed' || task.receipt.requestId !== task.attemptId
+    || task.receipt.expectedRevision !== 0 || task.receipt.revision !== 1
+    || (task.startedAt !== null && !Number.isSafeInteger(task.startedAt))) fail(400, 'Invalid Hub assignment');
+  if (review) validateSnapshot(task.snapshot);
+  else expectedAnswer(task.brief);
   const { workId, attemptId } = task;
-  if (task.startedAt !== null) return { state: 'start-uncertain', workId };
+  if (task.startedAt !== null || !outbox.reserveStart(attemptId)) return { state: 'start-uncertain', workId };
   // An acknowledgement is a one-shot launch permit. Never retry this transition blindly.
-  const start = await request('start', { workId, attemptId });
-  if (!Number.isSafeInteger(start?.startedAt)) fail(409, 'Start acknowledgement missing');
-  const result = await launch(task);
-  outbox.save({ workId, attemptId, result });
-  await request('result', { workId, attemptId, result });
-  outbox.ack(attemptId);
+  try {
+    const start = await request('start', { workId, attemptId });
+    fields(start, ['startedAt']);
+    if (!Number.isSafeInteger(start.startedAt)) fail(409, 'Start acknowledgement missing');
+  } catch (error) {
+    // Keep the local intent even if the request was lost before reaching the Hub.
+    throw Object.assign(new Error(error.message, { cause: error }), { startUncertain: workId });
+  }
+  let result = signal?.aborted ? { status: 'worker-failed' } : await launch(task);
+  if (review) {
+    try {
+      result = JSON.parse(encodeReviewResult(result, task.snapshot));
+    } catch {
+      result = { status: 'invalid-output' };
+    }
+  }
+  const envelope = { workId, attemptId, result };
+  outbox.save(envelope);
+  await postResult(request, outbox, envelope);
   return { state: 'returned', workId, result };
 }

@@ -14,6 +14,7 @@ import { openHub } from './storage.mjs';
 import { openOutbox } from './sqlite.mjs';
 import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
 import { PROFILE, sumBrief } from './protocol.mjs';
+import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
 
 const briefA = sumBrief('17, 25');
 const briefB = sumBrief('101, -9, 8');
@@ -146,6 +147,19 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
   await runOnce(a, aOutbox, () => assert.fail('duplicate launch'));
   assert.deepEqual(hub.inspect().tasks.map(task => task.result), [result(42), result(100)]);
   await assert.rejects(a('result', { ...addressA, result: result(43) }), { status: 409 });
+  hub.approveReview('llm-01', new X509Certificate(certA.cert).fingerprint256);
+  const snapshot = reviewSnapshot('\\'.repeat(MAX_TEXT_BYTES));
+  hub.dispatchReview('llm-01', 'review-a', snapshot);
+  assert.equal(await a('claim'), null);
+  assert.equal(await b('claim', { reviewProfile: REVIEW_PROFILE }), null);
+  await assert.rejects(a('claim', { reviewProfile: 'arbitrary' }), { status: 400 });
+  const review = await a('claim', { reviewProfile: REVIEW_PROFILE });
+  assert.deepEqual(review.snapshot, snapshot);
+  const reviewAddress = { workId: review.workId, attemptId: review.attemptId };
+  await assert.rejects(b('start', reviewAddress), { status: 404 });
+  await a('start', reviewAddress);
+  await assert.rejects(a('result', { ...reviewAddress, result: { status: 'completed', answer: 42 } }), { status: 400 });
+  await a('result', { ...reviewAddress, result: { status: 'completed', findings: [] } });
   hub.revoke('llm-01');
   await assert.rejects(a('status'), { status: 403 });
   await assert.rejects(a('result', { ...addressA, result: result(42) }), { status: 403 });
