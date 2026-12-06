@@ -6,6 +6,7 @@
 | ローカル Hub の初回準備、起動・停止、稼働確認 | [ローカル Hub の運用](runbooks/local-operations.md) |
 | タスクの状態・根拠の更新 | [明示更新の手順](runbooks/task-updates.md) |
 | 実行の登録、結果確認、回復 | [実行台帳の操作・回復](runbooks/execution-ledger.md) |
+| 合成データでの観測証拠照合と本人確認 | [ローカル実行証拠パイロット](runbooks/local-evidence-pilot.md) |
 | 合成デモの起動・操作・検証 | [プロジェクト概要の README](../project-overview/README.md) |
 | 設計判断の経緯・状態・置換 | [ADR 一覧](decisions/README.md) |
 | 現在のディレクトリと将来の再配置案 | [リポジトリ構成](architecture/repository-layout.md) |

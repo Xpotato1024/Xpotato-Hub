@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { loadData, execute, mutate } from '../storage/store.mjs';
-import { executionState, authorize, fail, environments, kinds } from '../domain/workflow.mjs';
+import { executionState, authorize, fail, environments, kinds, evidencePolicy } from '../domain/workflow.mjs';
 import { eventCatalog } from './events.mjs';
 import { delegationContract } from './delegation-contract.mjs';
 
@@ -12,7 +12,7 @@ const waitSchema = { anyOf: [{ type: 'null' }, { type: 'object', properties: { k
 const plan = { environment: { enum: environments }, authorizedKinds: { type: 'array', items: { enum: kinds }, minItems: 1 }, scope: str, approvalRef: { type: ['string', 'null'], maxLength: 2000 }, executionApproved: { type: 'boolean' }, nextAction: str };
 const owned = { runId: str, fence: { type: 'integer', minimum: 1 } };
 const operations = {
-  register: { properties: plan, required: ['environment', 'authorizedKinds', 'scope', 'executionApproved', 'nextAction'] },
+  register: { properties: { ...plan, evidencePolicy: { enum: [evidencePolicy] } }, required: ['environment', 'authorizedKinds', 'scope', 'executionApproved', 'nextAction'] },
   plan: { properties: { ...plan, waiting: waitSchema }, required: [] },
   claim: { properties: { leaseMs: { type: 'integer', minimum: 30000, maximum: 3600000 } }, required: [] },
   progress: { properties: { ...owned, summary: str, waiting: waitSchema, leaseMs: { type: 'integer', minimum: 30000, maximum: 3600000 }, sessionRef: { type: 'object', properties: { id: { ...str, maxLength: 200 }, url: { type: ['string', 'null'], maxLength: 2000 } }, required: ['id'], additionalProperties: false } }, required: ['runId', 'fence', 'summary'] },

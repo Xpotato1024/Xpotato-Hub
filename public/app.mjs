@@ -227,7 +227,7 @@ for(const e of document.querySelectorAll('input:not([type=checkbox])')){e.classL
 for(const e of document.querySelectorAll('#edit-form [required]')){const label=e.closest('label');if(label)label.insertBefore(element('small',{class:'required-note'},'※必須'),e);}
 for(const status of statuses)$('#edit-form [name=status]').append(element('option',{value:status},status));
 $('#export').disabled=true;
-const executionLabels = { unregistered:'未登録', ready:'実行準備', claimed:'claim済', running:'実行中', waiting:'待ち', verification:'結果確認待ち', failed:'失敗・中止', recovery:'回復確認', accepted:'結果確認済' };
+const executionLabels = { unregistered:'未登録', ready:'実行準備', claimed:'claim済', running:'実行中', waiting:'待ち', verification:'結果確認待ち', 'evidence-pending':'観測証拠待ち', 'evidence-review':'証拠照合済み・本人確認待ち', failed:'失敗・中止', recovery:'回復確認', accepted:'結果確認済' };
 const waitLabels = { approval:'承認待ち', connection:'接続待ち', verification:'検証待ち', other:'その他の待ち' };
 const renderedExecutionStages=new Map();
 let boardFilters = { q:'', project:'', state:'' }, pendingCommand = null, executionEditing = null;
@@ -267,7 +267,7 @@ function updateBoard() {
   const host=$('#board-results');host.replaceChildren();if(!tasks.length){host.append(empty('検索語・プロジェクト・実行状態を確認してください。',()=>{boardFilters={q:'',project:'',state:''};rerenderInPlace('board-search')}));return;}
   const registered=tasks.some(t=>executionItem(t.id));if(!registered)host.append(element('p',{class:'muted'},'実行登録はありません。未登録一覧からタスク詳細を開き、確認した範囲を明示登録できます。'));
   const grid=element('div',{class:'kanban-grid'});
-  for(const [label,stages]of [['実行準備',['ready']],['実行中',['claimed','running']],['待ち',['waiting']],['結果確認待ち',['verification']],['回復・失敗',['recovery','failed']],['結果確認済',['accepted']]]){
+  for(const [label,stages]of [['実行準備',['ready']],['実行中',['claimed','running']],['待ち',['waiting','evidence-pending']],['結果確認待ち',['verification','evidence-review']],['回復・失敗',['recovery','failed']],['結果確認済',['accepted']]]){
     if(!registered)break;const rows=tasks.filter(t=>stages.includes(executionStage(executionItem(t.id)))),lane=element('section',{class:'kanban-lane','aria-label':label});append(lane,element('h2',{},`${label} ${rows.length}`));for(const t of rows)lane.append(executionCard(t));if(!rows.length)lane.append(element('p',{class:'muted'},'該当なし'));grid.append(lane);
   }
   host.append(grid);
@@ -287,8 +287,8 @@ function executionDetails(t) {
       if(['ready','waiting'].includes(stage)&&(!run||run.result||run.reconciledAt))add('plan','実行計画を更新');
       if(stage==='ready'&&item.authorizedKinds.includes('human'))add('claim','本人としてclaim');
       if(run&&!run.result&&!run.reconciledAt&&stage!=='recovery'&&run.actor.id==='local-owner'&&run.actor.kind==='human'){add('progress','進捗・sessionを記録');add('result','結果を提出');}
-      if(['recovery','failed','claimed','running','waiting','verification'].includes(stage))add('reconcile','回復・再試行を本人確認');
-      if(stage==='verification')add('accept','提出結果を本人確認');
+      if(['recovery','failed','claimed','running','waiting','verification','evidence-pending','evidence-review'].includes(stage))add('reconcile','回復・再試行を本人確認');
+      if(['verification','evidence-review'].includes(stage))add('accept','提出結果を本人確認');
     }
   }
   append(section,actions,element('p',{class:'muted'},state.readOnly?'閲覧専用。登録・実行更新はlocalhostで行ってください。':'登録・claimは台帳操作です。session起動・任意コード実行・通知送信は行いません。'));
@@ -299,6 +299,10 @@ function executionDetails(t) {
       const record=append(element('div',{class:'run-record'}),element('h3',{},`${r.id} · fence ${r.fence}`),element('p',{},`${r.actor.id} · ${format(r.startedAt,true)} JST`));
       for(const p of r.progress)record.append(element('p',{},`${format(p.at,true)} JST：${p.summary}`));
       if(r.result){record.append(element('p',{},`${r.result.outcome}：${r.result.summary}`));for(const url of r.result.evidenceUrls)record.append(externalLink(url,url));}
+      if(r.evidenceApproval?.verification){
+        const { plan, verification }=r.evidenceApproval;
+        record.append(element('p',{},`照合済み ref: ${plan.binding.ref}`),element('p',{},`パッチ SHA-256: ${plan.reviewedPatchDigest}`),element('p',{},`観測 SHA-256: ${verification.digest}`));
+      }
       if(r.reconciliation)record.append(element('p',{},`本人回復確認：${r.reconciliation.proof} · 再試行${r.reconciliation.retry?'許可':'保留'}`));if(r.review)record.append(element('p',{},`本人結果確認：${r.review.proof}`));history.append(record);
     }section.append(history);
   }

@@ -8,6 +8,7 @@ const assets = [
   'apps/local-hub/server.mjs',
   'apps/local-hub/storage/store.mjs',
   'apps/local-hub/domain/workflow.mjs',
+  'apps/local-hub/domain/delegated-execution-evidence.mjs',
   'apps/local-hub/mcp/stdio-readonly.mjs',
   'apps/local-hub/mcp/stdio-readonly-session.mjs',
   'apps/local-hub/mcp/server.mjs',

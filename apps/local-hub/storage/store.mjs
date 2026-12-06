@@ -52,7 +52,7 @@ export async function transaction(path, operation) {
 export async function execute(path, request, actor = localHuman, options = {}) {
   return transaction(path, data => {
     const now = options.now ? new Date(options.now) : new Date();
-    const result = applyCommand(data, request, actor, now);
+    const result = applyCommand(data, request, actor, now, options.readCurrentEvidence);
     const task = data.tasks.find(t => t.id === request.taskId);
     return { ...result, executionBefore: result.before, executionAfter: result.after, before: structuredClone(task), after: structuredClone(task), reason: request.reason, at: now.toISOString(), eventName: 'hub.execution.changed', taskId: request.taskId, actorId: actor.id, operation: request.operation };
   });

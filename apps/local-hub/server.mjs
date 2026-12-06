@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
+import { localHuman } from './domain/workflow.mjs';
 import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
@@ -11,7 +12,7 @@ const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', reposit
 
 const reviewMount = '/local-review';
 
-export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo } = {}) {
+export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo, pilotAcceptance } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   let writing = false;
   return http.createServer(async (req, res) => {
@@ -60,7 +61,14 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
         for await (const chunk of req) { size += chunk.length; if (size > 100000) return reply(413, '{"error":"入力が大きすぎます"}'); chunks.push(chunk); }
         if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
         writing = true;
-        try { return reply(200, JSON.stringify(await (url.pathname === '/api/execution' ? execute : mutate)(dataPath, JSON.parse(Buffer.concat(chunks).toString('utf8'))))); } finally { writing = false; }
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (url.pathname === '/api/tasks') return reply(200, JSON.stringify(await mutate(dataPath, body)));
+          // The existing localhost/origin check is not operator authentication.
+          const readCurrentEvidence = body?.operation === 'accept' && pilotAcceptance &&
+            await pilotAcceptance.authorize(req, body.taskId) === true ? pilotAcceptance.readCurrent : undefined;
+          return reply(200, JSON.stringify(await execute(dataPath, body, localHuman, { readCurrentEvidence })));
+        } finally { writing = false; }
       }
       if (!['GET', 'HEAD'].includes(req.method)) return reply(405, '{"error":"不正なmethod"}');
       const files = { '/': ['index.html', 'text/html'], '/app.mjs': ['app.mjs', 'text/javascript'], '/model.mjs': ['model.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };

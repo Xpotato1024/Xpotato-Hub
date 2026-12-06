@@ -32,7 +32,7 @@ const practicalTools = new Map([
 }));
 
 const executionStates = new Set([
-  'unregistered', 'ready', 'claimed', 'running', 'waiting', 'verification', 'failed', 'accepted', 'recovery'
+  'unregistered', 'ready', 'claimed', 'running', 'waiting', 'verification', 'evidence-pending', 'evidence-review', 'failed', 'accepted', 'recovery'
 ]);
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
