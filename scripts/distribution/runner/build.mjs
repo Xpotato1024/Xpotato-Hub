@@ -3,9 +3,8 @@ import { constants, copyFileSync, mkdtempSync, realpathSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runnerAssets, runnerSource } from './assets.mjs';
 
-// Static import closure of apps/local-runner/cli.mjs at the packaging base.
-const modules = ['cli', 'runner', 'transport', 'sqlite', 'protocol', 'watch', 'document-review'];
 const artifact = 'xpotato-runner.exe';
 
 function build() {
@@ -30,7 +29,7 @@ function build() {
       main: fileURLToPath(new URL('./launcher.cjs', import.meta.url)),
       output,
       execArgvExtension: 'none',
-      assets: Object.fromEntries(modules.map(name => [`${name}.mjs`, join(repo, 'apps', 'local-runner', `${name}.mjs`)])),
+      assets: Object.fromEntries(runnerAssets.map(name => [name, fileURLToPath(new URL(name, runnerSource))])),
     }), { flag: 'wx' });
     const result = spawnSync(process.execPath, ['--build-sea', config], { cwd: work, stdio: 'inherit' });
     if (result.error) throw result.error;

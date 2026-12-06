@@ -5,6 +5,15 @@ import test from 'node:test';
 
 const executable = process.env.RUNNER_SEA_TEST_EXE;
 
+test('Runner SEA assets exactly cover CLI static imports', () => {
+  const assets = new URL('./assets.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--experimental-vm-modules', '--input-type=module', '-e',
+    `import { verifyRunnerAssets } from ${JSON.stringify(assets)}; verifyRunnerAssets();`,
+  ], { encoding: 'utf8', timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('Runner SEA help and invalid config with an empty PATH', {
   skip: !executable && 'Set RUNNER_SEA_TEST_EXE to the built Windows executable',
 }, () => {

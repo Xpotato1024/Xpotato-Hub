@@ -4,9 +4,10 @@ Windows x64 上で `--build-sea` 対応の公式 Node.js 26 を使います。�
 
 ```powershell
 $Node26 = 'C:\path\to\node-v26-win-x64\node.exe'
-$Output = 'C:\path\to\disposable-output'
 $Scratch = 'C:\path\to\disposable-temp'
-# $Output と $Scratch は事前に用意した、リポジトリ外の使い捨て領域。
+# $Scratch は事前に登録して用意した、リポジトリ外の使い捨て領域。
+$Output = Join-Path $Scratch 'output'
+New-Item -ItemType Directory -Path $Output -ErrorAction Stop | Out-Null
 # 以下は検証専用の PowerShell セッションで実行する。
 $env:TEMP = $Scratch
 $env:TMP = $Scratch
@@ -19,7 +20,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の実行ファイル検証に失敗' }
 
 実行端末では Node.js は不要です。前景で `& $Runner --help`、または `& $Runner $Config status` のように、`$Runner` に exe、`$Config` に Runner 設定 JSON の絶対パスを指定します。接続先 HTTPS オリジン、CA、端末証明書と秘密鍵は既存の [Runner パイロット手順](../../../apps/local-runner/README.md) に従います。`run` と `watch` には既存設定で指定した別途用意済みの `codex.exe`、専用の Codex ホーム、ジョブ用ワークスペース、Runner 状態ディレクトリが必要です。招待は `join` の標準入力に渡します。
 
-スモークテストは子プロセスの PATH を空にし、`--help` が終了コード `0`、相対パスの設定が `1` になることを確認します。既存 Runner の合成証明書によるインメモリ HTTPS テストは、既に利用できる OpenSSL の exe を `$env:HUB_PILOT_OPENSSL` に指定して実行できます。
+通常の `node --test` でも、SEA の固定アセット一覧が Runner CLI の静的 import と再エクスポートの推移的な依存関係に過不足なく一致することを確認します。exe を指定した場合は、子プロセスの PATH を空にして `--help` の終了コード `0` と相対パスの設定を拒否する終了コード `1` を確認します。
+
+同じ exe で Git 事前確認と算術タスクを検証するには、ビルドした後に次を実行します。Git と OpenSSL は既存の実行ファイルの絶対パスを指定します。
+
+```powershell
+$Git = 'C:\Program Files\Git\mingw64\bin\git.exe'
+$OpenSSL = 'C:\Program Files\Git\mingw64\bin\openssl.exe'
+& $Node26 scripts/distribution/runner/sea-native-smoke.mjs $env:RUNNER_SEA_TEST_EXE $Git $OpenSSL $Scratch
+if ($LASTEXITCODE -ne 0) { throw 'Runner の Git・算術スモークに失敗' }
+```
+
+スモークは `127.0.0.1` の空きポートで Hub の HTTPS サーバーを起動します。使い捨ての SQLite 台帳、当日限りのテスト用証明書、架空の linked worktree を用意し、PATH を空にした Runner exe で登録・実行・結果返却を確認します。Git 事前確認では固定パスの実 Git を起動し、Hub に記録された HEAD と、作業ツリー・Git 管理ファイルの検査前後の内容と更新時刻を照合します。算術では Codex の代わりに、標準入力の架空課題 `17, 25` を確認して JSONL で `42` を返すテスト専用 exe を使います。実行時に使うファイルはすべて `$Scratch` の下に生成し、Git と算術の検証用ディレクトリはヘルパーの終了時に削除します。
+
+既存 Runner の合成証明書によるインメモリ HTTPS テストは、既に利用できる OpenSSL の exe を `$env:HUB_PILOT_OPENSSL` に指定して実行できます。
 
 ```powershell
 & $Node26 --test --test-name-pattern 'pilot HTTPS flow' apps/local-runner/pilot.test.mjs
