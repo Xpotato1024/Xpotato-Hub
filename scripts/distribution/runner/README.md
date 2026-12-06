@@ -84,7 +84,7 @@ Measure-RunnerIdle -RunnerPid $runnerPid -RunnerExecutablePath $runnerExe `
 
 - 標準出力に JSON を 1 件返します。`startedUtc` と `endedUtc` は計測処理の開始・終了時刻です。`measured.elapsedSeconds` は最初と最後の有効サンプル間の単調時計による経過時間です。CPU はその間のプロセス CPU 時間（ユーザー + カーネル）の増分を経過時間で割った値で、論理 1 コアの全使用を 100% とします。
 - Working Set の p95 はバイト単位で、値を昇順に並べたときの `ceil(0.95 × 件数)` 番目です。Private Bytes も取得できたサンプルから同じ方法で求め、利用できた件数を併記します。計測時間は 1–1800 秒、間隔は 1–60 秒です。遅延で過ぎた採取時刻は飛ばします。開始・終了を含め最大 1801 サンプルで、JSON には個別サンプルを含めません。
-- 正常待機の基準は **Working Set p95 50 MiB 以下、平均 CPU 0.5% 以下**です。`baselineTarget` が基準値、`measured` が観測値です。`baselineTarget.met` は正常待機として指定された 30 分が完了し、予定件数を取得できた場合のみ判定します。短時間スモーク、再接続、欠測・中断時は `null` です。
+- 正常待機の過去の比較目標は **Working Set p95 50 MiB 以下、平均 CPU 0.5% 以下**です。`baselineTarget` が比較目標、`measured` が観測値です。`baselineTarget.met` は正常待機として指定された 30 分が完了し、予定件数を取得できた場合のみ従来どおり判定します。短時間スモーク、再接続、欠測・中断時は `null` です。長時間検証とリリース判断の位置づけは [Windows Runner の長時間安定性検証](stability.md) を参照してください。
 - `completed` は指定時間の取得完了です。`process-missing` は初回の PID 不在、`process-exited` は対象の終了、`process-restarted` は PID の起動時刻が指定と異なる状態、`executable-mismatch` は実行ファイルのパス不一致です。別 PID での再起動は自動追跡しません。`query-failed` には Win32 エラー番号が付きます。`invalid-counters` と `sample-limit` は計測異常です。結果の利用前に `status` を確認してください。
 - 対話コンソールでは **Q** または **Ctrl+C** で `interrupted` と有効サンプル分の集計を返します。ホストによる強制終了やリダイレクト実行の強制中断では JSON が残らない場合があります。
 
