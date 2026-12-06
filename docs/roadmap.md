@@ -75,6 +75,10 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 
 まずローカルで登録・実行・返却・失効を通し、次に別端末で再現する。定期タスクは「ジョブ ID ＋ 予定 UTC 時刻」で一意とし、その回の設定版を保持する。受領や起動の結果が不明なら同一試行を照合し、無応答だけでは予備端末へ切り替えない。二重 tick、オフライン復帰、受領応答の消失、再起動、実行中の設定変更を試す。Cloudflare 版は後続として、同じ判定処理を単一の Cron 起動に接続し、D1 から期限到来分だけを読む。実際の DNS・Access 設定、Runner 導入、定期実行は本ドキュメントの変更には含まない。
 
+### 初回登録と外部の計算資源
+
+初回参加は、短命の招待、端末鍵を使った登録申請、管理者による有効化の三段階とする。申請中には作業を配信しない。個人端末・自己管理 VM と研究室の共有端末・短命 VM を区別し、端末が接続しているだけでは割り当てない。[登録契約と参加条件](architecture/runner-enrollment.md)
+
 ## 後続のモバイル・クラウド検証
 
 スマホ閲覧の適用はローカル受入の後です。Cloudflare の Worker（[#39](https://github.com/Xpotato1024/Xpotato-Hub/pull/39)）、Wrangler dry-run（[#46](https://github.com/Xpotato1024/Xpotato-Hub/pull/46)）、OpenTofu（[#40](https://github.com/Xpotato1024/Xpotato-Hub/pull/40)）、D1（[#37](https://github.com/Xpotato1024/Xpotato-Hub/pull/37)）は検討・試験の範囲に置きます。別途承認された段階で、localhost を転送せず、本人限定の Access が画面・API・保護対象アセットを覆う構成を検証します。本人の実機アクセス、対象外利用者の拒否、失効後の再アクセス拒否を確認します。[受入・運用手順（Draft）](runbooks/mobile-review-staging.md)
