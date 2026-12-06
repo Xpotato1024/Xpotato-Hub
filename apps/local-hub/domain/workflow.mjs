@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { evidenceReviewExpired } from '../../../public/model.mjs';
 import { classifyDelegatedExecutionEvidence } from './delegated-execution-evidence.mjs';
 
 export const environments = ['LLM-01', 'cloud-existing', 'local-future'];
@@ -20,7 +21,7 @@ export function requireCurrentEvidence(task, item, run, now, readCurrent) {
   const approval = run?.evidenceApproval;
   if (!approval || run.reconciledAt || run.result?.outcome !== 'success' ||
       !item.executionApproved || approval.basis !== run.evidenceBasis || approval.basis !== evidenceBasis(task, item) ||
-      now >= Math.min(approval.plan.expiresAt, Date.parse(run.leaseUntil)) || typeof readCurrent !== 'function') {
+      evidenceReviewExpired(run, now) || typeof readCurrent !== 'function') {
     fail('有効な証拠計画と現在の観測が必要です', 409);
   }
   const { binding, afterTreeHash, reviewedPatchDigest } = approval.plan;

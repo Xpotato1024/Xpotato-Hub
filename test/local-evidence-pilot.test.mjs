@@ -77,7 +77,7 @@ async function endpoint(t, server) {
   }
   const origin = 'http://127.0.0.1:4317';
   const [handler] = server.listeners('request');
-  return { origin, async send(path, { method, headers, body }) {
+  return { origin, async send(path, { method, headers, body = '' }) {
     const allHeaders = Object.fromEntries(new Headers({ ...headers, Host: new URL(origin).host }));
     const req = Object.assign(Readable.from([Buffer.from(body)]), {
       method, url: path, headers: allHeaders, rawHeaders: Object.entries(allHeaders).flat(),
@@ -98,15 +98,16 @@ async function fixture(t, pilotMode = true) {
   let current;
   const openPilot = () => createLocalEvidencePilot({ dataPath, readCurrent: () => structuredClone(current) });
   const pilot = openPilot();
-  const web = await endpoint(t, createServer(dataPath, { pilotAcceptance: {
+  const openWeb = () => endpoint(t, createServer(dataPath, { pilotAcceptance: {
     authorize: (req, id) => id === taskId && req.headers['x-test-operator'] === 'fixture-only',
     readCurrent: pilot.readCurrent
   } }));
+  const web = await openWeb();
   const mcp = await endpoint(t, createMCPServer({ dataPath,
     authenticate: req => req.headers['x-test-agent'] === 'fixture-only' ? agent : null
   }));
-  const webPost = (path, body, headers = {}) => web.send(path, { method: path === '/api/tasks' ? 'PUT' : 'POST',
-    headers: { Origin: web.origin, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  const webPost = (path, body, headers = {}, server = web) => server.send(path, { method: path === '/api/tasks' ? 'PUT' : 'POST',
+    headers: { Origin: server.origin, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const command = (revision, fields) => ({ taskId, commandId: randomUUID(), revision, reason: '仮想パイロット', ...fields });
   const webCommand = (revision, operation, fields = {}, headers) => webPost('/api/execution', command(revision, { operation, ...fields }), headers);
   async function call(method, name, args, authenticated = true) {
@@ -156,7 +157,7 @@ async function fixture(t, pilotMode = true) {
     ];
     return { snapshot, evidence: { taskId, runId, planDigest, receipts } };
   }
-  return { dataPath, item, call, webPost, webCommand, command, claimResult, approve, openPilot, pilot, runId,
+  return { dataPath, item, call, webPost, webCommand, command, claimResult, approve, openPilot, openWeb, pilot, runId,
     setCurrent: value => { current = value; } };
 }
 
@@ -264,6 +265,8 @@ test('未指定の台帳は従来どおり本人確認を記録できる', async
   await assert.rejects(f.approve(), { status: 409 });
   assert.ok((await f.claimResult()).body.result);
   assert.equal((await f.item()).state, 'verification');
+  const leaseUntil = Date.parse((await f.item()).runs.at(-1).leaseUntil);
+  t.mock.timers.enable({ apis: ['Date'], now: leaseUntil });
   assert.equal((await f.webCommand(4, 'accept', { proof: '従来の本人確認' })).status, 200);
   assert.equal((await f.item()).state, 'accepted');
 });
@@ -276,19 +279,49 @@ test('ホスト計画がない成功申告は受入できず、申告後の計�
   assert.equal((await f.item()).state, 'evidence-pending');
 });
 
-test('進捗は lease を短縮でき、計画の期限内でも現行 lease 失効後は受入できない', async t => {
-  const f = await fixture(t);
-  const { evidence } = await f.approve();
-  const progress = await f.call('tools/call', 'hub_execution_progress', f.command(4, {
-    runId: f.runId, fence: 1, summary: 'lease 短縮', leaseMs: 30000
-  }));
-  assert.equal(progress.body.result.structuredContent.revision, 5);
-  assert.ok((await f.claimResult({ revision: 5 })).body.result);
-  assert.equal((await f.pilot.submit(evidence)).data.revision, 7);
-  const run = (await f.item()).runs.at(-1);
-  const late = Date.parse(run.leaseUntil) + 1;
-  assert.ok(late < run.evidenceApproval.plan.expiresAt);
-  t.mock.timers.enable({ apis: ['Date'], now: late });
-  assert.equal((await f.webCommand(7, 'accept', { proof: '期限切れ' }, operator)).status, 409);
-  assert.equal((await loadData(f.dataPath)).revision, 7);
-});
+for (const leaseFirst of [false, true]) {
+  test(`${leaseFirst ? '現行 lease' : '承認済み計画'}が先に失効すると、境界から本人の受入を拒否し回復確認を許可する`, async t => {
+    const f = await fixture(t);
+    const { snapshot, evidence } = await f.approve();
+    let revision = 4;
+    if (leaseFirst) {
+      const progress = await f.call('tools/call', 'hub_execution_progress', f.command(revision, {
+        runId: f.runId, fence: 1, summary: 'lease 短縮', leaseMs: 30000
+      }));
+      assert.equal(progress.body.result.structuredContent.revision, ++revision);
+    }
+    assert.ok((await f.claimResult({ revision })).body.result);
+    await f.pilot.submit(evidence);
+    const verified = await loadData(f.dataPath);
+    const run = verified.workflow.items[0].runs.at(-1);
+    const leaseUntil = Date.parse(run.leaseUntil), { expiresAt } = run.evidenceApproval.plan;
+    assert.ok(leaseFirst ? leaseUntil < expiresAt : expiresAt < leaseUntil);
+    const cutoff = leaseFirst ? leaseUntil : expiresAt;
+    const accept = f.command(verified.revision, { operation: 'accept', proof: '期限境界の確認' });
+
+    t.mock.timers.enable({ apis: ['Date'], now: cutoff - 1 });
+    f.setCurrent({ ...snapshot, treeHash: beforeTreeHash });
+    const before = await f.webPost('/api/execution', accept, operator);
+    assert.equal(before.status, 409);
+    assert.match((await before.json()).error, /一致しません/); // 期限判定を通過し、現行ツリーとの照合まで進む。
+    f.setCurrent(snapshot);
+
+    t.mock.timers.setTime(cutoff);
+    const at = await f.webPost('/api/execution', accept, operator);
+    assert.equal(at.status, 409);
+    assert.match((await at.json()).error, /有効な証拠計画/);
+
+    t.mock.timers.setTime(cutoff + 1);
+    const reopened = await f.openWeb();
+    const reloaded = await reopened.send('/api/tasks', { method: 'GET' });
+    assert.equal(reloaded.status, 200);
+    assert.deepEqual(await reloaded.json(), verified);
+    assert.equal((await f.webPost('/api/execution', accept, operator, reopened)).status, 409);
+    assert.deepEqual(await loadData(f.dataPath), verified);
+
+    const recovery = f.command(verified.revision, { operation: 'reconcile', proof: '期限切れの旧試行を確認',
+      retry: true, nextAction: '新しい試行' });
+    assert.equal((await f.webPost('/api/execution', recovery, operator, reopened)).status, 200);
+    assert.equal((await f.item()).state, 'ready');
+  });
+}

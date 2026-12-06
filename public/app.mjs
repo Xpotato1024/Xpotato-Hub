@@ -1,4 +1,4 @@
-import { statuses, stale, overdue, filterTasks, sortTasks, projectSummaries, localReviewHref } from './model.mjs';
+import { statuses, stale, overdue, filterTasks, sortTasks, projectSummaries, localReviewHref, evidenceReviewExpired } from './model.mjs';
 history.scrollRestoration = 'manual';
 const $ = s => document.querySelector(s);
 function element(tag, attrs = {}, text = '') {
@@ -125,7 +125,7 @@ function listScreen(project = '') {
   return root;
 }
 function externalLink(label,url) { return element('a',{href:url,target:'_blank',rel:'noopener noreferrer'},label); }
-function taskScreen(id) {
+function taskScreen(id, now) {
   const t=state.data.tasks.find(t=>t.id===id),root=element('div',{class:'task-screen'});
   root.append(button('前の画面へ戻る',back,{class:'text-button',id:'back'}));
   if(!t){append(root,pageHeading('タスクが見つかりません','IDが変更されたか、原本に存在しないタスクです。'),routeLink('全タスクへ','#all'));return root;}
@@ -148,15 +148,15 @@ function taskScreen(id) {
   if(state.readOnly)side.append(element('p',{class:'muted read-only-help'},'更新はlocalhostの編集入口で行ってください。'));
   append(grid,side,info);root.append(grid);
   const projectTasks=state.data.tasks.filter(x=>x.project===t.project),context=element('section',{class:'related-project'});
-  append(context,element('h2',{},`${t.project} の状況`),stateCounts(projectTasks),routeLink('プロジェクトの全残件を確認',`#project/${encodeURIComponent(t.project)}`,{id:'project-detail',class:'section-link'}));root.append(context,executionDetails(t));return root;
+  append(context,element('h2',{},`${t.project} の状況`),stateCounts(projectTasks),routeLink('プロジェクトの全残件を確認',`#project/${encodeURIComponent(t.project)}`,{id:'project-detail',class:'section-link'}));root.append(context,executionDetails(t,now));return root;
 }
 function renderScreen(restore = false) {
   if(!state.data)return;
   const firstScreen = !state.route;
   if($('#editor').open)closeEditor(false);if($('#execution-editor').open)closeExecution();
-  state.route=parseRoute();const r=state.route;
-  let page=r.type==='board'?boardScreen():r.type==='focus'?homeScreen():r.type==='projects'?projectScreen():r.type==='task'?taskScreen(r.id):listScreen(r.project || '');
-  $('#main-content').replaceChildren(page);if(r.type==='board')updateBoard();rememberExecutionStages();
+  state.route=parseRoute();const r=state.route,now=Date.now();
+  let page=r.type==='board'?boardScreen():r.type==='focus'?homeScreen():r.type==='projects'?projectScreen():r.type==='task'?taskScreen(r.id,now):listScreen(r.project || '');
+  $('#main-content').replaceChildren(page);if(r.type==='board')updateBoard(now);else rememberExecutionStages(now);
   if(r.type==='all'||r.type==='project')updateTaskResults(r.project?`project:${r.project}`:'all',r.project || '');
   const active=r.type==='task'?(history.state?.from?.startsWith('#all')?'#all':history.state?.from?.startsWith('#focus')?'#focus':history.state?.from?.startsWith('#board')?'#board':'#projects'):r.type==='project'?'#projects':`#${r.type}`;
   for(const a of document.querySelectorAll('.main-nav a')){if(a.hash===active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
@@ -227,23 +227,25 @@ for(const e of document.querySelectorAll('input:not([type=checkbox])')){e.classL
 for(const e of document.querySelectorAll('#edit-form [required]')){const label=e.closest('label');if(label)label.insertBefore(element('small',{class:'required-note'},'※必須'),e);}
 for(const status of statuses)$('#edit-form [name=status]').append(element('option',{value:status},status));
 $('#export').disabled=true;
-const executionLabels = { unregistered:'未登録', ready:'実行準備', claimed:'claim済', running:'実行中', waiting:'待ち', verification:'結果確認待ち', 'evidence-pending':'観測証拠待ち', 'evidence-review':'証拠照合済み・本人確認待ち', failed:'失敗・中止', recovery:'回復確認', accepted:'結果確認済' };
+const executionLabels = { unregistered:'未登録', ready:'実行準備', claimed:'claim済', running:'実行中', waiting:'待ち', verification:'結果確認待ち', 'evidence-pending':'観測証拠待ち', 'evidence-review':'証拠照合済み・本人確認待ち', 'evidence-expired':'証拠の受入期限切れ', failed:'失敗・中止', recovery:'回復確認', accepted:'結果確認済' };
+const evidenceExpiryNote = '証拠計画または実行 lease の期限が切れました。本人が回復確認してください。';
 const waitLabels = { approval:'承認待ち', connection:'接続待ち', verification:'検証待ち', other:'その他の待ち' };
 const renderedExecutionStages=new Map();
 let boardFilters = { q:'', project:'', state:'' }, pendingCommand = null, executionEditing = null;
 function executionItem(id) { return state.data.workflow?.items.find(i=>i.taskId===id) || null; }
-function executionStage(item) {
+function executionStage(item, now = Date.now()) {
   if(!item)return 'unregistered';const run=item.runs.at(-1);
-  return run && !run.result && !run.reconciledAt && Date.parse(run.leaseUntil)<=Date.now()?'recovery':item.state;
+  if(item.state==='evidence-review' && evidenceReviewExpired(run,now))return 'evidence-expired';
+  return run && !run.result && !run.reconciledAt && Date.parse(run.leaseUntil)<=now?'recovery':item.state;
 }
-function executionCard(t) {
-  const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item),card=element('article',{class:'execution-card','data-execution-task':t.id});
+function executionCard(t, now) {
+  const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item,now),card=element('article',{class:'execution-card','data-execution-task':t.id});
   append(card,append(element('div',{class:'execution-card-heading'}),text(t.project,'project-label'),badge(t),text(executionLabels[stage],'execution-badge')),
     routeLink(item?.nextAction || t.nextAction,`#task/${encodeURIComponent(t.id)}`,{class:'execution-action',id:`execution-open-${t.id}`}),element('p',{class:'task-title'},t.title));
   const facts=element('dl',{class:'execution-card-facts'});
   for(const [key,value] of [['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['期限',null],['最終確認',`${format(t.verifiedAt)}${stale(t)?' · 古い情報':''}`]])append(facts,element('dt',{},key),value?element('dd',{},value):append(element('dd'),deadline(t)));
   card.append(facts);
-  if(stage==='recovery'||item?.waiting)card.append(element('p',{class:'waiting-note'},stage==='recovery'?'lease期限切れ。旧sessionの状態を本人が確認するまで再claim禁止':`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`));
+  if(stage==='evidence-expired'||stage==='recovery'||item?.waiting)card.append(element('p',{class:'waiting-note'},stage==='evidence-expired'?evidenceExpiryNote:stage==='recovery'?'lease期限切れ。旧sessionの状態を本人が確認するまで再claim禁止':`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`));
   if(item){const technical=append(element('details',{class:'execution-card-technical'}),element('summary',{},'実行環境・session・台帳更新'));const more=element('dl',{class:'execution-card-facts'});for(const [key,value]of [['実行環境',item.environment],['session',run?.sessionRef?.id || '未取得'],['台帳更新',`${format(item.updatedAt,true)} JST`]])append(more,element('dt',{},key),element('dd',{},value));technical.append(more);card.append(technical);}
   return card;
 }
@@ -259,25 +261,26 @@ function boardScreen() {
   q.oninput=()=>{boardFilters.q=q.value;updateBoard()};project.onchange=()=>{boardFilters.project=project.value;updateBoard()};stage.onchange=()=>{boardFilters.state=stage.value;updateBoard()};
   append(root,controls,element('p',{id:'board-count','aria-live':'polite'}),element('div',{id:'board-results'}));return root;
 }
-function updateBoard() {
+function updateBoard(now = Date.now()) {
   const q=boardFilters.q.normalize('NFKC').toLowerCase(),tasks=state.data.tasks.filter(t=>{
-    const i=executionItem(t.id),r=i?.runs.at(-1);return(!boardFilters.project||t.project===boardFilters.project)&&(!boardFilters.state||executionStage(i)===boardFilters.state)&&`${t.title} ${t.nextAction} ${t.project} ${t.owner} ${i?.nextAction || ''} ${r?.actor.id || ''} ${r?.sessionRef?.id || ''}`.normalize('NFKC').toLowerCase().includes(q);
+    const i=executionItem(t.id),r=i?.runs.at(-1);return(!boardFilters.project||t.project===boardFilters.project)&&(!boardFilters.state||executionStage(i,now)===boardFilters.state)&&`${t.title} ${t.nextAction} ${t.project} ${t.owner} ${i?.nextAction || ''} ${r?.actor.id || ''} ${r?.sessionRef?.id || ''}`.normalize('NFKC').toLowerCase().includes(q);
   });
   $('#board-count').textContent=`表示 ${tasks.length} / 全 ${state.data.tasks.length}件 · 実行登録 ${state.data.workflow?.items.length || 0}件`;
   const host=$('#board-results');host.replaceChildren();if(!tasks.length){host.append(empty('検索語・プロジェクト・実行状態を確認してください。',()=>{boardFilters={q:'',project:'',state:''};rerenderInPlace('board-search')}));return;}
   const registered=tasks.some(t=>executionItem(t.id));if(!registered)host.append(element('p',{class:'muted'},'実行登録はありません。未登録一覧からタスク詳細を開き、確認した範囲を明示登録できます。'));
   const grid=element('div',{class:'kanban-grid'});
-  for(const [label,stages]of [['実行準備',['ready']],['実行中',['claimed','running']],['待ち',['waiting','evidence-pending']],['結果確認待ち',['verification','evidence-review']],['回復・失敗',['recovery','failed']],['結果確認済',['accepted']]]){
-    if(!registered)break;const rows=tasks.filter(t=>stages.includes(executionStage(executionItem(t.id)))),lane=element('section',{class:'kanban-lane','aria-label':label});append(lane,element('h2',{},`${label} ${rows.length}`));for(const t of rows)lane.append(executionCard(t));if(!rows.length)lane.append(element('p',{class:'muted'},'該当なし'));grid.append(lane);
+  for(const [label,stages]of [['実行準備',['ready']],['実行中',['claimed','running']],['待ち',['waiting','evidence-pending']],['結果確認待ち',['verification','evidence-review']],['回復・失敗',['recovery','evidence-expired','failed']],['結果確認済',['accepted']]]){
+    if(!registered)break;const rows=tasks.filter(t=>stages.includes(executionStage(executionItem(t.id),now))),lane=element('section',{class:'kanban-lane','aria-label':label});append(lane,element('h2',{},`${label} ${rows.length}`));for(const t of rows)lane.append(executionCard(t,now));if(!rows.length)lane.append(element('p',{class:'muted'},'該当なし'));grid.append(lane);
   }
   host.append(grid);
    const legacy=tasks.filter(t=>!executionItem(t.id));if(legacy.length){const details=append(element('details',{class:'unregistered-lane'}),element('summary',{},`実行台帳に未登録 ${legacy.length}件（業務状態は原本どおり）`));details.append(taskList(legacy));host.append(details);}
+  rememberExecutionStages(now);
 }
-function executionDetails(t) {
-  const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item),section=element('section',{class:'execution-detail','aria-labelledby':'execution-heading'});
+function executionDetails(t, now) {
+  const item=executionItem(t.id),run=item?.runs.at(-1),stage=executionStage(item,now),section=element('section',{class:'execution-detail','aria-labelledby':'execution-heading'});
   append(section,element('h2',{id:'execution-heading'},'実行台帳'),element('p',{},`実行状態：${executionLabels[stage]} · 業務状態：${t.status}`));
   const facts=element('dl',{class:'execution-facts'});
-  for(const [label,value]of [['実行環境',item?.environment || '未設定'],['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['次action',item?.nextAction || t.nextAction],['待ち理由',stage==='recovery'?'lease期限切れ。旧sessionの停止を本人が確認するまで再実行しません':item?.waiting?`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`:'未登録または待ち理由なし'],['許可範囲',item?.scope || '未登録'],['許可根拠',item?.approvalRef || '未確認'],['実行許可',item?.executionApproved?'本人が台帳に記録済み。外部接続権限は別途確認。':'未確認']])append(facts,element('dt',{},label),element('dd',{},value));
+  for(const [label,value]of [['実行環境',item?.environment || '未設定'],['担当',run?`${run.actor.id} (${run.actor.kind})`:t.owner],['次action',item?.nextAction || t.nextAction],['待ち理由',stage==='evidence-expired'?evidenceExpiryNote:stage==='recovery'?'lease期限切れ。旧sessionの停止を本人が確認するまで再実行しません':item?.waiting?`${waitLabels[item.waiting.kind]}：${item.waiting.reason}`:'未登録または待ち理由なし'],['許可範囲',item?.scope || '未登録'],['許可根拠',item?.approvalRef || '未確認'],['実行許可',item?.executionApproved?'本人が台帳に記録済み。外部接続権限は別途確認。':'未確認']])append(facts,element('dt',{},label),element('dd',{},value));
   section.append(facts);if(run?.sessionRef?.url)section.append(externalLink('session参照（新しいタブ）',run.sessionRef.url));
   const actions=element('div',{class:'execution-actions'});
   if(!state.readOnly){
@@ -287,7 +290,7 @@ function executionDetails(t) {
       if(['ready','waiting'].includes(stage)&&(!run||run.result||run.reconciledAt))add('plan','実行計画を更新');
       if(stage==='ready'&&item.authorizedKinds.includes('human'))add('claim','本人としてclaim');
       if(run&&!run.result&&!run.reconciledAt&&stage!=='recovery'&&run.actor.id==='local-owner'&&run.actor.kind==='human'){add('progress','進捗・sessionを記録');add('result','結果を提出');}
-      if(['recovery','failed','claimed','running','waiting','verification','evidence-pending','evidence-review'].includes(stage))add('reconcile','回復・再試行を本人確認');
+      if(['recovery','evidence-expired','failed','claimed','running','waiting','verification','evidence-pending','evidence-review'].includes(stage))add('reconcile','回復・再試行を本人確認');
       if(['verification','evidence-review'].includes(stage))add('accept','提出結果を本人確認');
     }
   }
@@ -309,9 +312,10 @@ function executionDetails(t) {
   const events=(state.data.workflow?.events || []).filter(e=>e.data.taskId===t.id),log=append(element('details'),element('summary',{},`event log ${events.length}件`));for(const e of [...events].reverse())log.append(element('p',{class:'event-record'},`${format(e.timestamp,true)} JST · r${e.data.revision} · ${e.data.operation} · ${e.data.actorId} · ${e.eventId}`));section.append(log);return section;
 }
 function openExecution(task, operation) {
+  if(operation==='accept' && executionStage(executionItem(task.id))==='evidence-expired'){renderScreen(true);return;}
   const labels={register:'実行台帳へ登録',plan:'実行計画を更新',claim:'本人としてclaim',progress:'進捗を記録',result:'結果を提出',reconcile:'回復・再試行を本人確認',accept:'提出結果を本人確認'};
   const item=executionItem(task.id),form=$('#execution-form'),fields=$('#execution-fields');fields.replaceChildren();pendingCommand=null;
-  executionEditing={task,operation,revision:state.data.revision,opener:document.activeElement.id};$('#execution-title').textContent=labels[operation];$('#execution-error').textContent='';
+  executionEditing={task,operation,revision:state.data.revision,opener:document.activeElement.id};$('#execution-title').textContent=labels[operation];$('#execution-error').textContent='';$('#execution-save').disabled=false;
   function field(name,label,value='',type='text',required=true,options=null){
     let control;if(options){control=element('select',{name});for(const [v,l]of options)control.append(element('option',{value:v},l));control.value=value;}else{control=element(type==='textarea'?'textarea':'input',{name,...(type==='textarea'?{rows:'3'}:{type}),maxlength:'2000'});if(type==='checkbox')control.checked=value;else control.value=value;}
     if(control.tagName==='INPUT'&&type!=='checkbox'){control.classList.add('dads-input-text__input');control.dataset.size='md';}
@@ -338,8 +342,14 @@ function openExecution(task, operation) {
 function closeExecution(){const opener=executionEditing?.opener;$('#execution-editor').close();executionEditing=null;pendingCommand=null;document.getElementById(opener)?.focus({preventScroll:true});}
 $('#execution-close').onclick=$('#execution-cancel').onclick=closeExecution;
 $('#execution-editor').addEventListener('cancel',event=>{event.preventDefault();closeExecution();});
+function expireOpenAcceptance() {
+  if(executionEditing?.operation!=='accept' || executionStage(executionItem(executionEditing.task.id))!=='evidence-expired')return false;
+  $('#execution-save').disabled=true;
+  $('#execution-error').textContent=evidenceExpiryNote;
+  return true;
+}
 $('#execution-form').addEventListener('submit',async event=>{
-  event.preventDefault();if(state.readOnly||state.saving||!executionEditing)return;
+  event.preventDefault();if(state.readOnly||state.saving||!executionEditing||expireOpenAcceptance())return;
   const f=event.currentTarget,v=name=>f.elements.namedItem(name)?.value.trim() || '',checked=name=>f.elements.namedItem(name)?.checked || false;
   const {task,operation,revision}=executionEditing,run=executionItem(task.id)?.runs.at(-1),body={taskId:task.id,operation,revision,reason:v('reason')};
   if(['register','plan'].includes(operation))Object.assign(body,{environment:v('environment'),authorizedKinds:[v('actorKind')],scope:v('scope'),approvalRef:v('approvalRef')||null,executionApproved:checked('executionApproved'),nextAction:v('nextAction')});
@@ -351,13 +361,16 @@ $('#execution-form').addEventListener('submit',async event=>{
   state.saving=true;$('#execution-save').disabled=true;$('#execution-error').textContent='';
   try{const response=await fetch('/api/execution',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw Error(result.error);state.data=result.data;state.loadedAt=new Date().toISOString();closeExecution();updateDataInfo();renderScreen(true);$('#notice').textContent=result.replay?'同じcommandの記録済み結果を返しました。重複更新はありません。':'実行台帳・履歴・eventを原本へ保存しました。業務状態は別の明示更新で確認します。';$('#notice').hidden=false;}
   catch(error){$('#execution-error').textContent=`${error.message}。通信切断時は同じ入力で再送できます。競合は再読込後に内容を確認してください。`;}
-  finally{state.saving=false;$('#execution-save').disabled=false;}
+  finally{state.saving=false;$('#execution-save').disabled=expireOpenAcceptance();}
 });
 
-function rememberExecutionStages(){for(const item of state.data?.workflow?.items || [])renderedExecutionStages.set(item.taskId,executionStage(item));}
+function rememberExecutionStages(now){for(const item of state.data?.workflow?.items || [])renderedExecutionStages.set(item.taskId,executionStage(item,now));}
 setInterval(()=>{
-  if(!state.data)return;const changed=(state.data.workflow?.items || []).filter(item=>renderedExecutionStages.get(item.taskId)!==executionStage(item));if(!changed.length)return;
-  if($('#execution-editor').open || $('#editor').open){$('#notice').textContent='lease期限が変わりました。入力は保持しています。期限切れrunは保存・再実行せず本人が回復確認してください。';$('#notice').hidden=false;return;}
-  if(state.route?.type==='board')updateBoard();else if(state.route?.type==='task'&&changed.some(i=>i.taskId===state.route.id))renderScreen(true);rememberExecutionStages();
+  if(!state.data)return;const now=Date.now(),changed=(state.data.workflow?.items || []).filter(item=>renderedExecutionStages.get(item.taskId)!==executionStage(item,now));if(!changed.length)return;
+  if($('#execution-editor').open || $('#editor').open){
+    if(expireOpenAcceptance())return;
+    $('#notice').textContent=changed.some(i=>executionStage(i,now)==='evidence-expired')?evidenceExpiryNote:'lease期限が変わりました。入力は保持しています。期限切れrunは保存・再実行せず本人が回復確認してください。';$('#notice').hidden=false;return;
+  }
+  if(state.route?.type==='board')updateBoard(now);else if(state.route?.type==='task'&&changed.some(i=>i.taskId===state.route.id))renderScreen(true);else rememberExecutionStages(now);
 },1000);
 load();

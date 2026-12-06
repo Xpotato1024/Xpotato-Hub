@@ -1,5 +1,8 @@
 export const statuses = ['作業中', '本人待ち', '判断待ち', '準備済', '未確認', '保留', '稼働中', '完了'];
 export const taskKeys = ['id', 'project', 'title', 'status', 'nextAction', 'owner', 'deadline', 'updatedAt', 'verifiedAt', 'sourceUrl', 'progressThread', 'progressRef', 'notes', 'completionNote'];
+export function evidenceReviewExpired(run, now) {
+  return now >= Math.min(run.evidenceApproval.plan.expiresAt, Date.parse(run.leaseUntil));
+}
 export function safeUrl(value) {
   if (!value) return true;
   try { const u = new URL(value); return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password; } catch { return false; }
