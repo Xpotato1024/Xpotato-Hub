@@ -13,8 +13,8 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 | main に反映済み | [#24](https://github.com/Xpotato1024/Xpotato-Hub/pull/24) は作業取得の契約、[#38](https://github.com/Xpotato1024/Xpotato-Hub/pull/38) は権限を復活させない論理バックアップの契約。 |
 | #33 は検証済み・main に反映済み | [#33](https://github.com/Xpotato1024/Xpotato-Hub/pull/33) は独立した SQLite 接続を使い、競合、ロールバック、応答消失後の再試行、再オープン、許可の取消しを架空データで検証。検証後にマージ作業へ進み、保存済みの `origin/main` のマージコミットの親に #33 の先端 `93676c063957ade28ba603fc3e8459eecb11926a` を確認。SQLite は試験用 fixture の範囲。本番台帳への配線と本番ストアでの復元・切替は未確認。 |
 | main に反映済み | [#51](https://github.com/Xpotato1024/Xpotato-Hub/pull/51) は Windows 配布の Apache 2.0 表記と明示同意、[#52](https://github.com/Xpotato1024/Xpotato-Hub/pull/52) は実 PR の読み取り画面とローカルでの結果提出、[#53](https://github.com/Xpotato1024/Xpotato-Hub/pull/53) は同じ実行への再接続と MXC を明示した編集・テストの手順、[#54](https://github.com/Xpotato1024/Xpotato-Hub/pull/54) は隔離環境での GUI 同意試験。 |
-| 改稿対象 | [#55](https://github.com/Xpotato1024/Xpotato-Hub/pull/55) の訂正・差し戻し案を、以下の委譲経路と、レビュー記録と差し戻しの引き渡しの分離に合わせて書き直す。 |
-| 旧経路の統合ドラフト | [#58](https://github.com/Xpotato1024/Xpotato-Hub/pull/58) は担当候補、差し戻し、本人判断待ちをつないだ旧経路の合成デモ。新経路へ更新し、その受入条件を検証するまでマージしない。 |
+| 差し戻し契約のドラフト | [#55](https://github.com/Xpotato1024/Xpotato-Hub/pull/55) で、レビュー記録と明示的な引き渡しを分離。窓口待ちの表示、本人の直接引き渡し、重複防止、Runner による受領を合成データで検証した。 |
+| 新経路の統合ドラフト | [#58](https://github.com/Xpotato1024/Xpotato-Hub/pull/58) は窓口経由と本人の直接経由を、Runner の受領から再レビュー待ちまでつないだ合成デモ。実 Runner の起動、実 MCP、ブラウザーの差し戻し操作には未接続。#55・#56・#57 の変更を含むため、独立 PR と重複して取り込まない。 |
 | 独立したドラフト | [#56](https://github.com/Xpotato1024/Xpotato-Hub/pull/56) の割当候補と [#59](https://github.com/Xpotato1024/Xpotato-Hub/pull/59) のプロジェクト別名簿は、役割・範囲・確認時刻付きの空き状況を扱う。[#57](https://github.com/Xpotato1024/Xpotato-Hub/pull/57) の実行証跡と [#60](https://github.com/Xpotato1024/Xpotato-Hub/pull/60) の証跡の受理条件では、許可済みの名前付き Node.js テストへの紐付けと期限境界の修正を扱う。いずれも #58 の統合を前提とせず、個別に評価する。 |
 
 ### 既存のローカル検証
