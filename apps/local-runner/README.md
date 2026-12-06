@@ -161,6 +161,10 @@ Ctrl+C で新規取得を停止します。通信中は応答またはタイム�
 
 実機スモークでは、両端末で `watch` を起動してから、LLM-01 の管理側で第 4 節と同じ合成データを新しい課題 ID で投入します。台帳で各宛先の `startedAt` と `completedAt`、結果 42 と 100 を確認します。両端末をアイドル状態にして Ctrl+C を押し、プロンプトに戻ることを確認します。処理中の Ctrl+C も確認する場合は別の合成課題を使い、台帳で一度だけ完了したことを確認します。中止が処理完了より先なら結果は `worker-failed` です。
 
+## 定期実行
+
+既存の算術 Runner に固定間隔で割り当てる場合は、[ローカル定期実行の試験手順](../../docs/runbooks/local-runner-schedule.md)を参照してください。試験用 Hub の起動時に明示的に有効化します。
+
 ## 文書レビューの Hub 側検証
 
 `local-document-review-v1` は、固定スコープ `local-pilot / document-review / inline-text` の文書レビューです。現時点では Hub と試験用の処理関数で契約を検証できます。前景 Runner CLI から GPT-6.2 Sol を呼ぶには、モデル側のツールを無効化する実行経路の確認が必要です。実文書の投入は保留してください。
@@ -184,7 +188,7 @@ $Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
 $env:HUB_PILOT_OPENSSL = $OpenSSL
 # SQLite の再起動・照合を含めるには、登録済みの使い捨て一時ルートを指定
 $env:HUB_PILOT_TEST_ROOT = $RegisteredTempRoot
-& $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs') (Join-Path $Repo 'apps/local-runner/practical.test.mjs')
+& $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs') (Join-Path $Repo 'apps/local-runner/practical.test.mjs') (Join-Path $Repo 'apps/local-runner/schedule.test.mjs')
 ```
 
 自動試験は架空の証明書と処理結果を使用します。上記の実機手順で、OS の HTTPS リスナー、端末間接続、両端末の Codex 実行を確認します。

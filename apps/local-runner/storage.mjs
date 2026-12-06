@@ -1,12 +1,19 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
-import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
+import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, sumBrief, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
+import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE } from './schedule.mjs';
 
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
 const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL';
+const SCHEDULE_BRIEF = sumBrief('17, 25');
+const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS firstDueMs,
+  interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
+const OCCURRENCE_COLUMNS = `schedule_id AS scheduleId, due_ms AS dueMs, first_due_ms AS firstDueMs,
+  earlier_skipped AS earlierSkipped, decided_at_ms AS decidedAtMs, status, work_id AS workId`;
+const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
 
 export function openHub(path, clock = Date.now) {
   const db = openDatabase(path, `
@@ -29,12 +36,26 @@ export function openHub(path, clock = Date.now) {
     CREATE TABLE IF NOT EXISTS document_review_inputs (
       work_id TEXT PRIMARY KEY REFERENCES tasks(work_id), snapshot TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS runner_schedules (
+      schedule_id TEXT PRIMARY KEY, runner TEXT NOT NULL REFERENCES runners(runner),
+      first_due_ms INTEGER NOT NULL, interval_ms INTEGER NOT NULL, next_due_ms INTEGER NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS runner_schedules_due ON runner_schedules(next_due_ms, schedule_id) WHERE enabled = 1;
+    CREATE TABLE IF NOT EXISTS runner_schedule_occurrences (
+      schedule_id TEXT NOT NULL REFERENCES runner_schedules(schedule_id), due_ms INTEGER NOT NULL,
+      first_due_ms INTEGER NOT NULL, earlier_skipped INTEGER NOT NULL, decided_at_ms INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('assigned', 'skipped-busy', 'skipped-late', 'skipped-runner-unavailable')),
+      work_id TEXT UNIQUE REFERENCES tasks(work_id),
+      CHECK ((status = 'assigned') = (work_id IS NOT NULL)),
+      PRIMARY KEY (schedule_id, due_ms)
+    ) STRICT;
   `);
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
-  const all = (sql) => db.prepare(sql).all();
-  const tx = (operation) => {
-    db.exec('BEGIN IMMEDIATE');
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  const tx = (operation, readOnly = false) => {
+    db.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const result = operation(clock());
       db.exec('COMMIT');
@@ -59,6 +80,21 @@ export function openHub(path, clock = Date.now) {
     throw error;
   }
   const byRunner = (runner) => get('SELECT * FROM runners JOIN invitations USING (runner) WHERE runner = ?', runner);
+  const runnerAvailable = (runner, now) => {
+    const row = byRunner(runner);
+    return row?.state === 'active' && now < row.cert_until;
+  };
+  const openTask = (runner) => get(`SELECT * FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, runner);
+  const insertAssignment = (runner, workId, brief) => {
+    run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
+  };
+  const findSchedule = (scheduleId) => get(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules WHERE schedule_id = ?`, scheduleId);
+  const requireSchedule = (scheduleId) => {
+    if (!validId(scheduleId)) fail(400, 'Invalid schedule ID');
+    const row = findSchedule(scheduleId);
+    if (!row) fail(404, 'Schedule not found');
+    return row;
+  };
   const reviewApproved = (runner) => Boolean(get('SELECT runner FROM document_review_grants WHERE runner = ?', runner));
   const view = ({ runner, fingerprint, state }) => ({
     runner, fingerprint, state, profile: PROFILE, scope: SCOPE,
@@ -95,8 +131,7 @@ export function openHub(path, clock = Date.now) {
   function dispatch(runner, workId, brief, snapshot = null) {
     if (!validId(workId)) fail(400, 'Invalid work ID');
     return tx((now) => {
-      const row = byRunner(runner);
-      if (row?.state !== 'active' || now >= row.cert_until) fail(403, 'Runner is not active');
+      if (!runnerAvailable(runner, now)) fail(403, 'Runner is not active');
       if (snapshot && !reviewApproved(runner)) fail(403, 'Runner is not approved for document review');
       const prior = get('SELECT * FROM tasks WHERE work_id = ?', workId);
       if (prior) {
@@ -105,8 +140,8 @@ export function openHub(path, clock = Date.now) {
         }
         return { workId, runner };
       }
-      if (get(`SELECT work_id FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, runner)) fail(409, 'Runner already has an open assignment');
-      run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
+      if (openTask(runner)) fail(409, 'Runner already has an open assignment');
+      insertAssignment(runner, workId, brief);
       if (snapshot) run('INSERT INTO document_review_inputs VALUES (?, ?)', workId, JSON.stringify(snapshot));
       return { workId, runner };
     });
@@ -177,6 +212,60 @@ export function openHub(path, clock = Date.now) {
     dispatchReview(runner, workId, snapshot) {
       return dispatch(runner, workId, REVIEW_PROFILE, validateSnapshot(snapshot));
     },
+    createSchedule(scheduleId, runner, firstUtc, intervalSeconds) {
+      if (![scheduleId, runner].every(validId)) fail(400, 'Invalid schedule or Runner ID');
+      const { firstDueMs, intervalMs } = parseScheduleTiming(firstUtc, intervalSeconds);
+      return tx((now) => {
+        const prior = findSchedule(scheduleId);
+        if (prior && (prior.runner !== runner || prior.firstDueMs !== firstDueMs || prior.intervalMs !== intervalMs)) {
+          fail(409, 'Schedule ID already used');
+        }
+        if (!runnerAvailable(runner, now)) fail(403, 'Runner is not active');
+        if (prior) return scheduleView(prior);
+        run(`INSERT INTO runner_schedules (schedule_id, runner, first_due_ms, interval_ms, next_due_ms)
+          VALUES (?, ?, ?, ?, ?)`, scheduleId, runner, firstDueMs, intervalMs, firstDueMs);
+        return scheduleView(findSchedule(scheduleId));
+      });
+    },
+    listSchedules(scheduleId) {
+      if (scheduleId === undefined) {
+        return all(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules ORDER BY schedule_id`).map(scheduleView);
+      }
+      return tx(() => ({
+        schedule: scheduleView(requireSchedule(scheduleId)),
+        occurrences: all(`SELECT ${OCCURRENCE_COLUMNS} FROM runner_schedule_occurrences
+          WHERE schedule_id = ? ORDER BY due_ms DESC LIMIT 50`, scheduleId).map((row) => ({ ...row })),
+      }), true);
+    },
+    disableSchedule(scheduleId) {
+      return tx(() => {
+        const row = requireSchedule(scheduleId);
+        if (row.enabled) run('UPDATE runner_schedules SET enabled = 0 WHERE schedule_id = ?', scheduleId);
+        return scheduleView({ ...row, enabled: 0 });
+      });
+    },
+    tickSchedules() {
+      return tx((now) => {
+        const due = all(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules
+          WHERE enabled = 1 AND next_due_ms <= ? ORDER BY next_due_ms, schedule_id LIMIT ?`, now, SCHEDULE_BATCH_SIZE);
+        return due.map(({ scheduleId, runner, nextDueMs: firstDueMs, intervalMs }) => {
+          const { dueMs, earlierSkipped, nextDueMs, late } = planScheduleOccurrence(firstDueMs, intervalMs, now);
+          let status = 'assigned';
+          let workId = null;
+          if (!runnerAvailable(runner, now)) status = 'skipped-runner-unavailable';
+          else if (late) status = 'skipped-late';
+          else if (openTask(runner)) status = 'skipped-busy';
+          else {
+            workId = randomUUID();
+            insertAssignment(runner, workId, SCHEDULE_BRIEF);
+          }
+          run(`INSERT INTO runner_schedule_occurrences (schedule_id, due_ms, first_due_ms, earlier_skipped, decided_at_ms, status, work_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`, scheduleId, dueMs, firstDueMs, earlierSkipped, now, status, workId);
+          run('UPDATE runner_schedules SET next_due_ms = ? WHERE schedule_id = ?', nextDueMs, scheduleId);
+          return { scheduleId, dueMs, firstDueMs, earlierSkipped, decidedAtMs: now, status, workId };
+        });
+      });
+    },
     reconcile(runner, workId, attemptId, disposition, reason) {
       if (![runner, workId, attemptId].every(validId)) fail(400, 'Invalid reconciliation identifiers');
       if (!RECONCILIATION_DISPOSITIONS.includes(disposition)) fail(400, 'Invalid reconciliation disposition');
@@ -197,7 +286,7 @@ export function openHub(path, clock = Date.now) {
       if (reviewProfile !== undefined && reviewProfile !== REVIEW_PROFILE) fail(400, 'Unknown review profile');
       return tx((now) => {
         const row = authorized(identity, now);
-        const task = get(`SELECT * FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, row.runner);
+        const task = openTask(row.runner);
         if (!task) return null;
         const review = task.brief === REVIEW_PROFILE;
         if (review && (!reviewApproved(row.runner) || reviewProfile !== REVIEW_PROFILE)) return null;

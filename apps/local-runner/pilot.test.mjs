@@ -200,6 +200,16 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
     return result(42);
   }), { state: 'returned', workId: 'fresh-work', result: result(42) });
   assert.deepEqual(aOutbox.pending(), []);
+  const due = new Date().toISOString();
+  hub.createSchedule('tls-sum', 'llm-01', due, '60');
+  const [scheduled] = hub.tickSchedules();
+  assert.equal(scheduled.dueMs, Date.parse(due));
+  assert.equal(await b('claim'), null);
+  assert.deepEqual(await runOnce(a, aOutbox, launch), {
+    state: 'returned', workId: scheduled.workId, result: result(42),
+  });
+  assert.deepEqual(hub.tickSchedules(), []);
+  await assert.rejects(a('schedule-list'), { status: 404 });
   hub.revoke('llm-01');
   await assert.rejects(a('status'), { status: 403 });
   await assert.rejects(a('result', { ...addressA, result: result(42) }), { status: 403 });
