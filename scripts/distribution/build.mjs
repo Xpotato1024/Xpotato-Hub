@@ -17,6 +17,37 @@ const assets = [
   'public/app.mjs',
   'public/model.mjs',
   'public/style.css',
+  // Mounted GitHub review HTML and its styles.
+  'project-overview/review.html',
+  'project-overview/styles.css',
+  'project-overview/ui/progress.css',
+  'project-overview/simulation/ui/lab.css',
+  'project-overview/ui/github-review.css',
+  // Request handler and read-only GitHub adapter dependencies.
+  'project-overview/server.mjs',
+  'project-overview/github-canary.mjs',
+  'project-overview/adapters/github-readonly.mjs',
+  'project-overview/domain/github-review.mjs',
+  // Browser entry point and its review UI dependencies.
+  'project-overview/review.mjs',
+  'project-overview/ui/github-review.mjs',
+  'project-overview/ui/navigation.mjs',
+  'project-overview/ui/review-context.mjs',
+  'project-overview/application/review-route.mjs',
+  'project-overview/application/map-route.mjs',
+  // Static imports shared by the handler and the review entry point.
+  'project-overview/demo.mjs',
+  'project-overview/adapters/synthetic.mjs',
+  'project-overview/adapters/synthetic-ci.mjs',
+  'project-overview/application/progress.mjs',
+  'project-overview/domain/activity.mjs',
+  'project-overview/domain/ci-evidence.mjs',
+  'project-overview/simulation/fixtures.mjs',
+  'project-overview/simulation/ui/lab.mjs',
+  'project-overview/simulation/ui/labels.mjs',
+  'project-overview/simulation/session.mjs',
+  'project-overview/simulation/application.mjs',
+  'project-overview/simulation/domain.mjs',
 ];
 
 function build() {

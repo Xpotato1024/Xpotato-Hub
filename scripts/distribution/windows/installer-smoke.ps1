@@ -195,8 +195,62 @@ try {
         throw 'The pilot installer did not initialize an empty JSON task collection.'
     }
 
-    & (Join-Path $pilotDir 'xpotato-hub.exe') --help
-    if ($LASTEXITCODE -ne 0) { throw "The installed Hub help command exited with code $LASTEXITCODE." }
+    $fixturePath = Join-Path $work 'sea-acceptance-tasks.json'
+    $fixtureTimestamp = '2026-12-05T00:00:00.000Z'
+    $fixtureTasks = foreach ($taskId in @('mcp-fixture-allow', 'mcp-fixture-deny')) {
+        @{
+            id = $taskId
+            title = 'fixture'
+            owner = 'fixture'
+            project = 'fixture'
+            status = '準備済'
+            nextAction = 'fixture'
+            updatedAt = $fixtureTimestamp
+            deadline = $null
+            sourceUrl = $null
+            progressThread = $null
+            progressRef = $null
+            verifiedAt = $null
+            completionNote = ''
+            notes = ''
+        }
+    }
+    $fixture = @{
+        schemaVersion = 1
+        revision = 1
+        seededAt = $fixtureTimestamp
+        updatedAt = $fixtureTimestamp
+        sourceNote = 'synthetic'
+        sourceThread = 'https://example.invalid/'
+        tasks = $fixtureTasks
+        history = @()
+    }
+    [IO.File]::WriteAllText($fixturePath, (ConvertTo-Json -InputObject $fixture -Depth 5), $utf8)
+
+    # Give the SEA suite a child-only environment without runner credentials or PATH entries.
+    $seaTest = [Diagnostics.ProcessStartInfo]::new((Join-Path $nodeDir 'node.exe'))
+    $seaTest.UseShellExecute = $false
+    $seaTest.CreateNoWindow = $true
+    $seaTest.WorkingDirectory = $work
+    $seaTest.ArgumentList.Add('--test')
+    $seaTest.ArgumentList.Add((Join-Path $repo 'scripts/distribution/sea.test.mjs'))
+    $seaTest.Environment.Clear()
+    $seaTest.Environment['SystemRoot'] = $env:SystemRoot
+    $seaTest.Environment['TEMP'] = $work
+    $seaTest.Environment['TMP'] = $work
+    $seaTest.Environment['PATH'] = ''
+    $seaTest.Environment['HUB_SEA_TEST_EXE'] = Join-Path $pilotDir 'xpotato-hub.exe'
+    $seaTest.Environment['HUB_SEA_TEST_DATA'] = $fixturePath
+    $seaTest.Environment['HUB_SEA_TEST_MCP_DATA'] = $fixturePath
+    $seaProcess = [Diagnostics.Process]::Start($seaTest)
+    try {
+        $seaProcess.WaitForExit()
+        if ($seaProcess.ExitCode -ne 0) {
+            throw "Installed pilot SEA acceptance tests exited with code $($seaProcess.ExitCode)."
+        }
+    } finally {
+        $seaProcess.Dispose()
+    }
 
     # Add valid JSON whitespace so rewriting the empty store is detectable by hash.
     [IO.File]::AppendAllText($tasksPath, "`n  ")
