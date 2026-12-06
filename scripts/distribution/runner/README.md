@@ -81,3 +81,46 @@ pwsh -NoProfile -NonInteractive -File ./scripts/distribution/runner/measure-idle
 ```
 
 集計、サンプル上限、終了と中断、PID と実行ファイルの照合を検証します。Windows の実測スモークにはテストを実行している PowerShell プロセスを使い、2 秒間の JSON を出力します。Runner の待機性能を確認するには、登録済み Runner で別途 30 分計測します。
+
+### ホスト上での非対話計測と結果の回収
+
+標準出力を回収できなかった場合は、既存のローカルディレクトリの下に実行ごとの新しいパスを指定し、同じ条件で再計測します。`-EvidenceDirectory` を指定すると、そのパスを計測器が作成します。既存のパスへの追記や上書きは拒否します。同じオプションは対話時の `Measure-RunnerIdle` にも指定でき、標準出力の JSON は従来どおりです。
+
+LLM-01 の Windows ホスト上で、登録済みの専用パイロット Runner が正常待機していることを確認します。以下は PTY やリモート実行ツールのジョブを経由せず、ホストの PowerShell 7 で実行します。Runner は起動済みのものを使用し、計測器だけを独立した非表示プロセスとして起動します。`$evidenceParent` にはリポジトリ外に用意した既存のローカルディレクトリを指定してください。
+
+```powershell
+$repo = 'C:\path\to\Xpotato-Hub'
+$runnerPid = 12345
+$runnerExe = 'C:\path\to\xpotato-runner.exe'
+$evidenceParent = 'C:\path\to\existing-measurements'
+
+$runnerStart = (Get-Process -Id $runnerPid -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')
+$script = Join-Path $repo 'scripts\distribution\runner\measure-idle.ps1'
+$run = Join-Path $evidenceParent ("healthy-idle-" + [guid]::NewGuid().ToString('N'))
+$pwsh = (Get-Process -Id $PID -ErrorAction Stop).Path
+$measurement = Start-Process -FilePath $pwsh -WindowStyle Hidden -PassThru -WorkingDirectory $evidenceParent `
+    -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', ('"' + $script + '"'),
+        '-RunnerPid', $runnerPid, '-RunnerExecutablePath', ('"' + $runnerExe + '"'),
+        '-RunnerStartTime', $runnerStart, '-MeasurementKind', 'healthy-idle',
+        '-DurationSeconds', '1800', '-IntervalSeconds', '5', '-EvidenceDirectory', ('"' + $run + '"'))
+[pscustomobject]@{ MeasurementPid = $measurement.Id; EvidenceDirectory = $run }
+```
+
+表示された計測 PID とディレクトリはホスト内で控えます。別の PowerShell 7 セッションから次のコマンドで回収できます。`$repo` と `$run` を控えた絶対パスで設定してください。
+
+```powershell
+Import-Module (Join-Path $repo 'scripts\distribution\runner\measure-idle.psm1')
+Read-RunnerIdleEvidence -EvidenceDirectory $run | ConvertTo-Json -Depth 4
+```
+
+- `progress.jsonl` は開始時と有効サンプルごとに 1 行を書き、ファイルをディスクへフラッシュします。最大 1802 行です。最後の改行までを読み取り、末尾の書きかけの行は除外します。集計の確定前は `incomplete` として最後の有効サンプル件数と経過秒数を返します。開始記録では 0 件・経過秒数 `null` です。計測プロセスが終了済みで `incomplete` なら、確定前に中断しています。記録が 1 行も読めなければ `missing` です。
+- `result.json` は集計を同じディレクトリの `result.json.tmp` に書いてフラッシュし、名前を一度に変更して確定します。回収時は `result.json` を優先します。計測プロセス終了後に `.tmp` だけが残った場合は進捗を回収します。通常の中断や対象 PID 不在で集計まで進んだ場合は、確定ファイルに `interrupted` や `process-missing` が残ります。
+- 5 秒間隔の 30 分を待機基準に使うには、`result.json` の `status` が `completed`、`measured.elapsedSeconds` が 1800 以上、`sampleCount` が 361 であることを確認し、`baselineTarget.met` を読みます。計測中の接続と割り当ての状態は運用表示で確認します。
+- 共有用の `progress.jsonl` と `result.json` に PID、実行ファイルや設定のパス、認証情報、環境変数は記録しません。
+
+保存と回収の回帰テストを含めるには、既存の空のテスト専用ディレクトリを渡します。合成データで 30 分相当の件数、早期中断、異常終了、書きかけの末尾、既存の結果を保護する動作を確認します。
+
+```powershell
+pwsh -NoProfile -NonInteractive -File ./scripts/distribution/runner/measure-idle.test.ps1 `
+    -EvidenceTestRoot 'C:\path\to\existing-test-scratch'
+```
