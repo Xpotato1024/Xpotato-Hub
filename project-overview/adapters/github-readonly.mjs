@@ -1,4 +1,5 @@
 import {githubReviewFilesQuery, isGitHubRepositorySlug} from "../domain/github-review.mjs";
+import {isProjectV2NodeId, projectKey} from "../domain/project-origin.mjs";
 
 const ORIGIN = "https://api.github.com";
 const PAGE_SIZE = 100;
@@ -128,6 +129,44 @@ async function readBoundedJSON(response) {
     return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes.subarray(0, length)));
   } finally {
     reader.releaseLock();
+  }
+}
+
+const projectV2Query = `query ReadProjectV2($id: ID!) {
+  node(id: $id) {
+    __typename
+    ... on ProjectV2 { id title }
+  }
+}`;
+
+// The caller must supply a configured node ID and an existing, approved Projects read credential.
+// The repository-scoped PR/CI binding does not grant access to Projects.
+export async function readGitHubProjectV2({nodeId, token, fetchImpl = fetch} = {}) {
+  if (!isProjectV2NodeId(nodeId) || typeof token !== "string" || !/^[!-~]+$/.test(token)) {
+    return {status: "unknown", reason: "unconfigured"};
+  }
+  const unavailable = {status: "unknown", reason: "unavailable"};
+  try {
+    const response = await fetchImpl(ORIGIN + "/graphql", {
+      method: "POST",
+      headers: {authorization: "Bearer " + token, "content-type": "application/json"},
+      body: JSON.stringify({query: projectV2Query, variables: {id: nodeId}}),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return unavailable;
+    }
+    const body = await readBoundedJSON(response);
+    const node = body?.data?.node;
+    if (body?.errors !== undefined || node?.__typename !== "ProjectV2" || node.id !== nodeId ||
+        typeof node.title !== "string" || !node.title.trim() || node.title.length > 500 ||
+        node.title.includes(token)) return unavailable;
+    const project = {name: node.title, origin: {kind: "github-project-v2", nodeId}};
+    return {status: "read", project: {id: projectKey(project), ...project}};
+  } catch {
+    return unavailable;
   }
 }
 

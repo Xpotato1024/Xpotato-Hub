@@ -40,7 +40,7 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   const help = run(['--help']);
   assert.equal(help.status, 0);
   assert.equal(help.stdout, [
-    'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]',
+    'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '',
   ].join('\n'));
@@ -142,8 +142,8 @@ test('SEA executable serves scoped read-only MCP over stdio', { skip: !exe || !m
   assert.ok(mutation.error || mutation.result?.isError === true, 'Expected the mutation attempt to be rejected.');
 }));
 
-async function withServed(work, env, dataPath, check) {
-  const child = spawn(resolve(exe), ['--data', dataPath, '--port', '0'], {
+async function withServed(work, env, dataPath, check, extraArgs = []) {
+  const child = spawn(resolve(exe), ['--data', dataPath, '--port', '0', ...extraArgs], {
     cwd: work, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
   });
   const closed = new Promise(resolveClose => child.once('close', resolveClose));
@@ -153,8 +153,8 @@ async function withServed(work, env, dataPath, check) {
       once(output, 'line', { signal: AbortSignal.timeout(10_000) }),
       once(child, 'exit').then(([code]) => { throw new Error(`Executable exited before readiness (${code}).`); }),
     ]);
-    assert.match(line, /^Task desk: http:\/\/127\.0\.0\.1:\d+$/);
-    const base = line.slice('Task desk: '.length);
+    assert.match(line, /^Xpotato Hub: http:\/\/127\.0\.0\.1:\d+\/project\/$/);
+    const base = new URL(line.slice('Xpotato Hub: '.length)).origin;
     await check((path, options) => fetch(base + path, { signal: AbortSignal.timeout(5_000), ...options }));
   } finally {
     output.close();
@@ -165,7 +165,16 @@ async function withServed(work, env, dataPath, check) {
 
 async function assertServed(work, env, dataPath, expectedTasks) {
   await withServed(work, env, dataPath, async request => {
-    for (const path of ['/', '/app.mjs', '/model.mjs', '/style.css', '/api/tasks']) {
+    for (const method of ['GET', 'HEAD']) {
+      const root = await request('/', { method, redirect: 'manual' });
+      assert.equal(root.status, 302);
+      assert.equal(root.headers.get('location'), '/project/');
+    }
+    for (const path of ['/index.html', '/app.mjs', '/model.mjs']) {
+      assert.equal((await request(path)).status, 404, path);
+    }
+    for (const path of ['/management', '/management.mjs', '/style.css', '/api/tasks',
+      '/project/', '/project/app.mjs', '/project/ui/branch-diagram.mjs', '/project/ui/branch.css']) {
       const response = await request(path);
       assert.equal(response.status, 200, path);
       if (path === '/api/tasks') {
@@ -173,7 +182,10 @@ async function assertServed(work, env, dataPath, expectedTasks) {
         assert.ok(Array.isArray(tasks));
         if (expectedTasks !== undefined) assert.deepEqual(tasks, expectedTasks);
       } else {
-        assert.ok((await response.text()).length > 0, path);
+        const body = await response.text();
+        assert.ok(body.length > 0, path);
+        if (path === '/project/') assert.match(body, /合成データのみ/);
+        if (path === '/project/' || path === '/management') assert.doesNotMatch(body, /desk-link|タスクデスクへ/);
       }
     }
   });
@@ -260,6 +272,25 @@ test('SEA executable mounts task-scoped GitHub review only for a trusted reposit
 test('SEA executable serves the embedded UI and explicit data over IPv4 loopback', { skip: !exe || !data }, () => withTemp((work, env) => (
   assertServed(work, env, resolve(data))
 )));
+
+test('SEA executable accepts an explicit local display configuration without a Runner ledger', { skip: !exe }, () => withTemp(async (work, env) => {
+  const dataPath = join(work, 'empty tasks.json');
+  const profilePath = join(work, 'device profiles.json');
+  assert.equal(runExe(work, env, ['init', '--data', dataPath]).status, 0);
+  const original = readFileSync(new URL('../../test/fixtures/device-profiles.json', import.meta.url));
+  writeFileSync(profilePath, original, { flag: 'wx' });
+  const isolatedEnv = { SystemRoot: env.SystemRoot, TMP: env.TMP, TEMP: env.TEMP, PATH: '' };
+  await withServed(work, isolatedEnv, dataPath, async request => {
+    const response = await request('/api/local/runner-management');
+    assert.equal(response.status, 200);
+    const snapshot = await response.json();
+    assert.equal(snapshot.status, 'not-configured');
+    assert.equal(snapshot.endpoints.length, 4);
+    assert.equal(snapshot.endpoints[0].profile.kind, 'cloud');
+    assert.equal(snapshot.endpoints[1].profile.measurement.cpuPercent, 0);
+  }, ['--device-profiles', profilePath]);
+  assert.deepEqual(readFileSync(profilePath), original);
+}));
 
 test('SEA init creates a blank Hub file once and Web serves it', { skip: !exe }, () => withTemp(async (work, env) => {
   const dataPath = join(work, 'new hub.json');

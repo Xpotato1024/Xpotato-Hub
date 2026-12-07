@@ -1,5 +1,6 @@
 import { DEVICE, SIM } from "../simulation/fixtures.mjs";
-import { mapLocation, mapQuery } from "./map-route.mjs";
+import { mapLink, mapLocation, mapQuery, readMapRoute } from "./map-route.mjs";
+import { demoCatalog } from "./demo-catalog.mjs";
 export { mapLocation };
 
 const reviewFixtures = {sim: SIM, device: DEVICE};
@@ -16,8 +17,8 @@ export function reviewRoute(task, record) {
   return {repositoryId, prNumber, fixture: fixture ?? null};
 }
 
-export function reviewLocation(route, taskId, project) {
-  const query = mapQuery(taskId, project, "overview", "task");
+export function reviewLocation(route, taskId, project, detail) {
+  const query = detail ? new URLSearchParams(mapLink(detail).split("?")[1]) : mapQuery(taskId, project, "overview", "task");
   query.set("repo", route.repositoryId);
   query.set("pr", String(route.prNumber));
   return "./review.html?" + query;
@@ -26,19 +27,23 @@ export function reviewLocation(route, taskId, project) {
 /** Resolve bookmarks against the same map observation used to build the link. */
 export function reviewEntry(query, tasks, readRecord) {
   const task = tasks.find(item => item.id === query.get("task"));
-  const project = query.get("project");
+  const requestedProject = query.get("project");
+  const known = new Set(tasks.map(item => item.projectId));
+  const included = [...new Set(requestedProject?.split(",").filter(id => known.has(id)))];
+  const project = requestedProject === "*" ? "*" : included.join(",");
   const view = query.get("view");
-  const source = task && (project === "*" || task.projectId === project) &&
-    (view === "overview" || view === "progress" || view === "relations" ||
-      (view === "agents" && query.get("scope") === "task")) ? task : null;
-  const back = source ? mapLocation(source.id, project, "overview", "task") : "./index.html";
+  const current = query.get("f") === "1" ? readMapRoute(query, tasks, [...demoCatalog.projectsById.values()], demoCatalog) : null;
+  const legacySource = task && (project === "*" || included.includes(task.projectId)) &&
+    (view === "overview" || view === "progress" || view === "relations") ? task : null;
+  const source = current ? (current.mode === "task" ? task : null) : legacySource;
+  const back = source ? (current ? mapLink(current) : mapLocation(source.id, project, "overview", "task")) : "./index.html";
   const route = source && reviewRoute(source, readRecord(source));
   const matches = route && query.get("repo") === route.repositoryId && query.get("pr") === String(route.prNumber);
   const sample = query.get("sample");
   // An example requires an explicit sample link. Never substitute another PR.
   const example = sample === "sim" && !query.has("repo") && !query.has("pr");
   const fixture = example ? "sim" : (matches && !sample ? route.fixture : null);
-  const sampleQuery = source ? mapQuery(source.id, project, "overview", "task") : new URLSearchParams();
+  const sampleQuery = source ? new URLSearchParams(back.split("?")[1]) : new URLSearchParams();
   sampleQuery.set("sample", "sim");
   return {source, back, route: matches ? route : null, example,
     target: fixture ? reviewFixtures[fixture] : null, sampleHref: "./review.html?" + sampleQuery};

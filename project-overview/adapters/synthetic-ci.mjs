@@ -13,13 +13,17 @@ const plans = [
 ];
 
 export function syntheticCI(start, now) {
-  const targets = [], snapshots = [], remediations = [], history = [];
+  const targets = [], snapshots = [], remediations = [], history = [], reviewDecisions = [];
   for (const [index, [repositoryId, taskId, pr, scenario]] of plans.entries()) {
     const sha = (index + 1).toString(16).repeat(40);
     const target = {source:"synthetic-actions", taskId, repositoryId, pr, revision:"pr-head",
       sha, headSha:sha, baseSha:"b".repeat(40), workflow:"overview-tests", runId:`demo-${index}`, attempt:1,
       snapshotVersion:1};
     targets.push(target);
+    if (taskId === "HUB-027") reviewDecisions.push({
+      source:"synthetic-review", taskId, repositoryId, pr, revision:target.revision, sha,
+      decision:"changes", observedAt:start - 10_000,
+    });
     if (scenario === "required" || scenario === "excluded") {
       target.runId = null;
       target.attempt = null;
@@ -59,5 +63,5 @@ export function syntheticCI(start, now) {
       }
     }
   }
-  return {targets, snapshots, remediations, history};
+  return {targets, snapshots, remediations, history, reviewDecisions};
 }

@@ -1,0 +1,69 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readTask} from "../application/progress.mjs";
+import {demoFrame, tasks} from "../demo.mjs";
+import {esc} from "./project-label.mjs";
+import {demoCatalog} from "../application/demo-catalog.mjs";
+import {taskLabelHTML} from "./task-label.mjs";
+import {taskProgressHTML} from "./task-progress.mjs";
+
+test("scoped demo trials reuse the Agents cards and native nested disclosures", () => {
+  const task = tasks.find(item => item.id === "HUB-024");
+  const frame = demoFrame(0);
+  const html = taskProgressHTML([task], {
+    now: frame.now,
+    renderTaskLabel: item => taskLabelHTML(item, demoCatalog),
+    runsForTask: item => readTask(frame, item).activity.runs.map(run =>
+      ({run, evidence:frame.agentCardEvidence.get(run.runKey)})),
+    taskDetailHref: () => './index.html?task=HUB-024&view=overview&mode=task',
+  });
+
+  assert.match(html, /aria-label="進捗"/);
+  const [, summary, body] = html.match(/<details class="agent-task-group" data-task-id="HUB-024" data-detail-key="task-progress:HUB-024"><summary class="task-progress-summary" data-focus-key="task-progress:HUB-024:summary">([\s\S]+?)<\/summary>([\s\S]+)/);
+  assert.match(summary, /hub-task-title">進行パネル <span class="hub-task-id">HUB-024<\/span><\/strong><span class="hub-task-scope">[\s\S]+GitHub Projects<\/span>/);
+  assert.equal(summary.split(task.title).length - 1, 1);
+  assert.match(summary, /role="img" aria-label="実行 2件。試行順に 実行中、承認待ち"/);
+  assert.match(summary, /data-trial-shape="play"[^]*data-trial-shape="pause"/);
+  assert.doesNotMatch(summary, />実行 2件/);
+  assert.doesNotMatch(summary, /<(a|button|input|details)\b/);
+  assert.doesNotMatch(html, /\b(onkeydown|tabindex|aria-expanded|role="button")\b/);
+  assert.match(body, /<a class="agent-task-focus" href="\.\/index\.html\?task=HUB-024&amp;view=overview&amp;mode=task" data-focus-key="task-progress:HUB-024:link"/);
+  assert.equal((body.match(/class="agent-entry agent-row"/g) ?? []).length, 2);
+  assert.match(body, /OpenAI \/ GPT-6\.2 sol @LLM-01/);
+  assert.match(body, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
+  assert.match(body, /<dt>役割<\/dt><dd>テスト<\/dd>/);
+  assert.match(body, /class="agent-checkpoint-line"[^>]+data-interval="underway"/);
+  const innerKeys = Array.from(body.matchAll(/<details data-detail-key="([^"]+)"><summary data-focus-key="\1:summary">実行の詳細<\/summary>/g), match => match[1]);
+  assert.equal(new Set(innerKeys).size, 2);
+  assert.doesNotMatch(html, /HUB-026/);
+});
+
+test("the canonical task identity groups repeat inputs and keeps separate no-run tasks with the same label", () => {
+  const first = {key:'repo/a:"123"', title:"<タスク>"};
+  const second = {key:"repo/b:123", title:"<タスク>"};
+  const projected = [];
+  const html = taskProgressHTML([first, second, {...first}], {
+    taskIdentity: task => task.key,
+    renderTaskLabel: task => "<strong>" + esc(task.title) + "</strong>",
+    runsForTask: task => {
+      projected.push(task.key);
+      return task === first ? [] : undefined;
+    },
+  });
+
+  assert.deepEqual(projected, [first.key, second.key]);
+  assert.equal((html.match(/role="img" aria-label="実行の記録はありません"/g) ?? []).length, 2);
+  assert.equal((html.match(/class="trial-marker trial-marker-empty"/g) ?? []).length, 2);
+  assert.doesNotMatch(html, /data-trial-shape=/);
+  assert.equal((html.match(/>実行の記録はありません。</g) ?? []).length, 2);
+  assert.equal((html.match(/>&lt;タスク&gt;</g) ?? []).length, 2);
+  assert.match(html, /data-detail-key="task-progress:repo\/a:&quot;123&quot;"/);
+  assert.match(html, /data-detail-key="task-progress:repo\/b:123"/);
+  assert.doesNotMatch(html, /agent-row|agent-task-focus/);
+});
+
+test("an empty task scope has its own empty state", () => {
+  const unexpected = () => assert.fail("empty scopes have no task projections");
+  assert.equal(taskProgressHTML([], {renderTaskLabel: unexpected, runsForTask: unexpected}),
+    '<section class="agent-map task-progress" aria-label="進捗"><p class="agent-empty">この範囲にタスクはありません。</p></section>');
+});

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>端末・作業管理 | Xpotato Hub</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/project/styles.css">
+  <link rel="stylesheet" href="/project/ui/hub-header.css">
+  <script type="module" src="/management.mjs"></script>
+</head>
+<body class="management-page">
+  <a class="skip-link" href="#main-content">本文へ移動</a>
+  <header class="hub-header mast">
+    <div class="hub-header-row">
+      <a id="hub-logo" class="hub-logo" href="/project/">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><rect x="2" y="2" width="20" height="20" rx="5"/><path d="m8 8 8 8m0-8-8 8"/></svg>
+        <span>Xpotato Hub</span>
+      </a>
+      <button id="filter-toggle" class="hub-control hub-icon-button" type="button" aria-label="プロジェクトを絞り込む"
+        aria-haspopup="dialog" aria-controls="project-filter" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>
+      </button>
+      <button id="settings-toggle" class="hub-control hub-icon-button" type="button" aria-label="設定メニュー"
+        aria-haspopup="dialog" aria-controls="settings-drawer" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
+      </button>
+    </div>
+  </header>
+  <main id="main-content" class="management-layout" tabindex="-1">
+    <div class="management-heading">
+      <div>
+        <h1>端末・作業管理</h1>
+      </div>
+      <button id="management-reload" class="hub-control" type="button">再読込</button>
+    </div>
+    <p id="management-status" role="status">端末情報を読み込んでいます…</p>
+    <div id="management-endpoints"></div>
+  </main>
+  <dialog id="project-filter" class="hub-dialog hub-filter" aria-labelledby="filter-title">
+    <div class="hub-dialog-heading">
+      <h2 id="filter-title">絞り込み</h2>
+      <button id="filter-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <div id="filter-fields"></div>
+    <div class="hub-filter-actions">
+      <button id="filter-reset" class="hub-control" type="button">リセット</button>
+      <button id="filter-apply" class="hub-control" type="button">適用</button>
+    </div>
+  </dialog>
+  <dialog id="settings-drawer" class="hub-dialog hub-drawer" aria-labelledby="settings-title">
+    <div class="hub-dialog-heading">
+      <h2 id="settings-title">設定メニュー</h2>
+      <button id="settings-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <nav aria-label="画面を移動"><ul id="settings-links"></ul></nav>
+  </dialog>
+</body>
+</html>

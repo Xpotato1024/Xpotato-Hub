@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
+import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
+import { projectAsset } from '../../project-overview/browser-assets.mjs';
+import { projectIds } from '../../project-overview/application/project-selection.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -11,7 +14,7 @@ const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', reposit
 
 const reviewMount = '/local-review';
 
-export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo } = {}) {
+export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   let writing = false;
   return http.createServer(async (req, res) => {
@@ -22,6 +25,16 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
     try {
+      if (req.url.startsWith('/project/')) {
+        const asset = projectAsset(req.url);
+        if (!asset) return reply(404, '{"error":"見つかりません"}');
+        if (!['GET', 'HEAD'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        const [filename, type] = asset;
+        return reply(200, req.method === 'HEAD' ? '' : await readFile(new URL('project-overview/' + filename, repositoryRoot)), type);
+      }
       if (req.url.startsWith(`${reviewMount}/`)) {
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');
@@ -48,7 +61,34 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
         return await reviewHandler(req, res, target);
       }
       const url = new URL(req.url, `http://${host}`);
+      if (['/management', '/management.mjs', '/api/local/runner-management'].includes(url.pathname)) {
+        const snapshotRequest = url.pathname === '/api/local/runner-management';
+        const scope = url.searchParams.get('project');
+        const selected = projectIds(scope ?? '*', runnerProjects);
+        const validFilter = snapshotRequest && !req.url.includes('#') && url.searchParams.size === 1 && scope !== null
+          && (scope === '*' || scope === '' || selected.length === scope.split(',').length);
+        if (req.url !== url.pathname && !(validFilter && req.url.startsWith(url.pathname + '?'))) {
+          return reply(404, '{"error":"見つかりません"}');
+        }
+        if (!['GET', 'HEAD'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        if ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
+          || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))) {
+          return reply(403, '{"error":"別originからのアクセスはできません"}');
+        }
+        if (snapshotRequest) {
+          return reply(200, req.method === 'HEAD' ? '' :
+            JSON.stringify(await readRunnerSnapshot(runnerSnapshotPath, selected, deviceProfilesPath)));
+        }
+        const [filename, type] = url.pathname === '/management'
+          ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];
+        if (url.pathname === '/management') res.setHeader('X-Hub-Local-Management', 'available');
+        return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, filename)), `${type}; charset=utf-8`);
+      }
       if (url.pathname === '/api/tasks' && req.method === 'GET') {
+        res.setHeader('X-Hub-Local-Management', 'available');
         const data = await loadData(dataPath);
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
         return reply(200, JSON.stringify(data));
@@ -63,10 +103,14 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
         try { return reply(200, JSON.stringify(await (url.pathname === '/api/execution' ? execute : mutate)(dataPath, JSON.parse(Buffer.concat(chunks).toString('utf8'))))); } finally { writing = false; }
       }
       if (!['GET', 'HEAD'].includes(req.method)) return reply(405, '{"error":"不正なmethod"}');
-      const files = { '/': ['index.html', 'text/html'], '/app.mjs': ['app.mjs', 'text/javascript'], '/model.mjs': ['model.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
-      const entry = files[url.pathname];
-      if (!entry) return reply(404, '{"error":"見つかりません"}');
-      reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, entry[0])), `${entry[1]}; charset=utf-8`);
+      if (req.url === '/') {
+        res.writeHead(302, { ...headers, Location: '/project/' });
+        return res.end();
+      }
+      if (url.pathname === '/style.css') {
+        return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, 'style.css')), 'text/css; charset=utf-8');
+      }
+      return reply(404, '{"error":"見つかりません"}');
     } catch (e) { reply(e.status || 400, JSON.stringify({ error: e.message })); }
   });
 }
@@ -79,11 +123,13 @@ export async function loadLocalReviewOptions() {
   return { reviewHandler: createOverviewRequestHandler({ reviewRepo }), reviewRepo };
 }
 
-export async function startServer() {
+export async function startServer(deviceProfilesPath) {
   const port = Number(process.env.PORT || 4317);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
   await loadData(defaultDataPath);
-  const server = createServer(defaultDataPath, await loadLocalReviewOptions());
-  server.listen(port, '127.0.0.1', () => console.log(`Task desk: http://localhost:${port} (loopback only)`));
+  const server = createServer(defaultDataPath, {
+    ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
+  });
+  server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });
 }
