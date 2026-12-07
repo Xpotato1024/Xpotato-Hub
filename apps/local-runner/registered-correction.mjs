@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { basename, join, relative, sep } from 'node:path';
+import { basename, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createSupervisedCorrection } from '../local-hub/supervised-correction.mjs';
-import { correctionIsFresh, correctionRelease } from './git-contract.mjs';
+import { correctionIsFresh, correctionRelease, isReviewBridgeRelease } from './git-contract.mjs';
+import { fields } from './protocol.mjs';
 import { runCodex } from './runner.mjs';
+import { httpsEndpoint } from './transport.mjs';
+import { identity, inside, inspect, localPath } from './workspace-paths.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -65,7 +67,7 @@ export function registeredCorrectionInvocation({ executable, checkout, codexHome
 }
 
 export function createRegisteredCorrection({ workId, release: localRelease, checkout, git, codex,
-  codexHome, temp, mxcConfirmed, before, after }) {
+  codexHome, temp, mxcConfirmed, before, after, verifyLocalPaths = () => {} }) {
   const release = correctionRelease(localRelease);
   if (mxcConfirmed !== true || ![before, after].every(value => typeof value === 'string' && value.isWellFormed() &&
       !/[^\P{Cc}\t\n]|^\uFEFF/u.test(value) && Buffer.byteLength(value) <= 16 * 1024) ||
@@ -83,9 +85,11 @@ export function createRegisteredCorrection({ workId, release: localRelease, chec
     },
     async complete(binding, prepared, signal) {
       if (!isDeepStrictEqual(prepared, await inspection.prepare(binding)) ||
-          signal?.aborted || !correctionIsFresh(release, Date.now())) {
+          signal?.aborted || !correctionIsFresh(binding, Date.now())) {
         return { status: 'verification-failed' };
       }
+      verifyLocalPaths();
+      if (signal?.aborted || !correctionIsFresh(binding, Date.now())) return { status: 'verification-failed' };
       const run = await runCodex(invocation, signal, output => {
         const events = output.trim().split(/\r?\n/u).map(line => JSON.parse(line));
         const completed = events.some(event => event.type === 'turn.completed') &&
@@ -96,10 +100,52 @@ export function createRegisteredCorrection({ workId, release: localRelease, chec
       if (run.status !== 'completed' || signal?.aborted) return { status: 'verification-failed' };
       const measured = await inspection.verify(binding, prepared);
       if (!measured) return { status: 'verification-failed' };
-      const bytes = await readFile(join(checkout, file));
-      if (digest(bytes) !== measured.fileSha256) return { status: 'verification-failed' };
       return { status: 'verified', headSha: measured.preEditHeadSha, changedPaths: measured.changedPaths,
-        fileBytes: bytes.length, fileSha256: measured.fileSha256, diffSha256: measured.diffSha256 };
+        fileBytes: release.expectedBytes, fileSha256: measured.fileSha256, diffSha256: measured.diffSha256 };
     },
+  };
+}
+
+// A local operator approves the immutable fields before Hub assigns the release window.
+// Only that window comes from the queue. The listener independently checks its ledger.
+export function createConfiguredCorrection(config, configPath) {
+  const settings = config.registeredCorrection;
+  fields(settings, ['scope', 'checkout', 'git', 'temp', 'mxcConfirmed', 'before', 'after']);
+  if (process.platform !== 'win32' || httpsEndpoint(config.url).hostname !== '127.0.0.1' ||
+      config.gitPreflight !== undefined || config.workspaceBudgetBytes !== undefined) {
+    throw new Error('Registered correction requires a dedicated native Windows loopback Runner configuration');
+  }
+  const { scope, before, after, mxcConfirmed } = settings;
+  // Put the sentinels first so extra time fields in local approval can be rejected.
+  const untimed = { releasedAt: 0, expiresAt: 1, ...scope };
+  const release = correctionRelease(untimed);
+  if (!isReviewBridgeRelease(release) || Object.hasOwn(scope, 'releasedAt') || Object.hasOwn(scope, 'expiresAt') ||
+      config.fingerprint !== release.fingerprint) {
+    throw new Error('Expected an exact local review approval for this Runner certificate');
+  }
+  const [checkout, git, temp, codex, codexHome] =
+    [settings.checkout, settings.git, settings.temp, config.executable, config.codexHome].map(localPath);
+  const protectedPaths = [configPath, config.caFile, config.certFile, config.keyFile, git, codex].map(localPath);
+  if ([checkout, temp].some(root => protectedPaths.some(path => inside(root, path)) ||
+      [config.workspaceRoot, config.stateDir, codexHome].some(path => inside(root, path) || inside(path, root)))) {
+    throw new Error('Expected a separate correction checkout and temporary directory');
+  }
+  // The Git inspector pins the native Git executable's identity itself.
+  const checks = [[checkout, 'isDirectory'], [temp, 'isDirectory'],
+    [codex, 'isFile'], [codexHome, 'isDirectory']].map(([path, type]) =>
+    ({ path, type, id: identity(inspect(path, type)) }));
+  const verifyLocalPaths = () => {
+    for (const { path, type, id } of checks) {
+      if (identity(inspect(path, type)) !== id) throw new Error('Registered correction local paths changed');
+    }
+  };
+  const adapter = createRegisteredCorrection({ release, checkout, git, codex, codexHome, temp,
+    mxcConfirmed, before, after, verifyLocalPaths });
+  const workId = release.attemptId.slice('correction:'.length);
+  return task => {
+    const candidate = correctionRelease(task.release);
+    if (task.workId !== workId ||
+        !isDeepStrictEqual({ ...candidate, releasedAt: 0, expiresAt: 1 }, release)) return null;
+    return { ...adapter, workId, release: candidate };
   };
 }

@@ -255,9 +255,9 @@ Runner は MXC の `workspace-write` で公式 Codex を起動します。承認
 - `HUB_REVIEW_REGISTERED_REPO_ID` に既存 Git grant の論理リポジトリ ID
 - `HUB_REVIEW_REGISTERED_EXPECTED_BYTES` に承認済み完成ファイルの UTF-8 バイト数
 
-連携を組み込むローカルの Runner リスナーは `createRunnerServer` の `checkReviewBridge` にレビュー受付の同名メソッドを接続します。そのメソッドの最後の引数には Hub と同じタスク台帳の読取関数を渡します。開始時に現在の PR を再観測し、対象リポジトリ、PR、base、head と両台帳の割当を照合します。Runner 側にも送出内容と完全に一致する既存のローカル承認が必要です。通常の Runner CLI に連携を有効化する設定は追加していません。
+Windows 配布版では、[Hub の修正専用リスナー](../../scripts/distribution/README.md#windows-版で使えるレビュー機能)と [Runner のローカル承認](../../scripts/distribution/runner/README.md)を明示設定します。開始と初回結果受理の前に現在の PR を再観測し、対象リポジトリ、PR、base、head と両台帳の割当を照合します。Runner は起動時に読み込んだ承認と完全に一致する試行だけを扱います。
 
-応答が途切れた場合は、同じ本文で `dispatch-registered` を再送します。レビュー台帳に保留中の送出を残し、同じキューと割当を照合してから取得可能にします。送出から5分で開始期限を迎えます。開始済みの作業が不明な場合は既存の Runner 調停手順で正確な割当を扱います。
+応答が途切れた場合は、同じ本文で `dispatch-registered` を再送します。レビュー台帳に保留中の送出を残し、同じキューと割当を照合してから取得可能にします。送出から5分で開始と初回結果登録の期限を迎えます。開始済みの作業が不明な場合は既存の Runner 調停手順で正確な割当を扱います。
 
 `finish-registered` は同じ試行を指定します。台帳に受理された Runner 結果を、専用 checkout で独立に測った差分とファイル SHA-256、およびその時点の PR 観測と照合します。Runner の登録・Git grant が有効な場合だけ同じレビュー試行に完了レシートを記録します。自動テストは架空 PR と登録情報を使い、ローカル Git のテキスト編集を模擬します。
 

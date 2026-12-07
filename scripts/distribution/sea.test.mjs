@@ -291,7 +291,7 @@ test('SEA executable serves the embedded UI and explicit data over IPv4 loopback
   assertServed(work, env, resolve(data))
 )));
 
-test('SEA Web rejects registered Runner configuration before extracting or opening data', { skip: !exe }, () => withTemp((work, env) => {
+test('SEA Web rejects incomplete registered Runner configuration without serving data', { skip: !exe }, () => withTemp((work, env) => {
   const dataPath = join(work, 'tasks.json');
   assert.equal(runExe(work, env, ['init', '--data', dataPath]).status, 0);
   const original = readFileSync(dataPath);
@@ -299,9 +299,9 @@ test('SEA Web rejects registered Runner configuration before extracting or openi
     ['--data', dataPath, '--port', '0']);
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
-  const [message, ...warnings] = result.stderr.split(/\r?\n/u);
-  assert.equal(message, 'Registered Runner review is unsupported by the Windows Hub executable.');
-  assertSeaStderr(warnings.join('\n'));
+  const message = 'Could not configure registered Runner review. Check the complete local bridge configuration.';
+  assert.ok(result.stderr.split(/\r?\n/u).includes(message));
+  assertSeaStderr(result.stderr.replace(message + '\n', ''));
   assert.deepEqual(readFileSync(dataPath), original);
   assert.deepEqual(readdirSync(work), ['tasks.json']);
 }));

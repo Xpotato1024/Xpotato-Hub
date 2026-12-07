@@ -1,5 +1,6 @@
 'use strict';
 const { createRequire } = require('node:module');
+const { once } = require('node:events');
 const { getAsset, getAssetKeys, isSea } = require('node:sea');
 const { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -64,15 +65,19 @@ async function main(args) {
   if (!mcp && !init && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
-  if (!mcp && Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name))) {
-    return fail('Registered Runner review is unsupported by the Windows Hub executable.');
-  }
+  const registered = !mcp && Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name));
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();
   const signals = mcp ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
   let work;
+  let bridge;
+  const servers = [];
+  const listen = async (server, port) => {
+    servers.push(server);
+    await once(server.listen({ host: '127.0.0.1', port }), 'listening');
+  };
   let error = 'Could not unpack or load the embedded application.';
   try {
     work = mkdtempSync(join(tmpdir(), 'hub-sea-run-'));
@@ -99,9 +104,17 @@ async function main(args) {
     await loadData(dataPath);
     if (shutdown.signal.aborted) return;
 
-    error = 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
-    const reviewOptions = await loadLocalReviewOptions();
+    error = registered
+      ? 'Could not configure registered Runner review. Check the complete local bridge configuration.'
+      : 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
+    const reviewOptions = await loadLocalReviewOptions({ requireRegistered: registered });
     if (shutdown.signal.aborted) return;
+    if (registered) {
+      const { createRegisteredReviewListener } = fromApp('./registered-review-listener.mjs');
+      bridge = createRegisteredReviewListener(dataPath, reviewOptions);
+      await listen(bridge.server, bridge.port);
+      if (shutdown.signal.aborted) return;
+    }
 
     error = 'Could not serve the application on the requested loopback port.';
     const server = createServer(dataPath, {
@@ -109,17 +122,20 @@ async function main(args) {
       runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
       deviceProfilesPath: options.deviceProfilesPath,
     });
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.once('close', resolve);
-      server.listen({ host: '127.0.0.1', port: options.port, signal: shutdown.signal }, () => {
-        console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
-      });
-    });
+    await listen(server, options.port);
+    const lifetime = Promise.race(servers.map(server => once(server, 'close', { signal: shutdown.signal })));
+    if (!shutdown.signal.aborted) {
+      console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
+      if (bridge) console.log(`Registered Runner HTTPS: https://127.0.0.1:${bridge.server.address().port}/runner/v1/`);
+    }
+    await lifetime.catch(error => { if (error.name !== 'AbortError') throw error; });
   } catch {
     fail(error);
   } finally {
     try {
+      await Promise.all(servers.filter(server => server.listening).map(server =>
+        new Promise(resolve => server.close(resolve))));
+      bridge?.closeQueue();
       if (work) rmSync(work, { recursive: true, force: true });
     } catch {
       fail('Could not remove the temporary application files.');

@@ -345,7 +345,16 @@ for (const outcome of ['complete', 'revoked', 'stale-base']) {
         const request = async (action, body) => {
           if (action === 'claim') return queue.claim(identity, undefined, undefined, body.correctionProfile, true);
           if (action === 'start') return queue.start(identity, body.workId, body.attemptId, undefined, check);
-          const response = queue.result(identity, body.workId, body.attemptId, body.result, false, true);
+          if (loseResult) {
+            f.observation.baseSha = 'e'.repeat(40);
+            try {
+              await assert.rejects(queue.result(identity, body.workId, body.attemptId, body.result, false, check), { status: 409 });
+              assert.equal(queue.inspect().tasks[0].result, null);
+            } finally {
+              f.observation.baseSha = baseSha;
+            }
+          }
+          const response = await queue.result(identity, body.workId, body.attemptId, body.result, false, check);
           if (loseResult) {
             loseResult = false;
             throw new Error('Simulated lost Runner result response');

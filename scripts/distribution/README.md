@@ -14,9 +14,12 @@ The executable embeds the same server and web assets used by the source app. It 
 
 ## Windows 版で使えるレビュー機能
 
-Web 版では、明示設定したリポジトリのローカルレビュー画面を表示できます。レビュー受付と手動修正の検証に必要な `correction-revision.mjs`、`supervised-correction.mjs` などは配布アセットに含まれません。レビュー受付、手動修正の検証、登録 Runner への送出は、配布 exe では利用できません。
+Web 版では、明示設定したリポジトリのローカルレビュー画面、レビュー受付、修正検証を利用できます。登録 Runner への修正送出には、[登録 Runner の設定](../../apps/local-runner/README.md#レビュー受付台帳との連携)と、以下のローカル起動設定が必要です。
 
-Web 起動時に `HUB_REVIEW_REGISTERED_*` が設定されている場合は、台帳を開く前に終了コード `1` で終了します。登録 Runner 連携を設定しない通常の起動では、localhost のスケジュール管理を利用できます。Runner 側の範囲は [Windows x64 Runner の単体ビルド](runner/README.md) を参照してください。
+- `HUB_REVIEW_REGISTERED_PORT` に修正専用 HTTPS ポート
+- `HUB_REVIEW_REGISTERED_TLS_KEY` と `HUB_REVIEW_REGISTERED_TLS_CERT` に既存のサーバー鍵と証明書の絶対パス
+
+通常起動では修正専用リスナーは無効です。設定が揃うと Hub は Web と修正専用 mTLS の両方の待受先を表示します。どちらも `127.0.0.1` に固定されます。設定が不完全なら終了コード `1` で終了します。修正専用リスナーは定期実行を起動せず、通常作業の取得・開始・結果受理を拒否します。Runner 側の設定と合成検証は [Windows x64 Runner の単体ビルド](runner/README.md) を参照してください。
 
 ## ローカルの読み取り専用 MCP
 

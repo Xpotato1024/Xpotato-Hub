@@ -11,7 +11,7 @@ import { createRunnerServer } from '../../../apps/local-runner/transport.mjs';
 export const arithmeticBrief = sumBrief('17, 25');
 export const fixtureEnvironment = dir => ({ SystemRoot: process.env.SystemRoot, PATH: '', TEMP: dir, TMP: dir });
 
-function certificate(openssl, env) {
+export function certificate(openssl, env) {
   const pem = execFileSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
     '-noenc', '-days', '1', '-subj', '/CN=runner-sea-fixture',
     '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', '-', '-out', '-'],

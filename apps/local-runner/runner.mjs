@@ -126,9 +126,9 @@ async function postResult(request, outbox, envelope) {
 }
 
 export async function runOnce(request, outbox, launch, {
-  reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, clock = Date.now,
+  reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, selectCorrection, clock = Date.now,
 } = {}) {
-  const approved = correction && correctionRelease(correction.release);
+  const correctionMode = Boolean(correction || selectCorrection);
   const stopped = { state: 'stopped' };
   let replayed = 0;
   for (const envelope of outbox.pending()) {
@@ -137,12 +137,15 @@ export async function runOnce(request, outbox, launch, {
     replayed++;
   }
   if (signal?.aborted) return stopped;
-  const task = await request('claim', approved ? { correctionProfile: CORRECTION_PROFILE }
+  const task = await request('claim', correctionMode ? { correctionProfile: CORRECTION_PROFILE }
     : reviewEnabled ? { reviewProfile: REVIEW_PROFILE }
     : launchGit ? { gitProfile: GIT_PROFILE } : undefined);
   if (signal?.aborted) return stopped;
   if (task === null) return { state: 'idle', replayed };
-  const release = approved ? correctionRelease(task?.release) : null;
+  const release = correctionMode ? correctionRelease(task?.release) : null;
+  if (selectCorrection) correction = selectCorrection(task);
+  if (release && !correction) fail(403, 'Correction assignment does not match local approval');
+  const approved = correction && correctionRelease(correction.release);
   const review = reviewEnabled && task?.profile === REVIEW_PROFILE;
   const git = launchGit && !reviewEnabled && task?.profile === GIT_PROFILE;
   const scope = release ? gitScope(approved.repoId) : git ? gitScope(task.scope?.repoId) : review ? REVIEW_SCOPE : SCOPE;

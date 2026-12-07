@@ -1,18 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
+import { posix } from 'node:path';
 import vm from 'node:vm';
 
-// Keep this allowlist explicit. The launcher extracts each asset by its flat filename.
+// Keep the two source directories and their relative imports intact.
 export const runnerAssets = [
   'cli.mjs', 'runner.mjs', 'transport.mjs', 'sqlite.mjs', 'protocol.mjs',
   'watch.mjs', 'document-review.mjs', 'git-preflight.mjs', 'git-contract.mjs',
-  'workspace-inventory.mjs', 'workspace-paths.mjs', 'workspace-allocation.mjs',
-];
+  'workspace-inventory.mjs', 'workspace-paths.mjs', 'workspace-allocation.mjs', 'registered-correction.mjs',
+].map(name => 'local-runner/' + name).concat('local-hub/supervised-correction.mjs');
 
-export const runnerSource = new URL('../../../apps/local-runner/', import.meta.url);
+export const runnerSource = new URL('../../../apps/', import.meta.url);
 
 export function verifyRunnerAssets(assets = runnerAssets) {
-  const pending = ['cli.mjs'];
+  const pending = ['local-runner/cli.mjs'];
   const visited = new Set();
   for (const name of pending) {
     if (visited.has(name)) continue;
@@ -24,10 +25,10 @@ export function verifyRunnerAssets(assets = runnerAssets) {
     const imports = module.moduleRequests?.map(({ specifier }) => specifier) ?? module.dependencySpecifiers;
     for (const specifier of imports) {
       if (isBuiltin(specifier)) continue;
-      if (!/^\.\/[\w-]+\.mjs$/u.test(specifier)) {
-        throw new Error(`Unsupported Runner SEA static import ${specifier} in ${name}; expected a flat .mjs asset.`);
+      if (!/^(?:\.\/|\.\.\/local-(?:hub|runner)\/)[\w-]+\.mjs$/u.test(specifier)) {
+        throw new Error(`Unsupported Runner SEA static import ${specifier} in ${name}.`);
       }
-      pending.push(specifier.slice(2));
+      pending.push(posix.join(posix.dirname(name), specifier));
     }
   }
   const extra = assets.filter(name => !visited.delete(name));

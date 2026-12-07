@@ -6,9 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 import { browserAssets } from '../../project-overview/browser-assets.mjs';
 
-const assets = [
+export const hubAssets = [
   'apps/local-hub/server.mjs',
+  'apps/local-hub/correction-revision.mjs',
+  'apps/local-hub/registered-review-listener.mjs',
   'apps/local-hub/review-intake.mjs',
+  'apps/local-hub/supervised-correction.mjs',
   'apps/review-acceptance-fixture/correction-queue.mjs',
   'apps/local-hub/runner-management.mjs',
   'apps/local-hub/schedule-management.mjs',
@@ -16,6 +19,8 @@ const assets = [
   'apps/local-runner/protocol.mjs',
   'apps/local-runner/document-review.mjs',
   'apps/local-runner/git-contract.mjs',
+  'apps/local-runner/git-preflight.mjs',
+  'apps/local-runner/transport.mjs',
   'apps/local-runner/schedule.mjs',
   'apps/local-runner/sqlite.mjs',
   'apps/local-runner/storage.mjs',
@@ -64,7 +69,7 @@ function build() {
       main: fileURLToPath(new URL('./launcher.cjs', import.meta.url)),
       output,
       execArgvExtension: 'none',
-      assets: Object.fromEntries(assets.map(path => [path, join(repo, path)])),
+      assets: Object.fromEntries(hubAssets.map(path => [path, join(repo, path)])),
     }), { flag: 'wx' });
     const result = spawnSync(process.execPath, ['--build-sea', config], { cwd: work, stdio: 'ignore' });
     if (result.status !== 0) throw new Error('SEA build failed. Check Node.js compatibility and source files.');
@@ -75,9 +80,11 @@ function build() {
   }
 }
 
-try {
-  build();
-} catch (error) {
-  console.error(error.code ? 'Build failed. Check the output directory, permissions, and existing executable.' : error.message);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    build();
+  } catch (error) {
+    console.error(error.code ? 'Build failed. Check the output directory, permissions, and existing executable.' : error.message);
+    process.exitCode = 1;
+  }
 }

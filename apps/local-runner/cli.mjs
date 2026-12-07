@@ -11,6 +11,7 @@ import { createGitPreflight } from './git-preflight.mjs';
 import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs';
 import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
+import { createConfiguredCorrection } from './registered-correction.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
   node cli.mjs <absolute Runner config JSON> workspace-config
@@ -28,7 +29,8 @@ function readConfig(path, localOnly = false) {
   if (localOnly) inspect(configPath, 'isFile');
   const data = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/u, ''));
   const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'codexHome', 'workspaceRoot', 'stateDir'];
-  const optional = ['gitPreflight', 'workspaceBudgetBytes'].filter((name) => Object.hasOwn(data ?? {}, name));
+  const optional = ['gitPreflight', 'workspaceBudgetBytes', 'registeredCorrection']
+    .filter((name) => Object.hasOwn(data ?? {}, name));
   fields(data, ['url', ...paths, ...optional]);
   for (const name of paths) absolute(data[name]);
   return data;
@@ -47,7 +49,8 @@ function prepareOutbox(config) {
   if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
     throw new Error('Use a fixed Codex .exe path');
   }
-  const path = join(config.stateDir, runnerOutboxName(config));
+  const name = runnerOutboxName(config);
+  const path = join(config.stateDir, config.registeredCorrection === undefined ? name : 'correction-' + name);
   try {
     closeSync(openSync(path, 'wx', 0o600));
   } catch (error) {
@@ -101,6 +104,8 @@ async function main([configPath, command, ...extra]) {
     return;
   }
   if (running) {
+    const selectCorrection = config.registeredCorrection === undefined ? undefined
+      : createConfiguredCorrection(config, localPath(configPath));
     const launchGit = config.gitPreflight === undefined ? undefined : createGitPreflight(config.gitPreflight);
     const outbox = prepareOutbox(config);
     const controller = new AbortController();
@@ -109,7 +114,7 @@ async function main([configPath, command, ...extra]) {
     try {
       const { signal } = controller;
       const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
-        launchGit, signal, beforeCodexStart: allocation.checkAttempt,
+        launchGit, signal, beforeCodexStart: allocation.checkAttempt, selectCorrection,
       });
       const report = (outcome) => console.log(JSON.stringify(outcome));
       const outcome = command === 'watch' ? await watchRunner(step, { signal, report }) : await step();

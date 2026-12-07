@@ -20,7 +20,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の実行ファイル検証に失敗' }
 
 実行端末では Node.js は不要です。前景で `& $Runner --help`、または `& $Runner $Config status` のように、`$Runner` に exe、`$Config` に Runner 設定 JSON の絶対パスを指定します。接続先 HTTPS オリジン、CA、端末証明書と秘密鍵は既存の [Runner パイロット手順](../../../apps/local-runner/README.md) に従います。`run` と `watch` には既存設定で指定した別途用意済みの `codex.exe`、専用の Codex ホーム、ジョブ用ワークスペース、Runner 状態ディレクトリが必要です。招待は `join` の標準入力に渡します。
 
-配布 exe の `run` と `watch` は、登録 Runner のレビュー修正用アダプターを読み込みません。標準の `hub.mjs serve` も、修正開始時に台帳と PR を照合する `checkReviewBridge` を接続しません。レビューから送出された登録修正は独自のソース連携とローカル承認を要し、配布版の運用対象外です。
+登録修正を使う場合は専用の Runner 設定を用意し、`url` に [Windows Hub の修正専用 mTLS リスナー](../README.md#windows-版で使えるレビュー機能)の `https://127.0.0.1:<port>` を指定します。既存の登録と対象リポジトリの Git grant が必要です。
+
+設定 JSON の `registeredCorrection` に次を記入します。
+
+| 項目 | 値 |
+| --- | --- |
+| `scope` | `runner`、`fingerprint`、`repoId`、`taskId`、`attemptId`、`repositoryId`、`prId`、`number`、`baseSha`、`headSha`、`file`、`expectedBytes`、`expectedSha256`。レビュー受付の対象と一致する値 |
+| `checkout`、`git`、`temp` | 専用のクリーンなローカル Git checkout、固定のネイティブ Git exe、専用一時ディレクトリの絶対パス |
+| `before`、`after` | 承認した変更前と変更後の全文。UTF-8・LF。完成時のバイト数と SHA-256 は `scope` の値に一致させる |
+| `mxcConfirmed` | [既存の MXC 確認手順](../../../apps/local-runner/README.md#登録済み-runner-に修正を引き渡す契約の試験)を満たした場合だけ `true` |
+
+`scope.attemptId` は `correction:<scopeId>` です。レビュー受付で対象の `scopeId` を確認してから設定します。リリース時刻と期限は Hub が決めます。専用設定では `gitPreflight` と `workspaceBudgetBytes` を省略します。通常作業の設定には `registeredCorrection` を指定しません。
+
+`& $Runner $Config watch` を前景で起動し、運用者がレビュー受付から対象を明示送出します。Runner は起動時に読み込んだ 1 試行だけを承認し、固定のアダプターで修正して結果を Hub に返します。Hub が受理した結果は `finish-registered` で独立検証し、レビュー台帳へ記録します。
 
 通常の `node --test` でも、SEA の固定アセット一覧が Runner CLI の静的 import と再エクスポートの推移的な依存関係に過不足なく一致することを確認します。exe を指定した場合は、子プロセスの PATH を空にして `--help` に `workspace-inventory` が表示されることと、相対パスの設定や不正な試行 ID を終了コード `1` で拒否することを確認します。
 
@@ -38,6 +51,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の Git・算術・作業フォルダ�
 ```
 
 スモークは `127.0.0.1` の空きポートで Hub の HTTPS サーバーを起動します。使い捨ての SQLite 台帳、当日限りのテスト用証明書、架空の linked worktree を用意し、PATH を空にした Runner exe で登録・実行・結果返却を確認します。Git 事前確認では固定パスの実 Git を起動し、Hub に記録された HEAD と、作業ツリー・Git 管理ファイルの検査前後の内容と更新時刻を照合します。算術では Codex の代わりに、標準入力の架空課題 `17, 25` を確認して JSONL で `42` を返すテスト専用 exe を使います。実行時に使うファイルはすべて `$Scratch` の下に生成し、Git と算術の検証用ディレクトリはヘルパーの終了時に削除します。
+
+登録修正の配布経路も、同じ登録済み一時領域で次のように検証できます。
+
+```powershell
+$env:HUB_GIT_TEST_EXE = $Git
+$env:HUB_OPENSSL_TEST_EXE = $OpenSSL
+& $Node26 --test scripts/distribution/registered-review.test.mjs
+```
+
+この試験は、GitHub の応答だけを合成するテスト用 Hub exe、ビルド済み Runner exe、模擬エディター exe、架空の Git checkout と mTLS 証明書を使います。明示送出からレビュー台帳の完了レシートまでと、認可・スコープ不一致の拒否を検証します。実 Codex と MXC の受入試験は別途行います。
 
 算術の結果を Hub が受領し `run` が終了した後、同じ試行 ID で `workspace-inventory` を呼び出します。作業フォルダーが `residual-unverified`、ローカルの試行記録が `no-attempt-record` と報告され、ファイルの内容と更新時刻が変わらないことを確認します。取得可能な架空の登録修正を台帳に置いた場合は、配布 exe の `run` が `idle` を返し、試行が未開始のままで作業フォルダーも増えないことを確認します。状態 DB と同名の `-journal` 補助ファイルを置いた場合は終了コード `1` と固定のエラーを確認します。
 

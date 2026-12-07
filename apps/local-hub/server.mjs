@@ -188,8 +188,9 @@ export function createServer(dataPath = defaultDataPath, {
   });
 }
 
-export async function loadLocalReviewOptions() {
+export async function loadLocalReviewOptions({ requireRegistered = false } = {}) {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
+  if (requireRegistered && reviewRepo === undefined) throw new Error('Expected a local review repository');
   if (reviewRepo === undefined) return {};
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
   const { createOverviewRequestHandler, createGitHubReviewReader } =
@@ -209,7 +210,7 @@ export async function loadLocalReviewOptions() {
   const approvedBytes = process.env.HUB_REVIEW_REGISTERED_EXPECTED_BYTES;
   const correctionEnabled = [checkout, executable, file, expectedSha256].some(value => value !== undefined);
   const registeredEnabled = [queuePath, runner, fingerprint, repoId, approvedBytes].some(value => value !== undefined);
-  if (registeredEnabled && (!intakeEnabled || !correctionEnabled || typeof queuePath !== 'string' ||
+  if ((registeredEnabled || requireRegistered) && (!intakeEnabled || !correctionEnabled || typeof queuePath !== 'string' ||
       !isAbsolute(queuePath) || !/^(?:0|[1-9][0-9]{0,4})$/.test(approvedBytes ?? ''))) {
     throw new Error('登録 Runner 連携にはローカルレビュー受付、修正検証、既存キューの設定が必要です');
   }
@@ -233,6 +234,7 @@ export async function loadLocalReviewOptions() {
       openQueue: () => openExistingCorrectionQueue(queuePath) };
   }
   return { reviewHandler, reviewRepo,
+    openRegisteredQueue: registered?.openQueue,
     reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered }) };
 }
 

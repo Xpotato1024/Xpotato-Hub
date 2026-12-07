@@ -1,8 +1,8 @@
 'use strict';
-const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { getAsset, getAssetKeys, isSea } = require('node:sea');
 
 function main(args) {
@@ -17,11 +17,13 @@ function main(args) {
 
   const work = mkdtempSync(join(tmpdir(), 'runner-sea-run-'));
   try {
-    // The build supplies flat filenames from its fixed source allowlist.
+    // The build supplies the paths from its fixed source allowlist.
     for (const name of getAssetKeys()) {
-      writeFileSync(join(work, name), Buffer.from(getAsset(name)), { flag: 'wx' });
+      const path = join(work, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, Buffer.from(getAsset(name)), { flag: 'wx' });
     }
-    const entry = join(work, 'cli.mjs');
+    const entry = join(work, 'local-runner', 'cli.mjs');
     // The CLI reads the original argv, stdin and environment. Its static imports
     // load synchronously, so the embedded sources can be removed after startup.
     createRequire(entry)(entry);

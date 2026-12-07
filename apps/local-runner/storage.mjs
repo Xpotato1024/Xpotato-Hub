@@ -520,13 +520,14 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         return assignment({ ...task, claim_receipt: receipt }, snapshot, git, release);
       });
     },
-    start(identity, workId, attemptId, checkCorrection, checkBridgeCorrection) {
+    start(identity, workId, attemptId, checkCorrection, checkBridgeCorrection, correctionOnly = false) {
       const commit = (checkedRelease, observationDeadline, fresh) => {
         const outcome = tx((now) => {
           const row = authorized(identity, now);
           const task = owned(workId, attemptId, row.runner);
           const release = correctionFor(task);
           const bridged = isReviewBridgeRelease(release);
+          if (correctionOnly && !bridged) fail(403, 'Expected the registered review assignment');
           if (release && (typeof (bridged ? checkBridgeCorrection : checkCorrection) !== 'function' ||
             (bridged && !bridgeReady(workId)) || !correctionApproved(row, release))) fail(403, 'Correction is not approved');
           if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
@@ -566,12 +567,14 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         return commit(candidate.release, observationDeadline, confirmed);
       })();
     },
-    result(identity, workId, attemptId, result, correctionEnabled = false, bridgeEnabled = false) {
-      return tx((now) => {
+    result(identity, workId, attemptId, result, correctionEnabled = false, checkBridge, correctionOnly = false) {
+      const commit = (checkedRelease, observationDeadline, fresh) => tx((now) => {
         const row = authorized(identity, now);
         const task = owned(workId, attemptId, row.runner);
         const release = correctionFor(task);
-        if (release && (!(isReviewBridgeRelease(release) ? bridgeEnabled && bridgeReady(workId) : correctionEnabled) ||
+        const bridged = isReviewBridgeRelease(release);
+        if (correctionOnly && !bridged) fail(403, 'Expected the registered review assignment');
+        if (release && (!(bridged ? typeof checkBridge === 'function' && bridgeReady(workId) : correctionEnabled) ||
           !correctionApproved(row, release))) fail(403, 'Correction is not approved');
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
         const git = gitFor(task);
@@ -588,10 +591,26 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           : snapshot ? encodeReviewResult(result, snapshot) : encodeResult(result, task.brief);
         if (task.result !== null && task.result !== payload) fail(409, 'Conflicting result');
         if (task.result === null) {
+          if (bridged) {
+            if (!correctionIsFresh(release, now)) fail(409, 'Correction release is not fresh');
+            if (!checkedRelease) return { release };
+            if (JSON.stringify(release) !== JSON.stringify(checkedRelease) ||
+                performance.now() >= observationDeadline || !fresh(now)) {
+              fail(409, 'Pull request observation expired before result');
+            }
+          }
           run('UPDATE tasks SET result = ?, completed_at = ? WHERE work_id = ?', payload, now, workId);
         }
         return { workId, attemptId, completedAt: task.completed_at ?? now };
       });
+      const candidate = commit();
+      if (!candidate.release) return candidate;
+      return (async () => {
+        const observationDeadline = performance.now() + 5000;
+        const fresh = await checkBridge(Object.freeze(candidate.release));
+        if (typeof fresh !== 'function') fail(409, 'Current pull request did not confirm the correction result');
+        return commit(candidate.release, observationDeadline, fresh);
+      })();
     },
     inspect() {
       return {
