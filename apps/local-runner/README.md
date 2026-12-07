@@ -242,7 +242,24 @@ $Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
 
 Runner は MXC の `workspace-write` で公式 Codex を起動します。承認昇格、ツールのネットワーク、シェルを無効にし、Hub と GitHub の資格情報を子プロセスの環境に渡しません。Codex の完了イベントに加え、独立測定で HEAD、許可パス、バイト数、完成ファイルと差分の SHA-256 が確認できた場合にだけ検証済みの結果を返します。実編集に失敗すると試験は失敗します。
 
-この試験での人の許可は明示的な opt-in と固定のローカル承認で与えます。レビュー受付台帳の明示送出を `releaseCorrection` に接続し、同じレビュー試行の取消と独立した完了レシートを両方の台帳で照合する統合は残っています。通常の Hub と Runner CLI では、この試験モードは無効です。
+この試験での人の許可は明示的な opt-in と固定のローカル承認で与えます。通常の Runner CLI では試験モードは無効です。
+
+### レビュー受付台帳との連携
+
+登録 Runner への送出は、レビュー受付の直接送出または解決済みの補足による送出の後、localhost の運用者経路で `dispatch-registered` を明示した場合に限ります。本文には既存の `taskId`、`scopeId`、`attemptId`、`baseSha`、`headSha` を指定します。ブラウザーの送出操作だけで Runner は起動しません。従来の手動修正を選ぶ場合は `start-correction` を使います。同一の試行で両方の開始はできません。
+
+連携を有効にするには、既存のレビュー受付と手動修正の検証設定に加え、以下を設定します。
+
+- `HUB_REVIEW_REGISTERED_QUEUE_DB` に既存 Runner 台帳の正規絶対パス
+- `HUB_REVIEW_REGISTERED_RUNNER` と `HUB_REVIEW_REGISTERED_FINGERPRINT` に登録済み Runner 名と証明書の SHA-256 指紋
+- `HUB_REVIEW_REGISTERED_REPO_ID` に既存 Git grant の論理リポジトリ ID
+- `HUB_REVIEW_REGISTERED_EXPECTED_BYTES` に承認済み完成ファイルの UTF-8 バイト数
+
+連携を組み込むローカルの Runner リスナーは `createRunnerServer` の `checkReviewBridge` にレビュー受付の同名メソッドを接続します。そのメソッドの最後の引数には Hub と同じタスク台帳の読取関数を渡します。開始時に現在の PR を再観測し、対象リポジトリ、PR、base、head と両台帳の割当を照合します。Runner 側にも送出内容と完全に一致する既存のローカル承認が必要です。通常の Runner CLI に連携を有効化する設定は追加していません。
+
+応答が途切れた場合は、同じ本文で `dispatch-registered` を再送します。レビュー台帳に保留中の送出を残し、同じキューと割当を照合してから取得可能にします。送出から5分で開始期限を迎えます。開始済みの作業が不明な場合は既存の Runner 調停手順で正確な割当を扱います。
+
+`finish-registered` は同じ試行を指定します。台帳に受理された Runner 結果を、専用 checkout で独立に測った差分とファイル SHA-256、およびその時点の PR 観測と照合します。Runner の登録・Git grant が有効な場合だけ同じレビュー試行に完了レシートを記録します。自動テストは架空 PR と登録情報を使い、ローカル Git のテキスト編集を模擬します。
 
 ## 自動試験と配布候補
 

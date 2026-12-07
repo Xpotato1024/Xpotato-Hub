@@ -217,6 +217,7 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
           attempt = { ...attempt, status: 'abandoned', abandonedAt: now };
         } else if (assignment && !assignment.approved) {
           registered.state = 'not-approved';
+          if (assignment.result) attempt = { ...attempt, status: 'abandoned', abandonedAt: now };
         } else if (assignment?.result && evidence && fresh?.(now) && assignment.startedAt !== null &&
             assignment.completedAt >= assignment.startedAt && assignment.startedAt >= release.releasedAt &&
             assignment.startedAt < release.expiresAt && assignment.result.status === 'verified' &&
@@ -435,9 +436,14 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           rejected = error.retryable !== true;
         }
       }
-      return findAssignment(current => transactRegistered('sync-registered', {
+      const synced = findAssignment(current => transactRegistered('sync-registered', {
         assignment: current, queueId, release, evidence, fresh, rejected,
       }));
+      // The Runner may claim only after the review ledger durably records its exact assignment.
+      if (body.operation === 'dispatch-registered' && synced.attempt.registered.state === 'queued') {
+        queue.activateCorrectionBridge(scope.scopeId, release, synced.attempt.registered.assignmentId);
+      }
+      return synced;
     } finally {
       queue.close();
     }

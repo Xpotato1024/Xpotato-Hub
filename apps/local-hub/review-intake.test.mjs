@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { link, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createGitHubReviewReader, createOverviewRequestHandler } from '../../project-overview/server.mjs';
@@ -13,6 +14,10 @@ import { initReviewIntake, createReviewIntake } from './review-intake.mjs';
 import { createServer } from './server.mjs';
 import { viewRejection } from './tailnet-view.mjs';
 import { createSupervisedCorrection } from './supervised-correction.mjs';
+import { CORRECTION_PROFILE as RUNNER_CORRECTION_PROFILE } from '../local-runner/git-contract.mjs';
+import { runOnce } from '../local-runner/runner.mjs';
+import { openOutbox } from '../local-runner/sqlite.mjs';
+import { openExistingCorrectionQueue, openHub } from '../local-runner/storage.mjs';
 
 const taskId = 'review-task';
 const reviewRepo = 'fixture-owner/review';
@@ -79,10 +84,11 @@ async function fixture(t, { app = false } = {}) {
       { ...observation, observedAt: Date.now(), expiresAt: Date.now() + 5000 };
     return override ? { ...actual, ...override } : actual;
   };
-  const start = async ({ correction, ...options } = {}) => {
+  const start = async ({ correction, registered, ...options } = {}) => {
+    const reviewIntake = createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered });
     const server = createServer(dataPath, {
       reviewHandler: createOverviewRequestHandler({ readReview }), reviewRepo,
-      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }), ...options,
+      reviewIntake, ...options,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -108,7 +114,8 @@ async function fixture(t, { app = false } = {}) {
       }, (error, stdout, stderr) => error ? reject(new Error(stderr || stdout)) : resolve(JSON.parse(stdout)));
       child.stdin.end(JSON.stringify(body));
     });
-    return { call, cli, close, origin };
+    const checkReviewBridge = (...args) => reviewIntake.checkReviewBridge(...args, () => ({ tasks: [task] }));
+    return { call, cli, close, origin, checkReviewBridge };
   };
   return { start, observation, temp, onObserve: callback => { beforeObserve = callback; },
     failApp: callback => { failApp = callback; } };
@@ -234,7 +241,7 @@ async function correctionFixture(t, options) {
   hub.observation.headSha = head;
   const correction = createSupervisedCorrection({ checkout, executable: gitExecutable, repositoryId: '20',
     file: 'verification.txt', expectedSha256: hash(correctedText) });
-  const start = () => hub.start({ correction });
+  const start = registered => hub.start({ correction, registered });
   const server = await start();
   const exact = { ...scope, headSha: head };
   const inspect = (client = server) => client.call('operator', { ...exact, operation: 'inspect' });
@@ -243,8 +250,155 @@ async function correctionFixture(t, options) {
   const call = (operation, fields = {}, client = server) => client.call('operator', { ...command, operation, ...fields });
   assert.equal((await server.call('browser', { ...command, operation: 'submit', feedback })).status, 200);
   const release = () => server.call('browser', { ...command, operation: 'direct' });
-  return { ...hub, start, startPeer: () => hub.start(), server, checkout, path, head, git: inCheckout,
+  return { ...hub, start, startPeer: () => hub.start(), server, checkout, path, head, git: inCheckout, correction,
     call, release, inspect, command };
+}
+
+for (const outcome of ['complete', 'revoked', 'stale-base']) {
+  test(`registered review bridge recovers dispatch and handles ${outcome}`,
+    gitRequired, async t => {
+      const f = await correctionFixture(t);
+      const queuePath = join(f.temp, 'queue.db');
+      openHub(queuePath).close();
+      const runner = 'fixture-runner';
+      const fingerprint = Array(32).fill('AA').join(':');
+      const repoId = 'fixture-repo';
+      const identity = { fingerprint, validFrom: 0 };
+      // Synthetic enrollment rows exercise the store without issuing any credentials.
+      const db = new DatabaseSync(queuePath);
+      try {
+        const until = Date.now() + 3_600_000;
+        db.prepare('INSERT INTO invitations VALUES (?, ?, ?)').run(runner, 'unused-fixture', until);
+        db.prepare('INSERT INTO runners VALUES (?, ?, ?, ?)').run(runner, fingerprint, until, 'active');
+      } finally {
+        db.close();
+      }
+      let loseDispatch = true;
+      const policy = { runner, fingerprint, repoId, expectedSha256: hash(correctedText),
+        expectedBytes: Buffer.byteLength(correctedText), openQueue() {
+          const queue = openExistingCorrectionQueue(queuePath);
+          const dispatch = queue.releaseCorrection;
+          return { ...queue, releaseCorrection(...args) {
+            const result = dispatch(...args);
+            if (loseDispatch) {
+              loseDispatch = false;
+              throw new Error('Simulated lost response after queue commit');
+            }
+            return result;
+          } };
+        } };
+      const first = await f.start(policy);
+      const attemptId = `correction:${f.command.scopeId}`;
+      const dispatch = (client, fields = {}) => f.call('dispatch-registered', { attemptId, ...fields }, client);
+      assert.equal((await dispatch(f.server)).status, 403);
+      assert.equal((await first.call('browser', { ...f.command, operation: 'dispatch-registered', attemptId })).status, 400);
+      assert.equal((await dispatch(first)).status, 409);
+      const unresolved = { ...supplement, unresolved: ['Which text?'] };
+      assert.equal((await f.call('supplement', { supplement: unresolved })).body.attempt, null);
+      assert.equal((await dispatch(first)).status, 409);
+      assert.equal((await f.call('supplement', { supplement })).body.attempt.attemptId, attemptId);
+      assert.equal((await dispatch(first, { attemptId: `${attemptId}x` })).status, 409);
+      assert.equal((await dispatch(first, { baseSha: 'e'.repeat(40) })).status, 409);
+      assert.equal((await dispatch(first)).status, 403);
+      const queue = openExistingCorrectionQueue(queuePath);
+      try {
+        assert.equal(queue.inspect().tasks.length, 0);
+        queue.approveGit(runner, fingerprint, repoId);
+        assert.equal((await dispatch(first)).status, 503);
+        const [enqueued] = queue.inspect().tasks;
+        assert.equal(enqueued.release.baseSha, baseSha);
+        assert.equal(enqueued.release.headSha, f.head);
+        assert.equal(enqueued.release.attemptId, attemptId);
+        assert.equal(queue.claim(identity, undefined, undefined, RUNNER_CORRECTION_PROFILE), null);
+        assert.equal(queue.claim(identity, undefined, undefined, RUNNER_CORRECTION_PROFILE, true), null);
+        assert.equal(await first.checkReviewBridge(enqueued.release, enqueued.workId, enqueued.attemptId,
+          queue.correctionQueueId()), null);
+        await first.close();
+        const restarted = await f.start(policy);
+        const replacementPath = join(f.temp, 'replacement.db');
+        const replacement = openHub(replacementPath);
+        try {
+          const wrongQueue = await f.start({ ...policy, openQueue: () => openExistingCorrectionQueue(replacementPath) });
+          assert.equal((await dispatch(wrongQueue)).status, 409);
+          assert.equal(replacement.inspect().tasks.length, 0);
+        } finally {
+          replacement.close();
+        }
+        const replay = await dispatch(restarted);
+        assert.equal(replay.status, 200);
+        assert.equal(replay.body.attempt.registered.assignmentId, enqueued.attemptId);
+        assert.equal(replay.body.attempt.registered.state, 'queued');
+        assert.equal((await f.call('start-correction', { attemptId })).status, 409);
+        assert.equal(queue.inspect().tasks.length, 1);
+        const check = release => restarted.checkReviewBridge(release, enqueued.workId, enqueued.attemptId,
+          queue.correctionQueueId());
+        queue.claim(identity, undefined, undefined, RUNNER_CORRECTION_PROFILE, true);
+        assert.throws(() => queue.start(identity, enqueued.workId, enqueued.attemptId, () => true), { status: 403 });
+        f.observation.baseSha = 'e'.repeat(40);
+        await assert.rejects(queue.start(identity, enqueued.workId, enqueued.attemptId, undefined, check), { status: 409 });
+        f.observation.baseSha = baseSha;
+        assert.equal(queue.inspect().tasks[0].startedAt, null);
+        const outboxPath = join(f.temp, 'worker.db');
+        let workerOutbox = openOutbox(outboxPath);
+        let writes = 0;
+        let loseResult = true;
+        const request = async (action, body) => {
+          if (action === 'claim') return queue.claim(identity, undefined, undefined, body.correctionProfile, true);
+          if (action === 'start') return queue.start(identity, body.workId, body.attemptId, undefined, check);
+          const response = queue.result(identity, body.workId, body.attemptId, body.result, false, true);
+          if (loseResult) {
+            loseResult = false;
+            throw new Error('Simulated lost Runner result response');
+          }
+          return response;
+        };
+        const edit = { workId: enqueued.workId, release: enqueued.release, prepare: f.correction.prepare,
+          async complete(binding, prepared) {
+            writes++;
+            await writeFile(f.path, correctedText);
+            const measured = await f.correction.verify(binding, prepared);
+            return { status: 'verified', headSha: measured.preEditHeadSha, changedPaths: measured.changedPaths,
+              fileBytes: policy.expectedBytes, fileSha256: measured.fileSha256, diffSha256: measured.diffSha256 };
+          } };
+        const run = () => runOnce(request, workerOutbox, () => assert.fail('Unexpected model launch'), { correction: edit });
+        try {
+          await assert.rejects(run(), /lost Runner result/);
+          workerOutbox.close();
+          workerOutbox = openOutbox(outboxPath);
+          assert.deepEqual(await run(), { state: 'idle', replayed: 1 });
+        } finally {
+          workerOutbox.close();
+        }
+        assert.equal(writes, 1);
+        assert.equal(f.git('status', '--porcelain'), ' M verification.txt\n');
+        const finish = () => f.call('finish-registered', { attemptId }, restarted);
+        if (outcome === 'revoked') f.onObserve(() => { queue.revoke(runner); });
+        if (outcome === 'stale-base') f.observation.baseSha = 'e'.repeat(40);
+        const completed = await finish();
+        assert.equal(completed.status, 200);
+        f.observation.baseSha = baseSha;
+        assert.deepEqual(await finish(), completed);
+        assert.equal(completed.body.attempt.attemptId, attemptId);
+        assert.equal(completed.body.attempt.registered.assignmentId, enqueued.attemptId);
+        if (outcome !== 'complete') {
+          assert.equal(completed.body.state, 'released');
+          assert.equal(completed.body.attempt.status, 'abandoned');
+          assert.equal(completed.body.attempt.registered.state, outcome === 'revoked' ? 'not-approved' : 'rejected');
+          assert.equal(completed.body.attempt.receipt, undefined);
+        } else {
+          assert.equal(completed.body.state, 'acknowledged');
+          const receipt = completed.body.attempt.receipt;
+          assert.equal(receipt.registered.attemptId, enqueued.attemptId);
+          assert.equal(receipt.acknowledgement.actorId, runner);
+          assert.equal(receipt.fileSha256, hash(correctedText));
+          assert.equal(receipt.diffSha256, hash(f.git('diff', '--no-ext-diff', '--no-textconv', '--no-color',
+            '--binary', 'HEAD', '--', 'verification.txt')));
+        }
+        assert.equal(queue.inspect().tasks.length, 1);
+      } finally {
+        queue.close();
+      }
+    });
 }
 
 test('supervised release binds the attempt before start and survives replay by an unconfigured peer',
