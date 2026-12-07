@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { encodeResult, expectedAnswer, PROFILE, SCOPE, sumBrief } from '../apps/local-runner/protocol.mjs';
+import { runOnce } from '../apps/local-runner/runner.mjs';
 import { applyCorrection } from '../apps/review-acceptance-fixture/correction-queue.mjs';
 import { smokeLocalGitHub } from './github-local-smoke.mjs';
 
@@ -17,6 +20,9 @@ const applicationId = 0x48554246; // HUBF
 const sha = /^[0-9a-f]{40}$/;
 const id = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 const fail = reason => ({ status: 'fail', reason, mergeAuthorized: false });
+const revisionId = (baseSha, headSha) => `pr-1:${baseSha}:${headSha}`;
+const sameObservationScope = (left, right) =>
+  left.installationId === right.installationId && left.patchSha256 === right.patchSha256;
 
 function openLedger(path, initialize) {
   if (initialize) closeSync(openSync(path, 'wx', 0o600));
@@ -38,8 +44,8 @@ function openLedger(path, initialize) {
   }
 }
 
-function dispatch(db, baseSha, headSha, commandId, feedback, evidence, clock) {
-  const reviewId = `pr-1:${baseSha}:${headSha}`;
+function queueCorrection(db, baseSha, headSha, commandId, feedback, evidence) {
+  const reviewId = revisionId(baseSha, headSha);
   const locator = { projectId, repositoryId, taskId };
   const current = { ...locator, prId, reviewId, reviewedRevision: 1, baseSha, headSha };
   // The preceding attempt is a synthetic submission reference for this observed revision.
@@ -52,12 +58,7 @@ function dispatch(db, baseSha, headSha, commandId, feedback, evidence, clock) {
   const command = { ...locator, operation: 'queue', requestId: reviewId,
     commandId, target: current, feedback, releaseTo: recipientId };
 
-  db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;');
   try {
-    if (clock() >= evidence.expiresAt) {
-      db.exec('ROLLBACK');
-      return { ...evidence, status: 'fail', reason: 'stale-ci', handoffEligible: false };
-    }
     const rows = db.prepare('SELECT review_id, correction, attempt FROM handoffs').all();
     const queue = rows.map(row => JSON.parse(row.correction));
     const prior = rows.find(row => row.review_id === reviewId);
@@ -67,12 +68,17 @@ function dispatch(db, baseSha, headSha, commandId, feedback, evidence, clock) {
       ...current, repository, prNumber, attemptId: `correction:${reviewId}`, previousAttemptId: review.runId,
       fence: review.fence + 1, assignedTo: recipientId, status: 'assigned', executionStarted: false,
     };
-    if (!prior) db.prepare('INSERT INTO handoffs VALUES (?, ?, ?)')
-      .run(reviewId, JSON.stringify(state.at(-1)), JSON.stringify(attempt));
-    db.exec('COMMIT');
-    return { ...evidence, replay: Boolean(prior), release: result.releaseReceipt, attempt };
+    if (attempt.correctionEvidence && !sameObservationScope(attempt.correctionEvidence, evidence)) {
+      return fail('handoff-evidence-changed');
+    }
+    if (!attempt.correctionEvidence) {
+      attempt.correctionEvidence = evidence;
+      if (prior) db.prepare('UPDATE handoffs SET attempt = ? WHERE review_id = ?').run(JSON.stringify(attempt), reviewId);
+      else db.prepare('INSERT INTO handoffs VALUES (?, ?, ?)')
+        .run(reviewId, JSON.stringify(state.at(-1)), JSON.stringify(attempt));
+    }
+    return { status: 'pass', mergeAuthorized: false, replay: Boolean(prior), release: result.releaseReceipt, attempt };
   } catch (error) {
-    db.exec('ROLLBACK');
     if (['review or request ID conflict', 'command ID conflict', 'request unavailable'].includes(error.message)) {
       return fail('handoff-conflict');
     }
@@ -80,22 +86,69 @@ function dispatch(db, baseSha, headSha, commandId, feedback, evidence, clock) {
   }
 }
 
+// All Runner requests and its outbox stay in this transaction. The fixed
+// arithmetic worker has no I/O, so an interrupted transaction can run again.
+async function completeFixtureAttempt(db, reviewId, evidence, clock) {
+  const row = db.prepare('SELECT attempt FROM handoffs WHERE review_id = ?').get(reviewId);
+  if (!row) return fail('handoff-unavailable');
+  const attempt = JSON.parse(row.attempt);
+  if (!attempt.correctionEvidence) return fail('handoff-evidence-required');
+  if (!sameObservationScope(attempt.correctionEvidence, evidence)) return fail('handoff-evidence-changed');
+  const reply = (receipt, replay) => ({ status: 'pass', mergeAuthorized: false, replay, receipt });
+  if (attempt.receipt) return reply(attempt.receipt, true);
+
+  const brief = sumBrief('17, 25');
+  const runnerAttemptId = 'fixture-' + createHash('sha256').update(attempt.attemptId).digest('hex').slice(0, 48);
+  let startedAt;
+  let receipt;
+  const request = (operation, body) => {
+    if (operation === 'claim') {
+      return {
+        workId: taskId, attemptId: runnerAttemptId, profile: PROFILE, scope: SCOPE, brief, startedAt: null,
+        receipt: { status: 'claimed', requestId: runnerAttemptId, expectedRevision: 0, revision: 1 },
+      };
+    }
+    if (body.workId !== taskId || body.attemptId !== runnerAttemptId) throw new Error('Unexpected fixture attempt');
+    if (operation === 'start') {
+      startedAt = clock();
+      return { startedAt };
+    }
+    if (operation !== 'result' || startedAt === undefined) throw new Error('Unexpected fixture runner operation');
+    const completedAt = clock();
+    const result = JSON.parse(encodeResult(body.result, brief));
+    receipt = {
+      taskId, attemptId: attempt.attemptId, runnerAttemptId, fence: attempt.fence, profile: 'fixture-arithmetic',
+      startedAt, completedAt, result, evidence,
+    };
+    return { workId: taskId, attemptId: runnerAttemptId, completedAt };
+  };
+  const outbox = { pending: () => [], reserveStart: () => true, save() {}, ack() {} };
+  const outcome = await runOnce(request, outbox, task => ({
+    status: 'completed', answer: expectedAnswer(task.brief),
+  }));
+  if (outcome.state !== 'returned' || !receipt) throw new Error('Fixture completion unavailable');
+  const completed = { ...attempt, status: 'completed', executionStarted: true, receipt };
+  db.prepare('UPDATE handoffs SET attempt = ? WHERE review_id = ?').run(JSON.stringify(completed), reviewId);
+  return reply(receipt, false);
+}
+
 const usage = [
   'node scripts/github-fixture-handoff.mjs read BASE_SHA HEAD_SHA',
   'node scripts/github-fixture-handoff.mjs init ABSOLUTE_FIXTURE_DB',
   'node scripts/github-fixture-handoff.mjs inspect ABSOLUTE_FIXTURE_DB',
   'node scripts/github-fixture-handoff.mjs request-changes ABSOLUTE_FIXTURE_DB BASE_SHA HEAD_SHA COMMAND_ID FEEDBACK',
+  'node scripts/github-fixture-handoff.mjs run-next ABSOLUTE_FIXTURE_DB BASE_SHA HEAD_SHA',
 ].join('\n');
 
 export async function runFixtureHandoff(args, { env = process.env, fetchImpl, clock = Date.now } = {}) {
   const [operation, ...positionals] = args;
-  const arity = { read: 2, init: 1, inspect: 1, 'request-changes': 5 };
+  const arity = { read: 2, init: 1, inspect: 1, 'request-changes': 5, 'run-next': 3 };
   if (!Object.hasOwn(arity, operation) || positionals.length !== arity[operation]) return fail('usage');
   const [path] = positionals;
   if (operation !== 'read' && !isAbsolute(path)) return fail('usage');
 
   let evidence;
-  if (operation === 'read' || operation === 'request-changes') {
+  if (['read', 'request-changes', 'run-next'].includes(operation)) {
     const [baseSha, headSha, commandId, feedback] = operation === 'read' ? positionals : positionals.slice(1);
     if (!sha.test(baseSha) || !sha.test(headSha) || baseSha === headSha ||
         (operation === 'request-changes' && (!id.test(commandId) || !feedback.trim() || feedback.length > 2000))) {
@@ -105,8 +158,14 @@ export async function runFixtureHandoff(args, { env = process.env, fetchImpl, cl
     const observation = await smokeLocalGitHub([
       repository, String(prNumber), baseSha, headSha, 'integration-marker.txt', '--expected-visibility=public',
     ], { env, fetchImpl, clock, taskId, expectedOpenPullId: Number(prId), requireSinglePatch: true });
-    evidence = { ...observation, handoffEligible: observation.status === 'pass' };
-    if (operation === 'read' || evidence.status !== 'pass') return evidence;
+    // The strict smoke verdict remains intact. Correction uses the exact
+    // observation, including the policy verdict, without treating it as a permit.
+    const handoffEligible = observation.ci === 'observed' &&
+      observation.pull?.state === 'open' && observation.patch === 'observed';
+    evidence = { ...observation, handoffEligible };
+    if (operation === 'read' || !handoffEligible) {
+      return evidence.status === 'pass' && !handoffEligible ? { ...evidence, ...fail('ci-not-observed') } : evidence;
+    }
   }
 
   let db;
@@ -118,7 +177,20 @@ export async function runFixtureHandoff(args, { env = process.env, fetchImpl, cl
         .map(row => JSON.parse(row.attempt));
       return { status: 'pass', attempts, mergeAuthorized: false };
     }
-    return dispatch(db, ...positionals.slice(1), evidence, clock);
+    db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;');
+    try {
+      const currentTime = clock();
+      const result = currentTime < evidence.observedAt || currentTime >= evidence.expiresAt
+        ? { ...evidence, ...fail('stale-ci'), handoffEligible: false }
+        : operation === 'run-next'
+          ? await completeFixtureAttempt(db, revisionId(positionals[1], positionals[2]), evidence, clock)
+          : queueCorrection(db, ...positionals.slice(1), evidence);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   } catch {
     return fail('fixture-ledger-unavailable');
   } finally {

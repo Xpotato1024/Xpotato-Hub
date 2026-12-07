@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +30,36 @@ function parseSmokeOptions(args) {
   } catch {
     return null;
   }
+}
+
+function validPatch(patch) {
+  if (typeof patch !== 'string') return false;
+  let oldLines = 0;
+  let newLines = 0;
+  let hunk = false;
+  let previousLine = false;
+  let changed = false;
+  for (const line of patch.replace(/\n$/, '').split('\n')) {
+    const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?\r?$/.exec(line);
+    if (header) {
+      if (oldLines !== 0 || newLines !== 0) return false;
+      oldLines = Number(header[1] ?? 1);
+      newLines = Number(header[2] ?? 1);
+      hunk = true;
+      previousLine = false;
+    } else if (line === '\\ No newline at end of file' && previousLine) {
+      previousLine = false;
+    } else {
+      const prefix = line[0];
+      if (!hunk || ![' ', '+', '-'].includes(prefix)) return false;
+      if (prefix !== '+') oldLines--;
+      if (prefix !== '-') newLines--;
+      if (oldLines < 0 || newLines < 0) return false;
+      changed ||= prefix !== ' ';
+      previousLine = true;
+    }
+  }
+  return changed && oldLines === 0 && newLines === 0;
 }
 
 export async function smokeLocalGitHub(args, {
@@ -104,7 +135,9 @@ export async function smokeLocalGitHub(args, {
       return failure('unexpected-files');
     }
     if (requireSinglePatch && (files.files.length !== 1 || files.files[0].patchStatus !== 'preview' ||
-      typeof files.files[0].patch !== 'string' || !files.files[0].patch)) return failure('unexpected-patch');
+      !validPatch(files.files[0].patch))) {
+      return failure('unexpected-patch');
+    }
     const finishedAt = clock();
     if (!Number.isSafeInteger(ci.observedAt) || !Number.isSafeInteger(ci.expiresAt) ||
       finishedAt < ci.observedAt || finishedAt >= ci.expiresAt) return failure('stale-ci');
@@ -115,7 +148,15 @@ export async function smokeLocalGitHub(args, {
       ...(expectedOpenPullId === undefined ? {} : {
         pull: { id: ci.pullId, number, state: ci.pullState, baseSha, headSha }, expiresAt: ci.expiresAt,
       }),
-      ...(requireSinglePatch ? { patch: 'observed' } : {}) };
+      ...(requireSinglePatch ? {
+        patch: 'observed',
+        patchSha256: createHash('sha256').update(files.files[0].patch).digest('hex'),
+        installationId: expected.installationId,
+        repositoryId: expected.repositoryId,
+        ownerId: expected.ownerId,
+        observedAt: ci.observedAt,
+        checkStatuses: ci.checks.map(check => check.status),
+      } : {}) };
     if (requiredChecks?.kind === 'verified-none') {
       if (!allowNoRequiredChecks) return failure('no-required-checks-not-allowed', summary);
     } else if (requiredChecks?.kind === 'verified-required') {

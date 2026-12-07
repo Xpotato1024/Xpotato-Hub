@@ -23,7 +23,9 @@ const classicPath = branchPath + '/protection/required_status_checks';
 const commitPath = repoPath + '/commits/' + head;
 const samplePatch = '@@ -0,0 +1 @@\n+synthetic change';
 
-function fixture({ policyError, transformPull = value => value, patch = samplePatch, observedHead = head } = {}) {
+function fixture({
+  policyError, transformPull = value => value, patch = samplePatch, observedHead = head, conclusion = 'success',
+} = {}) {
   const token = 'ghs_synthetic_fixture';
   const paths = [];
   const env = {
@@ -41,7 +43,7 @@ function fixture({ policyError, transformPull = value => value, patch = samplePa
     ['/repos/' + slug + '/rules/branches/main']: [],
     [commitPath + '/check-suites']: { total_count: 1, check_suites: [{ id: 41 }] },
     [commitPath + '/check-runs']: { total_count: 1, check_runs: [{
-      id: 42, name: 'sandbox-check', app: { id: 50 }, status: 'completed', conclusion: 'success', head_sha: observedHead,
+      id: 42, name: 'sandbox-check', app: { id: 50 }, status: 'completed', conclusion, head_sha: observedHead,
     }] },
     [commitPath + '/statuses']: [],
     [pullPath + '/files']: [{ filename: 'integration-marker.txt', patch }],
@@ -56,7 +58,7 @@ function fixture({ policyError, transformPull = value => value, patch = samplePa
     assert.ok(Object.hasOwn(data, url.pathname), 'unexpected GitHub endpoint');
     return Response.json(data[url.pathname]);
   };
-  return { run: args => runFixtureHandoff(args, { env, fetchImpl, clock: () => now }), paths };
+  return { run: args => runFixtureHandoff(args, { env, fetchImpl, clock: () => now }), paths, data, env };
 }
 
 function inspect(path) {
@@ -108,22 +110,68 @@ test('explicit human handoff creates one durable next attempt on the task read t
   assert.ok(paths.indexOf(commitPath + '/check-runs') < paths.indexOf(pullPath + '/files'));
 });
 
-test('policy 403 and 404 leave review ineligible despite a current PR, passing check, and observed patch', async t => {
-  const path = await ledger(t);
+function runInNewProcess(path, policyError) {
+  const cli = new URL('./github-fixture-handoff.mjs', import.meta.url).href;
+  const { data, env } = fixture({ policyError });
+  data[pullPath] = pull;
+  const program = `
+    import { readFileSync } from 'node:fs';
+    import { runFixtureHandoff } from ${JSON.stringify(cli)};
+    const { data, env, now, classicPath, policyError, args } = JSON.parse(readFileSync(0, 'utf8'));
+    const fetchImpl = async url => url.pathname === classicPath
+      ? Response.json({}, { status: policyError })
+      : Response.json(data[url.pathname]);
+    console.log(JSON.stringify(await runFixtureHandoff(args, { env, fetchImpl, clock: () => now })));
+  `;
+  const input = JSON.stringify({ data, env, now, classicPath, policyError, args: ['run-next', path, base, head] });
+  return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '--eval', program], { input, encoding: 'utf8' }));
+}
+
+test('policy 403 and 404 stay unknown while the scoped fixture returns a durable result without a merge grant', async t => {
   for (const policyError of [403, 404]) {
+    const path = await ledger(t);
     const { run } = fixture({ policyError });
     const evidence = await run(['read', base, head]);
     assert.equal(evidence.reason, 'unknown-policy');
-    assert.equal(evidence.handoffEligible, false);
+    assert.equal(evidence.status, 'fail');
+    assert.equal(evidence.handoffEligible, true);
     assert.equal(evidence.mergeAuthorized, false);
     assert.deepEqual(evidence.pull, { id: pull.id, number: 1, state: 'open', baseSha: base, headSha: head });
     assert.equal(evidence.ci, 'observed');
     assert.equal(evidence.checks, 1);
     assert.equal(evidence.patch, 'observed');
     assert.equal(evidence.requiredChecks.httpStatus, policyError);
-    assert.deepEqual(await run(['request-changes', path, base, head, 'denied-command', 'Synthetic feedback']), evidence);
+    const next = ['run-next', path, base, head];
+    assert.equal((await run(next)).reason, 'handoff-unavailable');
+    const command = ['request-changes', path, base, head, 'human-command', 'Synthetic feedback'];
+    const queued = await run(command);
+    assert.equal(queued.status, 'pass');
+    assert.equal(queued.mergeAuthorized, false);
+    assert.equal(queued.attempt.status, 'assigned');
+    assert.equal(queued.attempt.executionStarted, false);
+    assert.equal(queued.attempt.receipt, undefined);
+    assert.deepEqual(queued.attempt.correctionEvidence, evidence);
+    assert.equal((await fixture({ transformPull: (value, paths) => paths.includes(pullPath + '/files')
+      ? { ...value, head: { ...value.head, sha: 'c'.repeat(40) } } : value })
+      .run(next)).reason, 'stale-revision');
+    assert.equal((await fixture({ patch: samplePatch + ' modified' }).run(next)).reason, 'handoff-evidence-changed');
+    assert.deepEqual(inspect(path).attempts, [queued.attempt]);
+
+    const executed = runInNewProcess(path, policyError);
+    assert.equal(executed.status, 'pass');
+    assert.equal(executed.replay, false);
+    assert.equal(executed.mergeAuthorized, false);
+    assert.equal(executed.receipt.taskId, queued.attempt.taskId);
+    assert.equal(executed.receipt.attemptId, queued.attempt.attemptId);
+    assert.equal(executed.receipt.fence, queued.attempt.fence);
+    assert.equal(executed.receipt.profile, 'fixture-arithmetic');
+    assert.deepEqual(executed.receipt.result, { status: 'completed', answer: 42 });
+    assert.deepEqual(executed.receipt.evidence, evidence);
+    const completed = { ...queued.attempt, status: 'completed', executionStarted: true, receipt: executed.receipt };
+    assert.deepEqual(inspect(path).attempts, [completed]);
+    assert.deepEqual(runInNewProcess(path, policyError), { ...executed, replay: true });
+    assert.deepEqual(await run(command), { ...queued, attempt: completed, replay: true });
   }
-  assert.deepEqual(inspect(path).attempts, []);
 });
 
 test('wrong revision, wrong PR, a closing PR and missing patch cannot dispatch', async t => {
@@ -137,8 +185,23 @@ test('wrong revision, wrong PR, a closing PR and missing patch cannot dispatch',
     paths.includes(pullPath + '/files') ? { ...value, state: 'closed' } : value });
   assert.equal((await closed.run(request)).reason, 'stale-revision');
   assert.equal((await fixture({ patch: null }).run(request)).reason, 'unexpected-patch');
+  assert.equal((await fixture({ patch: '@@ -0,0 +1,2 @@\n+incomplete' }).run(request)).reason, 'unexpected-patch');
   assert.equal((await fixture({ observedHead: 'c'.repeat(40) }).run(request)).reason, 'stale-ci');
   assert.deepEqual(inspect(path).attempts, []);
+});
+
+test('failed exact-head CI remains unproven for merge and is recorded for correction', async t => {
+  const path = await ledger(t);
+  const { run } = fixture({ conclusion: 'failure' });
+  const queued = await run(['request-changes', path, base, head, 'human-command', 'Synthetic feedback']);
+  assert.equal(queued.status, 'pass');
+  assert.equal(queued.mergeAuthorized, false);
+  assert.equal(queued.attempt.correctionEvidence.status, 'fail');
+  assert.equal(queued.attempt.correctionEvidence.reason, 'required-checks-unproven');
+  assert.deepEqual(queued.attempt.correctionEvidence.checkStatuses, ['failure']);
+  const executed = await run(['run-next', path, base, head]);
+  assert.equal(executed.status, 'pass');
+  assert.equal(executed.receipt.evidence.reason, 'required-checks-unproven');
 });
 
 test('initialization is exclusive and request-changes rejects a different SQLite ledger', async t => {

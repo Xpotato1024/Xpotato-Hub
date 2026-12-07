@@ -55,7 +55,7 @@ npm test
 
 ## 公開フィクスチャ PR #1 のローカル差し戻し
 
-[Xpotato1024/hub-github-fixture PR #1](https://github.com/Xpotato1024/hub-github-fixture/pull/1) 専用の CLI です。Node.js 22.13 以降で、上記の読み取り専用 App 設定を使用します。固定したリポジトリと所有者の ID、開いている PR の ID、完全な base/head SHA、`integration-marker.txt` 1 件のパッチ、現在の head の必須チェックを、既存のローカル Hub レビュー経路で照合します。
+[Xpotato1024/hub-github-fixture PR #1](https://github.com/Xpotato1024/hub-github-fixture/pull/1) 専用の CLI です。Node.js 22.13 以降で、上記の読み取り専用 App 設定を使用します。固定したリポジトリと所有者の ID、開いている PR の ID、完全な base/head SHA、`integration-marker.txt` 1 件の完全なパッチ、現在の head の CI 観測を、既存のローカル Hub レビュー経路で照合します。
 
 登録済みの試験用一時保存先に新しい SQLite の絶対パスを指定します。1 回の試験では同じ DB を使用します。`FEEDBACK` には架空の修正依頼だけを入力します。
 
@@ -63,11 +63,14 @@ npm test
 node scripts/github-fixture-handoff.mjs read BASE_SHA HEAD_SHA
 node scripts/github-fixture-handoff.mjs init ABSOLUTE_FIXTURE_DB
 node scripts/github-fixture-handoff.mjs request-changes ABSOLUTE_FIXTURE_DB BASE_SHA HEAD_SHA COMMAND_ID "検証用のマーカーを更新してください"
+node scripts/github-fixture-handoff.mjs run-next ABSOLUTE_FIXTURE_DB BASE_SHA HEAD_SHA
 node scripts/github-fixture-handoff.mjs inspect ABSOLUTE_FIXTURE_DB
 ```
 
-`read` は台帳を変更しません。必須ポリシーが未確認の場合、現在の PR・CI・パッチが観測できても、`unknown-policy` と `handoffEligible:false` を返します。差し戻し操作はその場で証拠を再取得し、同じ条件で書き込みを拒否します。試験用 App の権限を変更せず、観測できた証拠と手続きの可否を記録してください。
+`read` は台帳を変更しません。必須ポリシーが 403 で未確認の場合、`status:"fail"`、`reason:"unknown-policy"`、`requiredChecks.httpStatus:403` を返し、終了コードは 1 です。同じ出力の `handoffEligible:true` は、対象の PR が開いており、指定版の CI 結果とパッチを期限内に照合できた場合に限り、ローカルの修正依頼を受け付けられることを示します。必須チェックが失敗している場合も、その結果を証拠に残します。観測が欠落している場合や版が変わった場合は修正依頼を拒否します。`mergeAuthorized` は常に `false` です。
 
-`request-changes` は操作端末の本人が明示実行します。[#55](https://github.com/Xpotato1024/Xpotato-Hub/pull/55) の直接引き渡しを使い、[#58](https://github.com/Xpotato1024/Xpotato-Hub/pull/58) と同じく、元の提出参照から同じタスク `github-fixture-pr-1` の別の試行へ引き渡します。元の提出は架空の記録です。割当先は固定の試験用キューです。引き渡しと次の試行を 1 トランザクションで保存します。同じレビュー対象には 1 件だけ確定し、現在の版とポリシーを再確認できる同一コマンドの再送には同じレシートを返します。`inspect` で PR ID・base/head・元と次の試行 ID を確認できます。
+`request-changes` は操作端末の本人が明示実行します。[#55](https://github.com/Xpotato1024/Xpotato-Hub/pull/55) の直接引き渡しを使い、[#58](https://github.com/Xpotato1024/Xpotato-Hub/pull/58) と同じく、架空の元提出から同じタスク `github-fixture-pr-1` の別の試行へ引き渡します。その場で証拠を再取得し、割当と観測を 1 トランザクションで記録します。出力の `attempt.status:"assigned"` と `executionStarted:false` を確認してください。同じレビュー対象には 1 件だけ確定します。更新前の台帳に保存した割当を実行する場合は、元のコマンド ID と文面で `request-changes` を再実行して新たな観測を記録してください。
 
-この入口で実行する範囲はローカル台帳への割当までです。Runner の受領・起動、修正版の再提出、GitHub 上のレビュー送信・承認・マージは未接続です。テストマージの CI も検証範囲外です。GitHub 応答を差し替えた HTTP と SQLite の通し検証は `node --test scripts/github-fixture-handoff.test.mjs` で実行できます。
+`run-next` は同じ App インストールとパッチを現在の PR から再確認して、Runner の受領・開始・結果返却を固定の算術フィクスチャ（17 + 25）で実行します。修正文面はローカル台帳に保存し、作業入力には使いません。結果レシートには元と同じタスク ID、割当済みの試行 ID、実行時刻、計算結果、PR と CI の観測、パッチの SHA-256 が入ります。`inspect` で `attempt.status:"completed"` とレシートを確認できます。保存後は別プロセスから同じ版で再実行しても、保存済みのレシートを `replay:true` で返します。保存前に中断した場合は台帳が割当済みの状態に戻り、現在の版を再確認して再実行できます。
+
+ここで返すのはローカルの算術フィクスチャの結果です。汎用 Codex の起動、任意コマンドの実行、修正版の再提出、GitHub 上のレビュー送信・承認・マージは行いません。テストマージの CI も検証範囲外です。GitHub 応答を差し替えた HTTP、Runner、SQLite の通し検証は `node --test scripts/github-fixture-handoff.test.mjs` で実行できます。
