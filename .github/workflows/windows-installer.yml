@@ -32,6 +32,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Verify Inno Setup bootstrap arguments without launching Setup
+        shell: pwsh
+        run: ./scripts/distribution/windows/installer-smoke.test.ps1
       - name: Build installers, smoke-test the pilot, and package the QA archive
         id: smoke
         timeout-minutes: 15
