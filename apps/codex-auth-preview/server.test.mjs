@@ -805,7 +805,6 @@ async function mobilePage(f) {
   const html = await f.call('/', { method: 'GET' });
   assert.equal(html.status, 200);
   assert.match(html.text, /<meta name="viewport"/);
-  assert.ok(html.text.includes(`href="${officialUrl}"`));
   assert.match(html.headers['content-security-policy'], /frame-ancestors 'none'/);
   const elements = new Map();
   const handlers = new Map();
@@ -869,7 +868,71 @@ async function mobilePage(f) {
   return { html, elements, handlers, timers, document, window, selection, until, requests };
 }
 
-test('setup screen waits for a plan, then for separate setup and login clicks', async t => {
+test('registered setup screen uses the existing owner session and shows only plan and account checks', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const runner = syntheticRunner();
+  const provider = 'anthropic';
+  runner.grant(provider);
+  runner.grant(provider, 'provider-account-consent');
+  const f = await fixture(t, { providerSetup: runner.coordinator, setupReadOnly: true, sessionMs: 2000 });
+  const ui = await mobilePage(f);
+  const { elements, handlers, requests, until } = ui;
+  assert.equal(elements.get('panel').hidden, true);
+  assert.equal(elements.get('unlock').hidden, false);
+  assert.match(elements.get('status').textContent, /所有者の接続キーを入力/);
+  assert.deepEqual(requests, []);
+  assert.match(ui.html.text, /CLI の導入とログインの開始に対応していません/);
+  assert.doesNotMatch(ui.html.text, /<a\s|id="(?:setup-confirm|setup-account|start|claude-api-check|gemini-api-check)"/);
+
+  elements.get('key').value = key;
+  await handlers.get('unlock:submit')({ preventDefault() {} });
+  assert.equal(elements.get('panel').hidden, false);
+  assert.equal(elements.get('unlock').hidden, true);
+  assert.match(elements.get('status').textContent, /接続済み/);
+  assert.deepEqual(requests, ['/api/session']);
+  assert.deepEqual(runner.calls, []);
+
+  const reloaded = await mobilePage(f);
+  assert.equal(reloaded.elements.get('panel').hidden, false);
+  assert.equal(reloaded.elements.get('unlock').hidden, true);
+  assert.deepEqual(reloaded.requests, []);
+
+  elements.get('setup-provider').value = provider;
+  handlers.get('setup-plan:click')();
+  await until(() => /計画の確認ではアカウントは未確認/.test(elements.get('setup-status').textContent));
+  assert.match(elements.get('setup-details').textContent, /利用可能な既存版あり/);
+  assert.deepEqual(runner.calls, [['inspect', provider]]);
+
+  const cases = [
+    ['unknown', /CLI は確認できました。アカウントは未確認/],
+    ['account-verified', /既存のログインを利用できます。ログイン操作は不要/],
+    ['auth-required', /ログインが必要.*公式ログインを開き、本人が操作/],
+    ['auth-rejected', /対象外の認証方式.*使用中の認証方式を確認/],
+  ];
+  for (const [state, message] of cases) {
+    runner.account = state;
+    handlers.get('setup-recheck:click')();
+    await until(() => message.test(elements.get('setup-recheck-result').textContent));
+  }
+
+  runner.installed.delete(provider);
+  handlers.get('setup-plan:click')();
+  await until(() => /CLI の導入はこのプレビューでは未対応/.test(elements.get('setup-status').textContent));
+  assert.match(elements.get('setup-details').textContent, /利用可能な既存版なし/);
+  handlers.get('setup-recheck:click')();
+  await until(() => /確認に使える CLI がありません。アカウントは未確認/.test(elements.get('setup-recheck-result').textContent));
+  assert.deepEqual(requests, ['/api/session', setupRoute(provider, 'plan'),
+    ...cases.map(() => setupRoute(provider, 'recheck')), setupRoute(provider, 'plan'), setupRoute(provider, 'recheck')]);
+  assert.equal(f.children.length, 0);
+
+  t.mock.timers.tick(2001);
+  handlers.get('setup-recheck:click')();
+  await until(() => elements.get('panel').hidden);
+  assert.equal(elements.get('setup-recheck-result').textContent, '');
+  assert.equal(elements.get('unlock').hidden, false);
+});
+
+test('setup screen waits for a plan, then for separate setup and login guidance clicks', async t => {
   const runner = syntheticRunner();
   const provider = 'anthropic';
   runner.grant(provider);
@@ -885,6 +948,7 @@ test('setup screen waits for a plan, then for separate setup and login clicks', 
   await until(() => !elements.get('setup-confirm').hidden);
   assert.match(elements.get('setup-details').textContent, /runner-fixture.*endpoint-fixture.*profile-fixture/);
   assert.match(elements.get('setup-details').textContent, /利用可能な既存版あり/);
+  assert.match(elements.get('setup-status').textContent, /アカウントは未確認.*アカウント認証を確認/);
   assert.equal(elements.get('setup-account').hidden, true);
 
   handlers.get('setup-decline:click')();
@@ -896,12 +960,13 @@ test('setup screen waits for a plan, then for separate setup and login clicks', 
   await until(() => elements.get('setup-status').textContent.includes('処理中'));
   await timers[1]();
   assert.equal(elements.get('setup-account').hidden, false);
+  assert.match(elements.get('setup-status').textContent, /既存の CLI を再利用.*ログインの必要.*案内を確認/);
   assert.ok(!requests.includes(setupRoute(provider, 'account')));
 
   handlers.get('setup-account:click')();
   await until(() => elements.get('setup-status').textContent.includes('処理中'));
   await timers[1]();
-  assert.match(elements.get('setup-status').textContent, /本人が公式 Claude Code/);
+  assert.match(elements.get('setup-status').textContent, /公式 Claude Code.*本人が Claude の公式画面で認証.*再確認/);
   assert.equal(elements.get('setup-account').hidden, true);
   assert.ok(!requests.includes(setupRoute(provider, 'recheck')));
 
@@ -911,7 +976,8 @@ test('setup screen waits for a plan, then for separate setup and login clicks', 
   handlers.get('setup-recheck:click')();
   await until(() => elements.get('setup-recheck-result').textContent.includes('今回の照会でアカウント認証を確認'));
   assert.equal(requests.filter(path => path === setupRoute(provider, 'recheck')).length, 2);
-  assert.match(elements.get('setup-status').textContent, /本人が公式 Claude Code/);
+  assert.match(elements.get('setup-recheck-result').textContent, /ログイン操作は不要/);
+  assert.equal(elements.get('setup-status').textContent, '');
   handlers.get('setup-provider:change')();
   assert.equal(elements.get('setup-recheck-result').textContent, '');
   assert.equal(f.children.length, 0);

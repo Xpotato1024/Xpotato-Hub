@@ -54,7 +54,7 @@ function hasHeader(req, name, expected) {
 
 export function authPreview({
   origin, owner, target, key, spawnChild, challengeMs, rpcMs, providerEnv, providerFetch, diagnosticSink,
-  antigravityCheck, providerSetup,
+  antigravityCheck, providerSetup, setupReadOnly = false,
   mode = 'keyed', bootstrapMs = 15 * 60_000, sessionMs = 30 * 60_000,
 }) {
   const url = new URL(origin);
@@ -67,7 +67,8 @@ export function authPreview({
   const login = deviceLogin(spawnChild, { challengeMs, rpcMs, diagnosticSink });
   const checkProvider = createProviderCheck({ env: providerEnv, fetchImpl: providerFetch, antigravityCheck });
   const setupRoutes = providerSetupRoutes(providerSetup);
-  const html = page({ serveOnly, setupEnabled: setupRoutes.size > 0 });
+  const pageOptions = { serveOnly, setupEnabled: setupRoutes.size > 0, setupReadOnly };
+  const html = page(pageOptions);
   let bootstrap = serveOnly ? undefined : digest(key);
   const bootDeadline = Date.now() + bootstrapMs;
   const bootTimer = serveOnly ? undefined : setTimeout(() => { bootstrap = undefined; }, bootstrapMs);
@@ -131,7 +132,8 @@ export function authPreview({
         req.headersDistinct['tailscale-funnel-request'] !== undefined ||
         !hasHeader(req, 'tailscale-user-login', owner)) return reply(res, 403, { error: 'denied' });
     if (req.method === 'GET' && req.url === '/') {
-      return reply(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8' });
+      const content = setupReadOnly ? page({ ...pageOptions, sessionActive: activeSession(req) }) : html;
+      return reply(res, 200, content, { 'Content-Type': 'text/html; charset=utf-8' });
     }
     const provider = providerActions.get(req.url);
     const setup = setupRoutes.get(req.url);

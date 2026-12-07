@@ -6,10 +6,12 @@ function screen(window, document) {
   const form = element('unlock');
   const key = element('key');
   const panel = element('panel');
+  const setupProvider = element('setup-provider');
+  const setupReadOnly = Boolean(element('setup-read-only'));
   const target = element('target');
   const providerTargets = [element('claude-target'), element('gemini-target')];
   const returnAddress = element('return-address');
-  returnAddress.textContent = window.location.origin + '/';
+  if (returnAddress) returnAddress.textContent = window.location.origin + '/';
   const code = element('code');
   const expiry = element('expiry');
   const copy = element('copy');
@@ -40,7 +42,7 @@ function screen(window, document) {
   let accessRevision = 0;
 
   function clearCode() {
-    if (challenge.hidden) return;
+    if (!challenge || challenge.hidden) return;
     code.textContent = '';
     expiry.textContent = '';
     expiry.removeAttribute('datetime');
@@ -53,14 +55,25 @@ function screen(window, document) {
   function denyAccess(response) {
     accessRevision++;
     clearCode();
+    if (setupProvider) {
+      renderSetup({ state: 'idle' });
+      setupRecheckResult.textContent = '';
+    }
     panel.hidden = true;
     if (form) form.hidden = response !== 401;
     status.textContent = response === 410 ? '試用の受付時間が終了しました。'
-      : response === 401 && form ? '接続キーを入力してください。' : 'この画面にアクセスできません。';
+      : response === 401 && form ? '所有者の接続キーを入力してください。' : 'この画面にアクセスできません。';
+  }
+
+  function showConnected() {
+    if (form) form.hidden = true;
+    panel.hidden = false;
+    status.textContent = '所有者として接続済みです。';
   }
 
   function render(data) {
     if (target.textContent !== data.target) target.textContent = data.target;
+    if (setupProvider) return showConnected();
     for (const providerTarget of providerTargets) {
       if (providerTarget.textContent !== data.target) providerTarget.textContent = data.target;
     }
@@ -99,7 +112,8 @@ function screen(window, document) {
       redirect: 'error',
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    return { status: result.status, data: await result.json() };
+    const data = [401, 403, 404, 410].includes(result.status) ? undefined : await result.json();
+    return { status: result.status, data };
   }
 
   async function act(action) {
@@ -147,10 +161,11 @@ function screen(window, document) {
     } finally {
       inFlight = false;
     }
-    if (unlocked) void act('status');
+    if (!unlocked || hidden) return;
+    if (setupReadOnly) showConnected();
+    else void act('status');
   });
 
-  const setupProvider = element('setup-provider');
   const setupPlan = element('setup-plan');
   const setupDetails = element('setup-details');
   const setupConfirm = element('setup-confirm');
@@ -160,60 +175,73 @@ function screen(window, document) {
   const setupRecheck = element('setup-recheck');
   const setupRecheckResult = element('setup-recheck-result');
   const setupMessages = {
-    'setup-plan': '内容を確認して、セットアップを許可するか選んでください。',
-    'setup-denied': '対象 Runner の有効な許可を確認できませんでした。',
-    'setup-unavailable': 'セットアップの状態を確認できません。',
+    'setup-denied': '対象 Runner の有効な許可を確認できませんでした。対象と所有者の承認を確認してください。',
+    'setup-unavailable': '対象 Runner の状態を確認できません。登録と承認を確認してください。',
+    'setup-unsupported': 'このプレビューでは、この操作に対応していません。',
     'setup-busy': '別のプロバイダーを処理中です。',
     'consent-unavailable': '同意の受付が終了しました。対象と計画を確認し直してください。',
-    'cli-unavailable': 'CLI の準備が完了しませんでした。',
-    'cli-required': '対象 Runner で使える CLI を確認できませんでした。',
-    'account-verified': '前回のセットアップ結果は認証済みです。現在の状態は再確認してください。',
-    'account-denied': '認証確認が拒否されました。',
-    'account-unknown': 'CLI は利用できます。アカウントの状態は不明です。',
-    'account-consent-required': 'CLI がログインの必要を報告しました。',
+    'cli-unavailable': 'CLI の準備を確認できませんでした。アカウントは未確認です。',
+    'cli-required': '対象 Runner に確認に使える CLI がありません。アカウントは未確認です。',
+    'account-verified': 'セットアップ時の照会で既存のアカウント認証を確認しました。その時点でログイン操作は不要でした。',
+    'account-denied': 'CLI が対象外の認証方式を報告しました。Runner で使用中の認証方式を確認してください。',
+    'account-unknown': 'アカウントは未確認です。対象 Runner で認証状態を確認してください。',
+    'account-consent-required': 'CLI がログインの必要を報告しました。次に公式ログインの案内を確認してください。',
     declined: 'セットアップを見送りました。',
     running: '対象 Runner で処理中…',
     planning: '対象 Runner を確認中…',
-    idle: '対象と計画を確認してください。',
+    idle: 'CLI とアカウントは未確認です。プロバイダーを選び、確認したい操作を選んでください。',
   };
   const recheckMessages = {
-    'account-verified': '対象 Runner の CLI が今回の照会でアカウント認証を確認しました。',
-    'auth-required': '対象 Runner の CLI でログインが必要です。',
-    'account-denied': '対象 Runner の CLI は対応するアカウント認証を確認できませんでした。',
-    'account-unknown': 'アカウント認証の状態は不明です。',
+    'account-verified': '対象 Runner の CLI が今回の照会でアカウント認証を確認しました。既存のログインを利用できます。ログイン操作は不要です。',
+    'auth-required': '対象 Runner の CLI でログインが必要です。同じ実行環境からプロバイダーの公式ログインを開き、本人が操作してください。完了後にアカウント認証を再確認してください。',
+    'account-denied': setupMessages['account-denied'],
+    'account-unknown': '利用可能な CLI は確認できました。' + setupMessages['account-unknown'],
     'setup-denied': setupMessages['setup-denied'],
+    'setup-unavailable': setupMessages['setup-unavailable'],
+    'setup-unsupported': setupMessages['setup-unsupported'],
     'cli-required': setupMessages['cli-required'],
+    'cli-unavailable': 'CLI を確認できませんでした。アカウントは未確認です。',
     'setup-busy': '対象 Runner で処理中です。完了後に再確認してください。',
   };
   const officialInstructions = {
-    'codex-chatgpt-device-code': '対象 Runner の専用プロファイルで公式 Codex CLI を起動し、本人が ChatGPT ログインを選んでください。',
-    'antigravity-cli-login': '対象 Runner の同じ実行環境で、本人が公式 Antigravity CLI のログイン手順を実行してください。',
-    'claude-cli-login': '対象 Runner の同じ実行環境で、本人が公式 Claude Code のログイン手順を実行してください。',
+    'codex-chatgpt-device-code': '対象 Runner の専用プロファイルで公式 Codex CLI の ChatGPT ログインを選び、本人が公式画面で認証してください。',
+    'antigravity-cli-login': '対象 Runner の同じ実行環境で公式 Antigravity CLI からログインを開き、本人が Google の公式画面で認証してください。',
+    'claude-cli-login': '対象 Runner の同じ実行環境で公式 Claude Code からログインを開き、本人が Claude の公式画面で認証してください。',
   };
   let setupInFlight = false;
   let setupRunning = false;
   let setupToken;
+  let setupState;
 
   function renderSetup(data) {
+    setupState = data.state;
     setupRunning = ['running', 'planning'].includes(data.state);
     setupProvider.disabled = setupPlan.disabled = setupRecheck.disabled = setupRunning;
     setupToken = data.token;
-    setupConfirm.hidden = setupDecline.hidden = !(data.state === 'setup-plan' && setupToken);
-    setupAccount.hidden = !(data.state === 'account-consent-required' && setupToken);
+    if (!setupReadOnly) {
+      setupConfirm.hidden = setupDecline.hidden = !(data.state === 'setup-plan' && setupToken);
+      setupAccount.hidden = !(data.state === 'account-consent-required' && setupToken);
+    }
     const plan = data.plan;
     setupDetails.hidden = !plan;
     setupDetails.textContent = plan ? [
       'Runner ' + plan.runnerId + ' / 端末 ' + plan.endpointId + ' / プロファイル ' + plan.profileId,
       '対象 ' + plan.provider + ' / ' + plan.platform + ' ' + plan.arch + ' / ユーザー領域',
-      'CLI ' + (plan.cli === 'installed' ? '利用可能な既存版あり' : '利用可能な既存版なし'),
-      '導入が必要な場合の固定版 ' + plan.version,
+      '計画時の CLI ' + (plan.cli === 'installed' ? '利用可能な既存版あり' : '利用可能な既存版なし'),
+      '導入候補の固定版 ' + plan.version,
       '配布元 ' + plan.origin + ' / ' + plan.size + ' バイト',
       plan.algorithm + ' ' + plan.digest,
     ].join('\n') : '';
     const cli = data.cli === 'installed' ? 'CLI を導入しました。' : data.cli === 'reused' ? '既存の CLI を再利用しました。' : '';
-    const message = data.state === 'official-account-flow' && Object.hasOwn(officialInstructions, data.flow)
-      ? officialInstructions[data.flow]
-      : Object.hasOwn(setupMessages, data.state) ? setupMessages[data.state] : setupMessages['setup-unavailable'];
+    let message = Object.hasOwn(setupMessages, data.state) ? setupMessages[data.state] : setupMessages['setup-unavailable'];
+    if (data.state === 'setup-plan') {
+      const next = setupReadOnly ? (plan?.cli === 'installed' ? 'アカウント認証を確認できます。' : 'CLI の導入はこのプレビューでは未対応です。')
+        : plan?.cli === 'installed' ? '今の認証状態だけを知りたい場合は、アカウント認証を確認してください。'
+          : 'CLI を導入する場合は、表示された計画に同意してください。';
+      message = '計画の確認ではアカウントは未確認です。' + next;
+    } else if (data.state === 'official-account-flow' && Object.hasOwn(officialInstructions, data.flow)) {
+      message = officialInstructions[data.flow] + '完了後にアカウント認証を再確認してください。';
+    }
     setupStatus.textContent = cli + message;
   }
 
@@ -224,8 +252,8 @@ function screen(window, document) {
     const revision = accessRevision;
     const recheck = action === 'recheck';
     setupProvider.disabled = setupPlan.disabled = setupRecheck.disabled = true;
-    setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = true;
-    if (recheck) setupRecheckResult.textContent = '認証状態を再確認中…';
+    if (!setupReadOnly) setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = true;
+    if (recheck) setupRecheckResult.textContent = '認証状態を確認中…';
     else if (action !== 'status') {
       setupRecheckResult.textContent = '';
       setupStatus.textContent = setupMessages.planning;
@@ -235,9 +263,16 @@ function screen(window, document) {
         answer === undefined ? undefined : { token: setupToken, consent: answer });
       if (hidden || panel.hidden || revision !== accessRevision) return;
       if (response === 401 || response === 403 || response === 410) return denyAccess(response);
-      if (recheck) setupRecheckResult.textContent = Object.hasOwn(recheckMessages, data?.state)
-        ? recheckMessages[data.state] : '認証状態を再確認できません。';
-      else renderSetup(data);
+      const state = response === 404 ? 'setup-unsupported' : data?.state;
+      if (recheck) {
+        setupRecheckResult.textContent = Object.hasOwn(recheckMessages, state)
+          ? recheckMessages[state] : '認証状態を確認できません。';
+        if (state !== 'auth-required' && state !== 'setup-busy' &&
+            ['account-consent-required', 'official-account-flow'].includes(setupState)) {
+          setupStatus.textContent = '';
+          if (setupAccount) setupAccount.hidden = true;
+        }
+      } else renderSetup(response === 404 ? { state } : data);
     } catch {
       if (!hidden && !panel.hidden && revision === accessRevision) {
         // A lost reply may have followed a successful consent submission.
@@ -248,19 +283,20 @@ function screen(window, document) {
     } finally {
       setupInFlight = false;
       setupProvider.disabled = setupPlan.disabled = setupRecheck.disabled = setupRunning;
-      setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = false;
+      if (!setupReadOnly) setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = false;
     }
   }
 
   if (setupProvider) {
+    renderSetup({ state: 'idle' });
     setupProvider.addEventListener('change', () => {
       setupRecheckResult.textContent = '';
       renderSetup({ state: 'idle' });
     });
     setupPlan.addEventListener('click', () => { void actSetup('plan'); });
-    setupConfirm.addEventListener('click', () => { void actSetup('confirm', true); });
-    setupDecline.addEventListener('click', () => { void actSetup('confirm', false); });
-    setupAccount.addEventListener('click', () => { void actSetup('account', true); });
+    setupConfirm?.addEventListener('click', () => { void actSetup('confirm', true); });
+    setupDecline?.addEventListener('click', () => { void actSetup('confirm', false); });
+    setupAccount?.addEventListener('click', () => { void actSetup('account', true); });
     setupRecheck.addEventListener('click', () => { void actSetup('recheck'); });
   }
   const apiMessages = {
@@ -284,7 +320,7 @@ function screen(window, document) {
     const route = 'providers/' + name + (mode === 'api' ? '/api' : '');
     const messages = mode === 'api' ? apiMessages : geminiAccountMessages;
     const unavailable = mode === 'api' ? apiMessages.unavailable : '認証状態を取得できません。';
-    button.addEventListener('click', async () => {
+    button?.addEventListener('click', async () => {
       if (hidden || panel.hidden || button.disabled) return;
       const revision = accessRevision;
       button.disabled = true;
@@ -307,7 +343,7 @@ function screen(window, document) {
     const command = element(provider + '-login-command');
     const button = element(provider + '-login-copy');
     const result = element(provider + '-login-copy-result');
-    button.addEventListener('click', async () => {
+    button?.addEventListener('click', async () => {
       if (hidden || panel.hidden) return;
       const revision = accessRevision;
       let message;
@@ -321,7 +357,7 @@ function screen(window, document) {
     });
   }
 
-  copy.addEventListener('click', async () => {
+  copy?.addEventListener('click', async () => {
     if (hidden || panel.hidden || challenge.hidden || pendingCopy) return;
     if (Date.now() >= expiresAt) {
       clearCode();
@@ -357,25 +393,29 @@ function screen(window, document) {
     }
   });
 
-  check.addEventListener('click', () => { void act('check'); });
-  start.addEventListener('click', () => { void act('start'); });
-  reauth.addEventListener('click', () => { void act('reauth'); });
-  cancel.addEventListener('click', () => { void act('cancel'); });
+  check?.addEventListener('click', () => { void act('check'); });
+  start?.addEventListener('click', () => { void act('start'); });
+  reauth?.addEventListener('click', () => { void act('reauth'); });
+  cancel?.addEventListener('click', () => { void act('cancel'); });
   window.addEventListener('pagehide', () => {
     hidden = true;
     if (key) key.value = '';
     clearCode();
     if (setupRecheckResult) setupRecheckResult.textContent = '';
   });
-  window.addEventListener('pageshow', () => {
+  window.addEventListener('pageshow', event => {
     hidden = false;
+    if (setupReadOnly) {
+      if (event?.persisted) window.location.reload();
+      return;
+    }
     void act('status');
   });
-  window.setInterval(() => {
+  if (!setupReadOnly) window.setInterval(() => {
     if (expiresAt && Date.now() >= expiresAt) clearCode();
     if (!panel.hidden) return act('status');
   }, 1500);
-  if (setupProvider) window.setInterval(() => {
+  if (setupProvider && !setupReadOnly) window.setInterval(() => {
     if (setupRunning) return actSetup('status');
   }, 1500);
 }
@@ -404,13 +444,16 @@ export const pagePolicy = [
   "connect-src 'self'", `script-src ${hash(script)}`, `style-src ${hash(style)}`,
 ].join('; ');
 
-const unlockForm = `<form id="unlock" method="post" autocomplete="off" hidden>
+const unlockForm = hidden => `<form id="unlock" method="post" autocomplete="off"${hidden ? ' hidden' : ''}>
   <label for="key">所有者の接続キー</label>
   <input id="key" type="password" required maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false">
   <button type="submit">接続する</button>
 </form>`;
 
-const setupControls = `<label for="setup-provider">プロバイダー</label>
+const setupControls = readOnly => `${readOnly
+  ? '<p id="setup-read-only">対象 Runner の CLI とアカウント認証を確認できます。このプレビューでは CLI の導入とログインの開始に対応していません。</p>'
+  : '<p>現在のアカウント認証だけを確認する場合は「アカウント認証を確認」を選んでください。</p>'}
+    <label for="setup-provider">プロバイダー</label>
     <select id="setup-provider">
       <option value="codex">Codex</option>
       <option value="google-antigravity">Antigravity CLI</option>
@@ -418,27 +461,33 @@ const setupControls = `<label for="setup-provider">プロバイダー</label>
     </select>
     <button id="setup-plan" type="button">対象と計画を確認</button>
     <p id="setup-details" hidden></p>
-    <button id="setup-confirm" type="button" hidden>表示された対象のセットアップに同意する</button>
+    ${readOnly ? '' : `<button id="setup-confirm" type="button" hidden>表示された対象のセットアップに同意する</button>
     <button id="setup-decline" type="button" hidden>同意しない</button>
-    <button id="setup-account" type="button" hidden>公式ログイン手順の案内を許可する</button>
+    <button id="setup-account" type="button" hidden>公式ログインの案内を確認</button>`}
     <p id="setup-status" role="status"></p>
-    <button id="setup-recheck" type="button">アカウント認証を再確認</button>
+    <button id="setup-recheck" type="button">アカウント認証を確認</button>
     <p id="setup-recheck-result" role="status"></p>`;
 
-export const page = ({ serveOnly, setupEnabled }) => `<!doctype html>
+export const page = ({ serveOnly, setupEnabled, setupReadOnly, sessionActive }) => `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Codex 認証</title><style>${style}</style></head>
+<title>${setupEnabled ? 'Runner のプロバイダー準備' : 'Codex 認証'}</title><style>${style}</style></head>
 <body><main>
-<h1>Codex 認証</h1>
-<p id="status" role="status">接続を確認中…</p>
-${serveOnly ? '' : unlockForm}
-<section id="panel" hidden>
-  <p id="target"></p>
-  <section aria-labelledby="setup-heading">
-    <h2 id="setup-heading">Runner のプロバイダー準備</h2>
-    ${setupEnabled ? setupControls : '<p>このプレビューでは Runner のセットアップを利用できません。</p>'}
-  </section>
+<h1>${setupEnabled ? 'Runner のプロバイダー準備' : 'Codex 認証'}</h1>
+<p id="status" role="status">${setupReadOnly
+  ? (sessionActive ? '所有者として接続済みです。' : '所有者の接続キーを入力してください。')
+  : '接続を確認中…'}</p>
+${serveOnly ? '' : unlockForm(!setupReadOnly || sessionActive)}
+<section id="panel"${setupReadOnly && sessionActive ? '' : ' hidden'}>
+  ${setupReadOnly ? '' : '<p id="target"></p>'}
+  ${setupEnabled ? setupControls(setupReadOnly) : legacyControls(serveOnly)}
+</section>
+<noscript>この画面には JavaScript が必要です。</noscript>
+</main><script>${script}</script></body></html>
+`;
+
+const legacyControls = serveOnly => `
+  <p>このプレビューでは Runner のセットアップを利用できません。</p>
   <h2>ChatGPT アカウント</h2>
   <p>コードを発行する前に、Safari アプリで <strong id="return-address"></strong> を開いてください。</p>
   <button id="check" type="button">認証状態を確認</button>
@@ -503,7 +552,4 @@ ${serveOnly ? '' : unlockForm}
       <p id="gemini-api-result" role="status"></p>
     </details>
   </section>
-</section>
-<noscript>この画面には JavaScript が必要です。</noscript>
-</main><script>${script}</script></body></html>
 `;

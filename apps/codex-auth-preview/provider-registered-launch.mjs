@@ -127,7 +127,7 @@ export async function startRegisteredProviderPreview({
       fetch() { throw unavailable(); },
     });
     preview = authPreview({
-      origin, owner, key, target: coordinator.runnerId, providerSetup: coordinator,
+      origin, owner, key, target: coordinator.runnerId, providerSetup: coordinator, setupReadOnly: true,
       spawnChild() { throw unavailable(); },
     });
 
