@@ -42,11 +42,19 @@ function Wait-ForSample([long]$Due, [bool]$ConsoleInput) {
     } while ($true)
 }
 
+function Write-EvidenceRecord([IO.FileStream]$Stream, $Record) {
+    $json = ConvertTo-Json -InputObject $Record -Depth 4 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json + "`n")
+    $Stream.Write($bytes, 0, $bytes.Length)
+    $Stream.Flush($true)
+}
+
 function Invoke-ResourceSampling {
     param(
         [int]$TargetPid, [string]$ExpectedPath, [datetimeoffset]$ExpectedStart,
         [string]$MeasurementKind, [int]$DurationSeconds, [int]$IntervalSeconds,
-        [scriptblock]$ReadSample, [scriptblock]$WaitForSample, [bool]$ConsoleInput
+        [scriptblock]$ReadSample, [scriptblock]$WaitForSample, [bool]$ConsoleInput,
+        [IO.FileStream]$ProgressStream
     )
     $frequency = [Diagnostics.Stopwatch]::Frequency
     $expectedStartFileTime = $ExpectedStart.UtcDateTime.ToFileTimeUtc()
@@ -55,6 +63,18 @@ function Invoke-ResourceSampling {
     $samples = [Collections.Generic.List[object]]::new($sampleLimit)
     $due = [Diagnostics.Stopwatch]::GetTimestamp()
     $startUtc = [datetimeoffset]::UtcNow
+    if ($ProgressStream) {
+        $progress = [ordered]@{
+            schemaVersion = 1
+            measurementKind = $MeasurementKind
+            requestedDurationSeconds = $DurationSeconds
+            intervalSeconds = $IntervalSeconds
+            sampleLimit = $sampleLimit
+            sampleCount = 0
+            elapsedSeconds = $null
+        }
+        Write-EvidenceRecord $ProgressStream $progress
+    }
     $status = 'sample-limit'
     $observedStart = $null
     $errorCode = $null
@@ -86,6 +106,11 @@ function Invoke-ResourceSampling {
         }
         $samples.Add($sample)
         $origin = $samples[0].Timestamp
+        if ($ProgressStream) {
+            $progress.sampleCount = $samples.Count
+            $progress.elapsedSeconds = ($sample.Timestamp - $origin) / $frequency
+            Write-EvidenceRecord $ProgressStream $progress
+        }
         $deadline = $origin + $frequency * $DurationSeconds
         if ($sample.Timestamp -ge $deadline) {
             $status = 'completed'
@@ -130,6 +155,85 @@ function Invoke-ResourceSampling {
     }
 }
 
+function Invoke-EvidencedSampling([string]$EvidenceDirectory, [hashtable]$Sampling) {
+    $ErrorActionPreference = 'Stop'
+    if (-not [IO.Path]::IsPathFullyQualified($EvidenceDirectory)) {
+        throw 'Supply an absolute evidence directory path.'
+    }
+    $path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($EvidenceDirectory))
+    if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))) {
+        throw 'The evidence parent directory must already exist.'
+    }
+    $null = New-Item -ItemType Directory -Path $path -ErrorAction Stop
+    # Even if two directory creation attempts race, only one writer can claim the journal.
+    $progress = [IO.File]::Open((Join-Path $path 'progress.jsonl'), 'CreateNew', 'Write', 'Read')
+    try {
+        $report = Invoke-ResourceSampling @Sampling -ProgressStream $progress
+    } finally {
+        $progress.Dispose()
+    }
+
+    $stagedPath = Join-Path $path 'result.json.tmp'
+    $staged = [IO.File]::Open($stagedPath, 'CreateNew', 'Write', 'None')
+    try {
+        Write-EvidenceRecord $staged ([ordered]@{
+            schemaVersion = 1
+            status = $report.status
+            measurementKind = $report.measurementKind
+            startedUtc = $report.startedUtc
+            endedUtc = $report.endedUtc
+            requestedDurationSeconds = $report.requestedDurationSeconds
+            intervalSeconds = $report.intervalSeconds
+            sampleLimit = $report.sampleLimit
+            sampleCount = $report.sampleCount
+            win32Error = $report.win32Error
+            measured = $report.measured
+            baselineTarget = $report.baselineTarget
+        })
+    } finally {
+        $staged.Dispose()
+    }
+    [IO.File]::Move($stagedPath, (Join-Path $path 'result.json'))
+    return $report
+}
+
+function Get-LastEvidenceRecord([string]$Content) {
+    $end = $Content.LastIndexOf("`n")
+    if ($end -le 0) { return $null }
+    $start = $Content.LastIndexOf("`n", $end - 1) + 1
+    ConvertFrom-Json -InputObject $Content.Substring($start, $end - $start) -ErrorAction Stop
+}
+
+function Read-RunnerIdleEvidence {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$EvidenceDirectory)
+
+    $ErrorActionPreference = 'Stop'
+    $resultPath = Join-Path $EvidenceDirectory 'result.json'
+    if (Test-Path -LiteralPath $resultPath -PathType Leaf -ErrorAction Stop) {
+        return Get-Content -LiteralPath $resultPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    }
+    $progressPath = Join-Path $EvidenceDirectory 'progress.jsonl'
+    $latest = $null
+    if (Test-Path -LiteralPath $progressPath -PathType Leaf -ErrorAction Stop) {
+        $journal = [IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($progressPath),
+            'Open', 'Read', 'ReadWrite')
+        try {
+            $reader = [IO.StreamReader]::new($journal, [Text.Encoding]::UTF8, $false, 4096, $true)
+            try {
+                $content = $reader.ReadToEnd()
+            } finally {
+                $reader.Dispose()
+            }
+        } finally {
+            $journal.Dispose()
+        }
+        $latest = Get-LastEvidenceRecord $content
+    }
+    if ($null -eq $latest) { return [pscustomobject]@{ status = 'missing' } }
+    $latest | Add-Member -NotePropertyName status -NotePropertyValue 'incomplete' -PassThru
+}
+
 function Import-ProcessCounters {
     if (-not ('Xpotato.RunnerProfiling.ProcessCounters' -as [type])) {
         Add-Type -Path (Join-Path $PSScriptRoot ProcessCounters.cs) -ErrorAction Stop
@@ -144,7 +248,9 @@ function Measure-RunnerIdle {
         [Parameter(Mandatory)][datetimeoffset]$RunnerStartTime,
         [Parameter(Mandatory)][ValidateSet('healthy-idle', 'reconnect', 'smoke')][string]$MeasurementKind,
         [ValidateRange(1, 1800)][int]$DurationSeconds = 1800,
-        [ValidateRange(1, 60)][int]$IntervalSeconds = 5
+        [ValidateRange(1, 60)][int]$IntervalSeconds = 5,
+        [ValidateNotNullOrEmpty()][string]$EvidenceDirectory,
+        [switch]$NoConsoleInput
     )
     if (-not $IsWindows) { throw 'Windows PowerShell 7 is required.' }
     if (-not [IO.Path]::IsPathFullyQualified($RunnerExecutablePath) -or
@@ -154,7 +260,7 @@ function Measure-RunnerIdle {
     $expectedPath = [IO.Path]::GetFullPath($RunnerExecutablePath)
     if ($expectedPath.Length -ge 32768) { throw 'The executable path exceeds the Windows path limit.' }
     Import-ProcessCounters
-    $consoleInput = -not [Console]::IsInputRedirected
+    $consoleInput = -not $NoConsoleInput -and -not [Console]::IsInputRedirected
     $previousControlC = $false
     if ($consoleInput) {
         try {
@@ -165,15 +271,26 @@ function Measure-RunnerIdle {
         }
     }
     try {
-        $report = Invoke-ResourceSampling -TargetPid $RunnerPid -ExpectedPath $expectedPath `
-            -ExpectedStart $RunnerStartTime -MeasurementKind $MeasurementKind `
-            -DurationSeconds $DurationSeconds -IntervalSeconds $IntervalSeconds -ConsoleInput $consoleInput `
-            -ReadSample { param($Id, $Path, $Start) [Xpotato.RunnerProfiling.ProcessCounters]::Read($Id, $Path, $Start) } `
-            -WaitForSample ${function:Wait-ForSample}
+        $sampling = @{
+            TargetPid = $RunnerPid
+            ExpectedPath = $expectedPath
+            ExpectedStart = $RunnerStartTime
+            MeasurementKind = $MeasurementKind
+            DurationSeconds = $DurationSeconds
+            IntervalSeconds = $IntervalSeconds
+            ConsoleInput = $consoleInput
+            ReadSample = { param($Id, $Path, $Start) [Xpotato.RunnerProfiling.ProcessCounters]::Read($Id, $Path, $Start) }
+            WaitForSample = ${function:Wait-ForSample}
+        }
+        $report = if ($PSBoundParameters.ContainsKey('EvidenceDirectory')) {
+            Invoke-EvidencedSampling $EvidenceDirectory $sampling
+        } else {
+            Invoke-ResourceSampling @sampling
+        }
         ConvertTo-Json -InputObject $report -Depth 4 -Compress
     } finally {
         if ($consoleInput) { [Console]::TreatControlCAsInput = $previousControlC }
     }
 }
 
-Export-ModuleMember -Function Measure-RunnerIdle
+Export-ModuleMember -Function Measure-RunnerIdle, Read-RunnerIdleEvidence
