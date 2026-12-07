@@ -7,6 +7,7 @@
 | ローカル Hub の構成と接続の境界 | [構成と接続状況](architecture/overview.md) |
 | ローカル Hub の初回準備、起動・停止、稼働確認 | [ローカル Hub の運用](runbooks/local-operations.md) |
 | Runner 実証の端末登録と作業履歴 | [端末・作業管理](runbooks/runner-management.md) |
+| 授業・業務の起票、準備、成果物レビューをつなぐ提案 | [要件・受入条件](requirements/task-intake.md)・[詳細設計](architecture/task-intake.md) |
 | タスクの状態・根拠の更新 | [明示更新の手順](runbooks/task-updates.md) |
 | 実行の登録、結果確認、回復 | [実行台帳の操作・回復](runbooks/execution-ledger.md) |
 | 試験用 Runner への定期割り当て | [ローカル定期実行の試験手順](runbooks/local-runner-schedule.md) |
