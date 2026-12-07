@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
-import { readRunnerSnapshot } from './runner-management.mjs';
+import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
+import { projectIds } from '../../project-overview/application/project-selection.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -61,7 +62,14 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
       }
       const url = new URL(req.url, `http://${host}`);
       if (['/management', '/management.mjs', '/api/local/runner-management'].includes(url.pathname)) {
-        if (req.url !== url.pathname) return reply(404, '{"error":"見つかりません"}');
+        const snapshotRequest = url.pathname === '/api/local/runner-management';
+        const scope = url.searchParams.get('project');
+        const selected = projectIds(scope ?? '*', runnerProjects);
+        const validFilter = snapshotRequest && !req.url.includes('#') && url.searchParams.size === 1 && scope !== null
+          && (scope === '*' || scope === '' || selected.length === scope.split(',').length);
+        if (req.url !== url.pathname && !(validFilter && req.url.startsWith(url.pathname + '?'))) {
+          return reply(404, '{"error":"見つかりません"}');
+        }
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');
           return reply(405, '{"error":"不正なmethod"}');
@@ -70,8 +78,8 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
           || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))) {
           return reply(403, '{"error":"別originからのアクセスはできません"}');
         }
-        if (url.pathname === '/api/local/runner-management') {
-          return reply(200, req.method === 'HEAD' ? '' : JSON.stringify(await readRunnerSnapshot(runnerSnapshotPath)));
+        if (snapshotRequest) {
+          return reply(200, req.method === 'HEAD' ? '' : JSON.stringify(await readRunnerSnapshot(runnerSnapshotPath, selected)));
         }
         const [filename, type] = url.pathname === '/management'
           ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];

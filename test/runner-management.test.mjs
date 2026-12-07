@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../apps/local-hub/server.mjs';
-import { projectRunnerSnapshot, readRunnerSnapshot } from '../apps/local-hub/runner-management.mjs';
+import { projectRunnerSnapshot, readRunnerSnapshot, runnerProjects } from '../apps/local-hub/runner-management.mjs';
 import { viewRejection } from '../apps/local-hub/tailnet-view.mjs';
 import { sumBrief } from '../apps/local-runner/protocol.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 
 const api = '/api/local/runner-management';
-const paths = ['/management', '/management.mjs', api];
+const paths = ['/management', '/management.mjs', api, api + '?project=synthetic-qa'];
 const start = 1700000000000;
 
 function populate(db) {
@@ -37,14 +37,14 @@ test('Runner snapshot projects registration and recorded work only, including ab
     populate(db);
     db.exec('PRAGMA query_only = ON;');
     assert.deepEqual(projectRunnerSnapshot(db), {
-      status: 'snapshot', endpointsTruncated: false, endpoints: [
+      status: 'snapshot', projects: runnerProjects, endpointsTruncated: false, endpoints: [
         { name: 'fixture-active', registration: 'active', lastActivityAt: start + 1000, workTruncated: false, work: [
-          { id: 'fixture-open', startedAt: start + 100, completedAt: null },
-          { id: 'fixture-done', startedAt: start, completedAt: start + 1000 },
+          { id: 'fixture-open', projectId: 'unclassified', state: 'started', startedAt: start + 100, completedAt: null },
+          { id: 'fixture-done', projectId: 'unclassified', state: 'completed', startedAt: start, completedAt: start + 1000 },
         ] },
         { name: 'fixture-pending', registration: 'pending', lastActivityAt: null, workTruncated: false, work: [] },
         { name: 'fixture-revoked', registration: 'revoked', lastActivityAt: null, workTruncated: false, work: [
-          { id: 'fixture-queued', startedAt: null, completedAt: null },
+          { id: 'fixture-queued', projectId: 'unclassified', state: 'assigned', startedAt: null, completedAt: null },
         ] },
       ],
     });
@@ -68,6 +68,12 @@ test('Runner snapshot bounds endpoints and work history, retaining unfinished as
     assert.equal(workTruncated, true);
     assert.equal(lastActivityAt, start + 2009);
     assert.deepEqual(work.map(w => w.id), ['fixture-open', 'history-9', 'history-8', 'history-7', 'history-6', 'history-5']);
+    db.prepare('UPDATE tasks SET brief = ? WHERE work_id = ?').run(sumBrief('1, 2'), 'fixture-done');
+    const filtered = projectRunnerSnapshot(db, ['synthetic-qa']).endpoints[0];
+    assert.equal(filtered.workTruncated, false);
+    assert.equal(filtered.lastActivityAt, lastActivityAt);
+    assert.deepEqual(filtered.work.map(w => w.id), ['fixture-done']);
+    assert.deepEqual(projectRunnerSnapshot(db, []).endpoints[0].work, []);
   } finally {
     db.close();
   }
@@ -117,12 +123,23 @@ test('localhost management serves the real UI and a truthful unconfigured API', 
   const request = localHandler();
   const home = await request('/');
   assert.match(await home.text(), /id="management-link"[^>]+href="\/management" hidden/);
-  assert.match(await (await request('/management')).text(), /aria-label="管理メニュー"/);
+  const management = await (await request('/management')).text();
+  const overview = await (await request('/project/')).text();
+  const header = page => page.match(/<header class="hub-header mast">[\s\S]+?<\/header>/)[0]
+    .replace(/(id="hub-logo"[^>]+href=")[^"]+/, '$1');
+  assert.equal(header(management), header(overview));
+  assert.match(management, /aria-label="管理メニュー"/);
+  for (const path of ['/project/ui/hub-header.css', '/project/ui/project-filter.mjs',
+    '/project/application/project-selection.mjs']) assert.equal((await request(path)).status, 200);
   assert.match((await request('/management.mjs')).headers.get('content-type'), /javascript/);
   assert.deepEqual(await (await request(api)).json(), { status: 'not-configured' });
   assert.equal(await (await request(api, { method: 'HEAD' })).text(), '');
   for (const method of ['POST', 'PUT', 'DELETE']) assert.equal((await request(api, { method })).status, 405);
   assert.equal((await request(api + '?file=elsewhere')).status, 404);
+  for (const query of ['?project=unrecognized', '?project=synthetic-qa&project=', '?project=synthetic-qa,', '?project=synthetic-qa,synthetic-qa']) {
+    assert.equal((await request(api + query)).status, 404);
+  }
+  assert.deepEqual(await (await request(api + '?project=')).json(), { status: 'not-configured' });
   assert.equal((await request(api, { headers: { origin: 'https://untrusted.invalid' } })).status, 403);
   assert.equal((await request(api, { headers: { host: 'untrusted.invalid:4317' } })).status, 403);
   assert.equal((await request(api, { remoteAddress: '100.64.0.2' })).status, 403);
@@ -158,7 +175,13 @@ test('disk snapshot serves projected data without modifying the database or crea
       const body = await response.text();
       assert.equal(response.status, 200);
       assert.equal(JSON.parse(body).endpoints[0].work[0].id, 'fixture-open');
+      assert.equal(JSON.parse(body).endpoints[0].work[0].projectId, 'synthetic-qa');
       assert.doesNotMatch(body, /hidden-|fingerprint|attempt|receipt|sqlite/);
+      for (const scope of ['', 'development-support,document-review']) {
+        const filtered = await (await request(api + '?project=' + scope)).json();
+        assert.equal(filtered.endpoints[0].name, 'fixture-active');
+        assert.deepEqual(filtered.endpoints[0].work, []);
+      }
       assert.equal((await request(api, { method: 'PUT', body: '{}' })).status, 405);
     });
     assert.deepEqual(await readFile(path), before);

@@ -2,32 +2,67 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
-  <title>端末・作業管理 | Xpotato-Hub</title>
+  <title>端末・作業管理 | Xpotato Hub</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/project/styles.css">
+  <link rel="stylesheet" href="/project/ui/hub-header.css">
   <script type="module" src="/management.mjs"></script>
 </head>
-<body>
+<body class="management-page">
   <a class="skip-link" href="#main-content">本文へ移動</a>
-  <header class="app-header">
-    <div class="header-inner">
-      <a class="brand" href="/#focus">Xpotato-Hub</a>
-      <span class="access">localhost・閲覧専用</span>
+  <header class="hub-header mast">
+    <div class="hub-header-row">
+      <a id="hub-logo" class="hub-logo" href="/project/">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><rect x="2" y="2" width="20" height="20" rx="5"/><path d="m8 8 8 8m0-8-8 8"/></svg>
+        <span>Xpotato Hub</span>
+      </a>
+      <button id="filter-toggle" class="hub-control hub-icon-button" type="button" aria-label="プロジェクトを絞り込む"
+        aria-haspopup="dialog" aria-controls="project-filter" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>
+      </button>
+      <button id="settings-toggle" class="hub-control hub-icon-button" type="button" aria-label="設定メニュー"
+        aria-haspopup="dialog" aria-controls="settings-drawer" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
+      </button>
     </div>
   </header>
-  <div class="shell management-layout">
-    <nav class="management-nav" aria-label="管理メニュー">
-      <a href="/management" aria-current="page">端末・作業管理</a>
-      <a href="/#focus">タスク画面へ戻る</a>
+  <main id="main-content" class="management-layout" tabindex="-1">
+    <div class="management-heading">
+      <div>
+        <h1>端末・作業管理</h1>
+        <p>Runner 実証台帳の保存記録 · localhost 閲覧専用</p>
+      </div>
+      <button id="management-reload" class="hub-control" type="button">再読込</button>
+    </div>
+    <p id="management-status" role="status">実証台帳を読み込んでいます…</p>
+    <div id="management-endpoints"></div>
+  </main>
+  <dialog id="project-filter" class="hub-dialog" aria-labelledby="filter-title">
+    <div class="hub-dialog-heading">
+      <h2 id="filter-title">プロジェクトで絞り込む</h2>
+      <button id="filter-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <label><input id="filter-all" type="checkbox"><span>すべて</span></label>
+    <div id="filter-projects"></div>
+    <button id="filter-apply" class="hub-control" type="button">適用</button>
+  </dialog>
+  <dialog id="settings-drawer" class="hub-dialog hub-drawer" aria-labelledby="settings-title">
+    <div class="hub-dialog-heading">
+      <h2 id="settings-title">設定メニュー</h2>
+      <button id="settings-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <nav aria-label="管理メニュー">
+      <ul>
+        <li id="settings-overview" hidden><a id="overview-link" href="/project/">分岐図へ</a></li>
+        <li id="settings-desk" hidden><a id="desk-link" href="/">タスクデスクへ</a></li>
+        <li>
+          <a id="settings-management" href="/management" hidden>端末・作業管理</a>
+          <span id="settings-management-unavailable">端末・作業管理（利用不可）</span>
+        </li>
+      </ul>
     </nav>
-    <main id="main-content" tabindex="-1">
-      <h1>端末・作業管理</h1>
-      <p class="muted">Runner 実証（パイロット）の保存記録です。記録が古い場合があります。オンライン状態、最終接触、IP、機器構成、エージェントのモデルは未確認です。</p>
-      <button id="management-reload" class="dads-button" data-type="outline" data-size="md" type="button">再読込</button>
-      <p id="management-status" role="status">実証台帳を読み込んでいます…</p>
-      <div id="management-endpoints"></div>
-    </main>
-  </div>
+  </dialog>
 </body>
 </html>

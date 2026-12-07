@@ -1,7 +1,16 @@
 import { lstatSync, openSync, readSync, closeSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { validId } from '../local-runner/protocol.mjs';
+import { expectedAnswer, SCOPE, validId } from '../local-runner/protocol.mjs';
+import { REVIEW_PROFILE, REVIEW_SCOPE } from '../local-runner/document-review.mjs';
+import { GIT_PROFILE, gitScope } from '../local-runner/git-contract.mjs';
+
+export const runnerProjects = Object.freeze([
+  { id: SCOPE.projectId, name: '合成試験' },
+  { id: REVIEW_SCOPE.projectId, name: '文書レビュー' },
+  { id: gitScope().projectId, name: '開発支援' },
+  { id: 'unclassified', name: 'プロジェクト不明' },
+]);
 
 const endpointLimit = 30;
 const workLimit = 6;
@@ -35,36 +44,60 @@ function snapshotUri(path) {
   return pathToFileURL(resolved).href + '?mode=ro&immutable=1';
 }
 
-export function projectRunnerSnapshot(db) {
+function projectOf(brief) {
+  if (brief === REVIEW_PROFILE) return REVIEW_SCOPE.projectId;
+  if (brief === GIT_PROFILE) return gitScope().projectId;
+  try {
+    expectedAnswer(brief);
+    return SCOPE.projectId;
+  } catch {
+    return 'unclassified';
+  }
+}
+
+export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(project => project.id)) {
   const endpoints = db.prepare(`
     SELECT runner AS name, state AS registration FROM runners ORDER BY runner LIMIT ?
   `).all(endpointLimit + 1);
-  const assignedWork = db.prepare(`
-    SELECT work_id AS id, started_at AS startedAt, completed_at AS completedAt,
-      MAX(MAX(COALESCE(started_at, -1), COALESCE(completed_at, -1))) OVER () AS lastActivityAt
+  const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(column => column.name));
+  const presence = column => columns.has(column) ? `${column} IS NOT NULL` : '0';
+  db.function('runner_project', { deterministic: true }, projectOf);
+  const activity = db.prepare(`
+    SELECT MAX(MAX(COALESCE(started_at, -1), COALESCE(completed_at, -1))) AS lastActivityAt
     FROM tasks WHERE runner = ?
-    ORDER BY completed_at IS NOT NULL, completed_at DESC, work_id LIMIT ?
+  `);
+  const assignedWork = db.prepare(`
+    SELECT work_id AS id, started_at AS startedAt, completed_at AS completedAt, runner_project(brief) AS projectId,
+      CASE WHEN completed_at IS NOT NULL THEN 'completed'
+        WHEN ${presence('reconciliation')} THEN 'reconciled'
+        WHEN ${presence('expired_at_ms')} THEN 'expired'
+        WHEN started_at IS NOT NULL THEN 'started'
+        ELSE 'assigned' END AS state
+    FROM tasks WHERE runner = ? AND runner_project(brief) IN (${projectIds.map(() => '?').join(',')})
+    ORDER BY state NOT IN ('started', 'assigned'), completed_at DESC, work_id LIMIT ?
   `);
   const recordedAt = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : null;
 
   return {
     status: 'snapshot',
+    projects: runnerProjects,
     endpointsTruncated: endpoints.length > endpointLimit,
     endpoints: endpoints.slice(0, endpointLimit).map(({ name, registration }) => {
       if (!validId(name) || !['pending', 'active', 'revoked'].includes(registration)) {
         throw new Error('Invalid Runner registration record');
       }
-      const rows = assignedWork.all(name, workLimit + 1);
-      const work = rows.slice(0, workLimit).map(({ id, startedAt, completedAt }) => {
+      const rows = assignedWork.all(name, ...projectIds, workLimit + 1);
+      const work = rows.slice(0, workLimit).map(({ id, startedAt, completedAt, projectId, state }) => {
         if (!validId(id)) throw new Error('Invalid Runner work ID');
-        return { id, startedAt: recordedAt(startedAt), completedAt: recordedAt(completedAt) };
+        return { id, projectId, state, startedAt: recordedAt(startedAt), completedAt: recordedAt(completedAt) };
       });
-      return { name, registration, lastActivityAt: recordedAt(rows[0]?.lastActivityAt), workTruncated: rows.length > workLimit, work };
+      const { lastActivityAt } = activity.get(name);
+      return { name, registration, lastActivityAt: recordedAt(lastActivityAt), workTruncated: rows.length > workLimit, work };
     }),
   };
 }
 
-export async function readRunnerSnapshot(path) {
+export async function readRunnerSnapshot(path, projectIds) {
   if (path === undefined) return { status: 'not-configured' };
   try {
     const uri = snapshotUri(path);
@@ -72,7 +105,7 @@ export async function readRunnerSnapshot(path) {
     const db = new DatabaseSync(uri, { readOnly: true });
     try {
       db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;');
-      return projectRunnerSnapshot(db);
+      return projectRunnerSnapshot(db, projectIds);
     } finally {
       db.close();
     }

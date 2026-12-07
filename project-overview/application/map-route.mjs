@@ -1,3 +1,5 @@
+import {projectIds, projectValue} from "./project-selection.mjs";
+
 export const pageNames = Object.freeze({
   overview: "概要", progress: "進捗一覧", agents: "エージェント", history: "PR・CI",
 });
@@ -18,9 +20,11 @@ export function mapLocation(task, project, view, mode) {
 export function readMapRoute(query, tasks, projects) {
   const requested = tasks.find(task => task.id === query.get("task"));
   const project = query.get("project");
-  const projectId = project === "*" || projects.some(item => item.id === project)
-    ? project : requested?.projectId ?? "hub";
-  const scoped = task => projectId === "*" || task.projectId === projectId;
+  const ids = projectIds(project, projects);
+  const explicit = project === "" || project === "*" || project?.includes(",") || ids.length;
+  const projectId = explicit ? projectValue(ids, projects) : requested?.projectId ?? "hub";
+  const selectedIds = explicit ? ids : [projectId];
+  const scoped = task => selectedIds.includes(task.projectId);
   const selected = requested && scoped(requested) ? requested : tasks.find(scoped);
   const name = query.get("view");
   const mode = query.get("mode");

@@ -10,6 +10,8 @@ const assets = [
   'apps/local-hub/server.mjs',
   'apps/local-hub/runner-management.mjs',
   'apps/local-runner/protocol.mjs',
+  'apps/local-runner/document-review.mjs',
+  'apps/local-runner/git-contract.mjs',
   'apps/local-hub/storage/store.mjs',
   'apps/local-hub/domain/workflow.mjs',
   'apps/local-hub/mcp/stdio-readonly.mjs',
@@ -23,7 +25,7 @@ const assets = [
   'public/app.mjs',
   'public/model.mjs',
   'public/style.css',
-  // Browser files shared by the project preview and local review.
+  // Browser files shared by the project preview, management header and local review.
   'project-overview/browser-assets.mjs',
   ...Array.from(browserAssets.values(), ([filename]) => 'project-overview/' + filename),
   // Local review request handler and its optional GitHub adapter.

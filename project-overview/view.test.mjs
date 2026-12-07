@@ -115,22 +115,25 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
   attach("main", "task-breadcrumb");
   attach("settings-drawer", "settings-close", "settings-desk", "settings-management", "settings-management-unavailable");
   attach("settings-desk", "desk-link");
+  attach("project-filter", "filter-close", "filter-all", "filter-projects", "filter-apply");
   get("settings-toggle").hidden = true;
   get("settings-desk").hidden = true;
   get("settings-management").hidden = true;
   get("settings-management").href = "/management";
   get("settings-management-unavailable").hidden = false;
-  const drawer = get("settings-drawer");
-  let beforeDialog;
-  drawer.showModal = () => {
-    beforeDialog = doc.activeElement;
-    drawer.open = true;
-    get("settings-close").focus();
-  };
-  drawer.close = () => {
-    drawer.open = false;
-    beforeDialog?.focus();
-  };
+  for (const [id, close] of [["settings-drawer", "settings-close"], ["project-filter", "filter-close"]]) {
+    const drawer = get(id);
+    let beforeDialog;
+    drawer.showModal = () => {
+      beforeDialog = doc.activeElement;
+      drawer.open = true;
+      get(close).focus();
+    };
+    drawer.close = () => {
+      drawer.open = false;
+      beforeDialog?.focus();
+    };
+  }
   attach("task-breadcrumb", "task-overview", "task-code");
   attach("progress", "branch-view", "list-view");
   attach("branch-view", "open-task", "branch-plot", "branch-selection", "branch-detail");
@@ -738,7 +741,7 @@ test("Back from persistent navigation restores the open history, document positi
 });
 
 test("the settings drawer reveals management only after a successful HEAD", async () => {
-  assert.match(shell, /<header class="mast">[\s\S]*?<button id="settings-toggle"[^>]+aria-label="設定メニュー"[^>]+hidden>/);
+  assert.match(shell, /<header class="hub-header mast">[\s\S]*?<button id="settings-toggle"[^>]+aria-label="設定メニュー"[^>]+hidden>/);
   assert.match(shell, /<dialog id="settings-drawer"[^>]+aria-labelledby="settings-title">[\s\S]*?<a id="desk-link" href="\/">/);
   for (const status of [200, 404, null]) {
     const requests = [];

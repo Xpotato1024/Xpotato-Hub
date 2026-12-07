@@ -72,11 +72,12 @@ async function checkSettings(doc) {
   const project = get("project");
   const history = [win.location.href, win.history.length, win.scrollY];
   const button = rect(trigger);
-  const projectBox = rect(project);
+  const filter = get("filter-toggle");
+  const filterBox = rect(filter);
   check(trigger.closest(".mast") && trigger.getAttribute("aria-label") === "設定メニュー" &&
     !trigger.textContent.trim() && trigger.querySelector("svg") && button.width >= 44 && button.height >= 44 &&
-    Math.abs(button.top - projectBox.top) <= 1 && projectBox.right <= button.left &&
-    button.right <= doc.documentElement.clientWidth, "設定ボタンとプロジェクト選択の配置");
+    Math.abs(button.top - filterBox.top) <= 1 && filterBox.right <= button.left &&
+    button.right <= doc.documentElement.clientWidth && !project.closest(".mast"), "設定ボタンと漏斗の配置");
   check(drawer.contains(get("desk-link")) && !drawer.getClientRects().length &&
     !doc.querySelector(".hub-nav").querySelector('a[href="/"]'), "ドロワーにリンクを格納");
 

@@ -2,6 +2,8 @@ import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
 import {observeNavigation} from "./ui/navigation.mjs";
+import {mountHubHeader} from "./ui/project-filter.mjs";
+import {projectIds} from "./application/project-selection.mjs";
 import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 import {mapLocation, readMapRoute, pageNames} from "./application/map-route.mjs";
@@ -21,47 +23,16 @@ async function readSyntheticHistory(request) {
   return readDemoHistory(request);
 }
 
-function mountSettings(el, win) {
-  const toggle = el("settings-toggle");
-  const drawer = el("settings-drawer");
+function enableLocalMenu(el, win, signal) {
+  if (!win.location.pathname.startsWith("/project/")) return;
+  el("settings-desk").hidden = false;
   const management = el("settings-management");
-  const unavailable = el("settings-management-unavailable");
-  const controller = new AbortController();
-  const {signal} = controller;
-  let pressedBackdrop = false;
-  function onBackdrop(event) {
-    if (event.target !== drawer) return false;
-    const {left, right, top, bottom} = drawer.getBoundingClientRect();
-    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
-  }
-  function dismiss() {
-    if (drawer.open) drawer.close();
-  }
-  if (typeof drawer.showModal === "function") {
-    toggle.addEventListener("click", () => {
-      pressedBackdrop = false;
-      // Pointer activation does not always focus buttons before showModal().
-      toggle.focus({preventScroll:true});
-      drawer.showModal();
-    }, {signal});
-    el("settings-close").addEventListener("click", dismiss, {signal});
-    drawer.addEventListener("pointerdown", event => { pressedBackdrop = onBackdrop(event); }, {signal});
-    drawer.addEventListener("click", event => {
-      if (pressedBackdrop && onBackdrop(event)) dismiss();
-      pressedBackdrop = false;
-    }, {signal});
-    toggle.hidden = false;
-    if (win.location.pathname.startsWith("/project/")) {
-      el("settings-desk").hidden = false;
-      win.fetch(management.href, {method:"HEAD", redirect:"error", signal}).then(response => {
-        if (!signal.aborted && response.ok) {
-          management.hidden = false;
-          unavailable.hidden = true;
-        }
-      }).catch(() => { /* The unavailable label also covers failed requests. */ });
+  win.fetch(management.href, {method:"HEAD", redirect:"error", signal}).then(response => {
+    if (!signal.aborted && response.ok) {
+      management.hidden = false;
+      el("settings-management-unavailable").hidden = true;
     }
-  }
-  return {dismiss, dispose() { controller.abort(); dismiss(); }};
+  }).catch(() => { /* The unavailable label also covers failed requests. */ });
 }
 
 export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
@@ -72,7 +43,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   let route = readLocation();
   const href = (destination = route) =>
     mapLocation(destination.task, destination.project, destination.view, destination.mode);
-  const isGraph = () => route.mode === "branch";
+  const isGraph = () => route.mode === "branch" && route.project !== "";
   const isDetail = () => route.mode === "task";
   const navLinks = new Map();
   let scoped = [];
@@ -161,7 +132,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       for (const [index, task] of scoped.entries()) {
         const row = rows[index];
         row.setAttribute("aria-label", rowLabel(task, frame, catalog));
-        htmlIfChanged(row, rowHTML(task, frame, repos.get(task.repositoryId)?.name, route.project === "*" ? projectNames.get(task.projectId) : ""));
+        htmlIfChanged(row, rowHTML(task, frame, repos.get(task.repositoryId)?.name, projectNames.has(route.project) ? "" : projectNames.get(task.projectId)));
       }
     } else if (route.view === "agents") {
       updatePanel(el("agent-map"), agentMapHTML(scoped, frame, catalog));
@@ -209,25 +180,31 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   function render(previous) {
     const {project, task, view} = route;
     const selected = catalog.byId.get(task);
+    const empty = project === "";
     if (project !== previous?.project) {
-      scoped = displayOrder.filter(item => project === "*" || item.projectId === project);
+      const ids = projectIds(project, projects);
+      scoped = displayOrder.filter(item => ids.includes(item.projectId));
       buildRows();
+      const extra = empty ? [[project, "選択なし"]] : project.includes(",") ? [[project, "選択したプロジェクト"]] : [];
+      setOptions(el("project"), [...projectOptions, ...extra]);
     }
     remembered.set(project, task);
     el("project").value = project;
+    header.setProjects(projects, project);
 
     const graph = isGraph();
     const detail = isDetail();
-    changes.select(graph && project !== "*" ? project : null);
+    changes.select(graph && projectNames.has(project) ? project : null);
     taskEvents.select(detail ? selected.projectId : null, detail ? selected.id : null);
-    const list = view === "progress";
+    const list = !empty && view === "progress";
+    el("no-project-selection").hidden = !empty;
     el("progress").hidden = !graph && !list;
     el("branch-view").hidden = !graph;
     el("list-view").hidden = !list;
     el("task-breadcrumb").hidden = !detail;
     el("task-detail").hidden = !detail;
-    el("agents").hidden = view !== "agents";
-    el("history").hidden = view !== "history";
+    el("agents").hidden = empty || view !== "agents";
+    el("history").hidden = empty || view !== "history";
     for (const [page, link] of navLinks) {
       link.href = href(destination(page));
       if (page === view) link.setAttribute("aria-current", "page");
@@ -238,7 +215,9 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     openTask.hidden = !selected;
     if (selected) openTask.href = href(taskDestination());
     else openTask.removeAttribute("href");
-    el("overview-context").textContent = (projectNames.get(project) ?? "すべてのプロジェクト") + " · タスク " + scoped.length + " 件";
+    const scopeLabel = project === "*" ? "すべてのプロジェクト"
+      : projectIds(project, projects).map(id => projectNames.get(id)).join(" · ");
+    el("overview-context").textContent = scopeLabel + " · タスク " + scoped.length + " 件";
     const heading = detail ? selected.code + " " + selected.title : pageNames[view];
     el("page-name").textContent = heading;
     doc.title = heading + (detail ? " · 概要" : "") + " · Xpotato Hub";
@@ -296,6 +275,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     if (intent === "overview") target = null;
     if (intent === "review") target = el("task-review");
     if (intent === "project") target = el("project");
+    if (intent === "filter") target = el("filter-toggle");
     if (isGraph()) {
       if (snapshot) {
         diagram.restorePosition(route.task, snapshot.left, snapshot.top, !target, snapshot.zoom);
@@ -315,7 +295,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       win.scrollTo(0, snapshot.y);
     } else if (intent === "review" || (intent === "deep" && route.view === "progress")) {
       target?.scrollIntoView?.({block:"nearest"});
-    } else if (["heading", "overview", "project"].includes(intent)) {
+    } else if (["heading", "overview", "project", "filter"].includes(intent)) {
       win.scrollTo(0, 0);
     }
   }
@@ -347,13 +327,12 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   function followTask(event) {
     const button = event.target.closest?.("[data-focus-task]");
     const selected = catalog.byId.get(button?.dataset.focusTask);
-    if (!selected) return;
-    const project = route.project === "*" ? "*" : selected.projectId;
+    if (!selected || !projectIds(route.project, projects).includes(selected.projectId)) return;
     if (event.currentTarget === el("branch-detail")) {
-      go({...destination("overview"), project, task:selected.id}, "node", button);
+      go({...destination("overview"), task:selected.id}, "node", button);
       return;
     }
-    go({...taskDestination(selected.id), project}, "heading", button);
+    go(taskDestination(selected.id), "heading", button);
   }
   for (const id of ["branch-detail", "full-path", "agent-map"]) el(id).addEventListener("click", followTask);
 
@@ -373,7 +352,9 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     const page = navPage.value;
     go(destination(page), page === "overview" ? "overview" : "heading", event.currentTarget);
   });
-  const settings = mountSettings(el, win);
+  const projectOptions = [...projects.map(p => [p.id, p.name]), ["*", "すべてのプロジェクト"]];
+  const header = mountHubHeader(doc, {apply:project => changeProject(project, "filter", el("filter-toggle"))});
+  enableLocalMenu(el, win, header.signal);
   connect(openTask, () => {
     if (!openTask.hidden) go(taskDestination(), "heading", openTask);
   });
@@ -383,14 +364,16 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     if (source.steps) win.history.go(-source.steps);
     else go(source.route, "history", el("task-back"), source.position);
   });
-  setOptions(el("project"), [...projects.map(p => [p.id, p.name]), ["*", "すべてのプロジェクト"]]);
-  el("project").addEventListener("change", () => {
-    const project = el("project").value;
-    const candidates = displayOrder.filter(task => project === "*" || task.projectId === project);
-    const wanted = remembered.get(project) ?? route.task;
+  function changeProject(project, intent, origin) {
+    const ids = projectIds(project, projects);
+    const candidates = displayOrder.filter(task => ids.includes(task.projectId));
+    const wanted = (intent === "filter" ? route.task : remembered.get(project)) ?? route.task;
     const task = candidates.find(item => item.id === wanted) ?? candidates[0];
-    go({...destination(route.view), project, task:task?.id}, "project", el("project"));
-  });
+    const keepDetail = intent === "filter" && isDetail() && task?.id === route.task;
+    const page = keepDetail ? route : destination(route.view);
+    go({...page, project, task:task?.id}, intent, origin);
+  }
+  el("project").addEventListener("change", () => changeProject(el("project").value, "project", el("project")));
 
   const reviewLink = el("task-review");
   reviewLink.addEventListener("click", event => {
@@ -411,7 +394,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     return true;
   }
   function restoreHistory() {
-    settings.dismiss();
+    header.dismiss();
     rememberPosition(position());
     const previous = route;
     route = readLocation();
@@ -433,7 +416,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   }
   const pageHide = () => {
     saveEntry(leavingForReview ? reviewLink : undefined);
-    settings.dismiss();
+    header.dismiss();
   };
   function pageShow(event) {
     if (event.persisted && leavingForReview) place("review", win.history.state?.position);
@@ -498,7 +481,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   if (!focusFragment()) place(returning ? "review" : snapshot ? "history" : initialIntent, snapshot);
   schedule();
   return () => {
-    settings.dispose();
+    header.dispose();
     stopNavigation?.();
     win.removeEventListener("pagehide", pageHide);
     win.removeEventListener("pageshow", pageShow);

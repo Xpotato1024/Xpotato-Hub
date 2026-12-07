@@ -26,9 +26,12 @@ export function reviewLocation(route, taskId, project) {
 /** Resolve bookmarks against the same map observation used to build the link. */
 export function reviewEntry(query, tasks, readRecord) {
   const task = tasks.find(item => item.id === query.get("task"));
-  const project = query.get("project");
+  const requestedProject = query.get("project");
+  const known = new Set(tasks.map(item => item.projectId));
+  const included = [...new Set(requestedProject?.split(",").filter(id => known.has(id)))];
+  const project = requestedProject === "*" ? "*" : included.join(",");
   const view = query.get("view");
-  const source = task && (project === "*" || task.projectId === project) &&
+  const source = task && (project === "*" || included.includes(task.projectId)) &&
     (view === "overview" || view === "progress" || view === "relations" ||
       (view === "agents" && query.get("scope") === "task")) ? task : null;
   const back = source ? mapLocation(source.id, project, "overview", "task") : "./index.html";
