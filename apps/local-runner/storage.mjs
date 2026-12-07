@@ -407,7 +407,7 @@ export function openHub(path, clock = Date.now) {
       });
     },
     start(identity, workId, attemptId, checkCorrection) {
-      const commit = (checkedRelease) => {
+      const commit = (checkedRelease, observationDeadline) => {
         const outcome = tx((now) => {
           const row = authorized(identity, now);
           const task = owned(workId, attemptId, row.runner);
@@ -423,6 +423,7 @@ export function openHub(path, clock = Date.now) {
           if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
           if (release && !checkedRelease) return { release };
           if (release && JSON.stringify(release) !== JSON.stringify(checkedRelease)) fail(409, 'Correction release changed');
+          if (release && performance.now() >= observationDeadline) fail(409, 'Pull request observation expired before start');
           run('UPDATE tasks SET started_at = ? WHERE work_id = ?', now, workId);
           return { startedAt: now };
         });
@@ -437,11 +438,11 @@ export function openHub(path, clock = Date.now) {
       const candidate = commit();
       if (!candidate.release) return candidate;
       return (async () => {
-        const before = performance.now();
-        if (await checkCorrection(Object.freeze(candidate.release)) !== true || performance.now() - before > 5000) {
+        const observationDeadline = performance.now() + 5000;
+        if (await checkCorrection(Object.freeze(candidate.release)) !== true) {
           fail(409, 'Current pull request did not confirm the correction release');
         }
-        return commit(candidate.release);
+        return commit(candidate.release, observationDeadline);
       })();
     },
     result(identity, workId, attemptId, result, correctionEnabled = false) {
