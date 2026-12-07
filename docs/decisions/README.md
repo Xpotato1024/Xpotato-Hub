@@ -19,6 +19,7 @@ ADR は判断の背景、採用した方法、代替案や制約を残す文書�
 | [ADR-0112](ADR-0112-local-runner-management.md) | ローカル Hub の端末・作業管理 | 提案。Runner 実証台帳の読み取り専用表示 |
 | [ADR-0113](ADR-0113-task-progress.md) | タスクと試行を同じ進捗画面で読む | 2026-12-07 採用。合成デモ |
 | [ADR-0117](ADR-0117-task-intake.md) | 起票候補から成果物のレビューまでを一つのタスクで追跡 | 提案。ローカル Hub の入力・準備・実行・レビュー |
+| [ADR-0118](ADR-0118-local-assignment-advisor.md) | ローカルの担当候補提示 | 提案。読み取り専用関数と合成 CLI |
 
 ## 採番と状態
 
