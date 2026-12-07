@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { expectedAnswer, fail, fields, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
-import { encodeGitResult, GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
+import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrectionResult, encodeGitResult,
+  GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
 import { InsufficientWorkspaceCapacity } from './workspace-allocation.mjs';
 
 const MAX_STDOUT = 256 * 1024;
@@ -114,7 +115,10 @@ async function postResult(request, outbox, envelope) {
   outbox.ack(envelope.attemptId);
 }
 
-export async function runOnce(request, outbox, launch, { reviewEnabled = false, launchGit, signal, beforeCodexStart } = {}) {
+export async function runOnce(request, outbox, launch, {
+  reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, clock = Date.now,
+} = {}) {
+  const approved = correction && correctionRelease(correction.release);
   const stopped = { state: 'stopped' };
   let replayed = 0;
   for (const envelope of outbox.pending()) {
@@ -123,22 +127,30 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
     replayed++;
   }
   if (signal?.aborted) return stopped;
-  const task = await request('claim', reviewEnabled ? { reviewProfile: REVIEW_PROFILE }
+  const task = await request('claim', approved ? { correctionProfile: CORRECTION_PROFILE }
+    : reviewEnabled ? { reviewProfile: REVIEW_PROFILE }
     : launchGit ? { gitProfile: GIT_PROFILE } : undefined);
   if (signal?.aborted) return stopped;
   if (task === null) return { state: 'idle', replayed };
+  const release = approved ? correctionRelease(task?.release) : null;
   const review = reviewEnabled && task?.profile === REVIEW_PROFILE;
   const git = launchGit && !reviewEnabled && task?.profile === GIT_PROFILE;
-  const scope = git ? gitScope(task.scope?.repoId) : review ? REVIEW_SCOPE : SCOPE;
+  const scope = release ? gitScope(approved.repoId) : git ? gitScope(task.scope?.repoId) : review ? REVIEW_SCOPE : SCOPE;
   fields(task, ['workId', 'attemptId', 'profile', 'scope', 'receipt', 'startedAt',
-    git ? 'expectedSha' : review ? 'snapshot' : 'brief']);
+    release ? 'release' : git ? 'expectedSha' : review ? 'snapshot' : 'brief']);
   fields(task.scope, Object.keys(scope));
-  if (!validId(task.workId) || !validId(task.attemptId) || task.profile !== (git ? GIT_PROFILE : review ? REVIEW_PROFILE : PROFILE)
+  if (!validId(task.workId) || !validId(task.attemptId) ||
+    task.profile !== (release ? CORRECTION_PROFILE : git ? GIT_PROFILE : review ? REVIEW_PROFILE : PROFILE)
     || Object.keys(scope).some((key) => task.scope[key] !== scope[key])
     || task.receipt?.status !== 'claimed' || task.receipt.requestId !== task.attemptId
     || task.receipt.expectedRevision !== 0 || task.receipt.revision !== 1
     || (task.startedAt !== null && !Number.isSafeInteger(task.startedAt))) fail(400, 'Invalid Hub assignment');
-  if (git) {
+  if (release) {
+    fields(task.receipt, ['status', 'requestId', 'expectedRevision', 'revision']);
+    if (task.workId !== correction.workId || JSON.stringify(release) !== JSON.stringify(approved)) {
+      fail(403, 'Correction assignment does not match local approval');
+    }
+  } else if (git) {
     fields(task.receipt, ['status', 'requestId', 'expectedRevision', 'revision']);
     gitInput(task.scope.repoId, task.expectedSha);
   }
@@ -147,7 +159,14 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
   const { workId, attemptId } = task;
   const uncertain = { state: 'start-uncertain', workId };
   if (task.startedAt !== null) return uncertain;
-  if (!git && !review && beforeCodexStart) {
+  let prepared;
+  if (release) {
+    if (outbox.hasStart(attemptId)) return uncertain;
+    if (!correctionIsFresh(release, clock())) return { state: 'correction-preflight-rejected', workId };
+    prepared = await correction.prepare(approved, signal);
+    if (signal?.aborted) return stopped;
+    if (!prepared || !correctionIsFresh(release, clock())) return { state: 'correction-preflight-rejected', workId };
+  } else if (!git && !review && beforeCodexStart) {
     if (outbox.hasStart(attemptId)) return uncertain;
     try {
       beforeCodexStart(attemptId);
@@ -162,6 +181,7 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
     const start = await request('start', { workId, attemptId });
     fields(start, ['startedAt']);
     if (!Number.isSafeInteger(start.startedAt)) fail(409, 'Start acknowledgement missing');
+    if (release && !correctionIsFresh(release, start.startedAt)) fail(409, 'Correction start was outside the release window');
   } catch (error) {
     const terminal = error.receipt;
     if (error.status === 409 && terminal?.status === 'expired-unstarted' && terminal.workId === workId
@@ -173,7 +193,16 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
     throw Object.assign(new Error(error.message, { cause: error }), { startUncertain: workId });
   }
   let result;
-  if (git) {
+  if (release) {
+    result = { status: 'verification-failed' };
+    if (!signal?.aborted && correctionIsFresh(release, clock())) {
+      try {
+        result = JSON.parse(encodeCorrectionResult(await correction.complete(approved, prepared, signal), approved));
+      } catch {
+        // The checkout belongs to the local operator. Preserve it for reconciliation.
+      }
+    }
+  } else if (git) {
     try {
       result = signal?.aborted ? { status: 'error', code: 'aborted' } : await launchGit(task, signal);
       result = JSON.parse(encodeGitResult(result, task.expectedSha));

@@ -226,6 +226,14 @@ $Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
 
 割り当てを照合で閉じた後も、文書スナップショットの原文は SQLite に残ります。実データを投入する前に、原文と DB のコピー・バックアップの保存期間、アクセス範囲、廃棄方法を別途確定し、検証する必要があります。
 
+## 登録済み Runner に修正を引き渡す契約の試験
+
+`registered-text-correction-v1` は、試験コードが明示的に有効化した IPv4 ループバックの mTLS リスナーを使います。管理側の `releaseCorrection` で、登録済み Runner の名前と証明書指紋、Git grant、リポジトリ、PR、レビュー試行と完全な HEAD、ルート直下の `.txt` 一件、承認済みバイト数と SHA-256 を紐付けます。開始期限はリリースから最大 5 分です。Runner 側でもローカル承認との完全一致と、専用 checkout の事前検査を開始条件にします。
+
+登録済みの試験用一時ルートを `HUB_PILOT_TEST_ROOT` に、ネイティブ Git の絶対パスを `HUB_GIT_TEST_EXE` に指定し、`node --test --test-name-pattern 'registered correction' apps/local-runner/pilot.test.mjs` を実行します。架空の専用 checkout を試験コードで編集し、[#98 の独立測定](../../project-overview/github-live-review.md#運用者が立ち会うローカル修正)を使って、対象 HEAD、変更パス、完成ファイルと差分の SHA-256 を確認します。mTLS の結果受理と、再起動後の受領確認の再送も検証します。
+
+現段階で試せるのはこの契約までです。レビュー受付台帳からのリリース、開始直前の PR 再照合、既存 Codex ランチャーへの接続と MXC 上の実編集は後続の統合に含みます。
+
 ## 自動試験と配布候補
 
 ```powershell
