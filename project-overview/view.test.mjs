@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {mount} from "./app.mjs";
+import {demoCatalog} from "./application/demo-catalog.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {rowHTML, rowLabel, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
@@ -20,8 +21,7 @@ test("local provider has a Japanese display label", () => {
   assert.equal(agentProviderLabel("local"), "ローカル");
 });
 const task = id => tasks.find(t => t.id === id);
-const catalog = {edges, byId:new Map(tasks.map(t => [t.id, t])), repos:new Map(repositories.map(repo => [repo.id, repo])),
-  projectsById:new Map(projects.map(project => [project.id, project]))};
+const catalog = demoCatalog;
 
 // A narrow adapter for the DOM calls made by mount. No layout or browser engine.
 class Element extends EventTarget {
@@ -120,7 +120,7 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
   };
   attach("main", "task-breadcrumb");
   attach("settings-drawer", "settings-close", "settings-management", "settings-management-unavailable");
-  attach("project-filter", "filter-close", "filter-all", "filter-projects", "filter-apply");
+  attach("project-filter", "filter-close", "filter-fields", "filter-reset", "filter-apply");
   get("settings-toggle").hidden = true;
   get("settings-management").hidden = true;
   get("settings-management").href = "/management";
@@ -138,7 +138,7 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
       beforeDialog?.focus();
     };
   }
-  attach("task-breadcrumb", "task-overview", "task-code");
+  attach("task-breadcrumb", "task-overview");
   attach("progress", "branch-view", "list-view");
   attach("branch-view", "open-task", "branch-plot", "branch-selection", "branch-detail");
   attach("branch-view", "project-changes");
@@ -411,7 +411,7 @@ test("graph cards keep CI, concurrent work and selection independently readable"
     assert.equal(combined.dataset.cardState, "ci");
     assert.match(combined.getAttribute("aria-label"), /作業中。CI検証中/);
     const labels = combined.querySelectorAll("*").map(node => node.textContent);
-    assert.ok(labels.includes("CI検証中") && labels.includes("担当は作業中"));
+    assert.ok(labels.some(label => label?.startsWith("CI検証中")) && labels.includes("作業中"));
     assert.equal(card("HUB-028").dataset.cardState, "ci");
     assert.doesNotMatch(card("HUB-028").getAttribute("aria-label"), /作業中/);
     assert.equal(card("HUB-026").dataset.cardState, "working");
@@ -440,7 +440,7 @@ test("graph selection stays in place and opens the selected task in its overview
   assert.equal(find("HUB-026"), node);
   assert.equal(doc.activeElement, node);
   assert.equal(node.attributes.get("aria-pressed"), "true");
-  assert.match(get("branch-selection").textContent, /HUB-026/);
+  assert.match(get("branch-selection").innerHTML, /HUB-026/);
   zoomButton(get, "in").fire("click");
   assert.equal(zoomButton(get, "reset").textContent, "125%");
   at(85);
@@ -454,8 +454,8 @@ test("graph selection stays in place and opens the selected task in its overview
   open.focus();
   open.fire("click");
   assert.equal(get("task-detail").hidden, false);
-  assert.match(get("page-name").textContent, /HUB-026/);
-  assert.match(get("page-name").textContent, new RegExp(task("HUB-026").title));
+  assert.match(get("page-name").innerHTML, /HUB-026/);
+  assert.match(get("page-name").innerHTML, new RegExp(task("HUB-026").title));
   assert.match(get("full-path").innerHTML, /HUB-021/);
   assert.match(new URL(get("task-back").href, "http://localhost/").search, /view=overview/);
   assert.equal(new URL(get("task-back").href, "http://localhost/").searchParams.get("mode"), "branch");
@@ -489,9 +489,9 @@ test("desktop and mobile task rows open detail and restore their source list pos
     row.fire("click");
     assert.equal(map.get("task-detail").hidden, false);
     assert.equal(map.get("list-view").hidden, true);
-    assert.match(map.get("page-name").textContent, /#122/);
-    assert.match(map.get("page-name").textContent, new RegExp(task(id).title));
-  assert.match(map.get("task-context").innerHTML, /Device/);
+    assert.match(map.get("page-name").innerHTML, /VIEW-014/);
+    assert.match(map.get("page-name").innerHTML, new RegExp(task(id).title));
+    assert.match(map.get("task-context").innerHTML, /Device/);
     assert.match(map.get("full-path").innerHTML, /task:viewer:device:pr:122/);
     const source = new URL(map.get("task-back").href, "http://localhost/");
     assert.equal(source.searchParams.get("project"), "viewer");
@@ -586,7 +586,7 @@ test("unsupported and mismatched bookmarks require an explicit independent examp
   const controls = new Map(["back-to-map", "review-context", "sample-link"].map(id => [id, {hidden: true}]));
   const doc = {getElementById: id => controls.get(id)};
   assert.equal(showReviewContext(doc, query.toString()), null);
-  assert.match(controls.get("review-context").textContent, /record-viewer #122/);
+  assert.match(controls.get("review-context").textContent, /record-viewer · PR #122/);
   assert.equal(controls.get("sample-link").hidden, false);
   const sample = new URL(controls.get("sample-link").href, "http://localhost/");
   assert.equal(showReviewContext(doc, sample.search).repositoryId, "repo:viewer:sim");
@@ -833,7 +833,7 @@ test("bare and legacy routes resolve to graph, project pages, or overview-owned 
   assert.equal(new URLSearchParams(legacyScoped.win.location.search).get("mode"), "task");
   const legacyTask = task(new URLSearchParams(legacyScoped.win.location.search).get("task"));
   assert.ok(legacyTask);
-  assert.ok(legacyScoped.get("page-name").textContent.includes(legacyTask.code));
+  assert.ok(legacyScoped.get("page-name").innerHTML.includes(legacyTask.hubTaskId));
   assert.equal(new URLSearchParams(legacyScoped.win.location.search).has("scope"), false);
   legacyScoped.stop();
 
@@ -862,8 +862,8 @@ test("direct overview links distinguish graph selection from task detail", () =>
   const detail = openView(false, "?project=hub&view=overview&mode=task&task=HUB-024");
   assert.equal(detail.get("task-detail").hidden, false);
   assert.equal(detail.get("branch-view").hidden, true);
-  assert.match(detail.get("page-name").textContent, /HUB-024/);
-  assert.match(detail.get("page-name").textContent, new RegExp(task("HUB-024").title));
+  assert.match(detail.get("page-name").innerHTML, /HUB-024/);
+  assert.match(detail.get("page-name").innerHTML, new RegExp(task("HUB-024").title));
   assert.ok(detail.get("task-overview").href.includes("mode=branch"));
   detail.stop();
 });
@@ -975,8 +975,8 @@ test("the PR and CI route scopes duplicate PR numbers and separates current from
     assert.equal(status(simId), readTask(frame, task(simId)).ci.status);
     assert.equal(status(simId), "unknown");
     assert.equal(status(deviceId), "success");
-    assert.match(current(simId), /Sim \/ PR #122/);
-    assert.match(current(deviceId), /Device \/ PR #122/);
+    assert.match(current(simId), /Sim · PR #122/);
+    assert.match(current(deviceId), /Device · PR #122/);
 
     const paperId = "task:viewer:paper:pr:126", paperCI = readTask(frame, task(paperId)).ci;
     assert.equal(status(paperId), paperCI.status);
@@ -1012,7 +1012,8 @@ test("a newer unknown target attempt stays primary over a successful older PR", 
 
   const rendered = historyHTML([selected], rerun, new Map(repositories.map(repo => [repo.id, repo]))).html;
   const row = historyArticleMarkup(rendered, selected.id);
-  const primary = historyCurrentMarkup(row), older = historyObservationsMarkup(row);
+  const primary = historyCurrentMarkup(row);
+  const older = rendered.split("</article>").find(article => article.includes("評価対象 PR 未確認"));
   assert.equal(primaryCIStatus(primary), "unknown");
   assert.match(primary, /PR #211/);
   assert.match(primary, /試行 2/);
@@ -1055,7 +1056,7 @@ test("related task links stay in detail and clock updates retain detail focus", 
   const {get, doc, at, stop, win} = openView(true,
     "?project=hub&view=overview&mode=task&task=HUB-025");
   assert.equal(get("task-detail").hidden, false);
-  assert.match(get("page-name").textContent, /HUB-025/);
+  assert.match(get("page-name").innerHTML, /HUB-025/);
   assert.match(get("full-path").innerHTML, /HUB-024/);
   const clickRelated = id => {
     const event = new Event("click");
@@ -1068,7 +1069,7 @@ test("related task links stay in detail and clock updates retain detail focus", 
     assert.equal(query.get("task"), id);
   };
   clickRelated("HUB-024");
-  assert.match(get("page-name").textContent, /HUB-024/);
+  assert.match(get("page-name").innerHTML, /HUB-024/);
   get("full-path").focus();
   at(125);
   assert.equal(doc.activeElement, get("full-path"));
@@ -1098,28 +1099,28 @@ test("pause freezes demo time, resume advances from there, a hidden tab catches 
 
 test("renders literal text safely and keeps historical CI outside activity rows", () => {
   const literal = {...task("HUB-021"), title:"<task & repo>"};
-  const row = rowHTML(literal, frame, "repo", "");
+  const row = rowHTML(literal, frame, catalog);
   assert.match(row, /&lt;task &amp; repo&gt;/);
   assert.match(row, /class="status unknown"/);
   assert.doesNotMatch(row, /CI 成功/);
   const history = historyHTML([literal], frame, new Map());
   assert.equal(history.count, 1);
   assert.match(history.html, /CI 成功/);
-  assert.match(rowHTML(task("HUB-027"), frame, "repo", ""), /前回|更新途絶/);
+  assert.match(rowHTML(task("HUB-027"), frame, catalog), /前回|更新途絶/);
   assert.match(pathHTML(task("HUB-025"), frame, catalog), /予定|計画/);
   assert.match(pathHTML(task("HUB-025"), frame, catalog), /08:59:30/);
 });
 
 
 test("layout shell exposes stable list context and keyboard-scrollable detail", () => {
-  assert.match(shell, /id="list-repo"/);
+  assert.match(shell, /id="filter-summary"/);
   assert.match(shell, /id="full-path" class="full-path" role="region"[^>]*tabindex="0"/);
 });
 
 test("list rows reserve two runner slots and full detail includes every run", () => {
   const current = task("HUB-024");
   const later = demoFrame(80);
-  const row = rowHTML(current, later, "project-overview", "");
+  const row = rowHTML(current, later, catalog);
   const slotCount = [...row.matchAll(/class="run-slot"/g)].length;
   assert.equal(slotCount, 2);
   assert.match(row, /class="ci-slot ci-signal"/);
@@ -1130,19 +1131,18 @@ test("list rows reserve two runner slots and full detail includes every run", ()
   assert.match(detail, /class="stage-content"/);
 });
 
-test("same-project #122 tasks keep their repository identity and explicit edge reason", () => {
+test("same-project #122 tasks keep their separate Hub IDs and explicit edge reason", () => {
   const sim = task("task:viewer:sim:pr:122");
   const device = task("task:viewer:device:pr:122");
   const paper = task("task:viewer:paper:pr:126");
   assert.ok(sim && device && paper);
   assert.notEqual(sim.id, device.id);
   assert.equal(sim.code, device.code);
-  const simRow = rowHTML(sim, frame, "Sim", "");
-  const deviceRow = rowHTML(device, frame, "Device", "");
-  assert.match(simRow, /#122/);
-  assert.match(simRow, /Sim/);
-  assert.match(deviceRow, /#122/);
-  assert.match(deviceRow, /Device/);
+  const simRow = rowHTML(sim, frame, catalog);
+  const deviceRow = rowHTML(device, frame, catalog);
+  assert.match(simRow, /デモ研究者 \/ 実験レポート.*VIEW-013/);
+  assert.match(deviceRow, /デモ組織 \/ 実験レポート.*VIEW-014/);
+  assert.doesNotMatch(simRow + deviceRow, /#122/);
   const detail = pathHTML(paper, frame, catalog);
   assert.match(detail, /Sim · PR #122 → Paper #126/);
   assert.match(detail, /Sim の検証結果が確定してから Paper の測定条件を更新する。/);
@@ -1163,15 +1163,15 @@ test("Actions can run without inventing a Sim runner, while focus remains on its
   assert.doesNotMatch(simRow.innerHTML, /class="status active"/);
   assert.doesNotMatch(simRow.innerHTML, /LLM-01|WS-01|クラウド/);
   assert.match(deviceRow.innerHTML, /class="status active"/);
-  assert.match(deviceRow.innerHTML, /Device/);
-  assert.match(simRow.attributes.get("aria-label"), /Sim \/ #122/);
+  assert.match(deviceRow.innerHTML, /デモ組織 \/ 実験レポート/);
+  assert.match(simRow.attributes.get("aria-label"), /実験レポート.*VIEW-013/);
   stop();
 });
 
 test("long task text stays available to assistive labels and selected details", () => {
   const longTitle = "Long task title with evidence and context ".repeat(12);
   const selected = {...task("task:viewer:paper:pr:126"), title:longTitle};
-  const row = rowHTML(selected, frame, "Paper", "");
+  const row = rowHTML(selected, frame, catalog);
   assert.ok(row.includes(longTitle));
   const detail = pathHTML(selected, frame, {...catalog, byId:new Map(catalog.byId).set(selected.id, selected)});
   assert.ok(detail.includes(longTitle));
@@ -1220,7 +1220,7 @@ test("the mounted agent tab renders distinct runs and keeps progress tied to rec
   assert.match(initial, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
   assert.match(initial, /<dt>実行状態<\/dt><dd>承認待ち<\/dd>/);
   assert.match(initial, /<dt>役割<\/dt><dd>テスト<\/dd>/);
-  assert.match(group("HUB-026"), /Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span> \/ HUB-026/);
+  assert.match(group("HUB-026"), /Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span>[\s\S]*同期確認[\s\S]*HUB-026/);
   assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
   assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
   assert.match(group("HUB-027"), /agent-track" aria-hidden="true"><span><\/span><\/div><p>進捗未記録/);
@@ -1282,7 +1282,7 @@ test("raw IDs are visible only in initially collapsed disclosures, and CI and PR
   const selected = task("HUB-024");
   const html = pathHTML(selected, frame, catalog);
   const map = agentMapHTML([selected], frame, catalog);
-  const row = rowHTML(selected, frame, "project-overview", "");
+  const row = rowHTML(selected, frame, catalog);
   const text = markup => markup.replace(/<[^>]*>/g, " ");
   const closedText = markup => text(markup.replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, ""));
   for (const run of readTask(frame, selected).activity.runs) {

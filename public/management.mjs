@@ -1,5 +1,6 @@
 import { mountHubHeader } from '/project/ui/project-filter.mjs';
-import { projectIds, projectValue } from '/project/application/project-selection.mjs';
+import { filterId, matches, UNKNOWN } from '/project/application/task-scope.mjs';
+import { filterSummary } from '/project/application/filters.mjs';
 
 const get = id => document.getElementById(id);
 const status = get('management-status');
@@ -77,7 +78,7 @@ function workRecord(work, names, simulated) {
   return item;
 }
 
-function endpointCard(endpoint, names, selection, preview) {
+function endpointCard(endpoint, names, workEmpty, preview) {
   const card = node('article', undefined, 'management-card');
   const heading = node('header', undefined, 'management-card-heading');
   const identity = node('div');
@@ -87,7 +88,8 @@ function endpointCard(endpoint, names, selection, preview) {
   card.append(heading, resources(preview ? endpoint.resources : undefined));
 
   const agent = node('section', undefined, 'management-agent');
-  const started = endpoint.work.find(work => work.state === 'started');
+  const started = endpoint.work.filter(work => work.state === 'started')
+    .reduce((latest, work) => !latest || work.startedAt > latest.startedAt ? work : latest, null);
   const simulated = preview && started && endpoint.simulatedActive === true;
   agent.append(titled('h3', 'エージェント', 'agent'));
   const agentState = simulated ? '模擬稼働中' : '現在の稼働は未確認';
@@ -95,34 +97,73 @@ function endpointCard(endpoint, names, selection, preview) {
   if (started) agent.append(node('p', `最終の開始記録 · ${started.id}`));
 
   const assignments = node('section', undefined, 'management-assignments');
-  assignments.append(titled('h3', '担当タスク', 'task'));
+  assignments.append(titled('h3', '割当作業', 'task'));
   if (endpoint.work.length) {
     const list = node('ul', undefined, 'management-work');
     list.append(...endpoint.work.map(work => workRecord(work, names, simulated && work === started)));
     assignments.append(list);
-    if (endpoint.workTruncated) assignments.append(node('small', '未完了を優先して最大6件を表示'));
   } else {
-    const empty = selection === '*' ? '担当の記録はありません。'
-      : selection === '' ? 'プロジェクトが選択されていません。' : '絞り込みに該当する記録はありません。';
-    assignments.append(node('p', empty));
+    assignments.append(node('p', workEmpty ? '作業条件に選択なし · 該当する割当作業 0 件' : '該当する割当作業 0 件'));
   }
+  if (endpoint.workTruncated) assignments.append(node('small', '未完了優先の先頭 6 件から表示'));
   card.append(agent, assignments);
   return card;
 }
 
-const requestedScope = () => new URLSearchParams(location.hash.slice(1)).get('project') ?? '*';
+const fields = ['project', 'endpoint', 'registration', 'workState'];
+const projectValue = id => id === 'unclassified' ? UNKNOWN : filterId(id);
 let projects = [];
+let currentEndpoints = [];
 let generation = 0;
 let displayed;
+let displayedSummary;
+let lastHash = location.hash;
+
+function readScope() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (params.get('f') !== '1') {
+    const project = params.get('project') ?? '*';
+    return project === '*' ? {} : {project:project.split(',').filter(Boolean).map(projectValue)};
+  }
+  return Object.fromEntries(fields.flatMap(id => params.has(id) ?
+    [[id, [...new Set(params.getAll(id).filter(Boolean))]]] : []));
+}
+
+function address(selection) {
+  const params = new URLSearchParams({f:'1'});
+  for (const id of fields) {
+    const values = selection[id];
+    if (values) for (const value of values.length ? values : ['']) params.append(id, value);
+  }
+  return '#' + params;
+}
+
+function groups() {
+  const options = labels => Object.entries(labels).map(([id, name]) => ({id, name}));
+  const note = '管理台帳の ID で絞り込みます。概要の所有者・リポジトリ・プロジェクトは照合できません。端末条件は取得した先頭 30 台、記録区分は台帳プロジェクトで絞った各端末の先頭 6 件に適用します。';
+  if (!projects.length) return {scope:[], local:[], note};
+  return {
+    scope:[{id:'project', label:'管理台帳のプロジェクト', options:projects.map(({id, name}) => ({id:projectValue(id), name}))}],
+    local:[
+      {id:'endpoint', label:'端末名', options:currentEndpoints.map(({name}) => ({id:filterId(name), name}))},
+      {id:'registration', label:'端末登録', options:options(registrationLabels)},
+      {id:'workState', label:'割当作業の記録区分', options:options(workLabels)},
+    ],
+    note,
+  };
+}
+
 const header = mountHubHeader(document, {
-  apply(project) {
-    if (project === requestedScope() && project === displayed) return;
-    history.pushState(null, '', project === '*' ? location.pathname
-      : '#' + new URLSearchParams({project}));
-    load();
+  apply(filters) {
+    const hash = address(filters);
+    if (hash === location.hash && displayed === hash) return;
+    history.pushState(null, '', hash);
+    lastHash = hash;
+    void load();
   },
 });
-header.setProjects(projects, '*');
+header.setFilters(groups(), readScope());
+get('management-filter-limit').textContent = groups().note;
 get('settings-overview').hidden = false;
 get('settings-management').hidden = false;
 get('settings-management').setAttribute('aria-current', 'page');
@@ -135,22 +176,32 @@ async function fetchSnapshot(selection) {
   return response.json();
 }
 
-function render(data, selection) {
+function render(data, filters) {
   const preview = data.status === 'synthetic-preview';
   if (data.status === 'snapshot' || preview) {
+    currentEndpoints = data.endpoints;
     const names = new Map(projects.map(({id, name}) => [id, name]));
-    const count = data.endpointsTruncated ? '端末名順で先頭30件を表示' : `端末 ${data.endpoints.length}件`;
-    const scope = selection === '*' ? 'すべてのプロジェクト'
-      : selection === '' ? '選択なし' : projectIds(selection, projects).map(id => names.get(id)).join('・');
-    status.textContent = [preview && '合成データのプレビュー', count, scope].filter(Boolean).join(' · ');
-    endpoints.replaceChildren(...data.endpoints.map(endpoint => endpointCard(endpoint, names, selection, preview)));
-    displayed = selection;
+    const scoped = data.endpoints.filter(endpoint => matches(filters.endpoint, filterId(endpoint.name)) &&
+      matches(filters.registration, endpoint.registration));
+    const count = '端末 ' + scoped.length + ' 件' + (data.endpointsTruncated ? '（端末名順の先頭 30 台が対象）' : '');
+    const summary = filterSummary(groups(), filters);
+    const workEmpty = filters.project?.length === 0 || filters.workState?.length === 0;
+    const endpointEmpty = filters.endpoint?.length === 0 || filters.registration?.length === 0;
+    status.textContent = [preview && '合成データのプレビュー', count, summary,
+      endpointEmpty ? '端末条件に選択なし' : !scoped.length && '一致する端末はありません'].filter(Boolean).join(' · ');
+    endpoints.replaceChildren(...scoped.map(endpoint => endpointCard({...endpoint,
+      work:endpoint.work.filter(work => matches(filters.workState, work.state))}, names, workEmpty, preview)));
+    displayed = address(filters);
+    displayedSummary = summary;
   } else {
     status.textContent = data.status === 'not-configured' ? '実証台帳は未設定です。'
       : '実証台帳を読み取れません。ローカル Hub の設定と保存形式を確認してください。';
     endpoints.replaceChildren();
+    currentEndpoints = [];
+    projects = [];
     displayed = undefined;
   }
+  header.setFilters(groups(), filters);
 }
 
 async function load() {
@@ -158,25 +209,26 @@ async function load() {
   reload.disabled = true;
   endpoints.setAttribute('aria-busy', 'true');
   status.textContent = '実証台帳を読み込んでいます…';
-  const requested = requestedScope();
-  const normalize = () => requested === '*' ? '*' : projectValue(projectIds(requested, projects), projects);
+  const filters = readScope();
+  const selection = () => filters.project === undefined ? '*' :
+    projects.filter(({id}) => filters.project.includes(projectValue(id))).map(({id}) => id).join(',');
   try {
-    let selection = projects.length ? normalize() : '*';
-    let data = await fetchSnapshot(selection);
-    if (request !== generation) return;
-    if (data.projects && !projects.length) {
-      projects = data.projects;
-      selection = normalize();
-      if (selection !== '*') data = await fetchSnapshot(selection);
+    let data;
+    if (filters.project && !projects.length) {
+      data = await fetchSnapshot('*');
       if (request !== generation) return;
-    }
-    header.setProjects(projects, selection);
-    render(data, selection);
+      projects = data.projects ?? [];
+      if (projects.length) data = await fetchSnapshot(selection());
+    } else data = await fetchSnapshot(selection());
+    if (request !== generation) return;
+    projects = data.projects ?? projects;
+    render(data, filters);
   } catch {
     if (request === generation) {
-      status.textContent = endpoints.childElementCount
-        ? '再読込に失敗しました。前回の絞り込み結果を表示しています。'
+      status.textContent = displayed
+        ? '再読込に失敗しました。前回の絞り込み結果を表示しています。' + displayedSummary
         : '実証台帳を読み取れません。再読込してください。';
+      header.setFilters(groups(), filters);
     }
   } finally {
     if (request === generation) {
@@ -187,6 +239,13 @@ async function load() {
 }
 
 reload.addEventListener('click', load);
-window.addEventListener('hashchange', () => { header.dismiss(); load(); });
+function restoreScope() {
+  if (lastHash === location.hash) return;
+  lastHash = location.hash;
+  header.dismiss();
+  void load();
+}
+window.addEventListener('popstate', restoreScope);
+window.addEventListener('hashchange', restoreScope);
 window.addEventListener('pagehide', header.dismiss);
 load();

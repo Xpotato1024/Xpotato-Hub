@@ -1,3 +1,4 @@
+import {taskLabelHTML, taskLabelText} from "./task-label.mjs";
 import { buildPrerequisiteGraph } from "../domain/graph.mjs";
 
 const esc = value => String(value).replace(/[&<>"']/g, char => ({
@@ -7,11 +8,6 @@ const esc = value => String(value).replace(/[&<>"']/g, char => ({
   '"': "&quot;",
   "'": "&#39;",
 })[char]);
-
-function taskIdentity(task, catalog) {
-  const repository = catalog.repos?.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
-  return repository + " / " + task.code;
-}
 
 function edgeState(edge) {
   if (edge.certainty !== "confirmed") return "充足不明";
@@ -48,16 +44,13 @@ function related(edge, direction, catalog) {
   const neighbor = neighborId === null ? null : catalog.byId.get(neighborId);
   const certainty = '<span class="certainty-state ' + edge.certainty + '">' + certaintyLabel(edge.certainty) + "</span>";
   const state = '<span class="edge-state ' + edge.certainty + '">' + edgeState(edge) + "</span>";
-  const title = neighbor ? esc(neighbor.title) : "参照先不明";
-  const code = neighbor ? esc(taskIdentity(neighbor, catalog)) : "タスクID未特定";
+  const identity = neighbor ? taskLabelHTML(neighbor, catalog) : "参照先不明";
   const reason = edge.reason ? ' · ' + esc(edge.reason) : "";
   const evidence = '<span class="provenance"><strong>根拠:</strong> ' + esc(edge.source) + reason + "</span>";
-  const content = '<span class="node-line"><span class="node-code">' + code + "</span>" + certainty + state +
-    "</span><strong>" + title + "</strong>" + evidence;
+  const content = identity + '<span class="node-line">' + certainty + state + "</span>" + evidence;
   if (!neighbor) return '<div class="neighbor neighbor-unmapped">' + content + "</div>";
   const focusKey = "prerequisite-" + direction + "-" + neighbor.id;
-  const label = [direction === "before" ? "先行タスク" : "後続タスク", taskIdentity(neighbor, catalog),
-    neighbor.title, certaintyLabel(edge.certainty), edgeState(edge), edge.source, edge.reason].filter(Boolean).join("、");
+  const label = [direction === "before" ? "先行タスク" : "後続タスク", taskLabelText(neighbor, catalog), certaintyLabel(edge.certainty), edgeState(edge), edge.source, edge.reason].filter(Boolean).join("、");
   return '<button class="neighbor neighbor-button" type="button" data-focus-task="' + esc(neighbor.id) +
     '" data-focus-key="' + esc(focusKey) + '" aria-label="' + esc(label) + '">' + content + "</button>";
 }
@@ -110,7 +103,7 @@ export function pathHTML(selected, frame, catalog, compact = false, renderSelect
 }
 
 /** Render a task-first detail page while keeping relationship data fail-closed. */
-export function detailPathHTML(selected, frame, catalog, renderSelected) {
+export function detailPathHTML(selected, frame, catalog, renderSelected, renderFacts = () => "") {
   if (!selected) return '<p class="empty">対象タスクはありません。</p>';
   if (typeof renderSelected !== "function") return failClosed("selected-renderer");
   if (!frame || typeof frame !== "object") return failClosed("renderer-or-frame");
@@ -119,12 +112,12 @@ export function detailPathHTML(selected, frame, catalog, renderSelected) {
   const current = '<section class="task-current" aria-label="選択中のタスク">' + selectedMarkup + "</section>";
   const graph = buildPrerequisiteGraph(catalog, selected);
   if (!graph.ok) return current + '<section class="detail-section relationship-section"><h2>依存関係</h2>' +
-    failClosed(graph.code) + '<p class="path-empty graph-invalid">依存関係を検証できないため、先行・後続タスクを表示しません。</p></section>';
+    failClosed(graph.code) + '<p class="path-empty graph-invalid">依存関係を検証できないため、先行・後続タスクを表示しません。</p></section>' +
+    renderFacts(selected, frame);
   const rank = (direction, label) => stage(direction, label,
     neighborStage(direction, graph[direction], graph.counts[direction], graph.selected, catalog, true));
-  const anchor = '<div class="dependency-anchor"><span class="node-code">' +
-    esc(taskIdentity(graph.selected, catalog)) + '</span><strong>' + esc(graph.selected.title) + '</strong></div>';
+  const anchor = '<div class="dependency-anchor">' + taskLabelHTML(graph.selected, catalog) + "</div>";
   return current + '<section class="detail-section relationship-section" aria-label="依存関係"><h2>依存関係</h2>' +
     '<ol class="path dependency-path">' + rank("before", "先行タスク") + stage("current", "選択中", anchor) +
-    rank("after", "後続タスク") + '</ol></section>';
+    rank("after", "後続タスク") + '</ol></section>' + renderFacts(selected, frame);
 }

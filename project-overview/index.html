@@ -47,11 +47,10 @@
       <select id="project" hidden></select>
       <span class="demo-label">合成デモ</span>
     </div>
-    <nav id="task-breadcrumb" class="task-breadcrumb" aria-label="パンくずリスト" hidden>
+    <nav id="task-breadcrumb" class="task-breadcrumb" aria-label="概要への移動" hidden>
       <a id="task-overview" href="?view=overview">概要</a>
-      <span aria-hidden="true">/</span>
-      <span id="task-code" aria-current="page"></span>
     </nav>
+    <p id="task-scope" class="hub-task-scope" hidden></p>
     <div class="page-title">
       <h1 id="page-name" tabindex="-1">概要</h1>
       <div class="clock">
@@ -61,7 +60,13 @@
         <button class="clock-toggle" id="clock-toggle" aria-label="デモ時計を一時停止" type="button"></button>
       </div>
     </div>
-    <p id="no-project-selection" hidden>プロジェクトが選択されていません。</p>
+    <div class="filter-results">
+      <p id="filter-summary"></p>
+      <p id="result-count" role="status" aria-atomic="true"></p>
+    </div>
+    <p id="task-route-notice" role="status" hidden>指定のタスクは現在の範囲にないか、登録されていません。</p>
+    <p id="no-project-selection" hidden>選択なしの条件があるため、結果は 0 件です。</p>
+    <p id="no-filter-results" hidden>条件に一致する記録はありません。</p>
     <section id="progress" aria-labelledby="page-name">
       <section id="branch-view" aria-labelledby="branch-heading">
         <div id="project-changes" class="event-panel" role="group" aria-label="プロジェクトの変更">
@@ -91,7 +96,7 @@
       </section>
       <div id="list-view" class="task-list-view" hidden>
         <section class="task-region" aria-labelledby="tasks-heading">
-          <div class="section-title"><h2 id="tasks-heading">タスク一覧</h2><span class="count" id="task-count"></span><span class="section-repo" id="list-repo"></span></div>
+          <div class="section-title"><h2 id="tasks-heading">タスク一覧</h2><span class="count" id="task-count"></span></div>
           <div id="task-list" class="editorial-list"></div>
         </section>
         <details class="list-summary">
@@ -124,7 +129,7 @@
       <div id="agent-map" tabindex="-1"></div>
     </section>
     <section id="history" aria-labelledby="page-name" hidden>
-      <div class="section-title"><h2>現在の CI（合成）</h2><span class="count" id="history-count"></span></div>
+      <div class="section-title"><h2>現在の CI（合成）</h2><span id="history-count" hidden></span></div>
       <div id="review-list" class="editorial-list" tabindex="-1"></div>
     </section>
     <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
@@ -132,11 +137,11 @@
   <footer><span class="footer-line"><span class="footer-mark" aria-hidden="true">X</span> Xpotato Hub</span><span>合成データのみ · 閲覧専用</span></footer>
   <dialog id="project-filter" class="hub-dialog" aria-labelledby="filter-title">
     <div class="hub-dialog-heading">
-      <h2 id="filter-title">プロジェクトで絞り込む</h2>
+      <h2 id="filter-title">絞り込み</h2>
       <button id="filter-close" class="hub-control" type="button" autofocus>閉じる</button>
     </div>
-    <label><input id="filter-all" type="checkbox"><span>すべて</span></label>
-    <div id="filter-projects"></div>
+    <div id="filter-fields"></div>
+    <button id="filter-reset" class="hub-control" type="button">リセット</button>
     <button id="filter-apply" class="hub-control" type="button">適用</button>
   </dialog>
   <dialog id="settings-drawer" class="hub-dialog hub-drawer" aria-labelledby="settings-title">
@@ -146,9 +151,9 @@
     </div>
     <nav aria-label="管理メニュー">
       <ul>
-        <li><a href="./work.html?view=attention">あなたの対応</a></li>
-        <li><a href="./work.html?view=projects">プロジェクト一覧</a></li>
-        <li><a href="./work.html?view=search">全タスク検索</a></li>
+        <li><a href="./work.html?view=attention" data-work-view="attention">あなたの対応</a></li>
+        <li><a href="./work.html?view=projects" data-work-view="projects">プロジェクト一覧</a></li>
+        <li><a href="./work.html?view=search" data-work-view="search">全タスク検索</a></li>
         <li id="settings-overview" hidden><a id="overview-link" href="/project/">分岐図へ</a></li>
         <li>
           <a id="settings-management" href="/management" hidden>端末・作業管理</a>

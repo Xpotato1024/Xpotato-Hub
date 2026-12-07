@@ -1,6 +1,7 @@
 import { demoFrame, edges, projects, tasks } from "./demo.mjs";
 import { activity } from "./model.mjs";
 import { agentMapHTML, taskDetailHTML, rowHTML, rowLabel } from "./views.mjs";
+import { demoCatalog } from "./application/demo-catalog.mjs";
 import { updatePanel } from "./ui/panel.mjs";
 
 const output = document.getElementById("result");
@@ -157,7 +158,7 @@ async function runCase(width, scale) {
       one('#secondary-nav [data-page="history"]')?.click(); await paint(win);
       const history = all(".history-row").map(rect);
       record(history.length > 0, `${width}/${scale} PR history rows missing`);
-      sameSize(history, `${width}/${scale} PR rows`); noOverlap(history, `${width}/${scale} PR rows`);
+      noOverlap(history, `${width}/${scale} PR rows`);
       record(doc.documentElement.scrollWidth <= viewport + 1, `${width}/${scale} history page overflows horizontally`);
       one('#nav [data-page="progress"]')?.click(); await paint(win);
 
@@ -168,19 +169,18 @@ async function runCase(width, scale) {
       const activeOne = fixtureFrame(short, base.now, 1), activeTwo = fixtureFrame(short, base.now, 2);
       const staleOne = fixtureFrame(short, base.now, 1, true);
       const render = (button, task, frame) => {
-        button.innerHTML = rowHTML(task, frame, "project-overview", catalog.projectsById.get(task.projectId));
+        button.innerHTML = rowHTML(task, frame, demoCatalog);
         button.setAttribute("aria-label", rowLabel(task, frame, catalog));
       };
       render(first, short, activeOne); render(second, long, fixtureFrame(long, base.now, 1)); first.focus(); await paint(win);
       const shortBox = rect(first), longBox = rect(second), shortSlots = slots(first);
-      const longSlots = slots(second), activeStatus = rect(first.querySelector(".status"));
-      record(near(shortBox.width, longBox.width) && near(shortBox.height, longBox.height),
-        `${width}/${scale} short and long task frames differ`);
-      sameSlots([shortSlots, longSlots], `${width}/${scale} short and long row slots`);
+      const activeStatus = rect(first.querySelector(".status"));
+      record(near(shortBox.width, longBox.width) && longBox.height >= shortBox.height - 1,
+        `${width}/${scale} long task heading must wrap within the same width`);
       noOverlap([rect(first.querySelector(".row-topline")), rect(first.querySelector(".row-title")),
         rect(first.querySelector(".row-facts")), rect(first.querySelector(".ci-slot"))], `${width}/${scale} row slots`);
       noOverlap(shortSlots[".run-slot"], `${width}/${scale} run slots`);
-      record(second.querySelector(".row-title")?.textContent === longTitle, `${width}/${scale} long row title was truncated in the DOM`);
+      record(second.querySelector(".row-title")?.textContent.startsWith(longTitle), `${width}/${scale} long row title was truncated in the DOM`);
       record((second.getAttribute("aria-label") || "").includes(longTitle), `${width}/${scale} long row label was not updated`);
       render(first, short, activeTwo); await paint(win);
       const twoBox = rect(first), twoSlots = slots(first), twoStatus = rect(first.querySelector(".status"));

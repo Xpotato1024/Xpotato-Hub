@@ -5,7 +5,7 @@ import { showGitHubReview } from "./ui/github-review.mjs";
 
 export function openReviewPage(doc, search, fetchImpl, pathname) {
   const params = new URLSearchParams(search);
-  if (params.has("source")) {
+  if (params.has("source") && params.get("source") !== "demo") {
     const [taskId, duplicate] = params.getAll("task");
     if (pathname === "/local-review/review.html" && params.size === 3 && params.get("source") === "github" &&
       params.has("pr") && duplicate === undefined && taskId && /^[a-z0-9][a-z0-9-]{1,79}$/.test(taskId)) {

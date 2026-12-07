@@ -9,7 +9,7 @@ test("browser and HTTP read the same task by UID without changing the input fram
   const before = JSON.stringify(frame);
   const prepared = prepareFrame(frame, tasks);
   const snapshot = overviewSnapshot(frame, {projects, repositories, tasks, edges});
-  assert.deepEqual(snapshot.projects, projects);
+  assert.deepEqual(snapshot.projects, projects.map(({id, name, origin}) => ({id, name, origin})));
   for (const task of tasks) {
     const row = snapshot.tasks.find(item => item.id === task.id);
     const facts = readTask(prepared, task);

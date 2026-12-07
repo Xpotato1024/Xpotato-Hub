@@ -1,4 +1,4 @@
-import {projectIds, projectValue} from "../application/project-selection.mjs";
+import {filterSummary} from "../application/filters.mjs";
 import {projectNameHTML} from "./project-label.mjs";
 
 export function mountHubHeader(doc, {apply}) {
@@ -6,42 +6,84 @@ export function mountHubHeader(doc, {apply}) {
   const controller = new AbortController();
   const {signal} = controller;
   const on = (element, type, handler) => element.addEventListener(type, handler, {signal});
-  const all = get("filter-all");
   const filter = get("project-filter");
   const filterToggle = get("filter-toggle");
   const settings = get("settings-drawer");
-  let projects = [];
-  let value = "";
-  let choices = [];
+  let config;
+  let draft;
+  const fields = get("filter-fields");
 
-  function syncAll() {
-    const count = choices.filter(input => input.checked).length;
-    all.checked = count > 0 && count === choices.length;
-    all.indeterminate = count > 0 && count < choices.length;
+  function setFilters(groups, filters) {
+    config = {groups, filters};
+    filterToggle.disabled = groups.scope.length + groups.local.length === 0;
+    const count = [...groups.scope, ...groups.local].filter(({id}) => filters[id] !== undefined).length;
+    filterToggle.setAttribute("aria-label", "絞り込む（適用中の条件 " + count + " 件）");
   }
 
-  function setProjects(next, selection) {
-    if (next !== projects) {
-      projects = next;
-      const container = get("filter-projects");
-      container.replaceChildren();
-      choices = projects.map(project => {
-        const input = doc.createElement("input");
-        input.type = "checkbox";
-        input.value = project.id;
-        const label = doc.createElement("label");
-        const text = doc.createElement("span");
-        text.innerHTML = projectNameHTML(project);
-        label.append(input, text);
-        container.append(label);
-        on(input, "change", syncAll);
-        return input;
-      });
+  function buildFields() {
+    fields.replaceChildren();
+    const summary = doc.createElement("p");
+    summary.textContent = "適用中の条件　" + filterSummary(config.groups, config.filters);
+    fields.append(summary);
+    for (const [title, group] of [["対象範囲", config.groups.scope], ["この画面の条件", config.groups.local]]) {
+      if (!group.length) continue;
+      const heading = doc.createElement("h3");
+      heading.textContent = title;
+      fields.append(heading);
+      for (const {id, label, options} of group) {
+        const section = doc.createElement("fieldset");
+        if (id === "project") section.id = "filter-projects";
+        const legend = doc.createElement("legend");
+        legend.textContent = label;
+        section.append(legend);
+        fields.append(section);
+        const listed = [...options];
+        for (const value of draft[id] ?? []) {
+          if (!listed.some(option => option.id === value)) listed.push({id:value, name:"利用できない選択 (" + value + ")"});
+        }
+        function checkbox(name, value, checked, project) {
+          const caption = doc.createElement("span");
+          if (project) caption.innerHTML = projectNameHTML(project);
+          else caption.textContent = name;
+          const input = doc.createElement("input");
+          input.type = "checkbox";
+          input.dataset.filterField = id;
+          input.value = value;
+          input.checked = checked;
+          const row = doc.createElement("label");
+          row.append(input, caption);
+          section.append(row);
+          return input;
+        }
+        const unrestricted = checkbox("すべて（制限なし）", "", draft[id] === undefined);
+        if (id === "project") unrestricted.id = "filter-all";
+        const inputs = listed.map(({id:value, name, project}) =>
+          checkbox(name, value, draft[id]?.includes(value) ?? false, project));
+        const description = doc.createElement("p");
+        description.className = "filter-selection";
+        const sync = () => {
+          const selected = inputs.filter(input => input.checked).map(input => input.value);
+          if (unrestricted.checked) delete draft[id];
+          else draft[id] = selected;
+          description.textContent = unrestricted.checked ? "すべて" : selected.length ? "選択 " + selected.length + " 件" : "選択なし";
+        };
+        unrestricted.addEventListener("change", () => {
+          inputs.forEach(input => { input.checked = false; });
+          sync();
+        });
+        for (const input of inputs) input.addEventListener("change", () => {
+          unrestricted.checked = false;
+          sync();
+        });
+        sync();
+        section.append(description);
+      }
     }
-    value = selection;
-    filterToggle.disabled = !choices.length;
-    filterToggle.setAttribute("aria-label", "プロジェクトを絞り込む" +
-      (value === "*" ? "（すべて）" : "（" + projectIds(value, projects).length + "件選択）"));
+    if (config.groups.note) {
+      const note = doc.createElement("p");
+      note.textContent = config.groups.note;
+      fields.append(note);
+    }
   }
 
   function close(dialog) {
@@ -71,22 +113,31 @@ export function mountHubHeader(doc, {apply}) {
     trigger.hidden = false;
   }
 
-  on(all, "change", () => {
-    for (const input of choices) input.checked = all.checked;
-    syncAll();
-  });
   on(get("filter-apply"), "click", () => {
-    const ids = choices.filter(input => input.checked).map(input => input.value);
     close(filter);
-    apply(projectValue(ids, projects));
+    apply(draft);
   });
   bindDialog(filter, filterToggle, get("filter-close"), () => {
-    const selected = projectIds(value, projects);
-    for (const input of choices) input.checked = selected.includes(input.value);
-    syncAll();
+    draft = {...config.filters};
+    buildFields();
   });
+  if (fields) {
+    on(get("filter-reset"), "click", () => { draft = {}; buildFields(); });
+    on(filter, "keydown", event => {
+      if (event.key === "Enter" && event.target.matches("input[type=checkbox]")) {
+        event.preventDefault();
+        get("filter-apply").click();
+      }
+      if (event.key !== "Tab") return;
+      const items = [...filter.querySelectorAll("button, input")].filter(item => !item.disabled && item.getClientRects().length);
+      const end = event.shiftKey ? items[0] : items.at(-1);
+      if (doc.activeElement !== end) return;
+      event.preventDefault();
+      (event.shiftKey ? items.at(-1) : items[0])?.focus();
+    });
+  }
   bindDialog(settings, get("settings-toggle"), get("settings-close"));
 
   function dismiss() { close(filter); close(settings); }
-  return {setProjects, dismiss, signal, dispose() { controller.abort(); dismiss(); }};
+  return {setFilters, dismiss, signal, dispose() { controller.abort(); dismiss(); }};
 }

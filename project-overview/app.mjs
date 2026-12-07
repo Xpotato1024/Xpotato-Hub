@@ -3,12 +3,15 @@ import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
 import {observeNavigation} from "./ui/navigation.mjs";
 import {mountHubHeader} from "./ui/project-filter.mjs";
-import {projectIds} from "./application/project-selection.mjs";
-import {indexProjects} from "./domain/project-origin.mjs";
-import {esc, isGitHubProject, projectNameHTML, projectNameText} from "./ui/project-label.mjs";
-import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
+import {demoCatalog as catalog} from "./application/demo-catalog.mjs";
+import {esc, projectNameText} from "./ui/project-label.mjs";
+import {projects, tasks, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
-import {mapLocation, readMapRoute, pageNames} from "./application/map-route.mjs";
+import {legacyProject, mapLink, readMapRoute, pageNames} from "./application/map-route.mjs";
+import {commonFilters, filteredTasks, filterGroups, filterSummary, hasEmptySelection, legacyFilters, matchingRuns} from "./application/filters.mjs";
+import {matchesScope, repositoryName, taskIdentity} from "./application/task-scope.mjs";
+import {taskLabelHTML, taskScopeHTML, taskTitleHTML} from "./ui/task-label.mjs";
+import {workLocation, workReturn} from "./application/work.mjs";
 import {reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {icon, time, rowHTML, rowLabel, summaryHTML, taskDetailHTML, focusedTaskHTML, historyHTML, agentMapHTML} from "./views.mjs";
 
@@ -16,9 +19,7 @@ const rank = {active:0, approval:1, waiting:1, stale:2, unknown:3};
 const initial = prepareFrame(demoFrame(0), tasks);
 const initialRank = task => rank[readTask(initial, task).activity.kind];
 const displayOrder = [...tasks].sort((a,b) => initialRank(a) - initialRank(b));
-const repos = new Map(repositories.map(repo => [repo.id, repo]));
-const projectsById = indexProjects(projects);
-const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos, projectsById};
+const {repos, projectsById} = catalog;
 
 async function readSyntheticHistory(request) {
   const {readDemoHistory} = await import("./adapters/history-demo.mjs");
@@ -40,13 +41,22 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
   const navPage = el("nav-page");
-  const readLocation = () => readMapRoute(new URLSearchParams(win.location.search), displayOrder, projects);
+  let frame = initial;
+  const readLocation = () => {
+    const query = new URLSearchParams(win.location.search);
+    const incoming = readMapRoute(query, displayOrder, projects, catalog);
+    if (incoming.filters && incoming.mode === "branch" && !query.has("task")) {
+      incoming.task = filteredTasks(displayOrder, catalog, frame, "overview", incoming.filters)[0]?.id;
+    }
+    return incoming;
+  };
   let route = readLocation();
-  const href = (destination = route) =>
-    mapLocation(destination.task, destination.project, destination.view, destination.mode);
-  const isGraph = () => route.mode === "branch" && route.project !== "";
+  const href = (destination = route) => mapLink(destination);
+  const filtersOf = item => item.filters ?? legacyFilters(item.project, projects);
+  const isGraph = () => route.mode === "branch" && !hasEmptySelection(filterGroups(catalog, frame, route.view), filtersOf(route));
   const isDetail = () => route.mode === "task";
   const navLinks = new Map();
+  const rowPool = new Map();
   let scoped = [];
   let rows = [];
   let diagram;
@@ -57,18 +67,18 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   let entryId = win.history.state?.hubEntry ?? 0;
   let lastEntryId = entryId;
   let source = win.history.state?.source;
+  let workBack = win.history.state?.workBack ?? 0;
   let leavingForReview;
   let elapsed = 0;
   let playingFrom = win.performance.now();
   let timer;
-  let frame = initial;
   let displayedBucket = 0;
   const historyOptions = {
     read:readHistory, now:() => initial.now + seconds() * 1000, storage:() => win.localStorage,
-    repoLabel:id => repos.get(id)?.name ?? id,
+    repoLabel:id => repositoryName(repos.get(id), catalog),
     taskLabel:id => {
       const task = catalog.byId.get(id);
-      return task ? [repos.get(task.repositoryId)?.name, task.code].filter(Boolean).join(" / ") : id;
+      return task ? taskIdentity(task, catalog).title : id;
     },
   };
   const changes = historyPanel(doc, "project-changes", historyOptions);
@@ -94,9 +104,16 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       link.removeAttribute("href");
       return;
     }
-    const pr = (repos.get(review.repositoryId)?.name || review.repositoryId) + " #" + review.prNumber;
-    link.setAttribute("href", reviewLocation(review, task.id, route.project));
+    const pr = repositoryName(repos.get(review.repositoryId), catalog) + " · PR #" + review.prNumber;
+    link.setAttribute("href", reviewLocation(review, task.id, route.project, route.filters ? route : undefined));
     link.textContent = review.fixture ? pr + " を模擬レビュー" : pr + " の模擬レビュー案内";
+  }
+
+  function refreshScope() {
+    const candidates = filteredTasks(displayOrder, catalog, frame, isDetail() ? "projects" : route.view, filtersOf(route));
+    if (candidates.length === scoped.length && candidates.every((task, index) => scoped[index] === task)) return false;
+    scoped = candidates;
+    return true;
   }
 
   function update(clockTick = false) {
@@ -107,11 +124,23 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       frame = prepareFrame(demoFrame(bucket), tasks);
       displayedBucket = bucket;
     }
-    const selected = catalog.byId.get(route.task);
     const clockTime = initial.now + elapsedSeconds * 1000;
     el("clock-time").textContent = time(clockTime);
     el("clock-time").dateTime = new Date(clockTime).toISOString();
     if (clockTick && !frameChanged) return;
+    const filters = filtersOf(route);
+    if (frameChanged && route.view === "agents") {
+      const groups = filterGroups(catalog, frame, route.view);
+      header.setFilters(groups, filters);
+      if (el("filter-summary")) el("filter-summary").textContent = filterSummary(groups, filters);
+    }
+    if (refreshScope()) buildRows();
+    const selected = scoped.find(task => task.id === route.task);
+    const count = el("result-count");
+    if (count && !isDetail() && route.view !== "agents" && route.view !== "history") count.textContent = "タスク " + scoped.length + " 件";
+    const empty = el("no-filter-results");
+    if (empty) empty.hidden = isDetail() || !!scoped.length || hasEmptySelection(filterGroups(catalog, frame, route.view), filters);
+    openTask.hidden = !selected;
     if (isGraph()) {
       diagram ??= createBranchDiagram(el("branch-plot"), id => go({...route, task:id}, "node"));
       if (diagramScope !== scoped) {
@@ -119,14 +148,13 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
         diagramScope = scoped;
       }
       diagram.update(frame, route.task);
-      const identity = selected && [repos.get(selected.repositoryId)?.name, selected.code].filter(Boolean).join(" / ");
-      el("branch-selection").textContent = selected ? identity + " · " + selected.title : "選択中のタスク";
-      updatePanel(el("branch-detail"), focusedTaskHTML(selected, frame, catalog));
+      htmlIfChanged(el("branch-selection"), selected ? taskLabelHTML(selected, catalog) : "選択中のタスク");
+      updatePanel(el("branch-detail"), focusedTaskHTML(selected, frame,
+        {...catalog, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (isDetail()) {
-      const repo = repos.get(selected.repositoryId)?.name || selected.repositoryId;
-      const pr = readTask(frame, selected).review?.pr;
-      htmlIfChanged(el("task-context"), [projectNameHTML(projectsById.get(selected.projectId)), esc(repo),
-        pr && "PR " + esc(pr)].filter(Boolean).join(" / "));
+      const identity = taskIdentity(selected, catalog);
+      htmlIfChanged(el("task-context"), "リポジトリ　" + esc(identity.repoName) +
+        " · プロジェクト　" + esc(identity.projectName) + " · 内部タスク ID　" + esc(identity.id));
       updateReviewLink(el("task-review"), selected);
       updatePanel(el("full-path"), taskDetailHTML(selected, frame, catalog));
     } else if (route.view === "progress") {
@@ -134,25 +162,29 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       for (const [index, task] of scoped.entries()) {
         const row = rows[index];
         row.setAttribute("aria-label", rowLabel(task, frame, catalog));
-        const project = projectsById.get(task.projectId);
-        const showProject = !projectsById.has(route.project) || isGitHubProject(project);
-        htmlIfChanged(row, rowHTML(task, frame, repos.get(task.repositoryId)?.name, showProject ? project : null));
+        htmlIfChanged(row, rowHTML(task, frame, catalog));
       }
     } else if (route.view === "agents") {
-      updatePanel(el("agent-map"), agentMapHTML(scoped, frame, catalog));
-    } else {
-      const history = historyHTML(scoped, frame, repos);
-      el("history-count").textContent = history.count + " 件";
+      const runs = new Map(scoped.map(task => [task.id, matchingRuns(task, frame, filters)]));
+      if (count) count.textContent = "試行 " + [...runs.values()].reduce((sum, list) => sum + list.length, 0) +
+        " 件 · 対象タスク " + scoped.length + " 件";
+      updatePanel(el("agent-map"), agentMapHTML(scoped, frame, catalog, runs));
+    } else if (route.view === "history") {
+      const history = historyHTML(scoped, frame, catalog, filters, task => href(taskDestination(task.id)));
+      el("history-count").textContent = "PR・評価対象版 " + history.count + " 件";
+      if (count) count.textContent = el("history-count").textContent + (history.unbound ? " · 評価対象 PR 未確認 " + history.unbound + " 件" : "");
       updatePanel(el("review-list"), history.html);
     }
   }
 
   function destination(view) {
-    return {...route, view, mode:view === "overview" ? "branch" : "list"};
+    return {...route, view, mode:view === "overview" ? "branch" : "list", fromWork:undefined, unavailableTask:undefined,
+      ...(route.filters && {filters:view === route.view && !isDetail() ? route.filters : commonFilters(route.filters)})};
   }
 
   function taskDestination(task = route.task) {
-    return {...route, view:"overview", mode:"task", task};
+    return {...destination("overview"), mode:"task", task, fromWork:route.fromWork,
+      ...(route.filters && {filters:commonFilters(route.filters)})};
   }
 
   function connect(link, activate) {
@@ -165,36 +197,51 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   }
 
   function buildRows() {
-    rows = scoped.map(task => {
-      const row = doc.createElement("a");
-      row.className = "editorial-row";
-      row.dataset.task = task.id;
-      row.dataset.focusKey = "task-row:" + task.id;
+    const nextRows = scoped.map(task => {
+      let row = rowPool.get(task.id);
+      if (!row) {
+        row = doc.createElement("a");
+        row.className = "editorial-row";
+        row.dataset.task = task.id;
+        row.dataset.focusKey = "task-row:" + task.id;
+        connect(row, () => go(taskDestination(task.id), "heading", row));
+        rowPool.set(task.id, row);
+      }
       row.href = href(taskDestination(task.id));
-      connect(row, () => go(taskDestination(task.id), "heading", row));
       return row;
     });
-    el("task-list").replaceChildren(...rows);
+    if (nextRows.length !== rows.length || nextRows.some((row, index) => row !== rows[index])) {
+      el("task-list").replaceChildren(...nextRows);
+    }
+    rows = nextRows;
     el("task-count").textContent = scoped.length + " 件";
-    const names = [...new Set(scoped.map(task => repos.get(task.repositoryId)?.name || task.repositoryId))];
-    el("list-repo").textContent = names.join(" · ");
-    el("list-repo").title = names.join(" · ");
   }
 
   function render(previous) {
     const {project, task, view} = route;
     const selected = catalog.byId.get(task);
-    const empty = project === "";
+    const filters = filtersOf(route);
+    const groups = filterGroups(catalog, frame, isDetail() ? "projects" : view);
+    const empty = hasEmptySelection(groups, filters);
+    const changed = refreshScope();
+    if (changed || !previous || view !== previous.view || JSON.stringify(filters) !== JSON.stringify(filtersOf(previous))) buildRows();
     if (project !== previous?.project) {
-      const ids = projectIds(project, projects);
-      scoped = displayOrder.filter(item => ids.includes(item.projectId));
-      buildRows();
-      const extra = empty ? [[project, "選択なし"]] : project.includes(",") ? [[project, "選択したプロジェクト"]] : [];
+      const extra = project === "" ? [[project, "選択なし"]] : project.includes(",") ? [[project, "選択したプロジェクト"]] : [];
       setOptions(el("project"), [...projectOptions, ...extra]);
     }
     remembered.set(project, task);
     el("project").value = project;
-    header.setProjects(projects, project);
+    header.setFilters(groups, filters);
+    const scope = el("filter-summary");
+    if (scope) {
+      scope.textContent = filterSummary(groups, filters);
+      scope.hidden = isDetail();
+      el("result-count").hidden = isDetail();
+      el("task-route-notice").hidden = !route.unavailableTask;
+    }
+    for (const link of doc.querySelectorAll("[data-work-view]")) {
+      link.href = workLocation({view:link.dataset.workView, filters:commonFilters(filters)});
+    }
 
     const graph = isGraph();
     const detail = isDetail();
@@ -219,26 +266,34 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     openTask.hidden = !selected;
     if (selected) openTask.href = href(taskDestination());
     else openTask.removeAttribute("href");
-    const scopeLabel = project === "*" ? "すべてのプロジェクト"
-      : projectIds(project, projects).map(id => projectsById.get(id)?.name).filter(Boolean).join(" · ");
-    el("overview-context").textContent = scopeLabel + " · タスク " + scoped.length + " 件";
-    const heading = detail ? selected.code + " " + selected.title : pageNames[view];
-    el("page-name").textContent = heading;
+    el("overview-context").textContent = "";
+    const heading = detail ? selected.title : pageNames[view];
+    if (detail) htmlIfChanged(el("page-name"), taskTitleHTML(selected, catalog, "task-code"));
+    else el("page-name").textContent = heading;
+    const taskScope = el("task-scope");
+    if (taskScope) {
+      taskScope.hidden = !detail;
+      htmlIfChanged(taskScope, detail ? taskScopeHTML(selected, catalog) : "");
+    }
     doc.title = heading + (detail ? " · 概要" : "") + " · Xpotato Hub";
     if (detail) {
-      el("task-code").textContent = selected.code;
       el("task-overview").href = href(destination("overview"));
-      el("task-back").hidden = !source;
+      const returnHref = workReturn(route.fromWork);
+      el("task-back").hidden = !source && !returnHref;
       if (source) {
         el("task-back").textContent = (source.route.view === "overview" ? "分岐図" : pageNames[source.route.view]) + "へ戻る";
         el("task-back").href = href(source.route);
+      } else if (returnHref) {
+        el("task-back").textContent = "元の一覧へ戻る";
+        el("task-back").href = returnHref;
       }
       if (task !== previous?.task) el("full-path").scrollTop = 0;
     }
     update();
   }
 
-  const disclosurePanel = () => isDetail() ? el("full-path") : route.view === "agents" ? el("agent-map") : null;
+  const disclosurePanel = () => isDetail() ? el("full-path")
+    : route.view === "agents" ? el("agent-map") : route.view === "history" ? el("review-list") : null;
 
   function position(origin = doc.activeElement) {
     const plot = el("branch-plot");
@@ -257,7 +312,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   function saveEntry(origin) {
     const snapshot = position(origin);
     rememberPosition(snapshot);
-    win.history.replaceState({hubEntry:entryId, position:snapshot, source}, "");
+    win.history.replaceState({hubEntry:entryId, position:snapshot, source, workBack}, "");
     return snapshot;
   }
 
@@ -321,8 +376,9 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     } else {
       source = undefined;
     }
+    workBack = next.fromWork && next.fromWork === previous.fromWork && workBack ? workBack + 1 : 0;
     entryId = ++lastEntryId;
-    win.history.pushState({hubEntry:entryId, source}, "", address);
+    win.history.pushState({hubEntry:entryId, source, workBack}, "", address);
     route = next;
     render(previous);
     place(intent, restore ?? (intent === "overview" ? overviewPositions.get(address) : null));
@@ -331,14 +387,21 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   function followTask(event) {
     const button = event.target.closest?.("[data-focus-task]");
     const selected = catalog.byId.get(button?.dataset.focusTask);
-    if (!selected || !projectIds(route.project, projects).includes(selected.projectId)) return;
+    if (!selected || !matchesScope(selected, catalog, filtersOf(route))) return;
     if (event.currentTarget === el("branch-detail")) {
-      go({...destination("overview"), task:selected.id}, "node", button);
+      if (scoped.includes(selected)) go({...route, task:selected.id}, "node", button);
       return;
     }
     go(taskDestination(selected.id), "heading", button);
   }
   for (const id of ["branch-detail", "full-path", "agent-map"]) el(id).addEventListener("click", followTask);
+  el("review-list").addEventListener("click", event => {
+    const link = event.target.closest?.("a[data-focus-task]");
+    if (!link || event.defaultPrevented || (event.button != null && event.button !== 0) ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    go(taskDestination(link.dataset.focusTask), "heading", link);
+  });
 
   const pages = Object.entries(pageNames);
   for (const [page, label] of pages) {
@@ -357,7 +420,15 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     go(destination(page), page === "overview" ? "overview" : "heading", event.currentTarget);
   });
   const projectOptions = [...projects.map(p => [p.id, projectNameText(p)]), ["*", "すべてのプロジェクト"]];
-  const header = mountHubHeader(doc, {apply:project => changeProject(project, "filter", el("filter-toggle"))});
+  const header = mountHubHeader(doc, {apply(selection) {
+    const project = legacyProject(selection, projects);
+    const next = {...route, filters:selection, project, unavailableTask:undefined};
+    const candidates = filteredTasks(displayOrder, catalog, frame, isDetail() ? "projects" : route.view, selection);
+    const selected = candidates.find(task => task.id === route.task);
+    if (!selected && isDetail()) { next.mode = "branch"; next.fromWork = undefined; }
+    next.task = selected?.id ?? candidates[0]?.id;
+    go(next, "filter", el("filter-toggle"));
+  }});
   const hasProjectDialog = typeof el("project-filter").showModal === "function";
   el("project-label").hidden = hasProjectDialog;
   el("project").hidden = hasProjectDialog;
@@ -367,18 +438,25 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   });
   connect(el("task-overview"), () => go(destination("overview"), "overview", el("task-overview")));
   connect(el("task-back"), () => {
-    if (!source) return;
+    if (!source) {
+      const back = workReturn(route.fromWork);
+      if (!back) return;
+      if (workBack) win.history.go(-workBack);
+      else win.location.assign(new URL(back, win.location.href).href);
+      return;
+    }
     if (source.steps) win.history.go(-source.steps);
     else go(source.route, "history", el("task-back"), source.position);
   });
   function changeProject(project, intent, origin) {
-    const ids = projectIds(project, projects);
-    const candidates = displayOrder.filter(task => ids.includes(task.projectId));
-    const wanted = (intent === "filter" ? route.task : remembered.get(project)) ?? route.task;
+    const filters = {...filtersOf(route)};
+    if (project === "*") delete filters.project;
+    else filters.project = legacyFilters(project, projects).project;
+    const candidates = filteredTasks(displayOrder, catalog, frame, isDetail() ? "projects" : route.view, filters);
+    const wanted = remembered.get(project) ?? route.task;
     const task = candidates.find(item => item.id === wanted) ?? candidates[0];
-    const keepDetail = intent === "filter" && isDetail() && task?.id === route.task;
-    const page = keepDetail ? route : destination(route.view);
-    go({...page, project, task:task?.id}, intent, origin);
+    const page = destination(route.view);
+    go({...page, project, task:task?.id, ...(route.filters && {filters})}, intent, origin);
   }
   el("project").addEventListener("change", () => changeProject(el("project").value, "project", el("project")));
 
@@ -406,6 +484,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     const previous = route;
     route = readLocation();
     const state = win.history.state;
+    workBack = state?.workBack ?? 0;
     entryId = state?.hubEntry ?? ++lastEntryId;
     lastEntryId = Math.max(lastEntryId, entryId);
     // Native fragment links can add a same-document entry with no app state.
@@ -466,6 +545,13 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const query = new URLSearchParams(win.location.search);
   const returning = isDetail() && ["#task-review", "#selected-review", "#preview-review"].includes(win.location.hash);
   let snapshot = win.history.state?.position;
+  if (isDetail() && route.fromWork && !returning) {
+    try {
+      const pending = win.sessionStorage.getItem("xpotato.work-detail");
+      win.sessionStorage.removeItem("xpotato.work-detail");
+      if (pending === win.location.pathname + win.location.search) workBack = 1;
+    } catch { /* The validated return link is still available. */ }
+  }
   if (returning) {
     try {
       const saved = JSON.parse(win.sessionStorage.getItem("xpotato.review-origin"));
@@ -481,7 +567,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     (query.get("view") === "progress" && query.get("mode") === "branch") ||
     (query.get("mode") === "task" && !isDetail());
   const address = returning ? href() : legacy ? href() + win.location.hash : undefined;
-  win.history.replaceState({hubEntry:entryId, position:snapshot, source}, "", address);
+  win.history.replaceState({hubEntry:entryId, position:snapshot, source, workBack}, "", address);
   render();
   const stopNavigation = observeNavigation(doc, win);
   const initialIntent = isDetail() || query.has("task") ? "deep" : "initial";

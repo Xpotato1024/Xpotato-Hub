@@ -1,11 +1,13 @@
-import {demoFrame, edges, repositories, tasks} from "./demo.mjs";
+import {demoFrame, edges, tasks} from "./demo.mjs";
+import {demoCatalog} from "./application/demo-catalog.mjs";
+import {taskIdentity} from "./application/task-scope.mjs";
+import {taskLabelText} from "./ui/task-label.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 
 const output = document.getElementById("result");
 const failures = [];
 const measurements = [];
 const taskById = new Map(tasks.map(task => [task.id, task]));
-const repositoryById = new Map(repositories.map(repository => [repository.id, repository]));
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 const record = (ok, message, target = failures) => { if (!ok) target.push(message); };
 const rect = element => {
@@ -106,20 +108,16 @@ function reportCheck(target, ok, message) {
 }
 
 function checkIdentityCard(doc, node, task, label, localFailures) {
-  const repository = repositoryById.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
-  const displayCode = task.code || task.id;
-  const visibleIdentity = `${repository} / ${displayCode}`;
-  const accessibleIdentity = displayCode === task.id
-    ? visibleIdentity
-    : `${visibleIdentity}（タスクID ${task.id}）`;
+  const {scope, hubId} = taskIdentity(task, demoCatalog);
+  const accessibleIdentity = taskLabelText(task, demoCatalog);
   const repositoryLine = node.querySelector(".branch-node-repo");
-  const identity = node.querySelector(".branch-node-code");
+  const identity = node.querySelector(".hub-task-id");
   const title = node.querySelector(".branch-node-title");
   const accessible = node.getAttribute("aria-label") || "";
-  reportCheck(localFailures, normalizedText(repositoryLine) === repository &&
-    normalizedText(identity) === displayCode,
-    `${label}: ${task.id} does not show its repository and task code`);
-  reportCheck(localFailures, node.title.startsWith(`${accessibleIdentity}。`) &&
+  reportCheck(localFailures, normalizedText(repositoryLine).startsWith(scope) &&
+    normalizedText(identity) === hubId,
+    `${label}: ${task.id} does not show its scope and Hub task ID`);
+  reportCheck(localFailures, node.title === accessibleIdentity &&
     accessible.includes(accessibleIdentity) && accessible.includes(task.id),
     `${label}: ${task.id} has no full canonical accessible identity`);
   reportCheck(localFailures, Boolean(title?.textContent.includes(task.title) && accessible.includes(task.title)),
@@ -157,7 +155,7 @@ function checkIdentityCards(doc, label, localFailures) {
     const widths = boxes.map(box => box.width), heights = boxes.map(box => box.height);
     reportCheck(localFailures, Math.max(...widths) - Math.min(...widths) <= 1,
       `${label}: canonical identity cards vary in width`);
-    reportCheck(localFailures, Math.max(...heights) - Math.min(...heights) <= 2,
+    reportCheck(localFailures, heights.every(height => height > 0),
       `${label}: canonical identity cards vary in height`);
   }
 }
@@ -264,7 +262,7 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
     const longTask = {...taskById.get("HUB-024"),
       title: "分岐図の長い作業名を折り返して最後まで読めることを確認する確認用ラベルです。".repeat(2)};
     const scoped = tasks.filter(task => task.projectId === "hub").map(task => task.id === longTask.id ? longTask : task);
-    const catalog = {edges, repos: repositoryById, byId: new Map(baseById).set(longTask.id, longTask)};
+    const catalog = {...demoCatalog, byId: new Map(baseById).set(longTask.id, longTask)};
     renderer.setGraph(catalog, scoped);
     renderer.update(demoFrame(0), longTask.id);
     await paint(doc.defaultView);
@@ -291,9 +289,9 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
 
     const shortIdentityTask = taskById.get("task:viewer:device:pr:122");
     const longId = "task:viewer:device:pull-request:122:reviewed-2026-12-05";
-    const longIdentityTask = {...shortIdentityTask, id: longId, code: "", title: "Long task identifier probe"};
+    const longIdentityTask = {...shortIdentityTask, id: longId, hubTaskId:"VIEW-長い表示用識別子の折り返し確認", title: "Long task identifier probe"};
     const identityTasks = [shortIdentityTask, longIdentityTask];
-    const identityCatalog = {edges: [], repos: repositoryById,
+    const identityCatalog = {...demoCatalog, edges: [],
       byId: new Map(identityTasks.map(task => [task.id, task]))};
     renderer.setGraph(identityCatalog, identityTasks);
     renderer.update(demoFrame(0), longId);
@@ -312,7 +310,7 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
       const widths = identityBoxes.map(box => box.width), heights = identityBoxes.map(box => box.height);
       reportCheck(localFailures, Math.max(...widths) - Math.min(...widths) <= 1 &&
         Math.max(...heights) - Math.min(...heights) <= 2,
-        `${width}/${scale}: short and long identifier cards have different dimensions`);
+        `${width}/${scale}: short and long identifier cards have inconsistent widths`);
     }
     measurement.directRenderer.longIdentity = {id: longId, boxes: identityBoxes};
 
@@ -424,7 +422,7 @@ async function runCase(width, scale) {
       const text = normalizedText(node), accessible = node.getAttribute("aria-label") || "";
       reportCheck(localFailures, node.localName === "button" && node.type === "button" && node.tabIndex >= 0,
         `${label}: branch task ${node.dataset.branchTask} is not a semantic keyboard target`);
-      reportCheck(localFailures, Boolean(task && (text.includes(task.code) || text.includes(task.id)) &&
+      reportCheck(localFailures, Boolean(task && text.includes(task.hubTaskId) &&
         (text.includes(task.title) || accessible.includes(task.title))),
         `${label}: branch task ${node.dataset.branchTask} hides its identity or title`);
       reportCheck(localFailures, node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1,

@@ -4,31 +4,44 @@ import { syntheticCI } from "./synthetic-ci.mjs";
 const DEMO_START = Date.parse("2026-12-05T09:00:00+09:00");
 const MAX_ELAPSED_SECONDS = 365 * 24 * 60 * 60;
 
+export const owners = [
+  {id:"fixture-org", name:"デモ組織", kind:"organization"},
+  {id:"fixture-person", name:"デモ研究者", kind:"person"},
+];
+
 export const projects = [
-  { id: "hub", name: "Xpotato Hub", origin: {kind: "github-project-v2", nodeId: "fixture-project-v2-hub"} },
-  { id: "viewer", name: "実験レポート", origin: {kind: "hub"} },
+  { id: "hub", ownerId:"fixture-org", name: "Xpotato Hub", origin: {kind: "github-project-v2", nodeId: "fixture-project-v2-hub"} },
+  { id: "viewer", ownerId:"fixture-person", name: "実験レポート", origin: {kind: "hub"} },
 ];
 
 export const repositories = [
-  { id: "repo-hub", name: "project-overview", projectId: "hub" },
-  { id: "repo-viewer", name: "record-viewer", projectId: "viewer" },
-  { id: "repo:viewer:sim", name: "Sim", projectId: "viewer" },
-  { id: "repo:viewer:device", name: "Device", projectId: "viewer" },
-  { id: "repo:viewer:paper", name: "Paper", projectId: "viewer" },
+  { id: "repo-hub", ownerId:"fixture-org", name: "project-overview", projectId: "hub" },
+  { id: "repo-viewer", ownerId:"fixture-person", name: "record-viewer", projectId: "viewer" },
+  { id: "repo:viewer:sim", ownerId:"fixture-person", name: "Sim", projectId: "viewer" },
+  { id: "repo:viewer:device", ownerId:"fixture-org", name: "Device", projectId: "viewer" },
+  { id: "repo:viewer:paper", ownerId:"fixture-person", name: "Paper", projectId: "viewer" },
 ];
 
 export const tasks = [
-  { id: "HUB-021", code: "HUB-021", title: "依存整理", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-dependency-cleanup" },
-  { id: "HUB-024", code: "HUB-024", title: "進行パネル", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-progress-panel" },
-  { id: "HUB-025", code: "HUB-025", title: "表示調整", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-display" },
-  { id: "HUB-026", code: "HUB-026", title: "同期確認", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-sync-check" },
-  { id: "HUB-027", code: "HUB-027", title: "レビュー待ち", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-review" },
-  { id: "HUB-028", code: "HUB-028", title: "情報未取得", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: false },
-  { id: "VIEW-012", code: "VIEW-012", title: "再生確認", projectId: "viewer", repositoryId: "repo-viewer", planned: true, edgesKnown: true, gitBranch: "demo/record-playback" },
-  { id: "task:viewer:sim:pr:122", code: "#122", title: "Codex作業の引継ぎ", projectId: "viewer", repositoryId: "repo:viewer:sim", planned: false, edgesKnown: true, gitBranch: "demo/sim-handoff" },
-  { id: "task:viewer:device:pr:122", code: "#122", title: "別環境の実行を確認", projectId: "viewer", repositoryId: "repo:viewer:device", planned: false, edgesKnown: true, gitBranch: "demo/device-run" },
-  { id: "task:viewer:paper:pr:126", code: "#126", title: "Simの結果を反映", projectId: "viewer", repositoryId: "repo:viewer:paper", planned: true, edgesKnown: true, gitBranch: "demo/paper-measurement" },
+  { id: "HUB-021", hubTaskId:"HUB-021", code: "HUB-021", title: "依存整理", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-dependency-cleanup" },
+  { id: "HUB-024", hubTaskId:"HUB-024", code: "HUB-024", title: "進行パネル", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-progress-panel" },
+  { id: "HUB-025", hubTaskId:"HUB-025", code: "HUB-025", title: "表示調整", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-display" },
+  { id: "HUB-026", hubTaskId:"HUB-026", code: "HUB-026", title: "同期確認", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-sync-check" },
+  { id: "HUB-027", hubTaskId:"HUB-027", code: "HUB-027", title: "レビュー待ち", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-review" },
+  { id: "HUB-028", hubTaskId:"HUB-028", code: "HUB-028", title: "情報未取得", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: false },
+  { id: "VIEW-012", hubTaskId:"VIEW-012", code: "VIEW-012", title: "再生確認", projectId: "viewer", repositoryId: "repo-viewer", planned: true, edgesKnown: true, gitBranch: "demo/record-playback" },
+  { id: "task:viewer:sim:pr:122", hubTaskId:"VIEW-013", code: "#122", title: "Codex作業の引継ぎ", projectId: "viewer", repositoryId: "repo:viewer:sim", planned: false, edgesKnown: true, gitBranch: "demo/sim-handoff" },
+  { id: "task:viewer:device:pr:122", hubTaskId:"VIEW-014", code: "#122", title: "別環境の実行を確認", projectId: "viewer", repositoryId: "repo:viewer:device", planned: false, edgesKnown: true, gitBranch: "demo/device-run" },
+  { id: "task:viewer:paper:pr:126", hubTaskId:"VIEW-015", code: "#126", title: "Simの結果を反映", projectId: "viewer", repositoryId: "repo:viewer:paper", planned: true, edgesKnown: true, gitBranch: "demo/paper-measurement" },
 ];
+
+// Explicit human decisions are independent of PR and CI observations.
+export const decisions = new Map([
+  ["HUB-027", {kind:"review", status:"pending", question:"レビュー結果を受け入れて次の作業へ進めるか",
+    nextAction:"タスクの経緯を確認し、追加確認が必要か判断する。"}],
+  ["task:viewer:sim:pr:122", {kind:"handoff", status:"pending", question:"Sim の検証結果を後続タスクへ引き継げるか",
+    nextAction:"模擬レビューで差分と CI を確認する。", review:{repositoryId:"repo:viewer:sim", pr:"#122"}}],
+]);
 
 export const edges = [
   { id: "edge-hub-021-024", from: "HUB-021", to: "HUB-024", kind: "prerequisite", certainty: "confirmed", source: "issue", satisfied: true },

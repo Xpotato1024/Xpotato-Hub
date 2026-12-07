@@ -71,12 +71,19 @@ async function start(server) {
 
 async function open(url, selector = '#filter-toggle') {
   await page.send('Page.navigate', { url });
-  await page.waitFor(({url, selector}) => location.href === url && document.readyState === 'complete'
-    && document.querySelector(selector)?.checkVisibility(), {url, selector});
+  await page.waitFor(({url, selector}) => {
+    const target = new URL(url);
+    const current = new URL(location.href);
+    const migrated = target.pathname.endsWith('/work.html') && target.origin === current.origin &&
+      target.pathname === current.pathname && current.searchParams.get('f') === '1' &&
+      ['view','q'].every(key => target.searchParams.get(key) === current.searchParams.get(key));
+    return (location.href === url || migrated) && document.readyState === 'complete' &&
+      document.querySelector(selector)?.checkVisibility();
+  }, {url, selector});
 }
 
 const focus = selector => page.evaluate(selector => document.querySelector(selector).focus(), selector);
-const active = () => page.evaluate(() => document.activeElement.id);
+const active = () => page.evaluate(() => document.activeElement.id || document.activeElement.dataset.filterField);
 const cards = () => page.evaluate(() => [...document.querySelectorAll('.management-card')].map(card => ({
   runner: card.querySelector('h2').textContent,
   work: [...card.querySelectorAll('.management-work strong')].map(item => item.textContent),
@@ -120,7 +127,7 @@ try {
         assert.ok(await page.evaluate(() => document.querySelector('#project-filter').matches(':modal')));
         assert.equal((await box()).dialogOverflow, 0);
         await page.key('Tab');
-        assert.equal(await active(), 'filter-all');
+        assert.equal(await active(), name === 'management' ? 'filter-all' : 'owner');
         await page.key('Escape');
         assert.equal(await active(), 'filter-toggle');
         await focus('#settings-toggle');
@@ -137,7 +144,7 @@ try {
   for (const [path, container, count] of [
     ['work.html?view=projects', '#work-results', 1],
     ['work.html?view=search&q=HUB-026', '#work-results', 1],
-    ['?project=hub&view=overview&mode=task&task=HUB-026', '#task-context', 1],
+    ['?project=hub&view=overview&mode=task&task=HUB-026', '#task-scope', 1],
     ['?project=hub&view=progress', '#task-list', 6],
     ['work.html?view=search&q=VIEW-012', '#work-results', 0],
   ]) {
@@ -159,8 +166,8 @@ try {
     assert.deepEqual(measured, {count, labelled:true, fits:true, overflow:0}, path);
     if (path.startsWith('work.html?view=projects')) {
       const {nodes} = await page.send('Accessibility.getFullAXTree');
-      assert.ok(nodes.some(node => node.role?.value === 'heading' && node.name?.value === 'Xpotato Hub GitHub Projects'));
-      assert.ok(nodes.some(node => node.role?.value === 'heading' && node.name?.value === '実験レポート'));
+      assert.ok(nodes.some(node => node.role?.value === 'heading' && node.name?.value === 'デモ組織 / Xpotato Hub GitHub Projects'));
+      assert.ok(nodes.some(node => node.role?.value === 'heading' && node.name?.value === 'デモ研究者 / 実験レポート'));
     }
   }
   await open(origin + '/project/work.html?view=projects');
@@ -179,14 +186,14 @@ try {
   await page.setViewportSize({width:390, height:780});
   await open(map);
   await page.click('#filter-toggle');
-  assert.equal(await page.evaluate(() => document.querySelector('#filter-all').indeterminate), true);
-  await page.click('#filter-projects input[value="viewer"]');
+  assert.equal(await page.evaluate(() => document.querySelector('#filter-all').checked), false);
+  await page.click('#filter-projects input[value="hub:viewer"]');
   // 仮の変更を Esc で破棄。再度開いて両方を選び、適用する。
   await page.key('Escape');
   await page.click('#filter-toggle');
-  assert.equal(await page.evaluate(() => document.querySelector('input[value="viewer"]').checked), false);
-  await page.click('#filter-projects input[value="viewer"]');
-  assert.equal(await page.evaluate(() => document.querySelector('#filter-all').checked), true);
+  assert.equal(await page.evaluate(() => document.querySelector('input[value="hub:viewer"]').checked), false);
+  await page.click('#filter-projects input[value="hub:viewer"]');
+  assert.equal(await page.evaluate(() => document.querySelector('#filter-all').checked), false);
   await page.click('#filter-apply');
   await page.waitFor(() => !!document.querySelector('path.branch-edge[d^="M"]'));
   const graph = await page.evaluate(() => ({
@@ -200,12 +207,13 @@ try {
   assert.ok(graph.links.some(([from]) => from.startsWith('task:viewer:')));
   assert.ok(graph.links.every(([from, to]) => !from || !to || from.startsWith('HUB-') === to.startsWith('HUB-')));
   await page.click('#filter-toggle');
-  await page.click('#filter-all');
+  await page.click('#filter-projects input[value="github-project-v2:fixture-project-v2-hub"]');
+  await page.click('#filter-projects input[value="hub:viewer"]');
   await page.click('#filter-apply');
   assert.ok(await page.evaluate(() => !document.querySelector('#no-project-selection').hidden &&
     document.querySelector('#branch-view').hidden && !new URLSearchParams(location.search).has('task')));
   await page.evaluate(() => history.back());
-  await page.waitFor(() => new URLSearchParams(location.search).get('project') === '*');
+  await page.waitFor(() => new URLSearchParams(location.search).getAll('project').length === 2);
   assert.equal(await active(), 'filter-toggle');
   await page.evaluate(() => history.back());
   await page.waitFor(() => new URLSearchParams(location.search).get('project') === 'hub');
@@ -223,7 +231,7 @@ try {
         ? [...container.querySelectorAll('[data-task-id]')].map(row => row.dataset.taskId).join(' ')
         : container.textContent;
     }, view);
-    assert.match(scoped, view === 'agents' ? /task:viewer:sim:pr:122/ : /Sim/);
+    assert.match(scoped, view === 'agents' ? /task:viewer:sim:pr:122/ : /VIEW-013/);
     assert.doesNotMatch(scoped, /HUB-0/);
   }
   checks.push('進捗・エージェント・PR／CIで単一プロジェクトの絞り込みを維持');
@@ -237,10 +245,10 @@ try {
   assert.ok(await page.evaluate(() => !document.querySelector('#task-detail').hidden &&
     new URLSearchParams(location.search).get('task') === 'HUB-025'));
   await page.click('#filter-toggle');
-  await page.click('#filter-projects input[value="hub"]');
+  await page.click('#filter-projects input[value="hub:viewer"]');
   await page.click('#filter-apply');
   assert.ok(await page.evaluate(() => document.querySelector('#task-detail').hidden &&
-    new URLSearchParams(location.search).get('project') === 'viewer'));
+    new URLSearchParams(location.search).get('project') === 'hub:viewer'));
   checks.push('既存のタスク詳細リンク・フィルタとの整合');
 
   await page.click('#settings-toggle');
@@ -255,15 +263,15 @@ try {
   assert.equal(await page.evaluate(() => [...document.querySelectorAll('.management-resources dd')]
     .every(reading => reading.textContent === '未計測')), true);
   await page.click('#filter-toggle');
-  await page.click('#filter-projects input[value="synthetic-qa"]');
-  await page.click('#filter-projects input[value="unclassified"]');
+  await page.click('#filter-projects input[value="document-review"]');
+  await page.click('#filter-projects input[value="development-support"]');
   await page.click('#filter-apply');
   await waitSnapshot();
   const filtered = await cards();
   assert.deepEqual(filtered.map(card => card.runner), allCards.map(card => card.runner));
   assert.deepEqual(filtered.map(card => card.work), [[], ['fixture-git'], []]);
   assert.doesNotMatch(filtered[0].agent, /fixture-sum/);
-  assert.equal(await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('project')), 'document-review,development-support');
+  assert.equal(await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).getAll('project').join(',')), 'document-review,development-support');
   await page.click('#filter-toggle');
   await page.click('#filter-all');
   await page.click('#filter-all');
@@ -274,7 +282,7 @@ try {
   await page.waitFor(() => document.querySelector('#management-status').textContent.includes('文書レビュー'));
   assert.deepEqual(await cards(), filtered);
   await page.evaluate(() => history.back());
-  await page.waitFor(() => document.querySelector('#management-status').textContent.includes('すべてのプロジェクト'));
+  await page.waitFor(() => document.querySelector('#management-status').textContent.includes('すべての対象'));
   assert.deepEqual(await cards(), allCards);
   await page.click('#settings-toggle');
   await page.click('#overview-link');

@@ -1,4 +1,12 @@
 import {projectIds, projectValue} from "./project-selection.mjs";
+import {readFilters, writeFilters} from "./filters.mjs";
+import {matchesScope, projectFilterId} from "./task-scope.mjs";
+
+export function legacyProject(filters, projects) {
+  if (!filters.project) return "*";
+  return projects.filter(project => filters.project.includes(projectFilterId(project)))
+    .map(project => project.id).join(",");
+}
 
 export const pageNames = Object.freeze({
   overview: "概要", progress: "進捗一覧", agents: "エージェント", history: "PR・CI",
@@ -15,10 +23,31 @@ export function mapLocation(task, project, view, mode) {
   return "./index.html?" + mapQuery(task, project, view, mode);
 }
 
+export function mapLink(route) {
+  if (!route.filters) return mapLocation(route.unavailableTask ?? route.task, route.project, route.view, route.mode);
+  const query = writeFilters(new URLSearchParams({view:route.view}), route.filters);
+  if (route.unavailableTask || route.task) query.set("task", route.unavailableTask ?? route.task);
+  if (route.view === "overview") query.set("mode", route.mode === "task" || route.unavailableTask ? "task" : "branch");
+  if (route.fromWork) query.set("fromWork", route.fromWork);
+  return "./index.html?" + query;
+}
+
 // Project-only bookmarks are valid. A task from a different project cannot
 // silently change a deliberately chosen project or become its filter.
-export function readMapRoute(query, tasks, projects) {
+export function readMapRoute(query, tasks, projects, catalog) {
   const requested = tasks.find(task => task.id === query.get("task"));
+  if (query.get("f") === "1" && catalog) {
+    const filters = readFilters(query);
+    const view = Object.hasOwn(pageNames, query.get("view")) ? query.get("view") : "overview";
+    const scoped = tasks.filter(task => matchesScope(task, catalog, filters));
+    const detail = view === "overview" && query.get("mode") === "task";
+    const selected = scoped.includes(requested) ? requested : scoped[0];
+    const route = {filters, view, task:selected?.id, project:legacyProject(filters, projects),
+      mode:detail && requested === selected && requested ? "task" : view === "overview" ? "branch" : "list"};
+    if (detail && route.mode !== "task") route.unavailableTask = query.get("task") || "未指定";
+    if (route.mode === "task" && query.has("fromWork")) route.fromWork = query.get("fromWork");
+    return route;
+  }
   const project = query.get("project");
   const ids = projectIds(project, projects);
   const explicit = project === "" || project === "*" || project?.includes(",") || ids.length;

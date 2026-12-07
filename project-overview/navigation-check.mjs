@@ -132,7 +132,12 @@ async function checkMap(frame, percent, measurements) {
   const nav = doc.querySelector(".hub-nav");
   const filter = get("filter-toggle");
   const selector = filter.hidden ? get("project") : filter;
-  const choices = filter.hidden ? selector.options.length : get("filter-projects").children.length;
+  let choices = filter.hidden ? selector.options.length : 0;
+  if (!filter.hidden) {
+    filter.click();
+    choices = get("filter-projects").querySelectorAll('input[value]:not([value=""])').length;
+    get("filter-close").click();
+  }
   const toggle = get("project-changes-toggle");
   const rows = get("project-changes-rows");
   const tabs = [...nav.querySelectorAll("#nav a, #secondary-nav a")];

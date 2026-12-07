@@ -1,5 +1,5 @@
 import {actions, activity, review} from "../domain/activity.mjs";
-import {ciEvidence} from "../domain/ci-evidence.mjs";
+import {ciEvaluationRecords, ciEvidence} from "../domain/ci-evidence.mjs";
 import {projectOrigin} from "../domain/project-origin.mjs";
 
 const ACTIVITY_KINDS = new Set(["active", "approval", "waiting", "stale", "unknown"]);
@@ -90,6 +90,7 @@ export function readTask(frame, task) {
   const action = actions(frame.state, task);
   return {
     activity: projectActivity(current),
+    ciRecords: ciEvaluationRecords(frame.state.ciEvidence, task, frame.now),
     ci: ciEvidence(frame.state.ciEvidence, task, frame.now),
     review: record && typeof record === "object" ? {
       repositoryId: safeId(record.repositoryId),
@@ -123,7 +124,11 @@ export function overviewSnapshot(frame, {projects, repositories, tasks, edges}) 
     now,
     projects: projects.map(row => ({...pickEntity(row, "project"), origin: projectOrigin(row)})),
     repositories: repositories.map(row => pickEntity(row, "repository")),
-    tasks: tasks.map(task => ({...pickEntity(task, "task"), ...readTask(frame, task)})),
+    tasks: tasks.map(task => {
+      const {activity, review, actions, ci} = readTask(frame, task);
+      const {decision, ...evidence} = ci;
+      return {...pickEntity(task, "task"), activity, review, actions, ci:evidence};
+    }),
     edges: edges.map(edge => ({
       id: safeId(edge.id),
       from: safeId(edge.from),
