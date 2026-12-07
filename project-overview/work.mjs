@@ -12,7 +12,6 @@ const el = id => doc.getElementById(id);
 const heading = el("work-title");
 const search = el("work-search");
 const query = el("work-query");
-const drawerLinks = doc.querySelectorAll("[data-work-view]");
 const readLocation = () => {
   const route = readWorkRoute(new URLSearchParams(location.search));
   return {...route, filters:workFilters(route)};
@@ -54,7 +53,7 @@ function taskRow(task) {
   title.innerHTML = taskTitleHTML(task, demoCatalog);
   title.dataset.focusKey = "work-task:" + task.id;
   heading.append(title);
-  row.append(scope, heading);
+  row.append(heading, scope);
   if (decision) {
     if (route.view === "attention") {
       row.append(element("p", decision.status === "pending" ? "判断待ち" : "処理済み", "work-decision-label"));
@@ -82,14 +81,10 @@ function render() {
   search.hidden = view !== "search";
   query.value = route.query;
   header.setFilters(groups, filters);
-  const map = mapLink({view:"overview", mode:"branch", filters:commonFilters(filters)});
-  for (const anchor of doc.querySelectorAll(".hub-logo, [data-map-link]")) anchor.href = map;
-  for (const anchor of drawerLinks) {
-    const destination = anchor.dataset.workView;
-    anchor.href = workLocation({view:destination, filters:commonFilters(filters)});
-    if (destination === view) anchor.setAttribute("aria-current", "page");
-    else anchor.removeAttribute("aria-current");
-  }
+  const common = commonFilters(filters);
+  const map = mapLink({view:"overview", mode:"branch", filters:common});
+  el("hub-logo").href = map;
+  header.setDestinations(view, key => key === "overview" ? map : workLocation({view:key, filters:common}));
 
   const count = view === "projects" ? rows.filter(row => row.project).length : rows.length;
   el("work-count").textContent = `${countLabel[view]} ${count} 件`;
@@ -131,12 +126,13 @@ const header = mountHubHeader(doc, {apply(filters) {
   go({...route, filters});
 }});
 
-for (const anchor of drawerLinks) {
+for (const view of Object.keys(workViews)) {
+  const anchor = header.destinations.get(view);
   anchor.addEventListener("click", event => {
     if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     header.dismiss();
-    go({view:anchor.dataset.workView, filters:commonFilters(route.filters)});
+    go({view, filters:commonFilters(route.filters)});
     focusHeading();
   });
 }
@@ -163,20 +159,6 @@ window.addEventListener("popstate", () => {
   if (!restore() && (previous !== route.view || focusInResults)) focusHeading();
 });
 
-async function checkManagement() {
-  if (location.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(location.hostname) ||
-      !location.pathname.startsWith("/project/")) return;
-  const management = el("settings-management");
-  try {
-    const response = await fetch(management.href, {method: "HEAD", redirect: "error", signal: header.signal});
-    if (!response.ok || !response.headers.get("content-type")?.startsWith("text/html")) return;
-    management.hidden = false;
-    el("settings-management-unavailable").hidden = true;
-  } catch {
-    // The unavailable label also covers a failed probe.
-  }
-}
-
 el("work-results").addEventListener("click", event => {
   const anchor = event.target.closest("a");
   if (!anchor || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -200,4 +182,3 @@ try {
 } catch { /* Direct links work without session storage. */ }
 history.replaceState(history.state, "", workLocation(route));
 render();
-void checkManagement();

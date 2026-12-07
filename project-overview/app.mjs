@@ -1,7 +1,6 @@
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
-import {observeNavigation} from "./ui/navigation.mjs";
 import {mountHubHeader} from "./ui/project-filter.mjs";
 import {demoCatalog as catalog} from "./application/demo-catalog.mjs";
 import {esc, projectNameText} from "./ui/project-label.mjs";
@@ -25,17 +24,6 @@ const {repos, projectsById} = catalog;
 async function readSyntheticHistory(request) {
   const {readDemoHistory} = await import("./adapters/history-demo.mjs");
   return readDemoHistory(request);
-}
-
-function enableLocalMenu(el, win, signal) {
-  if (!win.location.pathname.startsWith("/project/")) return;
-  const management = el("settings-management");
-  win.fetch(management.href, {method:"HEAD", redirect:"error", signal}).then(response => {
-    if (!signal.aborted && response.ok) {
-      management.hidden = false;
-      el("settings-management-unavailable").hidden = true;
-    }
-  }).catch(() => { /* The unavailable label also covers failed requests. */ });
 }
 
 export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
@@ -216,9 +204,10 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       el("result-count").hidden = isDetail();
       el("task-route-notice").hidden = !route.unavailableTask;
     }
-    for (const link of doc.querySelectorAll("[data-work-view]")) {
-      link.href = workLocation({view:link.dataset.workView, filters:commonFilters(filters)});
-    }
+    const common = commonFilters(filters);
+    header.setDestinations("overview", key => key === "overview"
+      ? mapLink({view:"overview", mode:"branch", filters:common})
+      : workLocation({view:key, filters:common}), view === "overview" ? "page" : "location");
 
     const graph = isGraph();
     const detail = isDetail();
@@ -392,7 +381,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     navLinks.set(page, link);
   }
   const projectOptions = [...projects.map(p => [p.id, projectNameText(p)]), ["*", "すべてのプロジェクト"]];
-  const header = mountHubHeader(doc, {apply(selection) {
+  const header = mountHubHeader(doc, {win, apply(selection) {
     const project = legacyProject(selection, projects);
     const next = {...route, filters:selection, project, unavailableTask:undefined};
     const candidates = filteredTasks(displayOrder, catalog, frame, isDetail() ? "projects" : route.view, selection);
@@ -404,7 +393,6 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const hasProjectDialog = typeof el("project-filter").showModal === "function";
   el("project-label").hidden = hasProjectDialog;
   el("project").hidden = hasProjectDialog;
-  enableLocalMenu(el, win, header.signal);
   connect(openTask, () => {
     if (!openTask.hidden) go(taskDestination(), "heading", openTask);
   });
@@ -541,13 +529,11 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const address = returning ? href() : legacy ? href() + win.location.hash : undefined;
   win.history.replaceState({hubEntry:entryId, position:snapshot, source, workBack}, "", address);
   render();
-  const stopNavigation = observeNavigation(doc, win);
   const initialIntent = isDetail() || query.has("task") ? "deep" : "initial";
   if (!focusFragment()) place(returning ? "review" : snapshot ? "history" : initialIntent, snapshot);
   schedule();
   return () => {
     header.dispose();
-    stopNavigation?.();
     win.removeEventListener("pagehide", pageHide);
     win.removeEventListener("pageshow", pageShow);
     win.removeEventListener("popstate", restoreHistory);

@@ -15,12 +15,12 @@ export function taskTitleHTML(task, catalog, badgeId) {
 }
 
 export function taskLabelHTML(task, catalog) {
-  return '<span class="hub-task-scope">' + taskScopeHTML(task, catalog) +
-    '</span><strong class="hub-task-title">' + taskTitleHTML(task, catalog) + '</strong>';
+  return '<strong class="hub-task-title">' + taskTitleHTML(task, catalog) +
+    '</strong><span class="hub-task-scope">' + taskScopeHTML(task, catalog) + '</span>';
 }
 
 export function taskLabelText(task, catalog) {
   const {scope, title, hubId, id, project} = taskIdentity(task, catalog);
-  return [scope, isGitHubProject(project) && "GitHub Projects", title,
-    hubId && "Hub タスク ID " + hubId, id !== hubId && "タスク ID " + id].filter(Boolean).join("。");
+  return [title, hubId && "Hub タスク ID " + hubId, id !== hubId && "タスク ID " + id,
+    scope, isGitHubProject(project) && "GitHub Projects"].filter(Boolean).join("。");
 }

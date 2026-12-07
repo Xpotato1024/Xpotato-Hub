@@ -14,7 +14,7 @@
   <a class="skip" href="#main">本文へ移動</a>
   <header class="hub-header mast">
     <div class="hub-header-row">
-      <a class="hub-logo" href="./" aria-label="Xpotato Hub 概要">
+      <a id="hub-logo" class="hub-logo" href="./" aria-label="Xpotato Hub 概要">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><rect x="2" y="2" width="20" height="20" rx="5"/><path d="m8 8 8 8m0-8-8 8"/></svg>
         <span>Xpotato Hub</span>
       </a>
@@ -22,7 +22,7 @@
         aria-haspopup="dialog" aria-controls="project-filter" hidden>
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>
       </button>
-      <button id="settings-toggle" class="hub-control hub-icon-button" type="button" aria-label="メニュー"
+      <button id="settings-toggle" class="hub-control hub-icon-button" type="button" aria-label="設定メニュー"
         aria-haspopup="dialog" aria-controls="settings-drawer" hidden>
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
       </button>
@@ -67,21 +67,10 @@
   </dialog>
   <dialog id="settings-drawer" class="hub-dialog hub-drawer" aria-labelledby="settings-title">
     <div class="hub-dialog-heading">
-      <h2 id="settings-title">メニュー</h2>
+      <h2 id="settings-title">設定メニュー</h2>
       <button id="settings-close" class="hub-control" type="button" autofocus>閉じる</button>
     </div>
-    <nav aria-label="画面を移動">
-      <ul>
-        <li><a href="./" data-map-link>概要</a></li>
-        <li><a href="./work.html?view=attention" data-work-view="attention">あなたの対応</a></li>
-        <li><a href="./work.html?view=projects" data-work-view="projects">プロジェクト一覧</a></li>
-        <li><a href="./work.html?view=search" data-work-view="search">全タスク検索</a></li>
-        <li>
-          <a id="settings-management" href="/management" hidden>端末・作業管理</a>
-          <span id="settings-management-unavailable">端末・作業管理（利用不可）</span>
-        </li>
-      </ul>
-    </nav>
+    <nav aria-label="画面を移動"><ul id="settings-links"></ul></nav>
   </dialog>
 </body>
 </html>

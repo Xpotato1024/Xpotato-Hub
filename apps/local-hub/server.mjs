@@ -83,6 +83,7 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
         }
         const [filename, type] = url.pathname === '/management'
           ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];
+        if (url.pathname === '/management') res.setHeader('X-Hub-Local-Management', 'available');
         return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, filename)), `${type}; charset=utf-8`);
       }
       if (url.pathname === '/api/tasks' && req.method === 'GET') {

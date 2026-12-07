@@ -123,11 +123,23 @@ test('localhost management serves the real UI and a truthful unconfigured API', 
   const request = localHandler();
   const management = await (await request('/management')).text();
   const overview = await (await request('/project/')).text();
-  assert.match(overview, /id="settings-management"[^>]+href="\/management" hidden/);
-  const header = page => page.match(/<header class="hub-header mast">[\s\S]+?<\/header>/)[0]
-    .replace(/(id="hub-logo"[^>]+href=")[^"]+/, '$1');
-  assert.equal(header(management), header(overview));
-  assert.match(management, /aria-label="管理メニュー"/);
+  const work = await (await request('/project/work.html?view=attention')).text();
+  const row = page => page.match(/<div class="hub-header-row">[\s\S]+?<\/div>/)[0]
+    .replace(/(id="hub-logo"[^>]+href=")[^"]+/, '$1').replace(/ aria-label="Xpotato Hub 概要"/, '');
+  const drawer = page => page.match(/<dialog id="settings-drawer"[\s\S]+?<\/dialog>/)[0];
+  assert.equal(row(management), row(overview));
+  assert.equal(row(work), row(overview));
+  assert.equal(drawer(management), drawer(overview));
+  assert.equal(drawer(work), drawer(overview));
+  const capability = await request('/management', { method: 'HEAD', headers: { 'sec-fetch-site': 'same-origin' } });
+  assert.equal(capability.status, 200);
+  assert.equal(capability.headers.get('X-Hub-Local-Management'), 'available');
+  assert.equal(await capability.text(), '');
+  for (const [path, expected] of [['/management/', 404], ['/management?project=*', 404], ['/management.mjs', 200]]) {
+    const response = await request(path, { method: 'HEAD' });
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.get('X-Hub-Local-Management'), null);
+  }
   for (const path of ['/project/ui/hub-header.css', '/project/ui/project-filter.mjs',
     '/project/application/project-selection.mjs']) assert.equal((await request(path)).status, 200);
   assert.match((await request('/management.mjs')).headers.get('content-type'), /javascript/);
@@ -142,7 +154,11 @@ test('localhost management serves the real UI and a truthful unconfigured API', 
   assert.equal((await request(api, { headers: { origin: 'https://untrusted.invalid' } })).status, 403);
   assert.equal((await request(api, { headers: { host: 'untrusted.invalid:4317' } })).status, 403);
   assert.equal((await request(api, { remoteAddress: '100.64.0.2' })).status, 403);
-  assert.equal((await request('/management', { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  for (const method of ['GET', 'HEAD']) {
+    const response = await request('/management', { method, headers: { 'sec-fetch-site': 'cross-site' } });
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get('X-Hub-Local-Management'), null);
+  }
 });
 
 test('snapshot rejects a missing or non-SQLite file without disclosing the path', async () => {

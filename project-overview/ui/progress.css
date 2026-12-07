@@ -290,7 +290,13 @@
   .task-progress-summary .agent-task-heading {
     display: inline-grid;
     inline-size: calc(100% - 2rem);
+    gap: .2rem;
     vertical-align: middle;
+  }
+  .task-progress-summary .hub-task-title {
+    font-size: 1.2rem;
+    font-weight: 750;
+    line-height: 1.35;
   }
   .trial-markers {
     display: flex; flex-wrap: wrap; align-items: center; gap: .2rem;
@@ -306,7 +312,15 @@
   .trial-marker-empty { color: var(--color-muted); }
   .trial-marker-empty { border-style: dashed; }
   .task-progress-body { padding-block-start: .35rem; }
-  .task-progress-body .agent-task-focus { display: inline-flex; align-items: center; }
+  .task-progress-body .agent-task-focus {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: var(--spacing-target);
+    min-inline-size: var(--spacing-target);
+    padding-inline: .25rem;
+    font-size: .85rem;
+    text-underline-offset: .15em;
+  }
   .task-summary-count { color: var(--color-muted); font-size: .78rem; }
   .agent-task-focus, .neighbor button, button.neighbor {
     color: var(--color-accent); font-weight: 650; text-align: start;

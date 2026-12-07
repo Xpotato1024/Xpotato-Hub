@@ -331,9 +331,7 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
   min-height: 44px;
   font-weight: 700;
 }
-html:has(.management-page) { scroll-padding-block-start: calc(68px + env(safe-area-inset-top)); }
 .management-page { background: #f5f7fc; color: var(--hub-ink); font-size: 1rem; }
-.management-page .hub-header { position: sticky; inset-block-start: 0; z-index: 5; }
 .management-layout {
   max-inline-size: 80rem;
   margin-inline: auto;

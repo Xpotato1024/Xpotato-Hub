@@ -20,7 +20,7 @@ test("scoped demo trials reuse the Agents cards and native nested disclosures", 
 
   assert.match(html, /aria-label="進捗"/);
   const [, summary, body] = html.match(/<details class="agent-task-group" data-task-id="HUB-024" data-detail-key="task-progress:HUB-024"><summary class="task-progress-summary" data-focus-key="task-progress:HUB-024:summary">([\s\S]+?)<\/summary>([\s\S]+)/);
-  assert.match(summary, /GitHub Projects<\/span>[\s\S]+HUB-024/);
+  assert.match(summary, /hub-task-title">進行パネル <span class="hub-task-id">HUB-024<\/span><\/strong><span class="hub-task-scope">[\s\S]+GitHub Projects<\/span>/);
   assert.equal(summary.split(task.title).length - 1, 1);
   assert.match(summary, /role="img" aria-label="実行 2件。試行順に 実行中、承認待ち"/);
   assert.match(summary, /data-trial-shape="play"[^]*data-trial-shape="pause"/);

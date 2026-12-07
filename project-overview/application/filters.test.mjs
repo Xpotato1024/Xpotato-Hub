@@ -33,12 +33,12 @@ const catalog = taskCatalog({owners:[ownerA, ownerB], repositories:[repoA, repoB
 const frame = prepareFrame(demoFrame(0), tasks);
 const ids = filters => sourceTasks.filter(task => matchesScope(task, catalog, filters)).map(task => task.id);
 
-test("所属を二行で表示し、所有者・PR と独立したタスク ID・プロジェクト出典を守る", () => {
+test("タスク名と ID を先に表示し、所属とプロジェクト出典を添える", () => {
   const [, b, c, d, e, f, g] = sourceTasks;
   assert.deepEqual(sourceTasks.map(task => taskIdentity(task, catalog).scope),
     ["組織 / 同名", "組織 / 同名", "個人 / 同名", "組織 / 同名", "組織 / プロジェクト不明", "組織 / 同名",
       "所有者対象外 / リポジトリなし"]);
-  assert.match(taskLabelHTML(b, catalog), /組織 \/ 同名<svg[\s\S]+LAB-016/);
+  assert.match(taskLabelHTML(b, catalog), /LAB-016[\s\S]+組織 \/ 同名<svg/);
   assert.equal(taskIdentity(b, catalog).repoName, "個人 / 同名");
   assert.doesNotMatch(taskLabelHTML(c, catalog), /<svg|#122/);
   for (const task of [d, e, g]) assert.doesNotMatch(taskLabelHTML(task, catalog), /<svg/);

@@ -11,7 +11,7 @@ export async function launchBrowser(executablePath, directory, errors) {
   await mkdir(directory, { recursive: true });
   const profile = join(directory, 'browser-profile-' + randomUUID());
   const log = await open(join(directory, 'browser.log'), 'w');
-  const child = spawn(executablePath, ['--headless=new', '--disable-gpu', '--in-process-gpu', '--disable-breakpad', '--disable-extensions', '--disable-component-update', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--disable-background-networking', '--no-first-run', '--no-default-browser-check', 'about:blank'], {
+  const child = spawn(executablePath, ['--headless=new', '--disable-gpu', '--in-process-gpu', '--disable-breakpad', '--disable-extensions', '--disable-component-update', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--disable-background-networking', '--no-first-run', '--no-default-browser-check', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank'], {
     windowsHide: true, stdio: ['ignore', log.fd, log.fd], env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory }
   });
   let spawnError; child.on('error', e => { spawnError = e; });

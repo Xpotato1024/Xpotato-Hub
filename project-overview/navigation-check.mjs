@@ -30,7 +30,7 @@ async function open(frame, url, percent) {
 
 function assertPinned(doc, phase, measurements) {
   const win = doc.defaultView;
-  const nav = doc.querySelector(".hub-nav");
+  const nav = doc.querySelector(".hub-header, .hub-nav");
   const bar = rect(nav);
   const root = doc.scrollingElement;
   const ancestors = [];
@@ -58,7 +58,7 @@ function assertPinned(doc, phase, measurements) {
 
 function assertFocused(doc, target, aboveContent = false) {
   const box = rect(target);
-  const top = aboveContent ? 0 : rect(doc.querySelector(".hub-nav")).bottom;
+  const top = aboveContent ? 0 : rect(doc.querySelector(".hub-header, .hub-nav")).bottom;
   check(doc.activeElement === target && box.top >= top - 1 && box.bottom <= doc.defaultView.innerHeight + 1,
     "フォーカスの表示位置 " + (target.id || target.textContent));
 }
@@ -168,7 +168,7 @@ async function checkMap(frame, percent, measurements) {
   const threshold = rect(brand).bottom;
   win.scrollTo(0, threshold + win.innerHeight / 2);
   await paint(win);
-  check(win.scrollY > threshold && rect(brand).bottom < 0, "ブランドを越えるスクロール");
+  check(win.scrollY > threshold && Math.abs(rect(brand).top) <= 1, "本文のスクロール中もロゴが上端に残る");
   check(plot.scrollLeft === graphPan[0] && plot.scrollTop === graphPan[1], "文書スクロールで図の位置が変化");
   assertPinned(doc, "未展開", measurements);
 

@@ -132,7 +132,8 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
     element.attributes.set("id", id);
     return [id, element];
   }));
-  const get = id => elements.get(id);
+  const get = id => elements.get(id) ?? elements.get("settings-links").children
+    .flatMap(item => item.children).find(item => item.id === id);
   doc.createElement = tag => {
     const element = new Element(doc);
     element.tagName = String(tag).toUpperCase();
@@ -144,12 +145,9 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
     if (get(parent)) get(parent).append(...children.filter(id => get(id)).map(get));
   };
   attach("main", "task-breadcrumb");
-  attach("settings-drawer", "settings-close", "settings-management", "settings-management-unavailable");
+  attach("settings-drawer", "settings-close", "settings-links");
   attach("project-filter", "filter-close", "filter-fields", "filter-reset", "filter-apply");
   get("settings-toggle").hidden = true;
-  get("settings-management").hidden = true;
-  get("settings-management").href = "/management";
-  get("settings-management-unavailable").hidden = false;
   for (const [id, close] of [["settings-drawer", "settings-close"], ["project-filter", "filter-close"]]) {
     const drawer = get(id);
     let beforeDialog;
@@ -758,16 +756,16 @@ test("Back from persistent navigation restores the open history, document positi
   }
 });
 
-test("the settings drawer reveals management only after a successful HEAD", async () => {
+test("the settings drawer reveals management only when the route confirms availability", async () => {
   assert.match(shell, /<header class="hub-header mast">[\s\S]*?<button id="settings-toggle"[^>]+aria-label="設定メニュー"[^>]+hidden>/);
   assert.match(shell, /<dialog id="settings-drawer"[^>]+aria-labelledby="settings-title">/);
   assert.doesNotMatch(shell, /desk-link|タスクデスクへ/);
-  for (const status of [200, 404, null]) {
+  for (const [status, available] of [[200, true], [200, false], [404, false], [null, false]]) {
     const requests = [];
     const {doc, get, win, stop} = openView(true, "/project/", {fetch:async (path, options) => {
       requests.push([path, options.method, options.redirect]);
       if (status === null) throw new Error("offline");
-      return {ok:status === 200};
+      return {ok:status === 200, headers:new Headers(available ? {"X-Hub-Local-Management":"available"} : {})};
     }});
     try {
       const drawer = get("settings-drawer");
@@ -776,8 +774,9 @@ test("the settings drawer reveals management only after a successful HEAD", asyn
       assert.equal(get("settings-management").hidden, true);
       await Promise.resolve();
       assert.deepEqual(requests, [["/management", "HEAD", "error"]]);
-      assert.equal(get("settings-management").hidden, status !== 200);
-      assert.equal(get("settings-management-unavailable").hidden, status === 200);
+      assert.equal(get("settings-management").hidden, !available);
+      assert.equal(get("settings-management-unavailable").hidden, available);
+      assert.equal(get("overview-link").getAttribute("aria-current"), "page");
 
       toggle.fire("click");
       assert.equal(drawer.open, true);
@@ -798,6 +797,7 @@ test("mounted project menu changes pages and restores the graph and its invoking
     assert.equal(get("branch-view").hidden, false);
     go.fire("click");
     assert.equal(get("progress").hidden, false);
+    assert.equal(get("overview-link").getAttribute("aria-current"), "location");
     assert.equal(win.location.pathname, "/project/index.html");
     get("settings-toggle").fire("click");
     assert.equal(get("settings-drawer").open, true);
@@ -806,6 +806,7 @@ test("mounted project menu changes pages and restores the graph and its invoking
     assert.equal(get("branch-view").hidden, false);
     assert.equal(new URLSearchParams(win.location.search).get("task"), "HUB-025");
     assert.equal(overview.getAttribute("aria-current"), "page");
+    assert.equal(get("overview-link").getAttribute("aria-current"), "page");
     assert.equal(doc.activeElement, go);
   } finally {
     stop();
@@ -1152,8 +1153,8 @@ test("same-project #122 tasks keep their separate Hub IDs and explicit edge reas
   assert.equal(sim.code, device.code);
   const simRow = taskLabelHTML(sim, catalog);
   const deviceRow = taskLabelHTML(device, catalog);
-  assert.match(simRow, /デモ研究者 \/ 実験レポート.*VIEW-013/);
-  assert.match(deviceRow, /デモ研究者 \/ 実験レポート.*VIEW-014/);
+  assert.match(simRow, /VIEW-013.*デモ研究者 \/ 実験レポート/);
+  assert.match(deviceRow, /VIEW-014.*デモ研究者 \/ 実験レポート/);
   assert.doesNotMatch(simRow + deviceRow, /#122/);
   const detail = pathHTML(paper, frame, catalog);
   assert.match(detail, /Sim · PR #122 → Paper #126/);
@@ -1226,7 +1227,7 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   assert.match(initial, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
   assert.match(initial, /<dt>実行状態<\/dt><dd>承認待ち<\/dd>/);
   assert.match(initial, /<dt>役割<\/dt><dd>テスト<\/dd>/);
-  assert.match(group("HUB-026"), /Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span>[\s\S]*同期確認[\s\S]*HUB-026/);
+  assert.match(group("HUB-026"), /同期確認[\s\S]*HUB-026[\s\S]*Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span>/);
   assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
   assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
   assert.match(group("HUB-027"), /<div class="agent-progress"><p>進捗未記録<\/p>/);

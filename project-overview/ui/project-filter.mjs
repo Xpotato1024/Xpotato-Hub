@@ -1,7 +1,9 @@
 import {filterSummary} from "../application/filters.mjs";
+import {workViews} from "../application/work.mjs";
+import {observeNavigation} from "./navigation.mjs";
 import {esc, projectNameHTML} from "./project-label.mjs";
 
-export function mountHubHeader(doc, {apply}) {
+export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPage = false}) {
   const get = id => doc.getElementById(id);
   const controller = new AbortController();
   const {signal} = controller;
@@ -12,6 +14,48 @@ export function mountHubHeader(doc, {apply}) {
   let config;
   let draft;
   const fields = get("filter-fields");
+  const drawerLinks = get("settings-links");
+  const base = managementPage ? "/project/" : "./";
+  const destinations = new Map();
+  function addDestination(key, label, href) {
+    const link = doc.createElement("a");
+    link.href = href;
+    link.textContent = label;
+    const item = doc.createElement("li");
+    item.append(link);
+    drawerLinks.append(item);
+    destinations.set(key, link);
+    return link;
+  }
+  addDestination("overview", "概要", base).id = "overview-link";
+  for (const [key, label] of Object.entries(workViews)) {
+    addDestination(key, label, base + "work.html?view=" + key);
+  }
+  const management = addDestination("management", "端末・作業管理", "/management");
+  management.id = "settings-management";
+  const unavailable = doc.createElement("span");
+  unavailable.id = "settings-management-unavailable";
+  unavailable.textContent = "端末・作業管理（利用不可）";
+  management.hidden = !managementPage;
+  unavailable.hidden = managementPage;
+  management.parentNode.append(unavailable);
+  if (managementPage) management.setAttribute("aria-current", "page");
+  else if (win.location.origin !== "null") {
+    win.fetch("/management", {method:"HEAD", redirect:"error", signal}).then(response => {
+      if (!signal.aborted && response.ok && response.headers.get("X-Hub-Local-Management") === "available") {
+        unavailable.hidden = true;
+        management.hidden = false;
+      }
+    }).catch(() => { /* 接続できない場合は利用不可の表示を保つ。 */ });
+  }
+
+  function setDestinations(current, hrefFor, currentValue = "page") {
+    for (const [key, link] of destinations) {
+      if (key !== "management") link.href = hrefFor(key);
+      if (key === current) link.setAttribute("aria-current", currentValue);
+      else link.removeAttribute("aria-current");
+    }
+  }
 
   function setFilters(groups, filters) {
     config = {groups, filters};
@@ -139,6 +183,8 @@ export function mountHubHeader(doc, {apply}) {
   }
   bindDialog(settings, get("settings-toggle"), get("settings-close"));
 
+  const stopNavigation = observeNavigation(doc, win, ".hub-header");
   function dismiss() { close(filter); close(settings); }
-  return {setFilters, dismiss, signal, dispose() { controller.abort(); dismiss(); }};
+  return {setFilters, destinations, setDestinations, dismiss,
+    dispose() { controller.abort(); stopNavigation?.(); dismiss(); }};
 }

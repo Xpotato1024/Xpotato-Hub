@@ -30,12 +30,12 @@
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
       </button>
     </div>
+    <nav class="hub-nav" aria-label="メイン">
+      <div class="hub-nav-inner hub-pages">
+        <div id="nav"></div>
+      </div>
+    </nav>
   </header>
-  <nav class="hub-nav" aria-label="メイン">
-    <div class="hub-nav-inner hub-pages">
-      <div id="nav"></div>
-    </div>
-  </nav>
   <main id="main" tabindex="-1">
     <div class="project-display">
       <label id="project-label" for="project" hidden>表示プロジェクト</label>
@@ -45,7 +45,6 @@
     <nav id="task-breadcrumb" class="task-breadcrumb" aria-label="概要への移動" hidden>
       <a id="task-overview" href="?view=overview">概要</a>
     </nav>
-    <p id="task-scope" class="hub-task-scope" hidden></p>
     <div class="page-title">
       <h1 id="page-name" tabindex="-1">概要</h1>
       <div class="clock">
@@ -55,6 +54,7 @@
         <button class="clock-toggle" id="clock-toggle" aria-label="デモ時計を一時停止" type="button"></button>
       </div>
     </div>
+    <p id="task-scope" class="hub-task-scope" hidden></p>
     <div class="filter-results">
       <p id="filter-summary"></p>
       <p id="result-count" role="status" aria-atomic="true"></p>
@@ -139,18 +139,7 @@
       <h2 id="settings-title">設定メニュー</h2>
       <button id="settings-close" class="hub-control" type="button" autofocus>閉じる</button>
     </div>
-    <nav aria-label="管理メニュー">
-      <ul>
-        <li><a href="./work.html?view=attention" data-work-view="attention">あなたの対応</a></li>
-        <li><a href="./work.html?view=projects" data-work-view="projects">プロジェクト一覧</a></li>
-        <li><a href="./work.html?view=search" data-work-view="search">全タスク検索</a></li>
-        <li id="settings-overview" hidden><a id="overview-link" href="/project/">分岐図へ</a></li>
-        <li>
-          <a id="settings-management" href="/management" hidden>端末・作業管理</a>
-          <span id="settings-management-unavailable">端末・作業管理（利用不可）</span>
-        </li>
-      </ul>
-    </nav>
+    <nav aria-label="画面を移動"><ul id="settings-links"></ul></nav>
   </dialog>
 </body>
 </html>

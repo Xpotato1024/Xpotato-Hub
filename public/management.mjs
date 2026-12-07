@@ -154,6 +154,7 @@ function groups() {
 }
 
 const header = mountHubHeader(document, {
+  managementPage: true,
   apply(filters) {
     const hash = address(filters);
     if (hash === location.hash && displayed === hash) return;
@@ -164,10 +165,6 @@ const header = mountHubHeader(document, {
 });
 header.setFilters(groups(), readScope());
 get('management-filter-limit').textContent = groups().note;
-get('settings-overview').hidden = false;
-get('settings-management').hidden = false;
-get('settings-management').setAttribute('aria-current', 'page');
-get('settings-management-unavailable').hidden = true;
 
 async function fetchSnapshot(selection) {
   const filter = selection === '*' ? '' : '?' + new URLSearchParams({project: selection});
