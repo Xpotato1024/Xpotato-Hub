@@ -44,26 +44,47 @@ async function readKey(req) {
   return typeof key === 'string' && keyPattern.test(key) ? key : '';
 }
 
+function hasHeader(req, name, expected) {
+  const values = req.headersDistinct[name];
+  return values?.length === 1 && values[0] === expected;
+}
+
 export function authPreview({
   origin, owner, target, key, spawnChild, challengeMs, rpcMs, providerEnv, diagnosticSink,
-  bootstrapMs = 15 * 60_000, sessionMs = 30 * 60_000,
+  mode = 'keyed', bootstrapMs = 15 * 60_000, sessionMs = 30 * 60_000,
 }) {
   const url = new URL(origin);
+  const serveOnly = mode === 'serve-only';
   if (origin !== url.origin || url.protocol !== 'https:' || !url.hostname.endsWith('.ts.net') ||
-      !owner || !target || !keyPattern.test(key ?? '')) throw new Error('Invalid preview configuration');
+      typeof owner !== 'string' || !owner || owner !== owner.trim() || /[,\r\n]/.test(owner) || !target ||
+      !(serveOnly ? key === undefined : mode === 'keyed' && keyPattern.test(key ?? ''))) {
+    throw new Error('Invalid preview configuration');
+  }
   const login = deviceLogin(spawnChild, { challengeMs, rpcMs, diagnosticSink });
   const checkProvider = createProviderCheck({ env: providerEnv });
-  let bootstrap = digest(key);
+  const html = page({ serveOnly });
+  let bootstrap = serveOnly ? undefined : digest(key);
   const bootDeadline = Date.now() + bootstrapMs;
-  const bootTimer = setTimeout(() => { bootstrap = undefined; }, bootstrapMs);
-  bootTimer.unref();
+  const bootTimer = serveOnly ? undefined : setTimeout(() => { bootstrap = undefined; }, bootstrapMs);
+  bootTimer?.unref();
   let failures = 0;
   let session;
   let sessionTimer;
   let closing;
 
+  function openSession(hash) {
+    session = { hash, deadline: Date.now() + sessionMs };
+    sessionTimer = setTimeout(() => {
+      session = undefined;
+      void login.expireSession();
+    }, sessionMs);
+    sessionTimer.unref();
+  }
+  if (serveOnly) openSession();
+
   function activeSession(req) {
     if (!session || Date.now() >= session.deadline) return false;
+    if (serveOnly) return true; // The caller already checked the Serve identity.
     const values = req.headers.cookie?.split(';').map(part => part.trim())
       .filter(part => part.startsWith(cookieName + '='));
     if (values?.length !== 1) return false;
@@ -88,49 +109,48 @@ export function authPreview({
     bootstrap = undefined;
     clearTimeout(bootTimer);
     const token = randomBytes(32).toString('base64url');
-    session = { hash: digest(token), deadline: Date.now() + sessionMs };
-    sessionTimer = setTimeout(() => {
-      session = undefined;
-      void login.expireSession();
-    }, sessionMs);
-    sessionTimer.unref();
+    openSession(digest(token));
     return reply(res, 200, { ok: true }, {
       'Set-Cookie': `${cookieName}=${token}; Path=/; Max-Age=${Math.ceil(sessionMs / 1000)}; Secure; HttpOnly; SameSite=Strict`,
     });
   }
 
+  function sessionRequired(res) {
+    return serveOnly ? reply(res, 410, { error: 'trial-expired' })
+      : reply(res, 401, { error: 'owner-session-required' });
+  }
+
   async function handle(req, res) {
     if (closing || req.socket.remoteAddress !== '127.0.0.1' ||
-        req.headers.host !== url.host || req.headers['x-forwarded-proto'] !== 'https' ||
-        req.headers['tailscale-funnel-request'] !== undefined ||
-        req.headers['tailscale-user-login'] !== owner) return reply(res, 403, { error: 'denied' });
+        !hasHeader(req, 'host', url.host) || !hasHeader(req, 'x-forwarded-proto', 'https') ||
+        req.headersDistinct['tailscale-funnel-request'] !== undefined ||
+        !hasHeader(req, 'tailscale-user-login', owner)) return reply(res, 403, { error: 'denied' });
     if (req.method === 'GET' && req.url === '/') {
-      return reply(res, 200, page, { 'Content-Type': 'text/html; charset=utf-8' });
+      return reply(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8' });
     }
     const provider = providerActions.get(req.url);
-    if (req.method !== 'POST' || !(req.url === '/api/session' || actions.has(req.url) || provider)) {
+    const unlock = !serveOnly && req.url === '/api/session';
+    if (req.method !== 'POST' || !(unlock || actions.has(req.url) || provider)) {
       return reply(res, 404, { error: 'not-found' });
     }
-    if (req.headers.origin !== origin || req.headers['content-type'] !== 'application/json') {
+    if (!hasHeader(req, 'origin', origin) || !hasHeader(req, 'content-type', 'application/json')) {
       return reply(res, 403, { error: 'denied' });
     }
-    if (req.url === '/api/session') return bootstrapOwner(req, res);
-    if (!activeSession(req)) return reply(res, 401, { error: 'owner-session-required' });
+    if (unlock) return bootstrapOwner(req, res);
+    if (!activeSession(req)) return sessionRequired(res);
     const length = req.headers['content-length'];
     if ((length !== undefined && length !== '0') || req.headers['transfer-encoding'] !== undefined) {
       return reply(res, 400, { error: 'unexpected-body' });
     }
     if (provider) {
       const result = await checkProvider(provider);
-      if (closing || !activeSession(req)) {
-        return reply(res, 401, { error: 'owner-session-required' });
-      }
+      if (!activeSession(req)) return sessionRequired(res);
       return reply(res, 200, result);
     }
     const auth = req.url === '/api/status' ? login.snapshot()
       : req.url === '/api/cancel' ? await login.cancel()
         : await login.run(req.url.slice('/api/'.length), session.deadline);
-    if (closing || !activeSession(req)) return reply(res, 401, { error: 'owner-session-required' });
+    if (!activeSession(req)) return sessionRequired(res);
     return reply(res, 200, { ...auth, target });
   }
 
@@ -186,6 +206,7 @@ async function main() {
     owner: variables.HUB_CODEX_AUTH_OWNER,
     target,
     key,
+    mode: variables.HUB_CODEX_AUTH_MODE,
     spawnChild: () => codexChild(executable, profile),
     providerEnv: variables,
     diagnosticSink: variables.HUB_CODEX_AUTH_DIAGNOSTICS === '1'

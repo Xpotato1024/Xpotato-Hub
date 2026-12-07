@@ -7,7 +7,10 @@ function screen(window, document) {
   const key = element('key');
   const panel = element('panel');
   const target = element('target');
+  const returnAddress = element('return-address');
+  returnAddress.textContent = window.location.origin + '/';
   const code = element('code');
+  const expiry = element('expiry');
   const copy = element('copy');
   const copyResult = element('copy-result');
   const challenge = element('challenge');
@@ -38,6 +41,8 @@ function screen(window, document) {
   function clearCode() {
     if (challenge.hidden) return;
     code.textContent = '';
+    expiry.textContent = '';
+    expiry.removeAttribute('datetime');
     copyResult.textContent = '';
     challenge.hidden = true;
     expiresAt = 0;
@@ -48,15 +53,16 @@ function screen(window, document) {
     accessRevision++;
     clearCode();
     panel.hidden = true;
-    form.hidden = response !== 401;
-    status.textContent = response === 401 ? '接続キーを入力してください。' : 'この画面にアクセスできません。';
+    if (form) form.hidden = response !== 401;
+    status.textContent = response === 410 ? '試用の受付時間が終了しました。'
+      : response === 401 && form ? '接続キーを入力してください。' : 'この画面にアクセスできません。';
   }
 
   function render(data) {
     if (target.textContent !== data.target) target.textContent = data.target;
     const message = messages[data.state] ?? messages.unavailable;
     if (status.textContent !== message) status.textContent = message;
-    if (!form.hidden) form.hidden = true;
+    if (form && !form.hidden) form.hidden = true;
     if (panel.hidden) panel.hidden = false;
     check.disabled = Boolean(data.busy) || data.state === 'waiting';
     start.hidden = data.state !== 'auth-required';
@@ -69,7 +75,12 @@ function screen(window, document) {
         code.textContent = data.code;
         challenge.hidden = false;
       }
-      expiresAt = data.expiresAt;
+      if (expiresAt !== data.expiresAt) {
+        expiresAt = data.expiresAt;
+        const time = new Date(expiresAt);
+        expiry.dateTime = time.toISOString();
+        expiry.textContent = time.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      }
     } else {
       clearCode();
     }
@@ -109,7 +120,7 @@ function screen(window, document) {
     }
   }
 
-  form.addEventListener('submit', async event => {
+  form?.addEventListener('submit', async event => {
     event.preventDefault();
     if (inFlight) return;
     inFlight = true;
@@ -207,7 +218,7 @@ function screen(window, document) {
   cancel.addEventListener('click', () => { void act('cancel'); });
   window.addEventListener('pagehide', () => {
     hidden = true;
-    key.value = '';
+    if (key) key.value = '';
     clearCode();
   });
   window.addEventListener('pageshow', () => {
@@ -231,7 +242,7 @@ const style = `
   input, button { width: 100%; margin: .35rem 0; }
   .official { display: block; text-align: center; border: 1px solid currentColor; border-radius: .25rem; }
   #code { display: block; text-align: center; font: bold 1.6rem ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
-  #target { overflow-wrap: anywhere; }
+  #target, #return-address { overflow-wrap: anywhere; }
 `;
 const hash = source => `'sha256-${createHash('sha256').update(source).digest('base64')}'`;
 export const pagePolicy = [
@@ -239,28 +250,35 @@ export const pagePolicy = [
   "connect-src 'self'", `script-src ${hash(script)}`, `style-src ${hash(style)}`,
 ].join('; ');
 
-export const page = `<!doctype html>
+const unlockForm = `<form id="unlock" method="post" autocomplete="off" hidden>
+  <label for="key">所有者の接続キー</label>
+  <input id="key" type="password" required maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false">
+  <button type="submit">接続する</button>
+</form>`;
+
+export const page = ({ serveOnly }) => `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Codex 認証</title><style>${style}</style></head>
 <body><main>
 <h1>Codex 認証</h1>
 <p id="status" role="status">接続を確認中…</p>
-<form id="unlock" method="post" autocomplete="off" hidden>
-  <label for="key">所有者の接続キー</label>
-  <input id="key" type="password" required maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false">
-  <button type="submit">接続する</button>
-</form>
+${serveOnly ? '' : unlockForm}
 <section id="panel" hidden>
   <p id="target"></p>
+  <p>コードを発行する前に、Safari アプリで <strong id="return-address"></strong> を開いてください。</p>
   <button id="check" type="button">認証状態を確認</button>
   <button id="start" type="button" hidden>デバイスコードを発行</button>
   <button id="reauth" type="button" hidden>再認証のコードを発行</button>
   <div id="challenge" hidden>
     <p><code id="code" tabindex="0"></code></p>
+    <p>コードの有効期限 <time id="expiry"></time></p>
     <button id="copy" type="button">コピー</button>
     <p id="copy-result" role="status"></p>
-    <a class="official" href="${deviceUrl}" target="_blank" rel="noopener noreferrer">OpenAI 公式ページを開く</a>
+    <a class="official" href="${deviceUrl}" target="_blank" rel="noopener noreferrer">OpenAI 公式ページを開く（別タブ）</a>
+    <p>${serveOnly
+      ? '入力後は Safari で元の試用タブに戻ってください。タブが見つからない場合は、上の試用 URL を Safari で開き直してください。'
+      : '入力後は Safari で接続キーを入力した試用タブに戻ってください。'}</p>
   </div>
   <button id="cancel" type="button" hidden>取り消す</button>
   <section aria-labelledby="claude-heading">

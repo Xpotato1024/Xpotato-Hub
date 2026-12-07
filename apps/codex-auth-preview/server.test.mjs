@@ -120,19 +120,21 @@ async function fixture(t, overrides = {}) {
 
   function call(path, { headers, method = 'POST', body, useCookie = true } = {}) {
     const encoded = body === undefined ? undefined : JSON.stringify(body);
+    const requestHeaders = {
+      Host: new URL(origin).host, 'Content-Type': 'application/json',
+      'X-Forwarded-Proto': 'https', 'Tailscale-User-Login': owner,
+      ...(method === 'POST' ? { Origin: origin } : {}),
+      ...(cookie && useCookie ? { Cookie: cookie } : {}),
+      ...(encoded ? { 'Content-Length': Buffer.byteLength(encoded) } : {}),
+      ...headers,
+    };
     return new Promise((resolve, reject) => {
       const req = request({
         hostname: '127.0.0.1', path, method,
         ...(tcp ? { port: preview.server.address().port } : {
           createConnection: () => memoryConnection(preview.server),
         }),
-        headers: {
-          Host: new URL(origin).host, Origin: origin, 'Content-Type': 'application/json',
-          'X-Forwarded-Proto': 'https', 'Tailscale-User-Login': owner,
-          ...(cookie && useCookie ? { Cookie: cookie } : {}),
-          ...(encoded ? { 'Content-Length': Buffer.byteLength(encoded) } : {}),
-          ...headers,
-        },
+        headers: Object.fromEntries(Object.entries(requestHeaders).filter(([, value]) => value !== undefined)),
       }, res => {
         res.setEncoding('utf8');
         let text = '';
@@ -214,6 +216,34 @@ test('bootstrap locks after five failures and expires without spawning a child',
   assert.equal(f.children.length + expired.children.length, 0);
 });
 
+test('Serve-only is explicit and cannot be combined with a key', () => {
+  for (const options of [{}, { mode: 'serve-only', key }, { mode: 'invalid', key }]) {
+    assert.throws(() => authPreview({ origin, owner, target, ...options }), /Invalid preview configuration/);
+  }
+});
+
+test('Serve-only denies untrusted requests before accessing status or starting a child', async t => {
+  const f = await fixture(t, { mode: 'serve-only', key: undefined });
+  for (const login of [undefined, 'other', owner.toUpperCase(), [owner, owner], [owner, 'other'], owner + ', other']) {
+    const headers = { 'Tailscale-User-Login': login };
+    assert.equal((await f.call('/', { method: 'GET', headers })).status, 403);
+    for (const path of ['/api/status', '/api/start', '/api/providers/claude']) {
+      assert.equal((await f.call(path, { headers })).status, 403);
+    }
+  }
+  for (const headers of [
+    { Origin: undefined }, { Origin: 'null' }, { Origin: 'https://other.ts.net' }, { Origin: [origin, origin] },
+    { Host: '127.0.0.1' }, { 'X-Forwarded-Proto': 'http' }, { 'Tailscale-Funnel-Request': '?1' },
+  ]) {
+    assert.equal((await f.call('/api/start', { headers })).status, 403);
+  }
+  assert.equal((await f.call('/api/session', { body: { key } })).status, 404);
+  assert.equal((await f.call('/api/start', { body: { key } })).status, 400);
+  assert.equal((await f.call('/?key=' + key, { method: 'GET' })).status, 404);
+  assert.equal((await f.call('/api/status?code=' + code)).status, 404);
+  assert.equal(f.children.length, 0);
+});
+
 test('matching completion triggers a fresh ChatGPT account read and does not expose account data', async t => {
   const events = [];
   const f = await fixture(t, { diagnosticSink: event => events.push(event) });
@@ -255,11 +285,20 @@ test('a matching provider success can leave local auth required', async t => {
   const events = [];
   const f = await fixture(t, { diagnosticSink: event => events.push(event) });
   await f.unlock();
-  assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  const { elements, handlers, timers, until } = await mobilePage(f);
+  await until(() => !elements.get('panel').hidden);
+  handlers.get('check:click')();
+  await until(() => !elements.get('start').hidden);
+  handlers.get('start:click')();
+  await until(() => elements.get('code').textContent === code);
   f.notify({ loginId: id, success: true }, signedOut);
   const result = await f.state('auth-required');
   assert.deepEqual(result.data, { state: 'auth-required', busy: false, target });
+  await timers[0]();
+  assert.match(elements.get('status').textContent, /ログインが必要/);
+  assert.equal(elements.get('code').textContent, '');
   assertDiagnostics(events, [
+    ['checking-account', 'check-finished'],
     ['waiting', 'challenge-ready'],
     ['confirming', 'provider-reported-success'],
     ['confirming', 'local-auth-not-visible'],
@@ -345,26 +384,39 @@ test('rejects a different verification URL, sanitizes errors and recovers after 
 });
 
 test('a stalled login-start clears its state after timeout', async t => {
-  const f = await fixture(t, { stall: true, rpcMs: 500 });
+  const events = [];
+  const f = await fixture(t, { stall: true, rpcMs: 500, diagnosticSink: event => events.push(event) });
   await f.unlock();
   assert.equal((await f.call('/api/start')).data.state, 'unavailable');
   assert.equal((await f.state('unavailable')).data.code, undefined);
   assert.notEqual(f.children[0].signalCode ?? f.children[0].exitCode, null);
+  assertDiagnostics(events, [['starting', 'transport-failed']]);
 });
 
 test('the owner session deadline cancels an active challenge and prevents further access', { timeout: 5000 }, async t => {
+  for (const mode of ['keyed', 'serve-only']) {
+    await t.test(mode, t => expiresOwnerSession(t, mode));
+  }
+});
+
+async function expiresOwnerSession(t, mode) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const events = [];
-  const f = await fixture(t, { sessionMs: 1200, diagnosticSink: event => events.push(event) });
-  await f.unlock();
-  assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  const keyed = mode === 'keyed';
+  const f = await fixture(t, { mode, key: keyed ? key : undefined, sessionMs: 1200, diagnosticSink: event => events.push(event) });
+  if (keyed) await f.unlock();
+  const waiting = await f.call('/api/start');
+  assert.equal(waiting.data.state, 'waiting');
+  assert.equal(waiting.data.expiresAt, Date.now() + 1200);
   const ui = await mobilePage(f);
   await ui.until(() => ui.elements.get('code').textContent === code);
   const closed = once(f.children[0], 'close');
   t.mock.timers.tick(1200);
   await closed;
   await ui.timers[0]();
-  assert.equal((await f.call('/api/status')).status, 401);
+  const denied = keyed ? 401 : 410;
+  assert.equal((await f.call('/api/status')).status, denied);
+  assert.equal((await f.call('/api/start')).status, denied);
   assert.equal(ui.elements.get('code').textContent, '');
   assert.equal(ui.elements.get('challenge').hidden, true);
   assert.equal(ui.elements.get('panel').hidden, true);
@@ -373,7 +425,7 @@ test('the owner session deadline cancels an active challenge and prevents furthe
     ['waiting', 'challenge-ready'],
     ['waiting', 'owner-session-expired'],
   ]);
-});
+}
 
 test('the diagnostic sink is bounded and failures do not affect HTTP responses', async t => {
   const events = [];
@@ -404,6 +456,7 @@ async function mobilePage(f) {
   const elements = new Map();
   const handlers = new Map();
   const timers = [];
+  const requests = [];
   const selection = {
     range: null,
     removeAllRanges() { this.range = null; },
@@ -416,9 +469,12 @@ async function mobilePage(f) {
     }),
     getElementById(name) {
       if (elements.has(name)) return elements.get(name);
-      let hidden = true;
+      const tag = html.text.match(new RegExp('<[^<>]+ id="' + name + '"[^<>]*>'))?.[0];
+      if (!tag) return null;
+      let hidden = /\bhidden\b/.test(tag);
       const node = {
         firstChild: null, value: '', visibilityWrites: 0,
+        removeAttribute(name) { if (name === 'datetime') delete this.dateTime; },
         get hidden() { return hidden; },
         set hidden(value) {
           this.visibilityWrites++;
@@ -437,11 +493,13 @@ async function mobilePage(f) {
     },
   };
   const window = {
+    location: { origin },
     addEventListener: (event, fn) => handlers.set(event, fn),
     setInterval: fn => { timers.push(fn); },
     navigator: {},
     getSelection: () => selection,
     async fetch(url, options) {
+      requests.push(url);
       const response = await f.call(url, { body: options.body ? JSON.parse(options.body) : undefined });
       return { status: response.status, json: async () => response.data };
     },
@@ -453,8 +511,63 @@ async function mobilePage(f) {
     while (!condition() && Date.now() < deadline) await wait(15);
     assert.ok(condition());
   }
-  return { html, elements, handlers, timers, document, window, selection, until };
+  return { html, elements, handlers, timers, document, window, selection, until, requests };
 }
+
+test('Serve-only recovers the same pending attempt in a fresh Safari page without a key', async t => {
+  const f = await fixture(t, { mode: 'serve-only', key: undefined });
+  const first = await mobilePage(f);
+  await first.until(() => !first.elements.get('panel').hidden);
+  assert.equal(first.html.headers['set-cookie'], undefined);
+  assert.equal(first.elements.has('unlock'), false);
+  assert.equal(first.elements.get('return-address').textContent, origin + '/');
+  assert.match(first.html.text, /コードを発行する前に、Safari アプリ/);
+  assert.ok(first.html.text.includes(`href="${officialUrl}" target="_blank" rel="noopener noreferrer"`));
+  assert.equal(first.elements.get('start').hidden, true);
+  assert.equal(first.elements.get('reauth').hidden, true);
+  assert.equal(f.children.length, 0);
+
+  first.handlers.get('check:click')();
+  await first.until(() => !first.elements.get('start').hidden);
+  assert.equal(f.messages.filter(message => message.method === 'account/login/start').length, 0);
+  first.handlers.get('start:click')();
+  await first.until(() => first.elements.get('code').textContent === code);
+  const waiting = await f.state('waiting');
+  assert.equal(waiting.headers['cache-control'], 'no-store, max-age=0');
+  assert.equal(waiting.headers['set-cookie'], undefined);
+  assert.equal(first.elements.get('expiry').dateTime, new Date(waiting.data.expiresAt).toISOString());
+  first.handlers.get('pagehide')();
+  assert.equal(first.elements.get('code').textContent, '');
+
+  const second = await mobilePage(f);
+  await second.until(() => second.elements.get('code').textContent === code);
+  const denied = await f.call('/api/status', { headers: { 'Tailscale-User-Login': 'other' } });
+  assert.equal(denied.status, 403);
+  assert.ok(!denied.text.includes(code));
+  f.notify({ loginId: 'different-attempt', success: true });
+  const third = await mobilePage(f);
+  await third.until(() => third.elements.get('code').textContent === code);
+  assert.deepEqual((await f.state('waiting')).data, waiting.data);
+  assert.equal(f.children.length, 2);
+  assert.equal(f.messages.filter(message => message.method === 'account/login/start').length, 1);
+  const expiry = new Date(waiting.data.expiresAt).toISOString();
+  for (const recovered of [second, third]) {
+    assert.equal(recovered.elements.get('expiry').dateTime, expiry);
+    assert.deepEqual(recovered.requests, ['/api/status']);
+    assert.doesNotMatch(recovered.html.text, /TEST-0123|localStorage|sessionStorage|indexedDB/);
+  }
+  first.handlers.get('pageshow')();
+  await first.until(() => first.elements.get('code').textContent === code);
+  assert.deepEqual(first.requests, ['/api/status', '/api/check', '/api/start', '/api/status']);
+
+  f.notify({ loginId: id, success: true }, signedIn);
+  await f.state('auth-recognized');
+  await second.timers[0]();
+  assert.equal(second.elements.get('code').textContent, '');
+  assert.equal(second.elements.get('expiry').textContent, '');
+  assert.equal(second.elements.get('reauth').hidden, false);
+  assert.equal(f.messages.filter(message => message.method === 'account/login/start').length, 1);
+});
 
 test('mobile page checks, manually starts and cancels against the same HTTP routes', async t => {
   const f = await fixture(t);
