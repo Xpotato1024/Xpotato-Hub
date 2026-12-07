@@ -477,20 +477,6 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
 .management-work > li + li { border-block-start: 1px solid var(--hub-line); }
 .management-work span { color: var(--hub-muted); font-size: .875rem; }
 .management-work-state { font-weight: 700; }
-.management-agent .management-running { color: var(--hub-accent); font-weight: 700; }
-.management-running::before {
-  display: inline-block;
-  inline-size: .55em;
-  block-size: .55em;
-  margin-inline-end: .45em;
-  border: 2px solid currentColor;
-  border-radius: 50%;
-  content: "";
-}
-@media (prefers-reduced-motion: no-preference) {
-  .management-running::before { animation: management-pulse 1.6s ease-in-out infinite; }
-  @keyframes management-pulse { 50% { opacity: .4; } }
-}
 #notice { font-size: .875rem; margin: 12px 0; border-left: 4px solid #a3181c; background: #fff0f0; padding: 8px 12px; overflow-wrap: anywhere; }
 main { min-width: 0; }
 main:focus, main h1:focus { outline: none; }

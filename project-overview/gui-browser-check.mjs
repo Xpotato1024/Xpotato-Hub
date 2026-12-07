@@ -3,6 +3,7 @@ import {isAbsolute, join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {DatabaseSync} from "node:sqlite";
 import {createServer} from "../apps/local-hub/server.mjs";
+import {createOverviewRequestHandler} from "./server.mjs";
 
 // No listener is started. Playwright fulfills requests using the normal Hub handler.
 const {HUB_QA_PLAYWRIGHT, HUB_QA_EDGE, TEMP} = process.env;
@@ -21,6 +22,7 @@ db.exec(`
 db.close();
 const hub = createServer(join(TEMP, "unused-fixture.json"), {runnerSnapshotPath:snapshot});
 const request = hub.listeners("request")[0];
+const fixtureRequest = createOverviewRequestHandler({env:{}});
 const origin = "http://127.0.0.1:48123";
 const context = await chromium.launchPersistentContext(join(TEMP, "edge-profile"), {
   executablePath:HUB_QA_EDGE,
@@ -56,9 +58,10 @@ async function preparePage() {
       const res = {
         setHeader(name, value) { headers[name] = value; },
         writeHead(code, fields) { status = code; Object.assign(headers, fields); },
-        end(body) { resolve({status, headers, body}); },
+        end(body) { resolve({status:status ?? this.statusCode, headers, body}); },
       };
-      Promise.resolve(request(req, res)).catch(reject);
+      const fixtureAsset = ["/project/ui-source.json", "/project/adapters/ui-fixture.mjs"].includes(req.url);
+      Promise.resolve(fixtureAsset ? fixtureRequest(req, res, req.url.slice("/project".length)) : request(req, res)).catch(reject);
     });
     if (response.status >= 400) errors.push(response.status + " " + req.url);
     await route.fulfill(response);
@@ -67,7 +70,12 @@ async function preparePage() {
 
 const options = () => page.locator("#project-filter");
 const choice = (field, value) => options().locator(`input[data-filter-field="${field}"][value="${value}"]`);
-const openFilter = () => page.locator("#filter-toggle").press("Enter");
+const openFilter = async () => {
+  const toggle = page.locator("#filter-toggle:enabled");
+  await toggle.waitFor();
+  await toggle.press("Enter");
+  await options().waitFor();
+};
 const open = path => page.goto(origin + path);
 const visible = async selector => page.locator(selector).first().waitFor({state:"visible"});
 const idText = async (selector, expected) => {
@@ -112,6 +120,7 @@ const fit = async () => {
       }).map(node => node.textContent);
   });
   assert.deepEqual(lowContrast, []);
+  assert.equal(await page.locator(".demo-label, .work-demo, #clock-time, #clock-toggle, #map-interval").count(), 0);
 };
 
 try {
@@ -165,7 +174,6 @@ try {
     assert.deepEqual(await nav.allTextContents(), ["概要（分岐図）", "進捗", "PR・CI"]);
     const widths = await nav.evaluateAll(links => links.map(link => link.getBoundingClientRect().width));
     assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
-    await page.locator("#clock-toggle").press("Enter");
     await nav.nth(1).press("Enter");
     await visible("#agent-map .task-progress-summary");
     const progress = page.locator('#agent-map [data-task-id="HUB-024"]');
@@ -238,7 +246,6 @@ try {
   await visible("#no-filter-results");
   assert.equal(await page.locator(".agent-entry").count(), 0);
   await open("/project/index.html?f=1&view=progress&owner=fixture-org");
-  await page.locator("#clock-toggle").press("Enter");
   await openFilter();
   for (const [field, value] of [["model", "GPT-6.2 sol"], ["role", "実装"], ["location", "LLM-01"],
     ["connection", "connected"], ["freshness", "fresh"], ["run", "active"], ["ci", "running"]]) {
@@ -282,9 +289,8 @@ try {
   await open("/project/work.html?f=1&view=attention&decision=handoff");
   await visible("#work-results .work-task-link");
   await idText("#work-results", "VIEW-013");
-  await page.locator("#work-results .work-action").press("Enter");
-  await visible('#back-to-map[href*="mode=task"]');
-  await page.locator("#back-to-map").press("Enter");
+  assert.equal(await page.locator("#work-results .work-action").count(), 0);
+  await page.locator("#work-results .work-task-link").press("Enter");
   await visible("#task-detail");
   await page.locator("#task-back").press("Enter");
   await visible("#work-results .work-task-link");
@@ -308,7 +314,9 @@ try {
   await page.locator("#filter-reset").press("Enter");
   await choice("registration", "active").press("Space");
   await page.locator("#filter-apply").press("Enter");
-  await page.locator(".management-card").last().locator(".management-work li").waitFor();
+  const assigned = page.locator(".management-card").filter({has:page.locator(".management-work li")});
+  await assigned.locator("summary").first().press("Enter");
+  await assigned.locator(".management-work li").waitFor();
   assert.equal(await page.locator(".management-card").count(), 1);
   await page.setViewportSize({width:320, height:900});
   for (const [path, target] of [

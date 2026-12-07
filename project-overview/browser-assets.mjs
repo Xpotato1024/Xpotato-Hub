@@ -19,7 +19,7 @@ export const browserAssets = new Map([
     "domain/project-origin.mjs", "ui/project-label.mjs",
     "domain/history.mjs", "application/history.mjs", "ui/history.mjs", "adapters/history-demo.mjs",
     "application/progress.mjs", "application/task-scope.mjs", "application/filters.mjs", "application/demo-catalog.mjs", "ui/task-label.mjs", "application/map-route.mjs", "application/project-selection.mjs",
-    "application/review-route.mjs", "simulation/fixtures.mjs",
+    "application/review-route.mjs", "application/ui-source.mjs", "simulation/fixtures.mjs",
     "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs", "ui/agent-checkpoints.mjs", "ui/task-progress.mjs",
     "ui/navigation.mjs", "ui/project-filter.mjs",
     "ui/branch-layout.mjs", "ui/branch-diagram.mjs",

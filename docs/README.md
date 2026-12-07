@@ -18,7 +18,7 @@
 
 ## 実接続の検討
 
-2026-12-05 の運用担当者向け GitHub App 検証では、専用インストールを 1 リポジトリに限定し、PR #21 を取得しました。チェック実行とコミットステータスはいずれも 0 件で、CI は未確認です。概要画面は引き続き合成データで動きます。[観測結果と適用範囲](architecture/overview.md#github-app-の読み取り専用検証)
+2026-12-05 の運用担当者向け GitHub App 検証では、専用インストールを 1 リポジトリに限定し、PR #21 を取得しました。チェック実行とコミットステータスはいずれも 0 件で、CI は未確認です。概要画面への GitHub App の接続は未実施です。[観測結果と適用範囲](architecture/overview.md#github-app-の読み取り専用検証)
 
 [PR #18](https://github.com/Xpotato1024/Xpotato-Hub/pull/18) の実接続設計と [PR #22](https://github.com/Xpotato1024/Xpotato-Hub/pull/22) の読み取り専用 CLI は、独立したレビュー中の PR です。
 

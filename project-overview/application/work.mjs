@@ -1,21 +1,15 @@
-import {demoFrame, projects, tasks} from "../demo.mjs";
 import {legacyProject, mapLink, mapLocation} from "./map-route.mjs";
 import {projectIds, projectValue} from "./project-selection.mjs";
-import {reviewLocation, reviewRoute} from "./review-route.mjs";
-import {demoCatalog} from "./demo-catalog.mjs";
 import {commonFilters, filteredTasks, legacyFilters, readFilters, writeFilters} from "./filters.mjs";
-import {prepareFrame} from "./progress.mjs";
 import {matches, NONE, projectFilterId, taskIdentity, taskScope, UNKNOWN} from "./task-scope.mjs";
 
 export const workViews = Object.freeze({
   attention: "あなたの対応", projects: "プロジェクト一覧", search: "全タスク検索",
 });
 
-const frame = prepareFrame(demoFrame(0), tasks);
 const normalize = text => text.normalize("NFKC").toLowerCase();
-export const workFrame = frame;
 
-export function readWorkRoute(query) {
+export function readWorkRoute(query, projects = []) {
   const requested = query.get("view");
   const view = Object.hasOwn(workViews, requested) ? requested : "attention";
   const filters = query.get("f") === "1" ? readFilters(query) : undefined;
@@ -32,20 +26,20 @@ export function workLocation({view, project, query, filters}) {
   return "./work.html?" + params;
 }
 
-export function workFilters(route) {
+export function workFilters(route, projects = []) {
   return route.filters ?? legacyFilters(route.project, projects);
 }
 
-export function workReturn(address) {
+export function workReturn(address, projects = []) {
   if (!address?.startsWith("./work.html?") || address.includes("#")) return null;
   const query = new URLSearchParams(address.slice("./work.html?".length));
   if (!Object.hasOwn(workViews, query.get("view"))) return null;
-  return workLocation(readWorkRoute(query));
+  return workLocation(readWorkRoute(query, projects));
 }
 
-export function readWorkRows(route, catalog = demoCatalog, sourceTasks = tasks) {
+export function readWorkRows(route, catalog, sourceTasks, frame, projects = []) {
   const {view, query} = route;
-  const filters = workFilters(route);
+  const filters = workFilters(route, projects);
   const scoped = filteredTasks(sourceTasks, catalog, frame, view, filters);
   const common = commonFilters(filters);
   if (view === "projects") {
@@ -70,10 +64,8 @@ export function readWorkRows(route, catalog = demoCatalog, sourceTasks = tasks) 
     const searchable = [identity.title, identity.id, identity.hubId, task.code, identity.repoName, identity.projectName,
       decision?.question, decision?.nextAction];
     if (!terms.every(term => searchable.some(value => value && normalize(value).includes(term)))) return [];
-    const review = reviewRoute(task, decision?.review);
     const detail = {task:task.id, view:"overview", mode:"task", filters:common, fromWork:workLocation(route)};
     return [{...task, project:identity.project, decision,
-      detailHref:route.filters ? mapLink(detail) : mapLocation(task.id, task.projectId, "overview", "task"),
-      reviewHref:review?.fixture ? reviewLocation(review, task.id, task.projectId, route.filters ? detail : undefined) : null}];
+      detailHref:route.filters ? mapLink(detail) : mapLocation(task.id, task.projectId, "overview", "task")}];
   });
 }

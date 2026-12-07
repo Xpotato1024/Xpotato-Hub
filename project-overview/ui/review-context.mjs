@@ -15,7 +15,7 @@ export function showReviewContext(doc, search) {
   const origin = entry.source && readTask(frame, entry.source).review;
   const originLabel = origin ? repository(origin.repositoryId) + " · PR " + origin.pr : "";
   const back = doc.getElementById("back-to-map");
-  back.href = entry.source ? entry.back + "#task-review" : entry.back;
+  back.href = entry.source ? entry.back + "#page-name" : entry.back;
   back.textContent = entry.source ? (originLabel || entry.source.code) + " のタスク詳細へ戻る" : "概要へ戻る";
   const context = doc.getElementById("review-context");
   if (entry.target) {

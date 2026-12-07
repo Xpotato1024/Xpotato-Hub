@@ -65,7 +65,7 @@ const bytes = value => {
   return `${value} B`;
 };
 
-function resources(profile, previewValues) {
+function resources(profile) {
   const sample = profile?.measurement;
   const quota = profile?.workspaceStorageLimitBytes;
   const storage = quota > 0 && sample?.workspaceUsedBytes !== undefined
@@ -73,10 +73,10 @@ function resources(profile, previewValues) {
   const gpuValues = sample?.gpuPercents;
   const gpu = gpuValues?.length && gpuValues.every(measured) ? Math.max(...gpuValues) : undefined;
   const metrics = [
-    ['CPU', sample?.cpuPercent ?? previewValues?.cpu],
-    ['RAM', sample?.memoryPercent ?? previewValues?.memory],
+    ['CPU', sample?.cpuPercent],
+    ['RAM', sample?.memoryPercent],
     ['ストレージ', storage],
-    ['GPU', gpu ?? previewValues?.gpu, profile?.gpus?.length === 0],
+    ['GPU', gpu, profile?.gpus?.length === 0],
   ];
   const list = node('dl', undefined, 'management-resources');
   for (const [label, value, absent] of metrics) {
@@ -132,10 +132,10 @@ function hardware(profile) {
   return section;
 }
 
-function workRecord(work, names, simulated) {
+function workRecord(work, names) {
   const item = node('li');
   item.append(node('strong', work.id), node('span', names.get(work.projectId) ?? 'プロジェクト不明'),
-    node('span', simulated ? '模擬実行中' : workLabels[work.state], 'management-work-state'));
+    node('span', workLabels[work.state], 'management-work-state'));
   const dates = [];
   if (work.startedAt !== null) dates.push('開始 ' + timestamp(work.startedAt));
   if (work.completedAt !== null) dates.push('完了 ' + timestamp(work.completedAt));
@@ -159,7 +159,7 @@ function taskState(work, hasLedger, truncated) {
   return list;
 }
 
-function updateCard(card, endpoint, names, preview) {
+function updateCard(card, endpoint, names) {
   const { profile, registration, work } = endpoint;
   const kind = profile?.kind ?? 'unknown';
   const heading = card.querySelector('header');
@@ -171,23 +171,19 @@ function updateCard(card, endpoint, names, preview) {
   const sample = profile?.measurement;
   const stale = sample && Date.now() - sample.measuredAt >= staleAfterMs;
   const source = node('p', sample ? `保存計測 · ${timestamp(sample.measuredAt)}${stale ? ' · 24 時間以上前' : ''}`
-    : preview && endpoint.resources ? '模擬計測' : '保存計測なし', 'management-sample');
+    : '保存計測なし', 'management-sample');
   const hasLedger = registration !== null;
   const summary = card.querySelector('summary');
   summary.setAttribute('aria-label', `${profile?.label ?? endpoint.name}の端末仕様と作業記録`);
   for (const child of [...card.children].slice(1, -1)) child.remove();
-  heading.after(resources(profile, preview ? endpoint.resources : undefined), source, taskState(work, hasLedger, endpoint.workTruncated));
+  heading.after(resources(profile), source, taskState(work, hasLedger, endpoint.workTruncated));
 
   const agent = node('section', undefined, 'management-agent');
-  const started = work.filter(row => row.state === 'started')
-    .reduce((latest, row) => !latest || row.startedAt > latest.startedAt ? row : latest, null);
-  const simulated = preview && started && endpoint.simulatedActive === true;
-  agent.append(node('h3', '割当作業'), node('p', simulated ? '模擬稼働中' : '現在の稼働は未確認',
-    simulated ? 'management-running' : undefined));
+  agent.append(node('h3', '割当作業'), node('p', '現在の稼働は未確認'));
   if (hasLedger) agent.append(node('p', `最終作業記録 · ${timestamp(endpoint.lastActivityAt)}`));
   if (work.length) {
     const list = node('ul', undefined, 'management-work');
-    list.append(...work.map(row => workRecord(row, names, simulated && row === started)));
+    list.append(...work.map(row => workRecord(row, names)));
     agent.append(list);
   } else {
     agent.append(node('p', !hasLedger ? 'この端末の台帳記録は未確認です。' :
@@ -197,7 +193,7 @@ function updateCard(card, endpoint, names, preview) {
   content.replaceChildren(hardware(profile), agent);
 }
 
-function endpointCards(devices, names, preview) {
+function endpointCards(devices, names) {
   const cards = new Map([...endpoints.children].map(card => [card.dataset.device, card]));
   let next = endpoints.firstElementChild;
   for (const endpoint of devices) {
@@ -209,7 +205,7 @@ function endpointCards(devices, names, preview) {
       details.append(node('summary', '端末仕様と作業記録'), node('div', undefined, 'management-details-body'));
       card.append(node('header', undefined, 'management-card-heading'), details);
     }
-    updateCard(card, endpoint, names, preview);
+    updateCard(card, endpoint, names);
     if (card !== next) endpoints.insertBefore(card, next);
     next = card.nextElementSibling;
     cards.delete(endpoint.name);
@@ -281,7 +277,6 @@ async function fetchSnapshot(selection) {
 }
 
 function render(data, filters) {
-  const preview = data.status === 'synthetic-preview';
   const refresh = displayed === address(filters);
   const focused = document.activeElement;
   const focusedCard = endpoints.contains(focused);
@@ -293,14 +288,13 @@ function render(data, filters) {
   const ledgerNotice = data.status === 'not-configured' ? '台帳未設定' :
     data.status === 'unavailable' ? '台帳を読み取れません' : '';
   status.textContent = [
-    preview && '合成データのプレビュー',
     `端末 ${scoped.length} 台${data.endpointsTruncated ? '（表示上限あり）' : ''}`,
     ledgerNotice,
     data.profileStatus === 'unavailable' && '端末設定を読み取れません',
   ].filter(Boolean).join(' · ');
   endpointCards(scoped.map(endpoint => ({
     ...endpoint, work:endpoint.work.filter(work => matches(filters.workState, work.state)),
-  })), names, preview);
+  })), names);
   displayed = address(filters);
   header.setFilters(groups(), filters);
   if (refresh) {

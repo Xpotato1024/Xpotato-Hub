@@ -6,7 +6,6 @@ import {esc} from "./project-label.mjs";
 import {taskLabelHTML, taskLabelText} from "./task-label.mjs";
 import {repositoryName} from "../application/task-scope.mjs";
 import {matchingCI} from "../application/filters.mjs";
-import {demoCatalog} from "../application/demo-catalog.mjs";
 export {esc};
 
 export const kinds = {
@@ -213,7 +212,7 @@ function evidenceDetailsHTML(ci, now) {
   const sorted = [...ci.jobs].sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status));
   const rows = sorted.map(job => '<li><strong>' + esc(job.name) + '</strong><span data-ci="' +
     esc(job.status) + '">' + esc(jobLabels[job.status]) + '</span><span>' + observed(job.at, now, true) + '</span></li>');
-  return '<div class="ci-detail"><p class="ci-origin">GitHub CI · 合成データ</p>' +
+  return '<div class="ci-detail">' + (ci.originLabel ? '<p class="ci-origin">' + esc(ci.originLabel) + '</p>' : '') +
     (ci.pr === null ? '<p>評価対象 PR 未確認</p>' : '') +
     (ci.sha ? '<p>' + esc(ci.workflow) + ' · ' + revision + ' <code>' + esc(ci.sha) + '</code>' +
       (ci.attempt === null ? '' : ' · 試行 ' + ci.attempt) + '</p>' : '') +
@@ -318,7 +317,7 @@ function focusedReviewRow(record, now, catalog) {
 function focusedActionRow(record, now, catalog) {
   if (!record) return '<li class="focus-ci focus-history-empty">CIの記録はありません</li>';
   const repository = repositoryName(catalog?.repos?.get(record.repositoryId), catalog);
-  const check = [record.source || "GitHub Actions", record.checkName || record.check || "CI チェック"].join(" · ");
+  const check = [record.source, record.checkName || record.check || "CI チェック"].filter(Boolean).join(" · ");
   return '<li class="focus-ci focus-history-row"><span class="focus-history-kind">CI</span>' +
     '<span class="focus-history-repository">' + esc(repository) + '</span>' +
     '<strong class="focus-history-identity">' + esc(check) + '</strong>' +
@@ -340,10 +339,12 @@ export function focusedTaskHTML(selected, frame, catalog) {
     : '<p class="path-empty graph-invalid" data-graph-error="' + esc(graph.code) +
       '">依存関係を安全に表示できません。データの整合性を確認してください。</p>';
   return '<section class="focused-task-panel" aria-label="選択中タスクの関連情報">' +
+    (selected.ledgerStatus ? '<p class="ledger-status">台帳上の状態　' + esc(selected.ledgerStatus) + '</p>' : '') +
     ciRecords.map(ci => evidenceHTML(ci, frame.now, selected.id)).join("") +
     '<div class="focus-relations" aria-label="直接の依存関係">' + relations + '</div>' +
     '<section class="focus-history" aria-label="PR・CIの履歴"><h3>PR・CIの履歴</h3><ul class="focus-history-list">' +
-    focusedReviewRow(latestPR, frame.now, catalog) + focusedActionRow(latestCI, frame.now, catalog) +
+    (catalog.capabilities?.ci === false ? '<li class="focus-history-empty">PR・CI の評価記録はこの接続では利用できません。</li>' :
+      focusedReviewRow(latestPR, frame.now, catalog) + focusedActionRow(latestCI, frame.now, catalog)) +
     '</ul></section></section>';
 }
 
@@ -401,6 +402,7 @@ function selectedHead(task, frame, catalog, includeIdentity) {
     '</p><p>' + esc(decision.nextAction) + '</p></section>' : "";
   return '<article class="selected-node" data-detail-key="task:' + esc(task.id) + ':selected" data-focus-key="selected-node:' +
     esc(task.id) + '" tabindex="-1">' + (includeIdentity ? taskLabelHTML(task, catalog) : action) +
+    (task.ledgerStatus ? '<p class="ledger-status">台帳上の状態　' + esc(task.ledgerStatus) + '</p>' : '') +
     '<div class="node-line"><span class="field-label">作業の観測</span>' + status(activity.kind) + '</div>';
 }
 
@@ -415,26 +417,30 @@ function selectedNodeHTML(task, frame, catalog, compact) {
       ' · ' + esc(activity.plan.phase || "段階未確認") + '</p>' : "";
     return head + '<div class="task-summary">' + firstRun + moreRuns + plan + '</div></article>';
   }
-  return head + selectedFactsHTML(task, frame) + '</article>';
+  return head + selectedFactsHTML(task, frame, catalog) + '</article>';
 }
 
-function selectedFactsHTML(task, frame) {
+function selectedFactsHTML(task, frame, catalog) {
   const {activity, ciRecords, review:latestPR, actions} = readTask(frame, task);
+  const runsUnavailable = catalog.capabilities?.runs === false;
   const runs = activity.runs;
   const runDetails = runs.map(run => selectedRunDetails(run, task, frame.now));
   const plan = activity.plan ? '<section class="detail-section plan-detail" data-detail-key="task:' + esc(task.id) + ':plan"><h3>予定</h3>' +
     (activity.plan.phase ? '<p>' + esc(activity.plan.phase) + '</p>' : '<p>予定あり</p>') +
     (Number.isFinite(activity.plan.observedAt) ? '<span class="plan-observed">計画の更新 ' +
       observed(activity.plan.observedAt, frame.now) + '</span>' : '') + '</section>' :
-    '<section class="detail-section plan-detail" data-detail-key="task:' + esc(task.id) + ':plan"><h3>予定</h3><p class="detail-empty">予定の記録はありません。</p></section>';
+    '<section class="detail-section plan-detail" data-detail-key="task:' + esc(task.id) + ':plan"><h3>予定</h3><p class="detail-empty">' +
+      (runsUnavailable ? "予定の記録は未接続です。" : "予定の記録はありません。") + '</p></section>';
   const pr = '<section class="detail-section pr-history" data-detail-key="task:' + esc(task.id) + ':pr-history"><h3>PR・CI の過去の観測</h3>' +
-    (latestPR ? reviewHTML(latestPR, frame.now) : '<p class="detail-empty">PRの記録はありません。</p>') +
-    historyCILine(actions, frame.now) + '</section>';
+    (catalog.capabilities?.ci === false ? '<p class="detail-empty">PR・CI の評価記録はこの接続では利用できません。</p>' :
+      (latestPR ? reviewHTML(latestPR, frame.now) : '<p class="detail-empty">PRの記録はありません。</p>') +
+        historyCILine(actions, frame.now)) + '</section>';
   const shownRuns = '<section class="detail-section" data-detail-key="task:' + esc(task.id) + ':runs"><h3>実行状況</h3>' +
-    (runDetails.join("") || '<p class="detail-empty">進行中の実行記録はありません。</p>') + '</section>';
-  return '<div class="task-summary"><span class="task-summary-count">試行 ' + runs.length + ' 件</span></div>' +
-    shownRuns + plan + ciRecords.map(ci => evidenceHTML(ci, frame.now, task.id)).join("") + pr + selectedTechnicalDetails(task) +
-    '<p class="provenance">出典　合成カタログ・合成観測</p>';
+    (runDetails.join("") || '<p class="detail-empty">' +
+      (runsUnavailable ? "実行の記録は未接続です。" : "進行中の実行記録はありません。") + '</p>') + '</section>';
+  return '<div class="task-summary"><span class="task-summary-count">' +
+      (runsUnavailable ? "実行状況は未確認" : "試行 " + runs.length + " 件") + '</span></div>' +
+    shownRuns + plan + ciRecords.map(ci => evidenceHTML(ci, frame.now, task.id)).join("") + pr + selectedTechnicalDetails(task);
 }
 
 export function pathHTML(selected, frame, catalog, compact = false) {
@@ -443,7 +449,8 @@ export function pathHTML(selected, frame, catalog, compact = false) {
 
 export function taskDetailHTML(selected, frame, catalog) {
   return renderDetailPath(selected, frame, catalog,
-    task => selectedHead(task, frame, catalog, false) + '</article>', selectedFactsHTML);
+    task => selectedHead(task, frame, catalog, false) + '</article>',
+    task => selectedFactsHTML(task, frame, catalog));
 }
 
 function stableRunToken(taskId, run) {
@@ -482,10 +489,9 @@ export function agentTrialCardHTML(run, taskId, now, evidence) {
 
 function historyCILine(record, now) {
   if (!record) return "";
-  const source = record.source || "GitHub Actions";
   const check = record.checkName || record.check || "CIチェック";
   const pr = record.pr ? 'PR ' + esc(record.pr) + ' · ' : '';
-  return '<p class="history-ci-line">' + pr + esc(source) + ' · ' +
+  return '<p class="history-ci-line">' + pr + (record.source ? esc(record.source) + ' · ' : '') +
     esc(check) + ' · ' + esc(actionLabel(record)) + ' · ' + observed(record.observedAt, now) + '</p>';
 }
 
@@ -498,8 +504,7 @@ function historyPRLine(record, now) {
 
 const reviewDecision = {approved:"承認", changes:"変更依頼", excluded:"適用除外", unknown:"未確認"};
 
-export function historyHTML(tasks, frame, catalog = demoCatalog, filters = {}, detailHref) {
-  if (catalog instanceof Map) catalog = {...demoCatalog, repos:catalog};
+export function historyHTML(tasks, frame, catalog, filters = {}, detailHref) {
   const groups = new Map();
   const unbound = [];
   const taskLink = task => {

@@ -39,7 +39,6 @@ export function readFilters(query) {
 
 export function writeFilters(params, filters) {
   params.set("f", "1");
-  params.set("source", "demo");
   for (const id of available) {
     const values = filters[id];
     if (values) for (const value of values.length ? values : [""]) params.append(id, value);
@@ -123,7 +122,7 @@ export function filterGroups(catalog, frame, view) {
     unique(runs.map(run => runValues(run, frame)[id])).map(value => option(value,
       value === UNKNOWN ? "不明" : value.startsWith("~id:") ? value.slice(4) : value))}));
   const note = ["overview", "progress", "search"].includes(view) ?
-    "業務上のタスク状態はこの合成データでは利用できません。" : undefined;
+    "業務上のタスク状態はこの表示では確認できません。" : undefined;
   return {scope, local, note};
 }
 

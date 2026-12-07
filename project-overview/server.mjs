@@ -17,9 +17,11 @@ const catalog = {projects, repositories, tasks, edges};
 
 const ASSETS = new Map([
   ...browserAssets,
+  ["/adapters/ui-fixture.mjs", ["adapters/ui-fixture.mjs", "text/javascript; charset=utf-8"]],
   ["/layout-check.html", ["layout-check.html", "text/html; charset=utf-8"]],
   ["/layout-check.mjs", ["layout-check.mjs", "text/javascript; charset=utf-8"]],
   ["/integration-check.html", ["integration-check.html", "text/html; charset=utf-8"]],
+  ["/review-check-link.mjs", ["review-check-link.mjs", "text/javascript; charset=utf-8"]],
   ["/integration-check.mjs", ["integration-check.mjs", "text/javascript; charset=utf-8"]],
   ["/simulation/ui/index.html", ["simulation/ui/index.html", "text/html; charset=utf-8"]],
   ["/simulation/ui/layout-check.html", ["simulation/ui/layout-check.html", "text/html; charset=utf-8"]],
@@ -178,6 +180,24 @@ async function handleRequest(req, res, target, startedAt, clock, readReview) {
     return;
   }
 
+  if (pathname === "/ui-source.json") {
+    if (target !== "/ui-source.json") {
+      writeResponse(req, res, 404, "Not found", "text/plain; charset=utf-8", {cacheControl: "no-store"});
+      return;
+    }
+    const origin = req.headers.origin;
+    const fetchSite = req.headers["sec-fetch-site"];
+    if ((origin !== undefined && origin !== `http://${req.headers.host.toLowerCase()}`) ||
+      (fetchSite !== undefined && !["same-origin", "none"].includes(fetchSite))) {
+      writeResponse(req, res, 403, JSON.stringify({version: 1, source: "unavailable"}),
+        "application/json; charset=utf-8", {cacheControl: "no-store"});
+      return;
+    }
+    writeResponse(req, res, 200, JSON.stringify({version: 1, source: "fixture"}),
+      "application/json; charset=utf-8", {cacheControl: "no-store"});
+    return;
+  }
+
   if (pathname === "/api/demo.json") {
     const elapsedSeconds = Math.floor(Math.max(0, clock() - startedAt) / TICK_MS) * (TICK_MS / 1_000);
     const body = responseBytes(JSON.stringify(overviewSnapshot(demoFrame(elapsedSeconds), catalog)));
@@ -204,7 +224,8 @@ async function handleRequest(req, res, target, startedAt, clock, readReview) {
     return;
   }
   const etag = etagFor(body);
-  const options = {etag, standalone: pathname === "/simulation/ui/index.html", reviewPage: pathname === "/review.html"};
+  const options = {etag, standalone: pathname === "/simulation/ui/index.html",
+    reviewPage: ["/index.html", "/work.html", "/review.html"].includes(pathname)};
   if (matchesEtag(req.headers["if-none-match"], etag)) {
     writeResponse(req, res, 304, Buffer.alloc(0), asset[1], options);
     return;
@@ -250,7 +271,7 @@ if (isMain) {
       process.exitCode = 1;
     });
     server.listen(port, "127.0.0.1", () => {
-      process.stdout.write(`Xpotato Hub demo listening at http://127.0.0.1:${port}/\n`);
+      process.stdout.write(`Xpotato Hub demo (synthetic data) listening at http://127.0.0.1:${port}/\n`);
     });
   }
 }

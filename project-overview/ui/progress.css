@@ -40,7 +40,7 @@
   @media (forced-colors: active) {
     .ci-track { color: CanvasText; }
   }
-  .project-display {
+  .project-display:not([hidden]) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -147,7 +147,6 @@
   .task-detail { min-width: 0; }
   .task-context { color: var(--color-muted); font-size: .88rem; overflow-wrap: anywhere; }
   .task-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .8rem; }
-  .task-detail-actions .review-link { margin-block-start: 0; }
   #task-detail .full-path {
     max-width: none; max-height: none; overflow: visible; scrollbar-gutter: auto;
     margin-block-start: .5rem;

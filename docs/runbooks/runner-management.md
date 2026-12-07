@@ -90,7 +90,7 @@ node server.mjs --device-profiles $deviceProfiles
 
 ## ブラウザーでの回帰確認
 
-登録済みの一時ルートと Edge または互換 Chromium の絶対パスを指定し、リポジトリのルートから実行します。専用ブラウザープロファイルと合成 SQLite を一時ルート配下に作ります。開発用の別入口で数値ゲージと模擬稼働を検証します。出力の確認後は一時ルートを片付けます。
+登録済みの一時ルートと Edge または互換 Chromium の絶対パスを指定し、リポジトリのルートから実行します。専用ブラウザープロファイル、架空の SQLite 台帳と保存計測を一時ルート配下に作ります。通常の管理画面で作業記録、値あり・未計測のゲージと再読込を確認します。出力の確認後は一時ルートを片付けます。
 
 ```powershell
 node scripts/qa-hub-header.mjs $browserPath $tempRoot

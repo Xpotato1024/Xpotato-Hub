@@ -3,7 +3,7 @@ import {createHistorySession} from "../application/history.mjs";
 const displayTime = new Intl.DateTimeFormat("ja-JP", {
   timeZone:"Asia/Tokyo", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",
 });
-const labels = {approval:"模擬承認", change:"変更", dependency:"依存関係", handoff:"引き継ぎ", review:"レビュー"};
+const labels = {approval:"承認", change:"変更", dependency:"依存関係", handoff:"引き継ぎ", review:"レビュー"};
 
 export function historyPanel(doc, hostId, options) {
   const element = suffix => doc.getElementById(hostId + "-" + suffix);
@@ -65,7 +65,7 @@ export function historyPanel(doc, hostId, options) {
     if (ack) ack.hidden = !active.canAcknowledge();
     const count = state.page?.events.length;
     status.textContent = state.loading ? "読み込み中…" : state.error ? "履歴を読み込めませんでした。" :
-      state.notice || (count ? "合成履歴 · " + count + " 件" : "この範囲に履歴はありません。");
+      state.notice || (count ? "履歴 · " + count + " 件" : "この範囲に履歴はありません。");
   }
 
   toggle.addEventListener("click", () => active?.toggle(), listenerOptions);

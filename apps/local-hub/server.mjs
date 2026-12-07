@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -14,6 +15,24 @@ const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', reposit
 
 const reviewMount = '/local-review';
 
+function localSourceCatalog(tasks) {
+  const ids = new Map();
+  const projects = [];
+  for (const task of tasks) {
+    if (ids.has(task.project)) continue;
+    const id = 'hub-project-' + createHash('sha256').update(task.project).digest('hex');
+    ids.set(task.project, id);
+    projects.push({ id, name: task.project, origin: { kind: 'hub' } });
+  }
+  return {
+    projects,
+    tasks: tasks.map(task => ({
+      id: task.id, title: task.title, projectId: ids.get(task.project), hubTaskId: task.id,
+      ledgerStatus: task.status,
+    })),
+  };
+}
+
 export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   let writing = false;
@@ -25,6 +44,24 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
     try {
+      if (req.url === '/project/ui-source.json') {
+        if (!['GET', 'HEAD'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        if ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
+          || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))) {
+          return reply(403, '{"error":"別originからのアクセスはできません"}');
+        }
+        let source;
+        try {
+          source = { version: 1, source: 'local', catalog: localSourceCatalog((await loadData(dataPath)).tasks) };
+        } catch (error) {
+          if (error.code !== 'ENOENT') return reply(503, '{"version":1,"source":"unavailable"}');
+          source = { version: 1, source: 'unavailable' };
+        }
+        return reply(200, req.method === 'HEAD' ? '' : JSON.stringify(source));
+      }
       if (req.url.startsWith('/project/')) {
         const asset = projectAsset(req.url);
         if (!asset) return reply(404, '{"error":"見つかりません"}');
@@ -42,6 +79,9 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
         }
         if (!reviewEnabled) return reply(404, '{"error":"見つかりません"}');
         const target = req.url.slice(reviewMount.length);
+        if (['/ui-source.json', '/adapters/ui-fixture.mjs'].includes(target.split('?', 1)[0])) {
+          return reply(404, '{"error":"見つかりません"}');
+        }
         const queryAt = target.indexOf('?');
         if (queryAt >= 0 && target.slice(0, queryAt) === '/review.html') {
           const params = new URLSearchParams(target.slice(queryAt + 1));
