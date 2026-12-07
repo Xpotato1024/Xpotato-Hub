@@ -161,7 +161,7 @@ test("overview, progress and task detail agree while legacy success stays in his
       assert.ok(html.includes(label));
       assert.ok(!html.includes("マージ可能"));
     }
-    assert.match(panel, /GitHub CI <small>合成データ/);
+    assert.match(panel, /<\/summary><div class="ci-detail"><p class="ci-origin">GitHub CI · 合成データ/);
     assert.match(panel, /ジョブの状態と最終更新/);
     if (id === "HUB-021") assert.match(panel, /PR・CIの履歴[\s\S]*成功/);
   }

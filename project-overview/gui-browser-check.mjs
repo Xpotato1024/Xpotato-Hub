@@ -171,12 +171,17 @@ try {
     const progress = page.locator('#agent-map [data-task-id="HUB-024"]');
     const summary = progress.locator(":scope > summary");
     const noRun = page.locator('#agent-map [data-task-id="HUB-025"]');
-    assert.match(await noRun.locator(":scope > summary").textContent(), /実行 0件/);
+    assert.equal(await noRun.getByRole("img", {name:"実行の記録はありません"}).isVisible(), true);
     await noRun.locator(":scope > summary").press("Space");
     await visible('#agent-map [data-task-id="HUB-025"] .agent-empty');
     assert.equal(await summary.locator(".github-project-mark").count(), 1);
     assert.equal(await summary.locator(".hub-task-title").count(), 1);
+    assert.equal(await summary.getByRole("img", {name:/実行 2件/}).isVisible(), true);
+    assert.deepEqual(await summary.locator("[data-trial-shape]").evaluateAll(nodes =>
+      nodes.map(node => node.dataset.trialShape)), ["play", "pause"]);
+    assert.doesNotMatch(await summary.textContent(), /実行 2件/);
     assert.equal(await progress.locator(".agent-entry").first().isVisible(), false);
+    assert.equal(await progress.locator(".agent-task-focus").isVisible(), false);
     await summary.press("Enter");
     assert.equal(await progress.locator(".agent-entry").count(), 2);
     await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
@@ -185,6 +190,16 @@ try {
     const technical = progress.locator(".agent-entry details summary").first();
     await technical.press("Space");
     assert.equal(await technical.evaluate(node => node.parentElement.open), true);
+    const ci = progress.locator(".ci-disclosure");
+    const ciSummary = ci.locator("summary");
+    assert.match(await ciSummary.getAttribute("aria-label"), /PR #24.*CI検証中.*ジョブ完了 1\/5.*残り約\d+分.*CI の詳細/);
+    assert.equal(await ci.locator(".ci-detail").isVisible(), false);
+    assert.equal(await ci.locator(".ci-track > rect").evaluate(node => node.getBBox().width), 20);
+    await ciSummary.press("Enter");
+    assert.equal(await ci.locator(".ci-detail").isVisible(), true);
+    assert.equal(await ci.locator("li").count(), 5);
+    assert.match(await ci.locator("code").textContent(), /^[a-f0-9]{40}$/);
+    assert.match(await ci.locator("time").first().textContent(), /JST$/);
     await fit();
     await page.goBack();
     await visible("#branch-view");
@@ -192,6 +207,16 @@ try {
     await page.goForward();
     await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
     assert.equal(await technical.evaluate(node => node.parentElement.open), true);
+    assert.equal(await ci.locator(".ci-detail").isVisible(), true);
+    await nav.nth(2).press("Enter");
+    const historyCI = page.locator('#review-list [data-task-id="HUB-024"] .ci-disclosure');
+    assert.equal(await historyCI.locator(".ci-track").isVisible(), true);
+    assert.equal(await historyCI.locator(".ci-detail").isVisible(), false);
+    const historySummary = historyCI.locator("summary");
+    assert.match(await historySummary.getAttribute("aria-label"), /CI検証中.*CI の詳細/);
+    await historySummary.press("Space");
+    assert.equal(await historyCI.locator(".ci-detail").isVisible(), true);
+    await fit();
   }
   await page.setViewportSize({width:1280, height:900});
   await open("/project/index.html?f=1&view=overview&mode=task&task=HUB-024&owner=fixture-person");

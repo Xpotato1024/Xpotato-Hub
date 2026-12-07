@@ -22,7 +22,9 @@ test("scoped demo trials reuse the Agents cards and native nested disclosures", 
   const [, summary, body] = html.match(/<details class="agent-task-group" data-task-id="HUB-024" data-detail-key="task-progress:HUB-024"><summary class="task-progress-summary" data-focus-key="task-progress:HUB-024:summary">([\s\S]+?)<\/summary>([\s\S]+)/);
   assert.match(summary, /GitHub Projects<\/span>[\s\S]+HUB-024/);
   assert.equal(summary.split(task.title).length - 1, 1);
-  assert.match(summary, /実行 2件/);
+  assert.match(summary, /role="img" aria-label="実行 2件。試行順に 実行中、承認待ち"/);
+  assert.match(summary, /data-trial-shape="play"[^]*data-trial-shape="pause"/);
+  assert.doesNotMatch(summary, />実行 2件/);
   assert.doesNotMatch(summary, /<(a|button|input|details)\b/);
   assert.doesNotMatch(html, /\b(onkeydown|tabindex|aria-expanded|role="button")\b/);
   assert.match(body, /<a class="agent-task-focus" href="\.\/index\.html\?task=HUB-024&amp;view=overview&amp;mode=task" data-focus-key="task-progress:HUB-024:link"/);
@@ -50,7 +52,9 @@ test("the canonical task identity groups repeat inputs and keeps separate no-run
   });
 
   assert.deepEqual(projected, [first.key, second.key]);
-  assert.equal((html.match(/>実行 0件</g) ?? []).length, 2);
+  assert.equal((html.match(/role="img" aria-label="実行の記録はありません"/g) ?? []).length, 2);
+  assert.equal((html.match(/class="trial-marker trial-marker-empty"/g) ?? []).length, 2);
+  assert.doesNotMatch(html, /data-trial-shape=/);
   assert.equal((html.match(/>実行の記録はありません。</g) ?? []).length, 2);
   assert.equal((html.match(/>&lt;タスク&gt;</g) ?? []).length, 2);
   assert.match(html, /data-detail-key="task-progress:repo\/a:&quot;123&quot;"/);

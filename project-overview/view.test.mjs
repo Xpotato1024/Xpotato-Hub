@@ -6,7 +6,7 @@ import {demoCatalog} from "./application/demo-catalog.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {pathHTML, historyHTML, agentTrialCardHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
-import {agentProviderLabel} from "./ui/views.mjs";
+import {agentProviderLabel, evidenceHTML} from "./ui/views.mjs";
 import {taskLabelHTML} from "./ui/task-label.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
@@ -730,7 +730,7 @@ test("the document opens on the graph and exposes three peer destinations", () =
   links[1].fire("click");
   assert.equal(get("branch-view").hidden, true);
   assert.equal(get("progress").hidden, false);
-  assert.match(get("agent-map").innerHTML, /実行 0件/);
+  assert.match(get("agent-map").innerHTML, /aria-label="実行の記録はありません"/);
   assert.ok(get("history").hidden);
   stop();
 });
@@ -1029,7 +1029,31 @@ test("stale CI history has no progress denominator or ETA", () => {
   const rendered = historyHTML([selected], stale, new Map(repositories.map(repo => [repo.id, repo]))).html;
   const primary = historyCurrentMarkup(historyArticleMarkup(rendered, selected.id));
   assert.equal(primaryCIStatus(primary), "stale");
-  assert.doesNotMatch(simpleMarkupText(primary), /\b\d+\/\d+\b|残り|ETA/);
+  assert.doesNotMatch(primary, /ci-completion|ci-track|ci-estimate/);
+});
+
+test("compact CI keeps the completion evidence and puts all job details behind a stable disclosure", () => {
+  const current = readTask(frame, task("HUB-024")).ci;
+  const extraJob = {id:"extra", name:"追加の検証", status:"failure", at:current.observedAt};
+  const failed = {...current, status:"failure", remediation:"started", etaMinutes:null,
+    jobs:[...current.jobs, extraJob], progress:{done:2, total:6, passed:1}};
+  const html = evidenceHTML(failed, frame.now, "HUB-024");
+  const summary = html.match(/<summary[^>]*>.*?<\/summary>/)[0];
+  const body = html.split("</summary>")[1];
+  assert.match(summary, /PR #24.*data-ci="failure".*CI失敗 · 対応中/);
+  assert.match(summary, /class="ci-track" aria-hidden="true".*<span>2\/6<\/span>/);
+  assert.match(summary, /aria-label="PR #24 CI失敗 · 対応中 ジョブ完了 2\/6 CI の詳細"/);
+  assert.doesNotMatch(summary, /合成データ|試行|追加の検証|datetime|ci-estimate/);
+  assert.match(body, new RegExp("<code>" + failed.sha + "</code>"));
+  assert.match(body, /<li><strong>追加の検証<\/strong><span data-ci="failure">失敗<\/span>/);
+  assert.equal((body.match(/<li>/g) ?? []).length, 6);
+  assert.match(body, /<time datetime=.*JST/);
+  assert.match(body, /成功 1 件/);
+  const key = markup => markup.match(/data-detail-key="([^"]+)"/)[1];
+  assert.equal(key(html), key(evidenceHTML({...current, attempt:2}, frame.now, "HUB-024")));
+  const unknown = evidenceHTML({...current, status:"unknown", progress:null, etaMinutes:null}, frame.now, "HUB-024");
+  assert.match(unknown, /data-ci="unknown".*CI未確認/);
+  assert.doesNotMatch(unknown, /ci-track|ci-estimate/);
 });
 
 test("a demo tick updates cards while preserving task identity and order", () => {
@@ -1138,7 +1162,7 @@ test("Actions can run without inventing a Sim runner", () => {
   at(40);
   const sim = progressGroup(get("agent-map"), "task:viewer:sim:pr:122");
   const device = progressGroup(get("agent-map"), "task:viewer:device:pr:122");
-  assert.match(sim, /実行 0件/);
+  assert.match(sim, /aria-label="実行の記録はありません"/);
   assert.match(sim, /data-ci="running"/);
   assert.doesNotMatch(sim, /agent-row|LLM-01|WS-01|クラウド/);
   assert.match(device, /agent-row/);
@@ -1212,7 +1236,8 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   at(35);
   const sync = group("HUB-026");
   assert.match(sync, /最終観測は実行中/);
-  assert.equal((sync.match(/接続途絶/g) || []).length, 1);
+  assert.match(sync, /data-trial-shape="stale"/);
+  assert.equal((sync.split("</summary>")[1].match(/接続途絶/g) || []).length, 1);
   assert.doesNotMatch(sync, /段階|更新途絶/);
   assert.equal(progress(), before);
   assert.equal((group("HUB-027").match(/レビュー待ち/g) || []).length, 1);

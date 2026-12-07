@@ -27,6 +27,16 @@ const paths = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   pause: '<path d="M9 5v14m6-14v14" stroke-width="3"/>',
   play: '<path d="m8 5 11 7-11 7z" fill="currentColor" stroke="none"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  cross: '<path d="m6 6 12 12M18 6 6 18"/>',
+  timeout: '<path d="M12 5v8m0 4v.1"/><path d="M10 3h4l7 7v4l-7 7h-4l-7-7v-4z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
+  missing: '<path d="M12 5v8m0 4v.1"/><path d="m12 2 10 19H2z"/>',
+  unknown: '<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3v.1"/>',
+  stale: '<circle cx="12" cy="12" r="8" stroke-dasharray="2.5 2.5"/><path d="M12 7v5l3 2"/>',
+  neutral: '<path d="M5 12h14"/>',
+  skipped: '<path d="m5 6 7 6-7 6m7-12 7 6-7 6"/>',
+  excluded: '<circle cx="12" cy="12" r="8"/><path d="m6 18 12-12"/>',
 };
 
 const providerNames = {
@@ -97,13 +107,15 @@ const dayFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", mo
 export const icon = name => '<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (paths[name] || "") + "</svg>";
 export const time = ms => clockFormatter.format(ms);
 
-function observed(ms, now) {
+function observed(ms, now, full = false) {
   if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return "未確認";
   const day = dayFormatter.format(ms);
   const prefix = Number.isFinite(now) && day !== dayFormatter.format(now) ? day + " " : "";
   const date = new Date(ms);
-  const title = date.toLocaleString("ja-JP", {timeZone:"Asia/Tokyo"}) + " JST";
-  return '<time datetime="' + date.toISOString() + '" title="' + esc(title) + '">' + prefix + time(ms) + '</time>';
+  const title = date.toLocaleString("ja-JP", {timeZone:"Asia/Tokyo", hourCycle:"h23", hour:"2-digit",
+    minute:"2-digit", second:"2-digit", year:"numeric", month:"numeric", day:"numeric"}) + " JST";
+  return '<time datetime="' + date.toISOString() + '" title="' + esc(title) + '">' +
+    (full ? esc(title) : prefix + time(ms)) + '</time>';
 }
 
 export const status = kind => {
@@ -148,6 +160,21 @@ export const agentConnectionLabel = connection;
 export const agentPhaseLabel = phase;
 export const agentLocationLabel = location;
 
+export function trialMarkersHTML(entries) {
+  const labels = [];
+  const markers = entries.map(({run}) => {
+    const known = Object.hasOwn(runStates, run.status);
+    const fresh = run.freshness === "fresh";
+    const shape = !known ? "unknown" : !fresh ? "stale" :
+      run.status === "completed" ? "check" : run.status === "active" ? "play" : "pause";
+    labels.push(!known ? "状態不明" : fresh ? runStatus(run) : runStatus(run) + "・" + freshness(run));
+    return '<span class="trial-marker" data-trial-shape="' + shape + '">' + icon(shape) + '</span>';
+  });
+  const label = labels.length ? "実行 " + labels.length + "件。試行順に " + labels.join("、") : "実行の記録はありません";
+  return '<span class="trial-markers" role="img" aria-label="' + esc(label) + '">' +
+    (markers.join("") || '<span class="trial-marker trial-marker-empty">' + icon("neutral") + '</span>') + '</span>';
+}
+
 function planLabel(plan) {
   if (!plan) return "予定の記録はありません";
   if (plan.status === "waiting") return "待機";
@@ -159,30 +186,52 @@ function actionLabel(record) {
   return ciLabels[record?.status] || ciLabels.unknown;
 }
 
-function evidenceSummaryHTML(ci) {
+const ciShapes = {
+  success:"check", skipped:"skipped", neutral:"neutral", cancelled:"stop", timed_out:"timeout",
+  running:"play", queued:"clock", required:"missing", excluded:"excluded", unknown:"unknown",
+  stale:"stale", failure:"cross",
+};
+
+function evidenceSummaryHTML(ci, includePR) {
   const {label, count, estimate} = compactCI(ci);
-  return ['<strong data-ci="' + esc(ci.status) + '">' + label + '</strong>',
-    count && count + `（成功 ${ci.progress.passed}）`, estimate].filter(Boolean).join(" · ");
+  const pr = includePR && ci.pr !== null ? "PR #" + ci.pr : "";
+  const identity = pr ? '<span class="ci-pr">' + esc(pr) + '</span>' : "";
+  const completion = count ? '<span class="ci-completion">' +
+    '<svg class="ci-track" aria-hidden="true" focusable="false" viewBox="0 0 100 8" preserveAspectRatio="none">' +
+    '<rect width="' + ci.progress.done / ci.progress.total * 100 + '" height="8" fill="currentColor"/></svg>' +
+    '<span>' + ci.progress.done + '/' + ci.progress.total + '</span></span>' : "";
+  const accessible = [pr, label, count && "ジョブ" + count, estimate, "CI の詳細"].filter(Boolean).join(" ");
+  return {accessible, html:'<span class="ci-summary-line">' + identity +
+    '<strong class="ci-status" data-ci="' + esc(ci.status) + '">' + icon(ciShapes[ci.status] ?? "unknown") +
+    '<span>' + label + '</span></strong>' + completion +
+    (estimate ? '<span class="ci-estimate">' + estimate + '</span>' : '') + '</span>'};
 }
 
-function evidenceDetailsHTML(ci, now, limit = 5) {
+function evidenceDetailsHTML(ci, now) {
   const revision = {"pr-head":"PR head", "merge-candidate":"マージ候補", "merge-group":"マージグループ"}[ci.revision];
-  const identity = ci.sha ? `${esc(ci.workflow)} · ${revision} <code>${esc(ci.sha.slice(0, 8))}</code>` +
-    (ci.attempt === null ? "" : ` · 試行 ${ci.attempt}`) : "";
   const priority = ["failure", "timed_out", "cancelled", "missing", "running", "queued", "unknown", "neutral", "skipped", "success"];
   const sorted = [...ci.jobs].sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status));
-  const rows = sorted.slice(0, limit).map(job => '<li><span>' + esc(job.name) + '</span><span data-ci="' +
-    esc(job.status) + '">' + esc(jobLabels[job.status]) + '</span><span>' + observed(job.at, now) + '</span></li>');
-  const more = sorted.length > rows.length ? `<p>ほか ${sorted.length - rows.length} 件</p>` : "";
-  return (ci.sha ? '<p class="ci-origin">' + identity +
-      (ci.observedAt === null ? '' : ' · 確認 ' + observed(ci.observedAt, now)) + '</p>' : '') +
-    (rows.length ? '<ul aria-label="ジョブの状態と最終更新">' + rows.join("") + '</ul>' : '') + more;
+  const rows = sorted.map(job => '<li><strong>' + esc(job.name) + '</strong><span data-ci="' +
+    esc(job.status) + '">' + esc(jobLabels[job.status]) + '</span><span>' + observed(job.at, now, true) + '</span></li>');
+  return '<div class="ci-detail"><p class="ci-origin">GitHub CI · 合成データ</p>' +
+    (ci.pr === null ? '<p>評価対象 PR 未確認</p>' : '') +
+    (ci.sha ? '<p>' + esc(ci.workflow) + ' · ' + revision + ' <code>' + esc(ci.sha) + '</code>' +
+      (ci.attempt === null ? '' : ' · 試行 ' + ci.attempt) + '</p>' : '') +
+    (ci.observedAt === null ? '' : '<p>最終確認 ' + observed(ci.observedAt, now, true) + '</p>') +
+    (ci.progress ? '<p>成功 ' + ci.progress.passed + ' 件</p>' : '') +
+    (rows.length ? '<ul aria-label="ジョブの状態と最終更新">' + rows.join("") + '</ul>' : '') + '</div>';
 }
 
-export function evidenceHTML(ci, now, limit) {
-  return '<section class="ci-evidence"><h3>GitHub CI <small>合成データ</small></h3>' +
-    '<p>' + (ci.pr === null ? "評価対象 PR 未確認 · " : "PR #" + ci.pr + " · ") +
-    evidenceSummaryHTML(ci) + '</p>' + evidenceDetailsHTML(ci, now, limit) + '</section>';
+function ciDisclosureHTML(ci, now, key, includePR) {
+  const {accessible, html} = evidenceSummaryHTML(ci, includePR);
+  return '<details class="ci-disclosure" data-detail-key="' + esc(key) +
+    '"><summary data-focus-key="' + esc(key + ":summary") + '" aria-label="' + esc(accessible) + '">' + html +
+    '</summary>' + evidenceDetailsHTML(ci, now) + '</details>';
+}
+
+export function evidenceHTML(ci, now, taskKey) {
+  const key = "ci-evidence:" + JSON.stringify([taskKey, ci.pr, ci.revision, ci.sha, ci.workflow]);
+  return '<div class="ci-evidence">' + ciDisclosureHTML(ci, now, key, true) + '</div>';
 }
 
 function reviewHTML(record, now) {
@@ -291,7 +340,7 @@ export function focusedTaskHTML(selected, frame, catalog) {
     : '<p class="path-empty graph-invalid" data-graph-error="' + esc(graph.code) +
       '">依存関係を安全に表示できません。データの整合性を確認してください。</p>';
   return '<section class="focused-task-panel" aria-label="選択中タスクの関連情報">' +
-    ciRecords.map(ci => evidenceHTML(ci, frame.now)).join("") +
+    ciRecords.map(ci => evidenceHTML(ci, frame.now, selected.id)).join("") +
     '<div class="focus-relations" aria-label="直接の依存関係">' + relations + '</div>' +
     '<section class="focus-history" aria-label="PR・CIの履歴"><h3>PR・CIの履歴</h3><ul class="focus-history-list">' +
     focusedReviewRow(latestPR, frame.now, catalog) + focusedActionRow(latestCI, frame.now, catalog) +
@@ -384,7 +433,7 @@ function selectedFactsHTML(task, frame) {
   const shownRuns = '<section class="detail-section" data-detail-key="task:' + esc(task.id) + ':runs"><h3>実行状況</h3>' +
     (runDetails.join("") || '<p class="detail-empty">進行中の実行記録はありません。</p>') + '</section>';
   return '<div class="task-summary"><span class="task-summary-count">試行 ' + runs.length + ' 件</span></div>' +
-    shownRuns + plan + ciRecords.map(ci => evidenceHTML(ci, frame.now, Infinity)).join("") + pr + selectedTechnicalDetails(task) +
+    shownRuns + plan + ciRecords.map(ci => evidenceHTML(ci, frame.now, task.id)).join("") + pr + selectedTechnicalDetails(task) +
     '<p class="provenance">出典　合成カタログ・合成観測</p>';
 }
 
@@ -478,12 +527,8 @@ export function historyHTML(tasks, frame, catalog = demoCatalog, filters = {}, d
       const group = groups.get(key);
       group.linked.set(task.id, task);
       const signature = JSON.stringify(ci);
-      const content = evidenceDetailsHTML(ci, frame.now);
-      const summary = evidenceSummaryHTML(ci);
-      const token = esc(key + ":" + ci.workflow + ":" + task.id);
-      group.records.set(signature, (content
-        ? '<details data-detail-key="ci:' + token + '"><summary data-focus-key="ci:' + token + ':summary">' +
-          summary + '</summary>' + content + '</details>' : '<p>' + summary + '</p>') +
+      const token = key + ":" + ci.workflow + ":" + task.id;
+      group.records.set(signature, ciDisclosureHTML(ci, frame.now, "ci:" + token, false) +
         '<p>レビュー判断　' + reviewDecision[ci.decision ?? "unknown"] + '</p>');
       for (const record of observations) if (record.pr === "#" + ci.pr) group.observations.add(observationHTML(record));
     }

@@ -1,5 +1,5 @@
 import {esc} from "./project-label.mjs";
-import {agentTrialCardHTML, evidenceHTML} from "./views.mjs";
+import {agentTrialCardHTML, evidenceHTML, trialMarkersHTML} from "./views.mjs";
 
 /**
  * 絞り込み済みのタスクを渡す。taskIdentity は表示や並び順に依存しない一意なキーを返す。
@@ -25,13 +25,12 @@ export function taskProgressHTML(tasks, {
       ? '<div class="agent-run-list">' + entries.map(({run, evidence}) =>
         agentTrialCardHTML(run, taskId, now, evidence)).join("") + '</div>'
       : '<p class="agent-empty">実行の記録はありません。</p>';
-    const ci = (ciForTask?.(task) ?? []).map(record => evidenceHTML(record, now)).join("");
+    const ci = (ciForTask?.(task) ?? []).map(record => evidenceHTML(record, now, key)).join("");
 
     groups.push('<details class="agent-task-group" data-task-id="' + esc(taskId) +
       '" data-detail-key="' + esc(key) + '"><summary class="task-progress-summary" data-focus-key="' +
       esc(key + ":summary") + '"><span class="agent-task-heading">' +
-      renderTaskLabel(task) +
-      '<span class="task-summary-count">実行 ' + entries.length + '件</span></span></summary>' +
+      renderTaskLabel(task) + trialMarkersHTML(entries) + '</span></summary>' +
       '<div class="task-progress-body">' + link + cards + ci + '</div></details>');
   }
   return '<section class="agent-map task-progress" aria-label="進捗">' +

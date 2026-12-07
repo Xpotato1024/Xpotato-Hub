@@ -131,7 +131,7 @@ test("複数 PR・評価対象版があっても CI と判定、対応を同一�
     runsForTask:() => [],
     ciForTask:task => matchingCI(task, updated, {ci:["failure"]}),
   });
-  assert.match(progress, /PR #21 · <strong data-ci="failure"/);
+  assert.match(progress, /class="ci-pr">PR #21<\/span><strong class="ci-status" data-ci="failure"/);
   assert.doesNotMatch(progress, /PR #211|data-ci="unknown"/);
   assert.deepEqual(filteredTasks(tasks, demoCatalog, frame, "history", {ci:["failure"], review:["changes"]})
     .map(task => task.id), ["HUB-027"]);
