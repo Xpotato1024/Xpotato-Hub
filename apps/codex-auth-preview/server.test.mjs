@@ -9,6 +9,7 @@ import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
 import { createProviderSetupService } from '../local-runner/provider-setup-service.mjs';
+import { createProviderSetupCoordinator } from './provider-setup-coordinator.mjs';
 import { authPreview } from './server.mjs';
 
 const origin = 'https://trial.example.ts.net:8443';
@@ -297,6 +298,7 @@ function syntheticRunner() {
     runner.grants.push({ ...runner.identity, provider, operation, version, digest });
   };
   runner.coordinator = {
+    runnerId: identity.runnerId,
     resolve(provider) {
       runner.calls.push(['inspect', provider]);
       const bound = { ...runner.identity };
@@ -343,17 +345,19 @@ async function setupState(f, provider, expected) {
 test('setup routes are absent by default and guard every configured action', async t => {
   const disabled = await fixture(t);
   await disabled.unlock();
-  assert.equal((await disabled.call(setupRoute('codex', 'plan'))).status, 404);
+  for (const action of ['plan', 'recheck']) {
+    assert.equal((await disabled.call(setupRoute('codex', action))).status, 404);
+  }
   assert.match((await disabled.call('/', { method: 'GET' })).text, /セットアップを利用できません/);
 
   const runner = syntheticRunner();
   const f = await fixture(t, { providerSetup: runner.coordinator });
-  for (const action of ['plan', 'confirm', 'status', 'account']) {
+  for (const action of ['plan', 'confirm', 'status', 'account', 'recheck']) {
     const path = setupRoute('codex', action);
     assert.equal((await f.call(path)).status, 401);
   }
   await f.unlock();
-  for (const action of ['plan', 'confirm', 'status', 'account']) {
+  for (const action of ['plan', 'confirm', 'status', 'account', 'recheck']) {
     const path = setupRoute('codex', action);
     for (const headers of [
       { Origin: 'https://other.ts.net' }, { Origin: undefined }, { Origin: [origin, origin] },
@@ -366,7 +370,119 @@ test('setup routes are absent by default and guard every configured action', asy
   }
   assert.equal((await f.call(setupRoute('codex', 'plan') + '?runner=other')).status, 404);
   assert.equal((await f.call(setupRoute('codex', 'plan'), { body: { role: 'owner' } })).status, 400);
+  assert.equal((await f.call(setupRoute('codex', 'recheck'), { body: { profileId: 'other' } })).status, 400);
+  assert.equal((await f.call(setupRoute('codex', 'recheck') + '?runner=other')).status, 404);
+  assert.equal((await f.call(setupRoute('gemini', 'recheck'))).status, 404);
   assert.deepEqual(runner.calls, []);
+});
+
+test('setup recheck through the real coordinator returns only a fresh state from the verified CLI', { timeout: 5000 }, async t => {
+  const provider = 'codex';
+  const route = action => setupRoute(provider, action);
+  const identity = syntheticRunner().identity;
+  const executablePath = resolve('fixture-approved', 'codex.exe');
+  const { version, digest } = PROVIDER_RELEASE_CATALOG.find(release => release.provider === provider);
+  let execution = identity;
+  let setupGrant = true;
+  let accountGrant = false;
+  let verified = true;
+  let approved = executablePath;
+  let account = 'auth-required';
+  let duringProbe;
+  const probeAccount = t.mock.fn(async request => {
+    assert.deepEqual(request.identity, identity);
+    assert.equal(request.provider, provider);
+    assert.equal(request.executablePath, executablePath);
+    await duringProbe?.();
+    return account;
+  });
+  const fetch = t.mock.fn(() => { throw new Error('Unexpected download'); });
+  const publish = t.mock.fn(() => { throw new Error('Unexpected publish'); });
+  const coordinator = createProviderSetupCoordinator({
+    readRegisteredIdentity: () => identity,
+    readExecutionContext: () => execution,
+    evaluateGrant({ operation, ...scope }) {
+      if (scope.provider !== provider) return false;
+      assert.deepEqual(scope, { ...identity, provider, version, digest });
+      return (operation === 'provider-setup' && setupGrant) ||
+        (operation === 'provider-account-consent' && accountGrant);
+    },
+    readApprovedExecutable: () => approved,
+    verifyExistingExecutable: () => verified,
+    probeAccount,
+  }, {
+    platform: 'win32', arch: 'x64', fetch, publish,
+    inspectPath(path, type, options) {
+      if (options?.optional) return null;
+      assert.equal(path, type === 'isDirectory' ? identity.userDataDirectory : executablePath);
+      return { dev: 1n, ino: type === 'isDirectory' ? 1n : 2n, size: 101n, mtimeNs: 1n, ctimeNs: 1n };
+    },
+  });
+  t.after(() => coordinator.close());
+  const f = await fixture(t, { providerSetup: coordinator });
+  await f.unlock();
+
+  async function recheck(state) {
+    const reply = await f.call(route('recheck'));
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.data, { state });
+    assert.equal(reply.headers['cache-control'], 'no-store, max-age=0');
+    assert.equal(reply.headers['set-cookie'], undefined);
+  }
+
+  await recheck('setup-denied');
+  accountGrant = true;
+  setupGrant = false;
+  await recheck('setup-denied');
+  setupGrant = true;
+  execution = { ...identity, profileId: 'other-profile' };
+  await recheck('setup-denied');
+  execution = identity;
+  verified = false;
+  await recheck('setup-denied');
+  verified = true;
+  approved = null;
+  await recheck('cli-required');
+  approved = executablePath;
+  assert.equal(probeAccount.mock.callCount(), 0);
+
+  for (const [input, state] of [
+    ['auth-required', 'auth-required'],
+    ['account-verified', 'account-verified'],
+    ['auth-rejected', 'account-denied'],
+    [{ stdout: 'fixture-secret', url: officialUrl, session: key }, 'account-unknown'],
+  ]) {
+    account = input;
+    await recheck(state);
+    assert.deepEqual((await f.call(route('status'))).data, { state: 'idle' });
+  }
+  assert.equal(probeAccount.mock.callCount(), 4);
+  account = 'account-verified';
+  duringProbe = () => { accountGrant = false; };
+  await recheck('setup-denied');
+  assert.equal(probeAccount.mock.callCount(), 5);
+
+  accountGrant = true;
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  t.after(() => finish.resolve());
+  duringProbe = () => {
+    started.resolve();
+    return finish.promise;
+  };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const pending = f.call(route('recheck'));
+  await started.promise;
+  const concurrent = await f.call(route('recheck'));
+  assert.equal(concurrent.status, 409);
+  assert.deepEqual(concurrent.data, { state: 'setup-busy' });
+  t.mock.timers.tick(30 * 60_000);
+  finish.resolve();
+  const expired = await pending;
+  assert.equal(expired.status, 401);
+  assert.deepEqual(expired.data, { error: 'owner-session-required' });
+  assert.equal(probeAccount.mock.callCount(), 6);
+  assert.equal(fetch.mock.callCount() + publish.mock.callCount() + f.children.length, 0);
 });
 
 test('synthetic Runner setup over HTTP binds consent to one plan and keeps account consent separate', async t => {
@@ -787,6 +903,17 @@ test('setup screen waits for a plan, then for separate setup and login clicks', 
   await timers[1]();
   assert.match(elements.get('setup-status').textContent, /本人が公式 Claude Code/);
   assert.equal(elements.get('setup-account').hidden, true);
+  assert.ok(!requests.includes(setupRoute(provider, 'recheck')));
+
+  handlers.get('setup-recheck:click')();
+  await until(() => elements.get('setup-recheck-result').textContent.includes('ログインが必要'));
+  runner.account = 'account-verified';
+  handlers.get('setup-recheck:click')();
+  await until(() => elements.get('setup-recheck-result').textContent.includes('今回の照会でアカウント認証を確認'));
+  assert.equal(requests.filter(path => path === setupRoute(provider, 'recheck')).length, 2);
+  assert.match(elements.get('setup-status').textContent, /本人が公式 Claude Code/);
+  handlers.get('setup-provider:change')();
+  assert.equal(elements.get('setup-recheck-result').textContent, '');
   assert.equal(f.children.length, 0);
 });
 

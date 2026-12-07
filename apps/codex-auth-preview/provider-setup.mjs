@@ -44,6 +44,13 @@ function publicResult(result, provider, action) {
   return unavailable;
 }
 
+function setupIdentity(binding) {
+  const identity = Object.fromEntries(identityFields.map(field => [field, binding?.identity?.[field]]));
+  if (identity.installMode === 'user' &&
+      Object.values(identity).every(value => typeof value === 'string' && value.trim()) &&
+      publicIdentity.every(field => safeId.test(identity[field]))) return identity;
+}
+
 // resolve(provider) comes from the trusted Runner coordinator. It performs
 // read-only inspection and returns { identity, cli, service }. The service
 // must use the same bundled release catalog, stay bound to that full identity
@@ -56,22 +63,43 @@ export function providerSetupRoutes(coordinator) {
 
   for (const release of PROVIDER_RELEASE_CATALOG) {
     const { provider } = release;
-    for (const action of ['plan', 'confirm', 'status', 'account']) {
+    for (const action of ['plan', 'confirm', 'status', 'account', 'recheck']) {
       routes.set('/api/provider-setup/' + provider + '/' + action, async (req, { isActive, deadline }) => {
         const sameProvider = () => current?.provider === provider;
         if (action === 'status') return [200, sameProvider() ? current.result : { state: 'idle' }];
+        if (action === 'recheck') {
+          if (busy) return [409, { state: 'setup-busy' }];
+          busy = true;
+          try {
+            const binding = await coordinator.resolve(provider);
+            const identity = setupIdentity(binding);
+            if (!isActive()) return [403, { error: 'denied' }];
+            if (!identity || identity.runnerId !== coordinator.runnerId ||
+                !['installed', 'missing'].includes(binding.cli) ||
+                typeof binding.service?.recommendAccountConsent !== 'function') {
+              return [200, { state: 'setup-denied' }];
+            }
+            // This service operation requires both grants and only probes an
+            // existing verified CLI. Its login recommendation is just data.
+            const result = await binding.service.recommendAccountConsent(provider);
+            const { state } = publicResult(result, provider, 'account');
+            return [200, { state: state === 'official-account-flow' ? 'auth-required' : state }];
+          } catch {
+            return [200, unavailable];
+          } finally {
+            busy = false;
+          }
+        }
         if (action === 'plan') {
           if (busy) return [409, sameProvider() ? current.result : { state: 'setup-busy' }];
           busy = true;
           current = { provider, result: { state: 'planning' } };
           try {
             const binding = await coordinator.resolve(provider);
-            const identity = Object.fromEntries(identityFields.map(field => [field, binding?.identity?.[field]]));
+            const identity = setupIdentity(binding);
             const { cli, service } = binding ?? {};
             const plan = releasePlan(release, service?.plan(provider));
-            if (!isActive() || !plan || identity.installMode !== 'user' ||
-                !Object.values(identity).every(value => typeof value === 'string' && value.trim()) ||
-                !publicIdentity.every(field => safeId.test(identity[field])) || !['installed', 'missing'].includes(cli) ||
+            if (!isActive() || !plan || !identity || !['installed', 'missing'].includes(cli) ||
                 typeof service.setup !== 'function' || typeof service.recommendAccountConsent !== 'function') {
               current.result = unavailable;
               return [200, unavailable];

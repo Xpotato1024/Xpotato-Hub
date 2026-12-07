@@ -157,6 +157,8 @@ function screen(window, document) {
   const setupDecline = element('setup-decline');
   const setupAccount = element('setup-account');
   const setupStatus = element('setup-status');
+  const setupRecheck = element('setup-recheck');
+  const setupRecheckResult = element('setup-recheck-result');
   const setupMessages = {
     'setup-plan': '内容を確認して、セットアップを許可するか選んでください。',
     'setup-denied': '対象 Runner の有効な許可を確認できませんでした。',
@@ -165,7 +167,7 @@ function screen(window, document) {
     'consent-unavailable': '同意の受付が終了しました。対象と計画を確認し直してください。',
     'cli-unavailable': 'CLI の準備が完了しませんでした。',
     'cli-required': '対象 Runner で使える CLI を確認できませんでした。',
-    'account-verified': '対象 Runner でアカウント認証を確認しました。',
+    'account-verified': '前回のセットアップ結果は認証済みです。現在の状態は再確認してください。',
     'account-denied': '認証確認が拒否されました。',
     'account-unknown': 'CLI は利用できます。アカウントの状態は不明です。',
     'account-consent-required': 'CLI がログインの必要を報告しました。',
@@ -173,6 +175,15 @@ function screen(window, document) {
     running: '対象 Runner で処理中…',
     planning: '対象 Runner を確認中…',
     idle: '対象と計画を確認してください。',
+  };
+  const recheckMessages = {
+    'account-verified': '対象 Runner の CLI が今回の照会でアカウント認証を確認しました。',
+    'auth-required': '対象 Runner の CLI でログインが必要です。',
+    'account-denied': '対象 Runner の CLI は対応するアカウント認証を確認できませんでした。',
+    'account-unknown': 'アカウント認証の状態は不明です。',
+    'setup-denied': setupMessages['setup-denied'],
+    'cli-required': setupMessages['cli-required'],
+    'setup-busy': '対象 Runner で処理中です。完了後に再確認してください。',
   };
   const officialInstructions = {
     'codex-chatgpt-device-code': '対象 Runner の専用プロファイルで公式 Codex CLI を起動し、本人が ChatGPT ログインを選んでください。',
@@ -185,7 +196,7 @@ function screen(window, document) {
 
   function renderSetup(data) {
     setupRunning = ['running', 'planning'].includes(data.state);
-    setupProvider.disabled = setupPlan.disabled = setupRunning;
+    setupProvider.disabled = setupPlan.disabled = setupRecheck.disabled = setupRunning;
     setupToken = data.token;
     setupConfirm.hidden = setupDecline.hidden = !(data.state === 'setup-plan' && setupToken);
     setupAccount.hidden = !(data.state === 'account-consent-required' && setupToken);
@@ -211,34 +222,46 @@ function screen(window, document) {
     if ((action === 'confirm' || action === 'account') && !setupToken) return;
     setupInFlight = true;
     const revision = accessRevision;
-    setupProvider.disabled = setupPlan.disabled = true;
+    const recheck = action === 'recheck';
+    setupProvider.disabled = setupPlan.disabled = setupRecheck.disabled = true;
     setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = true;
-    if (action !== 'status') setupStatus.textContent = setupMessages.planning;
+    if (recheck) setupRecheckResult.textContent = '認証状態を再確認中…';
+    else if (action !== 'status') {
+      setupRecheckResult.textContent = '';
+      setupStatus.textContent = setupMessages.planning;
+    }
     try {
       const { status: response, data } = await request('provider-setup/' + setupProvider.value + '/' + action,
         answer === undefined ? undefined : { token: setupToken, consent: answer });
       if (hidden || panel.hidden || revision !== accessRevision) return;
       if (response === 401 || response === 403 || response === 410) return denyAccess(response);
-      renderSetup(data);
+      if (recheck) setupRecheckResult.textContent = Object.hasOwn(recheckMessages, data?.state)
+        ? recheckMessages[data.state] : '認証状態を再確認できません。';
+      else renderSetup(data);
     } catch {
       if (!hidden && !panel.hidden && revision === accessRevision) {
         // A lost reply may have followed a successful consent submission.
         if (action === 'confirm' || action === 'account') renderSetup({ state: 'running' });
-        setupStatus.textContent = '接続できません。通信を確認してください。';
+        const status = recheck ? setupRecheckResult : setupStatus;
+        status.textContent = '接続できません。通信を確認してください。';
       }
     } finally {
       setupInFlight = false;
-      setupProvider.disabled = setupPlan.disabled = setupRunning;
+      setupProvider.disabled = setupPlan.disabled = setupRecheck.disabled = setupRunning;
       setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = false;
     }
   }
 
   if (setupProvider) {
-    setupProvider.addEventListener('change', () => renderSetup({ state: 'idle' }));
+    setupProvider.addEventListener('change', () => {
+      setupRecheckResult.textContent = '';
+      renderSetup({ state: 'idle' });
+    });
     setupPlan.addEventListener('click', () => { void actSetup('plan'); });
     setupConfirm.addEventListener('click', () => { void actSetup('confirm', true); });
     setupDecline.addEventListener('click', () => { void actSetup('confirm', false); });
     setupAccount.addEventListener('click', () => { void actSetup('account', true); });
+    setupRecheck.addEventListener('click', () => { void actSetup('recheck'); });
   }
   const apiMessages = {
     connected: '公式 API がキーを受け付けました。',
@@ -342,6 +365,7 @@ function screen(window, document) {
     hidden = true;
     if (key) key.value = '';
     clearCode();
+    if (setupRecheckResult) setupRecheckResult.textContent = '';
   });
   window.addEventListener('pageshow', () => {
     hidden = false;
@@ -397,7 +421,9 @@ const setupControls = `<label for="setup-provider">プロバイダー</label>
     <button id="setup-confirm" type="button" hidden>表示された対象のセットアップに同意する</button>
     <button id="setup-decline" type="button" hidden>同意しない</button>
     <button id="setup-account" type="button" hidden>公式ログイン手順の案内を許可する</button>
-    <p id="setup-status" role="status"></p>`;
+    <p id="setup-status" role="status"></p>
+    <button id="setup-recheck" type="button">アカウント認証を再確認</button>
+    <p id="setup-recheck-result" role="status"></p>`;
 
 export const page = ({ serveOnly, setupEnabled }) => `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
