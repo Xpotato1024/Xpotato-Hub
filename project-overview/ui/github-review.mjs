@@ -147,9 +147,11 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
         running: "ローカル修正を確認中",
         completed: "ローカル修正の差分を確認済み",
         blocked: "ローカル修正を保留しました",
+        abandoned: "運用者がローカル修正を終了しました",
         "needs-reconciliation": "ローカル修正の状態を運用者が確認する必要があります",
       };
-      const hasCorrectionStatus = result.attempt?.profile === "local-verification-text-v1" &&
+      const hasCorrectionStatus = ["local-verification-text-v1", "operator-text-correction-v1"]
+        .includes(result.attempt?.profile) &&
         Object.hasOwn(correctionStatus, result.attempt.status);
       status.textContent = hasCorrectionStatus ? correctionStatus[result.attempt.status] : {
         empty: "この版にメモを保存します。",

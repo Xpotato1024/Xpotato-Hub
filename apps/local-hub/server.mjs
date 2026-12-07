@@ -183,7 +183,10 @@ export async function loadLocalReviewOptions() {
   const intakeEnabled = path !== undefined || operatorKey !== undefined || taskId !== undefined;
   const checkout = process.env.HUB_REVIEW_CORRECTION_CHECKOUT;
   const executable = process.env.HUB_REVIEW_CORRECTION_GIT;
-  if ((checkout !== undefined || executable !== undefined) && !intakeEnabled) {
+  const file = process.env.HUB_REVIEW_CORRECTION_FILE;
+  const expectedSha256 = process.env.HUB_REVIEW_CORRECTION_EXPECTED_SHA256;
+  const correctionEnabled = [checkout, executable, file, expectedSha256].some(value => value !== undefined);
+  if (correctionEnabled && !intakeEnabled) {
     throw new Error('修正確認にはローカルレビュー受付の設定が必要です');
   }
   const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
@@ -191,9 +194,10 @@ export async function loadLocalReviewOptions() {
   if (!intakeEnabled) return { reviewHandler, reviewRepo };
   const { createReviewIntake } = await import('./review-intake.mjs');
   let correction;
-  if (checkout !== undefined || executable !== undefined) {
+  if (correctionEnabled) {
     const { createSupervisedCorrection } = await import('./supervised-correction.mjs');
-    correction = createSupervisedCorrection({ checkout, executable, repositoryId: process.env.HUB_GITHUB_REPOSITORY_ID });
+    correction = createSupervisedCorrection({ checkout, executable, file, expectedSha256,
+      repositoryId: process.env.HUB_GITHUB_REPOSITORY_ID });
   }
   return { reviewHandler, reviewRepo,
     reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }) };

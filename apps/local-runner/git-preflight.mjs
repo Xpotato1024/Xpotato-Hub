@@ -132,15 +132,15 @@ function validateConfig(output) {
 }
 
 export function createGitPreflight(config, { timeoutMs = TIMEOUT_MS } = {}) {
-  return createGitInspector(config, timeoutMs, false);
+  return createGitInspector(config, timeoutMs);
 }
 
-export const CORRECTION_FILE = 'verification.txt';
-
-// This is a local-only inspection. Its fixed path and arguments are never
-// exposed as a Runner profile or taken from a dispatch request.
-export function createCorrectionInspection(config) {
-  return createGitInspector(config, TIMEOUT_MS, true);
+// The file is chosen in local operator configuration, never in a request.
+export function createCorrectionInspection(config, file) {
+  if (typeof file !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,59}\.txt$/u.test(file)) {
+    throw new Error('Expected an approved top-level text filename');
+  }
+  return createGitInspector(config, TIMEOUT_MS, file);
 }
 
 function createGitInspector(config, timeoutMs, correction) {
@@ -215,17 +215,17 @@ function createGitInspector(config, timeoutMs, correction) {
       const porcelain = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all',
         '--ignore-submodules=all', '--no-renames', ...(correction ? ['--ignored=matching'] : [])]);
       let patch = null;
-      if (correction && (porcelain === '' || porcelain === ` M ${CORRECTION_FILE}\0`)) {
-        // Pin the index entry to a plain tracked file. Reject attribute files in
-        // this fixture so Git and the independent byte check see the same text.
+      if (correction && (porcelain === '' || porcelain === ` M ${correction}\0`)) {
         const tracked = index.split('\0').filter(Boolean);
-        if (tracked.length !== 1 || !/^H 100644 [a-f0-9]+ 0\tverification\.txt$/u.test(tracked[0])) {
+        if (!tracked.some(entry => entry.startsWith('H 100644 ') &&
+            entry.slice(entry.indexOf('\t') + 1) === correction) ||
+            tracked.some(entry => /(?:\t|\/)\.gitattributes$/iu.test(entry))) {
           throw fault('unsupported-checkout');
         }
         if (porcelain) {
           patch = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
-            '--binary', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD', '--', CORRECTION_FILE]);
-          if (!patch.startsWith(`diff --git a/${CORRECTION_FILE} b/${CORRECTION_FILE}\n`)) {
+            '--binary', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD', '--', correction]);
+          if (!patch.startsWith(`diff --git a/${correction} b/${correction}\n`)) {
             throw fault('invalid-output');
           }
         }
@@ -237,7 +237,7 @@ function createGitInspector(config, timeoutMs, correction) {
       if (dirty && !porcelain.endsWith('\0')) throw fault('invalid-output');
       const status = headSha !== expectedSha ? 'mismatch' : dirty ? 'dirty' : 'matched';
       const result = JSON.parse(encodeGitResult({ status, headSha, dirty }, expectedSha));
-      return correction ? { ...result, patch } : result;
+      return correction ? { ...result, patch, identity: [checkout, layout, before.configVersion] } : result;
     } catch (error) {
       return errorResult(error.preflightCode ?? (error.status ? 'invalid-output' : 'checkout-identity'));
     }

@@ -2,7 +2,6 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { setImmediate as defer } from 'node:timers/promises';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
 import { applyCorrection } from '../review-acceptance-fixture/correction-queue.mjs';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
@@ -56,8 +55,10 @@ const browserOperations = {
 };
 const operatorOperations = {
   inspect: [], supplement: ['scopeId', 'supplement'], run: ['scopeId'],
-  'queue-correction': ['scopeId', 'attemptId', 'profile'], 'run-correction': ['scopeId', 'attemptId'],
+  'start-correction': ['scopeId', 'attemptId'], 'finish-correction': ['scopeId', 'attemptId'],
+  'observe-correction': ['scopeId', 'attemptId'], 'abandon-correction': ['scopeId', 'attemptId'],
 };
+const storedOperations = new Set(['finish-correction', 'observe-correction', 'abandon-correction']);
 
 function supplementOf(value) {
   if (!hasKeys(value, ['source', 'interpretation', 'unresolved']) ||
@@ -123,7 +124,7 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
   };
   const saveAttempt = () => db.prepare('UPDATE intake SET entry = ?, attempt = ? WHERE id = ?')
     .run(JSON.stringify(entry), JSON.stringify(attempt), scopeId);
-  let reservation;
+  let handoff;
 
   if (operation === 'submit') {
     entry = apply(entry ? [entry] : [], context, {
@@ -162,25 +163,18 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
       } };
       saveAttempt();
     }
-  } else if (['queue-correction', 'run-correction', 'finish-correction'].includes(operation)) {
+  } else if (operation === 'start-correction' || storedOperations.has(operation)) {
     if (correction?.repositoryId !== repositoryId) throw fail(403, 'correction-not-allowlisted');
     if (!attempt || attempt.attemptId !== body.attemptId) throw fail(409, 'stale-attempt');
     if (proposed?.unresolved.length) throw fail(409, 'unresolved-input');
     const binding = correctionBinding(scope, attempt);
     if (!binding) throw fail(409, 'stale-attempt');
-    if (operation === 'queue-correction') {
-      if (body.profile !== CORRECTION_PROFILE) throw fail(400, 'invalid-correction-profile');
-      if (attempt.status === 'assigned') {
-        attempt = { ...attempt, binding, profile: CORRECTION_PROFILE, status: 'queued' };
-        saveAttempt();
-      } else if (attempt.profile !== CORRECTION_PROFILE) throw fail(409, 'intake-conflict');
-    } else if (attempt.profile !== CORRECTION_PROFILE ||
-        !sameCorrectionBinding(attempt.binding, binding)) {
-      throw fail(409, 'stale-attempt');
-    } else if (operation === 'run-correction' && attempt.status === 'queued') {
+    if (operation === 'start-correction') {
+      if (attempt.status !== 'assigned' || entry.state !== 'released') throw fail(409, 'intake-conflict');
       const busy = db.prepare(`SELECT 1 FROM intake
         WHERE json_extract(attempt, '$.status') IN ('running', 'needs-reconciliation') LIMIT 1`).get();
       if (busy) throw fail(409, 'correction-reconciliation-required');
+      if (!result) throw fail(409, 'checkout-preflight');
       const runnerScope = { workspaceId: 'local-pilot', projectId, repoId: repositoryId };
       const claim = decideWorkClaim({
         runnerId: recipient,
@@ -190,25 +184,36 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
         work: { workId: scopeId, scope: runnerScope, revision: 0, claimedBy: null }, prior: null,
       });
       if (claim.kind !== 'claim') throw fail(409, 'correction-claim-rejected');
-      attempt = { ...attempt, status: 'running', startedAt: now, claimReceipt: claim.record.receipt };
+      handoff = { binding, file: result.file, original: entry.request.feedback,
+        supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null, release: attempt.release };
+      attempt = { ...attempt, profile: CORRECTION_PROFILE, binding, start: result, status: 'running',
+        startedAt: now, claimReceipt: claim.record.receipt };
       saveAttempt();
-      reservation = attempt.binding;
-    } else if (operation === 'finish-correction') {
-      if (attempt.status !== 'running') throw fail(409, 'stale-attempt');
-      if (result.status === 'verified') {
-        if (!sameCorrectionBinding(attempt.binding, result.evidence.binding)) throw fail(409, 'stale-attempt');
+    } else if (attempt.profile !== CORRECTION_PROFILE ||
+        !sameCorrectionBinding(attempt.binding, binding)) {
+      throw fail(409, 'stale-attempt');
+    } else if (operation === 'finish-correction' && attempt.status === 'running') {
+      const { evidence, fresh } = result;
+      if (evidence && fresh?.(now)) {
+        if (!sameCorrectionBinding(binding, evidence.binding)) throw fail(409, 'stale-attempt');
         acknowledge();
-        attempt = { ...attempt, status: 'completed', receipt: { ...result.evidence, completedAt: now,
+        attempt = { ...attempt, status: 'completed', receipt: { ...evidence, completedAt: now,
           acknowledgement: entry.acknowledgementReceipt } };
       } else {
-        attempt = { ...attempt, status: result.status, reason: result.reason };
+        attempt = { ...attempt, status: 'needs-reconciliation',
+          reason: evidence ? 'post-edit-review-unavailable' : 'post-edit-verification',
+          ...(evidence ? { unpromotedEvidence: evidence } : {}) };
       }
+      saveAttempt();
+    } else if (operation === 'abandon-correction' &&
+        ['running', 'needs-reconciliation'].includes(attempt.status)) {
+      attempt = { ...attempt, status: 'abandoned', abandonedAt: now };
       saveAttempt();
     }
   }
 
-  return { reservation, view: { scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
-    attempt: attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}) } };
+  return { scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
+    attempt: attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}), ...(handoff ? { handoff } : {}) };
 }
 
 async function readBody(req) {
@@ -273,40 +278,49 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         if (!fresh(clock())) throw fail(503, 'review-unavailable');
         return { scope, fresh, expiresAt: observed.expiresAt };
       };
-      const { scope, fresh, expiresAt } = await observe();
-      const { reservation, view } = withLedger(path, db => {
-        const now = clock();
-        if (!fresh(now)) throw fail(503, 'review-unavailable');
-        return transact(db, scope, { ...body, expiresAt }, supplement, elevated, correction, now);
-      });
-      if (reservation) {
-        const finish = async () => {
-          let result = await correction.execute(reservation, async () => {
-            const { scope: latest, fresh: stillFresh } = await observe();
-            return { binding: correctionBinding(latest, { taskId, attemptId: reservation.attemptId }),
-              fresh: () => stillFresh(clock()) };
-          });
-          let observed;
-          if (result.status === 'verified') {
+      if (storedOperations.has(body.operation)) {
+        const stored = withLedger(path, db => {
+          const row = db.prepare('SELECT scope FROM intake WHERE id = ?').get(body.scopeId);
+          const scope = row && JSON.parse(row.scope);
+          if (!scope || scope.taskId !== taskId || scope.baseSha !== body.baseSha || scope.headSha !== body.headSha) {
+            throw fail(409, 'stale-attempt');
+          }
+          return transact(db, scope, { ...body, operation: 'observe-correction' }, undefined, true, correction, clock());
+        });
+        let result;
+        if (body.operation === 'finish-correction' && stored.attempt.status === 'running') {
+          const evidence = await correction.verify(stored.attempt.binding, stored.attempt.start);
+          let fresh;
+          if (evidence) {
             try {
-              observed = await observe();
+              ({ fresh } = await observe());
             } catch {
-              result = { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
+              // Keep historical evidence without acknowledging a stale revision.
             }
           }
-          withLedger(path, db => {
-            const now = clock();
-            if (observed && !observed.fresh(now)) {
-              result = { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
-            }
-            transact(db, scope, { ...body, operation: 'finish-correction' }, undefined, true, correction, now, result);
-          });
-        };
-        // The persisted reservation survives a lost response or process exit.
-        // An unrecorded outcome stays running for operator reconciliation.
-        void defer().then(finish).catch(() => {});
+          result = { evidence, fresh };
+        }
+        const view = body.operation === 'observe-correction' || (body.operation === 'finish-correction' && !result)
+          ? stored
+          : withLedger(path, db => transact(db, stored.scope, body, undefined, true, correction, clock(), result));
+        return reply(200, JSON.stringify(view));
       }
-      return reply(reservation ? 202 : 200, JSON.stringify(view));
+      let observed = await observe();
+      let start;
+      if (body.operation === 'start-correction') {
+        if (correction?.repositoryId !== observed.scope.repositoryId) throw fail(403, 'correction-not-allowlisted');
+        const binding = correctionBinding(observed.scope, { taskId, attemptId: body.attemptId });
+        if (!binding) throw fail(409, 'stale-attempt');
+        start = await correction.prepare(binding);
+        observed = await observe();
+      }
+      const { scope, fresh, expiresAt } = observed;
+      const view = withLedger(path, db => {
+        const now = clock();
+        if (!fresh(now)) throw fail(503, 'review-unavailable');
+        return transact(db, scope, { ...body, expiresAt }, supplement, elevated, correction, now, start);
+      });
+      return reply(view.handoff ? 202 : 200, JSON.stringify(view));
     } catch (error) {
       return reply(error.status ?? 503, JSON.stringify({ error: error.status ? error.message : 'intake-unavailable' }));
     }
