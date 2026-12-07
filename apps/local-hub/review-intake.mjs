@@ -60,6 +60,14 @@ const operatorOperations = {
 };
 const storedOperations = new Set(['finish-correction', 'observe-correction', 'abandon-correction']);
 
+function correctionEpoch(db) {
+  const { started, busy } = db.prepare(`SELECT count(json_extract(attempt, '$.startedAt')) AS started,
+    count(CASE WHEN json_extract(attempt, '$.status') IN ('running', 'needs-reconciliation') THEN 1 END) AS busy
+    FROM intake`).get();
+  if (busy) throw fail(409, 'correction-reconciliation-required');
+  return started;
+}
+
 function supplementOf(value) {
   if (!hasKeys(value, ['source', 'interpretation', 'unresolved']) ||
       !hasKeys(value.source, ['kind', 'reference', 'evidence']) ||
@@ -171,10 +179,8 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
     if (!binding) throw fail(409, 'stale-attempt');
     if (operation === 'start-correction') {
       if (attempt.status !== 'assigned' || entry.state !== 'released') throw fail(409, 'intake-conflict');
-      const busy = db.prepare(`SELECT 1 FROM intake
-        WHERE json_extract(attempt, '$.status') IN ('running', 'needs-reconciliation') LIMIT 1`).get();
-      if (busy) throw fail(409, 'correction-reconciliation-required');
-      if (!result) throw fail(409, 'checkout-preflight');
+      if (correctionEpoch(db) !== result.epoch || !result.measurement) throw fail(409, 'checkout-preflight');
+      const { measurement } = result;
       const runnerScope = { workspaceId: 'local-pilot', projectId, repoId: repositoryId };
       const claim = decideWorkClaim({
         runnerId: recipient,
@@ -184,9 +190,9 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
         work: { workId: scopeId, scope: runnerScope, revision: 0, claimedBy: null }, prior: null,
       });
       if (claim.kind !== 'claim') throw fail(409, 'correction-claim-rejected');
-      handoff = { binding, file: result.file, original: entry.request.feedback,
+      handoff = { binding, file: measurement.file, original: entry.request.feedback,
         supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null, release: attempt.release };
-      attempt = { ...attempt, profile: CORRECTION_PROFILE, binding, start: result, status: 'running',
+      attempt = { ...attempt, profile: CORRECTION_PROFILE, binding, start: measurement, status: 'running',
         startedAt: now, claimReceipt: claim.record.receipt };
       saveAttempt();
     } else if (attempt.profile !== CORRECTION_PROFILE ||
@@ -256,6 +262,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           !hasKeys(body, ['operation', 'taskId', 'baseSha', 'headSha', ...operations[body.operation]]) ||
           ![body.baseSha, body.headSha].every(value => typeof value === 'string' && sha.test(value)) ||
           body.baseSha === body.headSha ||
+          (Object.hasOwn(body, 'scopeId') && (typeof body.scopeId !== 'string' || !/^[a-f0-9]{64}$/.test(body.scopeId))) ||
           (body.operation === 'submit' && !text(body.feedback, 2000))) throw fail(400, 'invalid-input');
       const supplement = body.operation === 'supplement' ? supplementOf(body.supplement) : undefined;
       if (body.taskId !== taskId) throw fail(404, 'task-unavailable');
@@ -311,7 +318,8 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         if (correction?.repositoryId !== observed.scope.repositoryId) throw fail(403, 'correction-not-allowlisted');
         const binding = correctionBinding(observed.scope, { taskId, attemptId: body.attemptId });
         if (!binding) throw fail(409, 'stale-attempt');
-        start = await correction.prepare(binding);
+        const epoch = withLedger(path, correctionEpoch);
+        start = { epoch, measurement: await correction.prepare(binding) };
         observed = await observe();
       }
       const { scope, fresh, expiresAt } = observed;

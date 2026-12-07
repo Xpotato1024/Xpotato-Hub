@@ -73,13 +73,30 @@ CI と変更ファイルの取得では、PR の読み取り前と取得後に�
 
 ### 運用者が立ち会うローカル修正
 
-運用者本人が所有する専用の検証リポジトリで使います。上記のレビュー対象リポジトリ ID に対応する単独 checkout の絶対パスを `HUB_REVIEW_CORRECTION_CHECKOUT` に、その環境の Git 実行ファイルの絶対パスを `HUB_REVIEW_CORRECTION_GIT` に指定します。この checkout と台帳は一対一で運用し、試行中は他のプロセスで checkout を変更しません。checkout の HEAD はレビュー済み PR head と一致し、追跡対象は UTF-8・LF の通常ファイル `verification.txt` 1 つだけとします。開始時の内容は `This is teh verification text.` と末尾の改行です。
 
-1. 原文を保存し、補足付き送出または直接送出を確定します。補足に未解決項目がある間は、解決した補足を登録するまで確認待ちになります。
-2. 運用 CLI の `queue-correction` に `taskId`、`baseSha`、`headSha`、`scopeId`、送出時の `attemptId`、`profile: "local-verification-text-v1"` を渡します。対象ファイルと訂正はプロファイルで固定されます。
-3. 同じ運用 CLI で `run-correction` に同じ識別子を渡します。`profile` はキュー登録時の項目です。Hub は Runner の claim 判定を使って台帳に開始を記録し、HTTP 202 を返してからローカルで実行します。再送時は記録済みの状態が返ります。設定中は算術試験の `run` を停止します。
-4. `inspect` で結果を確認します。成功レシートには task・attempt・repository・PR・reviewed head の識別子、Git が観測した編集直前の clean HEAD、変更パス、実際の Git diff の SHA-256、実行した検査名を記録します。訂正した `This is the verification text.` は checkout に未ステージの差分として残ります。
+運用者が所有する承認済みの独立 checkout を、レビュー受付台帳と一対一で使います。運用中は同じ checkout を使う他のプロセスを止めます。
 
-PR を再観測できない場合や checkout が対象版と一致しない場合、成功レシートは記録されません。中断などで `running` や `needs-reconciliation` が残ったときは運用者が台帳と checkout を照合します。この状態では新しい開始を拒否し、自動再実行や差分の巻き戻しは行いません。実行は Hub 内のローカル処理で、既存のリモート Runner の接続・登録設定は不要です。
+| 設定 | 値 |
+| --- | --- |
+| `HUB_REVIEW_CORRECTION_CHECKOUT` | 承認済み単独 checkout の絶対パス。レビュー済み PR head の detached HEAD を使えます。 |
+| `HUB_REVIEW_CORRECTION_GIT` | 既存の Git 事前確認に対応するネイティブ Git の絶対パス。Windows では Git 2.53 と checkout 内の `core.autocrlf=false` を使用しました。 |
+| `HUB_REVIEW_CORRECTION_FILE` | 所有者が指定したルート直下の小文字の `.txt` 一つ。最大 16 KiB の追跡済み通常ファイルで、UTF-8、LF、BOM なしを扱います。 |
+| `HUB_REVIEW_CORRECTION_EXPECTED_SHA256` | 所有者が承認した完成バイト列から運用者が事前に計算した SHA-256（小文字 64 桁）。 |
 
-実ファイルと Git diff を検証する試験は、`HUB_GIT_TEST_EXE` に Git 実行ファイルの絶対パスを設定して `node --test apps/local-hub/correction-revision.test.mjs apps/local-hub/review-intake.test.mjs` で実行します。PR の観測には架空データを使います。
+1. レビュー画面で原文を保存します。曖昧なら運用 CLI の `supplement` で未解決項目を記録します。人が明確にした補足を `unresolved: []` で送出するか、文脈確認が不要な場合は画面で直接送出します。
+2. 運用 CLI に `taskId`、`baseSha`、`headSha`、`scopeId`、送出時の `attemptId` と `operation: "start-correction"` を渡します。Hub が PR を再観測し、同じ HEAD の clean checkout を検査して台帳の排他を取得します。HTTP 202 の `handoff` に対象版、ファイル、原文、補足、送出記録が入ります。引き渡しは開始に成功した一件だけに返ります。
+3. 運用者が引き渡しを確認し、Hub の外で承認済み checkout を作業先に指定して native Codex を起動します。GPT-6.2 Sol を指定し、書き込み先を workspace に限定する実効サンドボックスを確認します。ワーカーのネットワークを無効化し、モデル接続には CLI 本体の認証を使います。Hub キー、GitHub 資格情報、外部連携、push/deploy 権限をワーカー環境に渡さず、承認昇格も無効にします。試行が失敗または拒否された場合は停止し、台帳と checkout を照合します。
+4. ワーカーの終了後、同じ識別子と `operation: "finish-correction"` を渡します。Hub は Git diff、HEAD、変更パスと、承認済み SHA-256 に対するファイルの実バイト列を独立に測定します。成功レシートには版と試行の識別子、差分とファイルの SHA-256、検査結果が入ります。差分は専用 checkout に未ステージのまま残ります。
+5. `observe-correction` は同じ識別子で履歴を読み出せます。PR が移動しても元の原文、補足、試行を保持し、成功レシートの発行を止めます。測定できた差分の証拠は `unpromotedEvidence` に残ります。
+
+`running` と `needs-reconciliation` が残っている間は新しい開始を止めます。開始応答を失った場合は `observe-correction` で照合します。プロセスの停止と checkout を運用者が確認した後、同じ識別子の `abandon-correction` で試行を終了できます。Hub は checkout の復元を行いません。旧プロファイルの開始中の記録がある場合は、切り替え前に旧版で照合を済ませます。
+
+Hub が実行するのは固定引数の読み取り専用 Git と組み込みのバイト検査です。送出本文からコマンドや検査結果を受け付けません。デーモン、自動起動、Runner の自動配布や結果回収、GitHub への書き込みは対象外です。次に Runner へ統合する場合は、実効隔離を確認した起動と、ワーカーから独立した検証器による測定結果の回収を Runner の claim/start/result に接続します。
+
+実ファイルと Git diff の回帰試験は `HUB_GIT_TEST_EXE` に対応する Git の絶対パスを設定し、`node --test apps/local-hub/correction-revision.test.mjs apps/local-hub/review-intake.test.mjs` で実行します。
+
+#### 公開 PR を使った実証
+
+- `synthetic service state`。ローカルタスク、台帳、GitHub App インストール ID、チェック観測は試験用です。PR の状態と版は公開 API で再取得し、専用のネイティブ clone で [PR #1](https://github.com/Xpotato1024/hub-github-fixture/pull/1) の HEAD `0e8c0a9c01d22e3c69f501977006fd81e2fe2e15` を確認しました。
+- 「マーカー、もう少し分かりやすく。」を保存し、未解決時の直接送出が拒否されることを確認しました。既存の `review-ready` を残し、次行に `operator-supervised` を追加するという補足で送出しました。native Codex CLI 0.172.0 に `gpt-6.2-sol` を指定し、MXC workspace で一ファイルの変更を観測しました。CLI の実行イベントにプロバイダー側の確定モデル ID は含まれませんでした。
+- task は `operator-supervised-public-proof-2`、attempt は `correction:1150503fba799039d92cbc02d427a0cfce0f5ec828ec2034ded4ee1f87ab25d8` です。Hub の開始前 HEAD、期待バイト列、一ファイルの未ステージ差分の各検査が成功しました。対象は `integration-marker.txt`、diff SHA-256 は `f4ed56f665143ee39ee2dfd175b8a80556476bdfed2abdb4fea89a3bba3b49a1` です。別途 `git diff --check` と `review-ready` の完全一致行を確認しました。

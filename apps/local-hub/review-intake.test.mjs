@@ -2,18 +2,17 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { link, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { createOverviewRequestHandler } from '../../project-overview/server.mjs';
 import { launchBrowser } from '../../scripts/readability-browser.mjs';
 import { initReviewIntake, createReviewIntake } from './review-intake.mjs';
 import { createServer } from './server.mjs';
 import { viewRejection } from './tailnet-view.mjs';
-import { CORRECTION_PROFILE, createSupervisedCorrection } from './supervised-correction.mjs';
+import { createSupervisedCorrection } from './supervised-correction.mjs';
 
 const taskId = 'review-task';
 const reviewRepo = 'fixture-owner/review';
@@ -188,6 +187,7 @@ const gitExecutable = process.env.HUB_GIT_TEST_EXE;
 const gitRequired = { skip: !gitExecutable && 'Set HUB_GIT_TEST_EXE to an absolute local Git executable' };
 const originalText = 'This is teh verification text.\n';
 const correctedText = 'This is the verification text.\n';
+const hash = content => createHash('sha256').update(content).digest('hex');
 
 async function correctionFixture(t) {
   const hub = await fixture(t);
@@ -199,12 +199,15 @@ async function correctionFixture(t) {
   git('init', '--quiet', '--template=', checkout);
   const path = join(checkout, 'verification.txt');
   await writeFile(path, originalText);
+  await writeFile(join(checkout, 'README.md'), 'Unrelated tracked file\n');
   const inCheckout = (...args) => git('-C', checkout, ...args);
-  inCheckout('add', 'verification.txt');
+  inCheckout('config', 'core.autocrlf', 'false');
+  inCheckout('add', 'verification.txt', 'README.md');
   inCheckout('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture');
   const head = inCheckout('rev-parse', 'HEAD').trim();
   hub.observation.headSha = head;
-  const correction = createSupervisedCorrection({ checkout, executable: gitExecutable, repositoryId: '20' });
+  const correction = createSupervisedCorrection({ checkout, executable: gitExecutable, repositoryId: '20',
+    file: 'verification.txt', expectedSha256: hash(correctedText) });
   const start = () => hub.start({ correction });
   const server = await start();
   const exact = { ...scope, headSha: head };
@@ -214,15 +217,7 @@ async function correctionFixture(t) {
   const call = (operation, fields = {}, client = server) => client.call('operator', { ...command, operation, ...fields });
   assert.equal((await server.call('browser', { ...command, operation: 'submit', feedback })).status, 200);
   const release = () => server.call('browser', { ...command, operation: 'direct' });
-  const waitFor = async getStatus => {
-    for (let i = 0; i < 500; i++) {
-      const response = await getStatus();
-      if (response.body.attempt?.status !== 'running') return response;
-      await delay(20);
-    }
-    assert.fail('Correction did not reach a durable outcome');
-  };
-  return { ...hub, start, server, checkout, path, head, git: inCheckout, call, release, inspect, waitFor };
+  return { ...hub, start, server, checkout, path, head, git: inCheckout, call, release, inspect, command };
 }
 
 test('local correction reserves once across servers and records independently measured Git diff and file bytes',
@@ -233,17 +228,22 @@ test('local correction reserves once across servers and records independently me
     assert.equal((await f.release()).body.error, 'unresolved-input');
     assert.equal(await readFile(f.path, 'utf8'), originalText);
     const { body: { attempt: { attemptId } } } = await f.call('supplement', { supplement });
-    const plan = { attemptId, profile: CORRECTION_PROFILE };
     assert.equal((await f.call('run')).body.error, 'supervised-correction-required');
-    assert.equal((await f.call('queue-correction', { ...plan, path: 'other.txt' })).status, 400);
-    assert.equal((await f.call('queue-correction', { ...plan, attemptId: 'stale' })).status, 409);
-    assert.equal((await f.call('queue-correction', plan)).body.attempt.status, 'queued');
+    assert.equal((await f.call('start-correction', { attemptId, command: 'echo' })).status, 400);
+    assert.equal((await f.call('start-correction', { attemptId: 'stale' })).status, 409);
+    assert.equal((await f.call('start-correction', { attemptId }, f.server)).status, 202);
+    assert.equal((await f.call('start-correction', { attemptId })).body.handoff, undefined);
+    assert.equal((await f.call('finish-correction', { attemptId, tests: ['passed'] })).status, 400);
     assert.equal(await readFile(f.path, 'utf8'), originalText);
+    await f.server.close();
+    const restarted = await f.start();
+    assert.equal((await f.call('observe-correction', { attemptId }, restarted)).body.attempt.status, 'running');
+    await writeFile(f.path, correctedText);
     const second = await f.start();
-    const run = client => f.call('run-correction', { attemptId }, client);
-    const responses = await Promise.all([run(f.server), run(second)]);
-    assert.deepEqual(responses.map(value => value.status).sort(), [200, 202]);
-    const { body: result } = await f.waitFor(f.inspect);
+    const finish = client => f.call('finish-correction', { attemptId }, client);
+    const [left, right] = await Promise.all([finish(restarted), finish(second)]);
+    assert.deepEqual(left, right);
+    const { body: result } = left;
     const { receipt, claimReceipt } = result.attempt;
     assert.equal(result.state, 'acknowledged');
     assert.equal(result.attempt.status, 'completed');
@@ -254,24 +254,19 @@ test('local correction reserves once across servers and records independently me
     assert.equal(await readFile(f.path, 'utf8'), correctedText);
     assert.equal(f.git('status', '--porcelain'), ' M verification.txt\n');
     assert.deepEqual(receipt.changedPaths, ['verification.txt']);
-    assert.deepEqual(receipt.tests, ['clean-pre-edit-head', 'verification-text-exact-bytes', 'only-allowed-unstaged-git-diff']);
+    assert.deepEqual(receipt.tests.map(check => check.status), Array(3).fill('passed'));
+    assert.equal(receipt.fileSha256, hash(correctedText));
     const patch = f.git('diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', 'HEAD', '--', 'verification.txt');
-    assert.equal(receipt.diffSha256, createHash('sha256').update(patch).digest('hex'));
+    assert.equal(receipt.diffSha256, hash(patch));
     t.diagnostic(`verified diff ${receipt.changedPaths.join(', ')} sha256=${receipt.diffSha256}`);
-    const beforeReplay = (await stat(f.path, { bigint: true })).mtimeNs;
-    await f.server.close();
-    const restarted = await f.start();
-    assert.deepEqual((await run(restarted)).body, result);
-    assert.equal((await stat(f.path, { bigint: true })).mtimeNs, beforeReplay);
     f.observation.headSha = 'd'.repeat(40);
-    assert.deepEqual(await run(restarted), { status: 409, body: { error: 'stale-review' } });
+    assert.deepEqual(await finish(restarted), left);
   });
 
-for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale PR at start', 'stale PR after write']) {
+for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale PR at start']) {
   test(`local correction with ${variant} cannot promote evidence`, gitRequired, async t => {
     const f = await correctionFixture(t);
     const { body: { attempt: { attemptId } } } = await f.release();
-    assert.equal((await f.call('queue-correction', { attemptId, profile: CORRECTION_PROFILE })).status, 200);
     if (variant === 'wrong HEAD') {
       f.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'new');
     }
@@ -280,41 +275,44 @@ for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale
     let observations = 0;
     f.onObserve(() => {
       observations++;
-      if (variant === 'stale PR at start' && observations === 2 ||
-          variant === 'stale PR after write' && observations === 3) {
-        // Return a different observation just at the measurement or receipt boundary.
+      if (variant === 'stale PR at start' && observations === 2) {
         f.observation.pullId = 41;
         f.onObserve(() => { f.observation.pullId = 40; });
       }
     });
-    const started = await f.call('run-correction', { attemptId });
-    assert.equal(started.status, 202);
-    if (variant.startsWith('stale PR')) {
-      // Let the background observation occur before polling would advance the hook.
-      for (let retries = 0; observations < (variant === 'stale PR at start' ? 2 : 3) && retries < 500; retries++) {
-        await delay(20);
-      }
-    }
-    const { body: result } = await f.waitFor(f.inspect);
-    const wrote = variant === 'stale PR after write';
-    assert.equal(result.attempt.status, wrote ? 'needs-reconciliation' : 'blocked');
+    const started = await f.call('start-correction', { attemptId });
+    assert.deepEqual(started, { status: 409,
+      body: { error: variant === 'stale PR at start' ? 'stale-review' : 'checkout-preflight' } });
+    assert.equal((await f.inspect()).body.attempt.status, 'assigned');
+    assert.equal(await readFile(f.path, 'utf8'), originalText);
+  });
+}
+
+for (const variant of ['moved PR', 'extra file', 'wrong bytes', 'staged file', 'changed checkout config']) {
+  test(`local correction preserves the attempt and withholds promotion after ${variant}`, gitRequired, async t => {
+    const f = await correctionFixture(t);
+    const { body: { attempt: { attemptId } } } = await f.release();
+    const second = await f.start();
+    const start = client => f.call('start-correction', { attemptId }, client);
+    const responses = await Promise.all([start(f.server), start(second)]);
+    assert.deepEqual(responses.map(value => value.status).sort(), [202, 409]);
+    const { body: { handoff } } = responses.find(value => value.status === 202);
+    assert.equal(handoff.original, feedback);
+    assert.equal(handoff.file, 'verification.txt');
+    assert.equal(handoff.binding.headSha, f.head);
+    await writeFile(f.path, variant === 'wrong bytes' ? 'Wrong\n' : correctedText);
+    if (variant === 'moved PR') f.observation.headSha = 'd'.repeat(40);
+    if (variant === 'extra file') await writeFile(join(f.checkout, 'README.md'), 'Unexpected change\n');
+    if (variant === 'staged file') f.git('add', 'verification.txt');
+    if (variant === 'changed checkout config') f.git('config', 'core.autocrlf', 'true');
+    const { body: result } = await f.call('finish-correction', { attemptId });
+    assert.equal(result.attempt.status, 'needs-reconciliation');
     assert.equal(result.attempt.receipt, undefined);
     assert.equal(result.state, 'released');
-    assert.equal(await readFile(f.path, 'utf8'), wrote ? correctedText : originalText);
-    if (wrote) {
-      f.onObserve(undefined);
-      f.observation.pullId = 42;
-      const exact = { ...scope, headSha: f.head };
-      const { body: { scope: { scopeId } } } = await f.inspect();
-      const target = { ...exact, scopeId };
-      assert.equal((await f.server.call('browser', { ...target, operation: 'submit', feedback })).status, 200);
-      const next = await f.server.call('browser', { ...target, operation: 'direct' });
-      const { attemptId } = next.body.attempt;
-      assert.equal((await f.server.call('operator', { ...target, operation: 'queue-correction',
-        attemptId, profile: CORRECTION_PROFILE })).status, 200);
-      assert.deepEqual(await f.server.call('operator', { ...target, operation: 'run-correction', attemptId }),
-        { status: 409, body: { error: 'correction-reconciliation-required' } });
-    }
+    assert.equal(Boolean(result.attempt.unpromotedEvidence), variant === 'moved PR');
+    assert.deepEqual((await f.call('observe-correction', { attemptId })).body, result);
+    assert.equal((await f.call('abandon-correction', { attemptId })).body.attempt.status, 'abandoned');
+    assert.equal((await f.call('finish-correction', { attemptId })).body.attempt.status, 'abandoned');
   });
 }
 
