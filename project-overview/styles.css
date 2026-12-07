@@ -113,7 +113,7 @@
     justify-content: space-between;
     gap: .75rem;
   }
-  .identity, .brand, .project-control, .task-picker, .clock, .node-line, .row-topline, .row-facts, .footer-line {
+  .identity, .brand, .project-control, .task-picker, .node-line, .row-topline, .row-facts, .footer-line {
     display: flex;
     align-items: center;
   }
@@ -139,17 +139,6 @@
     color: white;
     border-radius: var(--radius-control);
     font: 700 1.24rem var(--font-mono);
-  }
-  .demo-label {
-    color: var(--color-accent);
-    background: var(--color-accent-soft);
-    border: 1px solid #dfd8ed;
-    border-radius: .3rem;
-    font-size: .69rem;
-    font-weight: 650;
-    white-space: nowrap;
-    padding: .12rem .4rem;
-    letter-spacing: .035em;
   }
   .project-control, .task-picker {
     min-width: 0;
@@ -235,34 +224,18 @@
     font-weight: 730;
     letter-spacing: .01em;
   }
-  .clock {
-    display: grid;
-    grid-template-columns: 7rem var(--spacing-target);
-    align-items: center;
-    gap: .55rem;
-    color: var(--color-muted);
-  }
-  .clock-label {
-    display: block;
-    font-size: .65rem;
-    text-align: right;
-  }
-  .clock-value {
-    display: block;
-    font: 600 .9rem/1.4 var(--font-mono);
+  .source-status {
+    margin-block: .15rem 1rem;
+    padding: .75rem 1rem;
     color: var(--color-ink);
-  }
-  .clock-value abbr {
-    color: var(--color-muted);
-    font-size: .62rem;
-    text-decoration: none;
-  }
-  .clock-toggle {
-    width: var(--spacing-target);
-    height: var(--spacing-target);
+    background: var(--color-canvas);
     border: 1px solid var(--color-rule);
     border-radius: var(--radius-control);
+  }
+  .ledger-status {
     color: var(--color-muted);
+    font-size: .84rem;
+    margin-block: .35rem;
   }
   .summary {
     display: grid;
@@ -689,9 +662,6 @@
     .text-button:hover {
       text-decoration: underline;
     }
-    .clock-toggle:hover {
-      background: var(--color-accent-soft);
-    }
   }
   @media (max-width:47.99rem) {
     .path-preview {
@@ -716,10 +686,6 @@
       width: 1.6rem;
       height: 1.6rem;
       font-size: 1rem;
-    }
-    .demo-label {
-      font-size: .63rem;
-      padding-inline: .3rem;
     }
     .project-label {
       display: none;
@@ -753,10 +719,6 @@
     }
     .page-title {
       flex-wrap: wrap;
-    }
-    .clock {
-      width: 100%;
-      grid-template-columns: minmax(0,7rem) var(--spacing-target);
     }
   }
   @container (max-width: 15.5rem) {

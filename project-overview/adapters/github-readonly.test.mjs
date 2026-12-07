@@ -2,12 +2,61 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import test from "node:test";
 import {runGitHubCanary} from "../github-canary.mjs";
-import {probeGitHubCI} from "./github-readonly.mjs";
+import {probeGitHubCI, readGitHubProjectV2} from "./github-readonly.mjs";
 
 const now = 1_800_000_000_000;
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const token = "ghs_" + randomUUID();
+
+test("ProjectV2 reads one configured node with a parameterized query and keeps its ID on rename", async () => {
+  const nodeId = "fixture-project-v2";
+  async function read(title) {
+    const calls = [];
+    const result = await readGitHubProjectV2({nodeId, token, fetchImpl: async (url, init) => {
+      calls.push({url, init});
+      return Response.json({data: {node: {__typename: "ProjectV2", id: nodeId, title}}});
+    }});
+    assert.equal(calls.length, 1);
+    const [{url, init}] = calls;
+    assert.equal(url, "https://api.github.com/graphql");
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers.authorization, "Bearer " + token);
+    const {query, variables} = JSON.parse(init.body);
+    assert.match(query, /node\(id: \$id\)/);
+    assert.doesNotMatch(query, /mutation|items|repositories/);
+    assert.deepEqual(variables, {id: nodeId});
+    assert.deepEqual(result, {status: "read", project: {
+      id: "github-project-v2:" + nodeId, name: title, origin: {kind: "github-project-v2", nodeId},
+    }});
+    return result.project;
+  }
+  assert.equal((await read("合成プロジェクト")).id, (await read("改名後")).id);
+});
+
+test("ProjectV2 leaves unconfigured, unavailable and ambiguous responses unknown", async () => {
+  const nodeId = "fixture-project-v2";
+  const node = {__typename: "ProjectV2", id: nodeId, title: "合成プロジェクト"};
+  const fixtures = [
+    () => { throw new Error(token); },
+    () => new Response(null, {status: 403}),
+    () => new Response("not-json"),
+    () => Response.json({data: {node}, errors: [{message: token}]}),
+    () => Response.json({data: {node: null}}),
+    () => Response.json({data: {node: {...node, id: "other"}}}),
+    () => Response.json({data: {node: {...node, __typename: "Repository"}}}),
+    () => Response.json({data: {node: {...node, title: token}}}),
+  ];
+  for (const fetchImpl of fixtures) {
+    assert.deepEqual(await readGitHubProjectV2({nodeId, token, fetchImpl}), {status: "unknown", reason: "unavailable"});
+  }
+  let called = false;
+  const fetchImpl = () => { called = true; };
+  assert.deepEqual(await readGitHubProjectV2({nodeId, fetchImpl}), {status: "unknown", reason: "unconfigured"});
+  assert.deepEqual(await readGitHubProjectV2({token, fetchImpl}), {status: "unknown", reason: "unconfigured"});
+  assert.equal(called, false);
+});
 const binding = {enabled: true, installationId: 11, repositoryId: 21, ownerId: 31};
 const repo = {id: 21, owner: {id: 31}};
 const pull = {id: 41, number: 1, state: "open",

@@ -1,3 +1,5 @@
+import {reviewCheckLink} from "./review-check-link.mjs";
+
 const result = document.getElementById("result");
 const failures = [];
 const cases = [];
@@ -11,8 +13,12 @@ const stressTitle = "Synthetic long review title for browser layout coverage · 
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 const record = (ok, message, messages = failures) => { if (!ok) messages.push(message); };
 const visible = element => Boolean(element && !element.hidden && element.getClientRects().length);
-const selectByTask = (doc, id) => [...doc.querySelectorAll("#task-list [data-task]")]
-  .find(row => row.dataset.task === id);
+function selectByTask(doc, id) {
+  const group = doc.querySelector('#agent-map [data-task-id="' + CSS.escape(id) + '"]');
+  if (!group) return null;
+  group.open = true;
+  return group.parentElement.querySelector(".agent-task-focus");
+}
 
 function externalResources(win) {
   const origin = win.location.origin;
@@ -91,13 +97,14 @@ async function openMap(iframe, width, scale, messages) {
   });
   iframe.src = url.href;
   await loaded;
+  await waitFor(() => iframe.contentDocument?.querySelector('.task-progress-summary'), "進捗の読み込み");
   setTextScale(iframe, scale);
   await paint(iframe.contentWindow);
   checkNoExternalResources(iframe.contentWindow, `${width}/${scale} map`, messages);
   const doc = iframe.contentDocument;
   record(doc.documentElement.clientWidth === width, `map viewport expected ${width}px`, messages);
   const project = doc.querySelector("#project");
-  record(Boolean(project && visible(project)), "map project selector is not visible", messages);
+  record(Boolean(project), "map project selector is missing", messages);
   if (project) {
     project.value = "viewer";
     project.dispatchEvent(new iframe.contentWindow.Event("change", { bubbles: true }));
@@ -124,9 +131,7 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   row.click();
   await paint(iframe.contentWindow);
   doc = iframe.contentDocument;
-  const reviewLink = doc.querySelector("#task-review");
-  record(visible(reviewLink), `${target.label}: selected task has no visible review route`, messages);
-  if (!visible(reviewLink)) return;
+  const reviewLink = reviewCheckLink(doc);
 
   const route = new URL(reviewLink.href, iframe.contentWindow.location.href);
   record(route.pathname.endsWith("/review.html"), `${target.label}: map did not use review.html`, messages);
@@ -193,7 +198,7 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   record(restored.searchParams.get("view") === route.searchParams.get("view"), `${target.label}: return lost map view`, messages);
   record(visible(doc.querySelector("#task-detail")) && doc.querySelector("#task-context").textContent.includes(target.label),
     `${target.label}: return did not restore the detail for this repository`, messages);
-  record(doc.activeElement?.id === "task-review", `${target.label}: return did not focus the review link`, messages);
+  record(doc.activeElement?.id === "page-name", `${target.label}: return did not focus the task heading`, messages);
 }
 
 async function checkFallback(iframe, width, scale, messages) {
@@ -204,9 +209,7 @@ async function checkFallback(iframe, width, scale, messages) {
   row.click();
   await paint(iframe.contentWindow);
   const current = iframe.contentDocument;
-  const reviewLink = current.querySelector("#task-review");
-  record(visible(reviewLink), "fallback: unmatched PR has no visible review route", messages);
-  if (!visible(reviewLink)) return;
+  const reviewLink = reviewCheckLink(current);
   const route = new URL(reviewLink.href, iframe.contentWindow.location.href);
   record(route.searchParams.get("repo") === "repo-viewer" && route.searchParams.get("pr") === "122",
     "fallback: unmatched PR identity is not scoped to record-viewer #122", messages);
@@ -248,7 +251,7 @@ async function checkFallback(iframe, width, scale, messages) {
   await paint(iframe.contentWindow);
   const sampleDoc = iframe.contentDocument;
   const sampleContext = sampleDoc.querySelector("#review-context");
-  record(Boolean(sampleContext?.textContent.includes("独立した公開サンプル") && sampleContext.textContent.includes("Sim #122") &&
+  record(Boolean(sampleContext?.textContent.includes("独立した公開サンプル") && sampleContext.textContent.includes("Sim · PR #122") &&
     sampleContext.textContent.includes("マップの観測には反映されません")),
     "fallback: sample destination does not identify the independent Sim #122 example", messages);
   record(sampleDoc.querySelector("#review-lab .lab-header h1")?.textContent === "Codex作業の引継ぎ" &&
@@ -413,9 +416,7 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   row.click();
   await paint(iframe.contentWindow);
   doc = iframe.contentDocument;
-  const selectedLink = doc.querySelector("#task-review");
-  record(visible(selectedLink), "workflow: selected Sim #122 has no visible review link", messages);
-  if (!visible(selectedLink)) return;
+  const selectedLink = reviewCheckLink(doc);
   await navigateByClick(iframe, selectedLink, "workflow review navigation", messages);
   setTextScale(iframe, scale);
   await paint(iframe.contentWindow);

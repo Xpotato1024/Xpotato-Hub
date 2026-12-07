@@ -14,21 +14,21 @@ test("overview task routes use one canonical project-owned detail mode", () => {
 });
 
 test("legacy task links normalize to overview detail while project pages stay project-wide", () => {
-  for (const view of ["progress", "agents"]) {
-    const legacy = resolve(`project=viewer&view=${view}&scope=task&task=${encodeURIComponent(viewerTask)}`);
-    assert.deepEqual(legacy, {project:"viewer", task:viewerTask, view:"overview", mode:"task"});
-  }
+  const legacy = resolve(`project=viewer&view=progress&scope=task&task=${encodeURIComponent(viewerTask)}`);
+  assert.deepEqual(legacy, {project:"viewer", task:viewerTask, view:"overview", mode:"task"});
 
   const relations = resolve(`project=viewer&view=relations&task=${encodeURIComponent(viewerTask)}`);
   assert.deepEqual(relations, {project:"viewer", task:viewerTask, view:"overview", mode:"task"});
 
-  for (const view of ["progress", "agents"]) {
-    const projectPage = resolve(`project=viewer&view=${view}&task=${encodeURIComponent(viewerTask)}`);
-    assert.equal(projectPage.project, "viewer");
-    assert.equal(projectPage.task, viewerTask);
-    assert.equal(projectPage.view, view);
-    assert.equal(projectPage.mode, "list");
-  }
+  const projectPage = resolve(`project=viewer&view=progress&task=${encodeURIComponent(viewerTask)}`);
+  assert.deepEqual(projectPage, {project:"viewer", task:viewerTask, view:"progress", mode:"list"});
+});
+
+test("the retired Agents route follows ordinary invalid-view handling", () => {
+  const query = "project=viewer&scope=task&task=" + encodeURIComponent(viewerTask);
+  const invalid = resolve(query + "&view=invalid");
+  assert.equal(invalid.mode, "branch");
+  assert.deepEqual(resolve(query + "&view=agents"), invalid);
 });
 
 test("legacy progress branch opens the graph unless the bookmark was task-scoped", () => {
@@ -40,10 +40,8 @@ test("legacy progress branch opens the graph unless the bookmark was task-scoped
 });
 
 test("legacy task pages without an ID keep their first in-project task selection", () => {
-  for (const view of ["progress", "agents"]) {
-    const route = resolve(`project=viewer&view=${view}&scope=task`);
-    assert.deepEqual(route, {project:"viewer", task:firstViewerTask, view:"overview", mode:"task"});
-  }
+  const route = resolve("project=viewer&view=progress&scope=task");
+  assert.deepEqual(route, {project:"viewer", task:firstViewerTask, view:"overview", mode:"task"});
 
   const bareRelations = resolve("view=relations");
   assert.equal(bareRelations.project, "hub");

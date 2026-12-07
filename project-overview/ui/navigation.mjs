@@ -1,8 +1,8 @@
 // CSS owns the sticky position. Keep native fragment and focus scrolling in
 // sync with the actual border box, including wrapped labels and the safe area.
-export function observeNavigation(doc, win) {
+export function observeNavigation(doc, win, selector = ".hub-nav") {
   if (!win.ResizeObserver) return;
-  const nav = doc.querySelector(".hub-nav");
+  const nav = doc.querySelector(selector);
   const root = doc.documentElement;
   const measure = () => root.style.setProperty("--hub-nav-height", nav.getBoundingClientRect().height + "px");
   measure();
