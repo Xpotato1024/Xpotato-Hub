@@ -1,8 +1,9 @@
 import { readTask } from "../application/progress.mjs";
 import { buildPrerequisiteGraph } from "../domain/graph.mjs";
+import { agentCheckpointsHTML } from "./agent-checkpoints.mjs";
 import { detailPathHTML as renderDetailPath, pathHTML as renderPath } from "./graph.mjs";
 import {esc} from "./project-label.mjs";
-import {taskLabelHTML, taskLabelText, taskScopeHTML, taskTitleHTML} from "./task-label.mjs";
+import {taskLabelHTML, taskLabelText} from "./task-label.mjs";
 import {repositoryName} from "../application/task-scope.mjs";
 import {matchingCI} from "../application/filters.mjs";
 import {demoCatalog} from "../application/demo-catalog.mjs";
@@ -19,7 +20,6 @@ export const kinds = {
 const paths = {
   progress: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   relations: '<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M6 9v6a3 3 0 0 0 3 3h6"/>',
-  agents: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0m1-8a3 3 0 1 0 0-6m1 8a5 5 0 0 1 4 5"/>',
   history: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10m12 0v-6a5 5 0 0 0-5-5h-2m3-3-3 3 3 3"/>',
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
   runner: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
@@ -116,12 +116,6 @@ function providerLabel(provider) {
   return providerNames[provider.toLowerCase()] || provider;
 }
 
-function agentName(run) {
-  const provider = providerLabel(run.provider);
-  const tool = typeof run.tool === "string" && run.tool.trim() ? run.tool : "ツール不明";
-  return provider + " / " + tool;
-}
-
 function runStatus(run) {
   if (run.freshness !== "fresh") {
     return run.status === "waiting-approval" ? "最終観測は承認待ち" : "最終観測は実行中";
@@ -161,27 +155,6 @@ function planLabel(plan) {
   return "予定状態不明";
 }
 
-function field(label, value, className = "") {
-  return '<span class="run-fact' + (className ? " " + className : "") + '"><span class="field-label">' + label +
-    '</span><span class="field-value">' + value + '</span></span>';
-}
-
-function runSummary(run, _now, slot) {
-  const alias = run.alias || providerLabel(run.provider);
-  const stalePrefix = run.freshness === "fresh" ? "" : '<span class="run-freshness">' + esc(freshness(run)) + '</span>';
-  const approval = run.status === "waiting-approval" && run.freshness === "fresh"
-    ? '<span class="run-state">承認待ち</span>' : "";
-  return '<span class="run-card" data-run-card="' + slot + '"><span class="run-agent-line">' + stalePrefix +
-    '<strong class="run-agent-name">' + esc(alias) + '</strong>' + approval + '</span>' +
-    '<span class="run-meta-line"><span class="run-phase"><span class="field-label">段階</span>' + esc(phase(run)) + '</span>' +
-    '<span class="run-location"><span class="field-label">実行先</span>' + esc(location(run)) + '</span></span></span>';
-}
-
-function planSummary(plan, _now) {
-  return '<span class="plan-summary"><strong>' + esc(planLabel(plan)) + '</strong>' +
-    (plan.phase ? field("内容", esc(plan.phase), "plan-phase") : '') + '</span>';
-}
-
 function actionLabel(record) {
   return ciLabels[record?.status] || ciLabels.unknown;
 }
@@ -206,7 +179,7 @@ function evidenceDetailsHTML(ci, now, limit = 5) {
     (rows.length ? '<ul aria-label="ジョブの状態と最終更新">' + rows.join("") + '</ul>' : '') + more;
 }
 
-function evidenceHTML(ci, now, limit) {
+export function evidenceHTML(ci, now, limit) {
   return '<section class="ci-evidence"><h3>GitHub CI <small>合成データ</small></h3>' +
     '<p>' + (ci.pr === null ? "評価対象 PR 未確認 · " : "PR #" + ci.pr + " · ") +
     evidenceSummaryHTML(ci) + '</p>' + evidenceDetailsHTML(ci, now, limit) + '</section>';
@@ -220,55 +193,6 @@ function reviewHTML(record, now) {
     '<span class="pr-observed"><span class="field-label">最終確認</span>' + observed(record.observedAt, now) + '</span></span>';
 }
 
-function taskRuns(task, frame) {
-  return readTask(frame, task).activity;
-}
-
-export function rowLabel(task, frame, catalog) {
-  const facts = readTask(frame, task);
-  const {activity} = facts;
-  const label = [taskLabelText(task, catalog), "作業の観測 " + (kinds[activity.kind] || kinds.unknown)];
-  for (const run of activity.runs || []) {
-    label.push([agentName(run), run.alias && "別名 " + run.alias, runStatus(run), "段階 " + phase(run),
-      "実行先 " + location(run), freshness(run), connection(run), "最終確認 " +
-      (Number.isFinite(run.observedAt) ? time(run.observedAt) : "未確認")].filter(Boolean).join("、"));
-  }
-  if (activity.plan) label.push(planLabel(activity.plan) + "、" + (activity.plan.phase || "段階未確認"));
-  label.push("GitHub CI（合成） " + taskCompactCI(facts).label);
-  return label.join("。 ");
-}
-
-export function rowHTML(task, frame, catalog = demoCatalog) {
-  const facts = readTask(frame, task);
-  const {activity, ci} = facts;
-  const runs = activity.runs || [];
-  const slots = runs.slice(0, 2).map((run, index) => runSummary(run, frame.now, index + 1));
-  if (!slots.length && activity.plan) {
-    if (activity.plan.status !== "waiting") slots.push(planSummary(activity.plan, frame.now));
-    else if (activity.plan.phase) slots.push(field("内容", esc(activity.plan.phase), "plan-phase"));
-  }
-  if (runs.length > 2) slots[1] += '<span class="run-overflow">ほか' + (runs.length - 2) + '件は詳細に表示</span>';
-  const runSlots = [0, 1].map(index => '<span class="run-slot" data-run-slot="' + (index + 1) + '"' +
-    (slots[index] ? '>' + slots[index] : ' aria-hidden="true">&nbsp;') + '</span>').join("");
-  const observation = activity.kind === "approval" && runs.some(run => run.freshness === "fresh" && run.status === "waiting-approval")
-    ? "" : status(activity.kind);
-  return '<span class="row-body"><span class="row-topline hub-task-scope">' + taskScopeHTML(task, catalog) +
-    '</span><strong class="row-title hub-task-title">' + taskTitleHTML(task, catalog) + '</strong>' + observation +
-    '<span class="row-facts">' + runSlots + '</span><span class="ci-slot ci-signal"' +
-    ' data-ci="' + esc(ci.status) + '">' + (ci.status === "running" ? "CI 実行中" : taskCompactCI(facts).label) +
-    '</span></span><span class="row-open-icon">' + icon("chevron") + '</span>';
-}
-
-export function summaryHTML(tasks, frame) {
-  const counts = {active:0, approval:0, waiting:0, stale:0, unknown:0};
-  for (const task of tasks) {
-    const kind = taskRuns(task, frame).kind;
-    counts[kind in counts ? kind : "unknown"]++;
-  }
-  return Object.entries(counts).map(([kind, count]) =>
-    '<div class="metric">' + status(kind) + '<strong>' + count + '<small>件</small></strong></div>').join("");
-}
-
 function focusedCertainty(edge) {
   if (edge.certainty === "candidate") return "候補";
   if (edge.certainty === "unknown") return "関係未確認";
@@ -278,7 +202,7 @@ function focusedCertainty(edge) {
 function focusedReadiness(edge) {
   if (edge.certainty !== "confirmed") return "";
   if (edge.satisfied === true) return "充足";
-  if (edge.satisfied === false) return "未完了";
+  if (edge.satisfied === false) return "未充足";
   return "充足不明";
 }
 
@@ -395,7 +319,7 @@ function runDisclosure(run, key) {
 }
 
 function selectedRunDetails(run, task, now) {
-  const key = "task:" + task.id + ":run:" + stableRunToken(task, run);
+  const key = "task:" + task.id + ":run:" + stableRunToken(task.id, run);
   return '<article class="run-detail"><div class="run-detail-head"><strong>' +
     esc(run.alias || providerLabel(run.provider)) + '</strong><span class="run-state">' + runStatus(run) +
     '</span></div><dl class="run-facts">' +
@@ -473,9 +397,9 @@ export function taskDetailHTML(selected, frame, catalog) {
     task => selectedHead(task, frame, catalog, false) + '</article>', selectedFactsHTML);
 }
 
-function stableRunToken(task, run) {
+function stableRunToken(taskId, run) {
   const source = String(run.runKey || run.runId || run.sessionId || run.alias || "unknown");
-  const value = task.id + "\u0000" + source;
+  const value = taskId + "\u0000" + source;
   let first = 2166136261;
   let second = 2246822519;
   for (let index = 0; index < value.length; index++) {
@@ -486,32 +410,12 @@ function stableRunToken(task, run) {
   return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
 }
 
-function agentProgress(checkpoints) {
-  if (!Array.isArray(checkpoints) || !checkpoints.length || !checkpoints.every(point =>
-    typeof point?.label === "string" && point.label.trim() &&
-    ["done", "current", "pending"].includes(point.state)) ||
-    checkpoints.filter(point => point.state === "current").length > 1) {
-    return '<div class="agent-progress"><div class="agent-track" aria-hidden="true"><span></span></div>' +
-      '<p>進捗未記録</p></div>';
-  }
-  const done = checkpoints.filter(point => point.state === "done").length;
-  const segments = checkpoints.map(point => '<span data-step-state="' + point.state + '"></span>').join("");
-  const steps = checkpoints.map(point => {
-    const current = point.state === "current";
-    const label = {done:"完了", current:"現在", pending:"未完了"}[point.state];
-    return '<li' + (current ? ' aria-current="step"' : '') + '>' + esc(point.label) +
-      ' <span class="agent-step-status">' + label + '</span></li>';
-  }).join("");
-  return '<div class="agent-progress"><div class="agent-track" role="progressbar" aria-label="チェックポイントの進捗"' +
-    ' aria-valuemin="0" aria-valuemax="' + checkpoints.length + '" aria-valuenow="' + done +
-    '" aria-valuetext="' + checkpoints.length + '件中' + done + '件完了">' + segments +
-    '</div><ol class="agent-checkpoints" role="list">' + steps + '</ol></div>';
-}
-
-function agentRow(run, task, now, evidence) {
-  const key = "agent:" + task.id + ":" + stableRunToken(task, run);
+export function agentTrialCardHTML(run, taskId, now, evidence) {
+  const key = "agent:" + taskId + ":" + stableRunToken(taskId, run);
   const identity = (evidence?.vendor?.trim() || "ベンダー未記録") + " / " +
     (evidence?.model?.trim() || "モデル未記録") + " @" + location(run);
+  const linkState = run.freshness === "expired" ? connection(run) + "・更新途絶" :
+    run.freshness === "disconnected" || run.freshness === "awaiting-heartbeat" ? freshness(run) : connection(run);
   const detail = [
     datum("ツール", esc(run.tool || "未確認")),
     datum("最終観測", observed(run.observedAt, now)),
@@ -520,28 +424,11 @@ function agentRow(run, task, now, evidence) {
   ];
   if (run.parentAlias) detail.push(datum("親エージェント", esc(run.parentAlias)));
   return '<div class="agent-entry agent-row"><strong class="agent-identity">' + esc(identity) + '</strong>' +
-    '<dl class="agent-facts">' + datum("実行状態", runStatus(run)) + datum("接続状況", connection(run)) +
-    datum("鮮度", freshness(run)) + datum("役割", esc(evidence?.role?.trim() || "未記録")) + '</dl>' +
-    agentProgress(evidence?.checkpoints) +
+    '<dl class="agent-facts">' + datum("実行状態", runStatus(run)) + datum("接続状況", linkState) +
+    datum("役割", esc(evidence?.role?.trim() || "未記録")) + '</dl>' +
+    agentCheckpointsHTML(evidence?.checkpoints, run) +
     '<details data-detail-key="' + esc(key) + '"><summary data-focus-key="' + esc(key + ":summary") +
     '">実行の詳細</summary><dl class="agent-expanded">' + detail.join("") + '</dl></details></div>';
-}
-
-export function agentMapHTML(scoped, frame, catalog, matchedRuns) {
-  const groups = [];
-  for (const task of scoped) {
-    const {activity} = readTask(frame, task);
-    const runs = matchedRuns?.get(task.id) ?? activity.runs;
-    if (!runs.length) continue;
-    const taskButtonKey = "agent-map-task:" + task.id;
-    groups.push('<article class="agent-task-group" data-task-id="' + esc(task.id) + '"><header class="agent-task-head">' +
-      '<div class="agent-task-heading">' + taskLabelHTML(task, catalog) + '</div><button type="button" class="agent-task-focus" data-focus-task="' + esc(task.id) +
-      '" data-focus-key="' + esc(taskButtonKey) + '">タスクを開く</button></header><div class="agent-run-list">' +
-      runs.map(run => agentRow(run, task, frame.now, frame.agentCardEvidence?.get(run.runKey))).join("") +
-      '</div></article>');
-  }
-  if (!groups.length) return '<section class="agent-map"><p class="agent-empty">登録済みの実行はありません。</p></section>';
-  return '<section class="agent-map" aria-label="エージェント実行マップ">' + groups.join("") + '</section>';
 }
 
 function historyCILine(record, now) {

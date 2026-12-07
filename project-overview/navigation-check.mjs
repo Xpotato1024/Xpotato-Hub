@@ -140,28 +140,16 @@ async function checkMap(frame, percent, measurements) {
   }
   const toggle = get("project-changes-toggle");
   const rows = get("project-changes-rows");
-  const tabs = [...nav.querySelectorAll("#nav a, #secondary-nav a")];
-  const menu = get("nav-page");
-  const compact = rect(menu).width > 0;
-  const width = Number(frame.width);
-  if (width <= 390) check(compact === (width === 320 || percent === 200), "320/390 px のナビ切り替え");
-  if (width === 960) check(!compact, "デスクトップの4タブ");
-  check(tabs.length === 4, "上部ナビの4タブ");
-  if (compact) {
-    check(tabs.every(tab => !tab.getClientRects().length), "通常タブを非表示");
-    check(menu.getAttribute("aria-label") && menu.value === "overview" &&
-      [...menu.options].map(option => option.text).join("|") === tabs.map(tab => tab.textContent).join("|"),
-      "画面選択の名前、現在地、全画面のラベル");
-  } else {
-    const first = rect(tabs[0]);
-    for (const tab of tabs) {
-      const box = rect(tab);
-      const range = doc.createRange();
-      range.selectNodeContents(tab.lastChild);
-      const label = range.getBoundingClientRect();
-      check(Math.abs(box.top - first.top) <= 1 && Math.abs(box.width - first.width) <= 1 && range.getClientRects().length === 1 &&
-        label.left >= box.left && label.right <= box.right, "同じ行にラベル全体を表示 " + tab.textContent);
-    }
+  const tabs = [...nav.querySelectorAll("#nav a")];
+  check(tabs.map(tab => tab.textContent).join("|") === "概要（分岐図）|進捗|PR・CI", "上部ナビの3タブ");
+  const first = rect(tabs[0]);
+  for (const tab of tabs) {
+    const box = rect(tab);
+    const range = doc.createRange();
+    range.selectNodeContents(tab.lastChild);
+    const label = range.getBoundingClientRect();
+    check(Math.abs(box.top - first.top) <= 1 && Math.abs(box.width - first.width) <= 1 &&
+      label.left >= box.left && label.right <= box.right, "同じ幅のタブにラベル全体を表示 " + tab.textContent);
   }
   check(choices > 1 && rect(selector).height >= 44, "プロジェクト選択");
   await checkSettings(doc);
@@ -200,19 +188,13 @@ async function checkMap(frame, percent, measurements) {
   more.focus();
   await paint(win);
   assertFocused(doc, more);
-  const link = nav.querySelector('[data-page="progress"]');
-  const trigger = compact ? get("nav-go") : link;
-  if (compact) {
-    menu.focus();
-    assertFocused(doc, menu, true);
-    menu.value = "progress";
-  }
+  const trigger = nav.querySelector('[data-page="progress"]');
   trigger.focus();
   const y = win.scrollY;
   check(y > win.innerHeight, "履歴内からのナビ操作");
   assertFocused(doc, trigger, true);
   trigger.click();
-  check(link.getAttribute("aria-current") === "page", "進捗一覧への移動");
+  check(trigger.getAttribute("aria-current") === "page", "進捗への移動");
   get("settings-toggle").click();
   check(get("settings-drawer").open, "移動先で設定メニューを開く");
   win.history.back();
@@ -221,7 +203,6 @@ async function checkMap(frame, percent, measurements) {
   check(!get("settings-drawer").open, "Back で設定メニューを閉じる");
   check(rows.children.length === 20 && Math.abs(win.scrollY - y) <= 1, "Back の履歴と位置");
   assertFocused(doc, trigger, true);
-  if (compact) check(menu.value === "overview", "Back で画面選択の現在地を復元");
 
   win.location.hash = "branch-selection";
   await waitFor(() => doc.activeElement === get("branch-selection"), "分岐図へのフラグメント");

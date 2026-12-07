@@ -118,6 +118,8 @@
     stroke: #77717f;
     stroke-dasharray: 2 4;
   }
+  .branch-key span[data-certainty="unknown"]::before { border-top-style: dotted; }
+  .branch-readiness-key { color: var(--color-muted); font-size: .8rem; }
   .branch-node {
     position: relative;
     z-index: 1;

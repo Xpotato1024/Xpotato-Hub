@@ -33,32 +33,37 @@ const context = await chromium.launchPersistentContext(join(TEMP, "edge-profile"
 
 const errors = [];
 const page = context.pages()[0];
-page.setDefaultTimeout(8000);
-await context.addInitScript(() => {
-  document.addEventListener("DOMContentLoaded", () => {
-    if (innerWidth <= 320) document.documentElement.style.fontSize = "200%";
-  }, {once:true});
-});
-page.on("pageerror", error => errors.push(error.message));
-await context.route("**/*", async route => {
-  const url = new URL(route.request().url());
-  if (url.origin !== origin) return route.abort();
-  const headers = {...route.request().headers(), host:url.host};
-  const req = {url:url.pathname + url.search, method:route.request().method(), headers,
-    socket:{localPort:Number(url.port), remoteAddress:"127.0.0.1"}};
-  const response = await new Promise((resolve, reject) => {
-    let status;
-    const headers = {};
-    const res = {
-      setHeader(name, value) { headers[name] = value; },
-      writeHead(code, fields) { status = code; Object.assign(headers, fields); },
-      end(body) { resolve({status, headers, body}); },
-    };
-    Promise.resolve(request(req, res)).catch(reject);
+async function preparePage() {
+  page.setDefaultTimeout(8000);
+  await context.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      if (innerWidth <= 320) document.documentElement.style.fontSize = "200%";
+    }, {once:true});
   });
-  if (response.status >= 400) errors.push(response.status + " " + req.url);
-  await route.fulfill(response);
-});
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await context.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const headers = {...route.request().headers(), host:url.host};
+    const req = {url:url.pathname + url.search, method:route.request().method(), headers,
+      socket:{localPort:Number(url.port), remoteAddress:"127.0.0.1"}};
+    const response = await new Promise((resolve, reject) => {
+      let status;
+      const headers = {};
+      const res = {
+        setHeader(name, value) { headers[name] = value; },
+        writeHead(code, fields) { status = code; Object.assign(headers, fields); },
+        end(body) { resolve({status, headers, body}); },
+      };
+      Promise.resolve(request(req, res)).catch(reject);
+    });
+    if (response.status >= 400) errors.push(response.status + " " + req.url);
+    await route.fulfill(response);
+  });
+}
 
 const options = () => page.locator("#project-filter");
 const choice = (field, value) => options().locator(`input[data-filter-field="${field}"][value="${value}"]`);
@@ -110,6 +115,7 @@ const fit = async () => {
 };
 
 try {
+  await preparePage();
   for (const width of [1280, 320]) {
     await page.setViewportSize({width, height:900});
     await open("/project/?project=hub&task=HUB-024");
@@ -155,23 +161,79 @@ try {
     assert.equal(new URL(page.url()).searchParams.get("activity"), "active");
     assert.equal(await page.locator(":focus").getAttribute("id"), "open-task");
     assert.equal(await page.locator('[data-zoom="reset"]').textContent(), "125%");
+    const nav = page.locator("#nav a");
+    assert.deepEqual(await nav.allTextContents(), ["概要（分岐図）", "進捗", "PR・CI"]);
+    const widths = await nav.evaluateAll(links => links.map(link => link.getBoundingClientRect().width));
+    assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
+    await page.locator("#clock-toggle").press("Enter");
+    await nav.nth(1).press("Enter");
+    await visible("#agent-map .task-progress-summary");
+    const progress = page.locator('#agent-map [data-task-id="HUB-024"]');
+    const summary = progress.locator(":scope > summary");
+    const noRun = page.locator('#agent-map [data-task-id="HUB-025"]');
+    assert.match(await noRun.locator(":scope > summary").textContent(), /実行 0件/);
+    await noRun.locator(":scope > summary").press("Space");
+    await visible('#agent-map [data-task-id="HUB-025"] .agent-empty');
+    assert.equal(await summary.locator(".github-project-mark").count(), 1);
+    assert.equal(await summary.locator(".hub-task-title").count(), 1);
+    assert.equal(await progress.locator(".agent-entry").first().isVisible(), false);
+    await summary.press("Enter");
+    assert.equal(await progress.locator(".agent-entry").count(), 2);
+    await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
+    const connector = progress.locator('.agent-checkpoint-line[data-interval="underway"]').first();
+    assert.equal(await connector.evaluate(node => getComputedStyle(node).getPropertyValue("--checkpoint-fill").trim()), "50%");
+    const technical = progress.locator(".agent-entry details summary").first();
+    await technical.press("Space");
+    assert.equal(await technical.evaluate(node => node.parentElement.open), true);
+    await fit();
+    await page.goBack();
+    await visible("#branch-view");
+    assert.equal(await page.locator('[data-zoom="reset"]').textContent(), "125%");
+    await page.goForward();
+    await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
+    assert.equal(await technical.evaluate(node => node.parentElement.open), true);
   }
   await page.setViewportSize({width:1280, height:900});
   await open("/project/index.html?f=1&view=overview&mode=task&task=HUB-024&owner=fixture-person");
   await visible("#task-route-notice");
   assert.equal(await page.locator("#task-detail").isVisible(), false);
   await open("/project/index.html?f=1&view=progress&owner=fixture-person&repository=repo%3Aviewer%3Asim");
-  await visible("#task-list .editorial-row");
-  assert.equal(await page.locator("#task-list .editorial-row").count(), 1);
-  await idText("#task-list", "VIEW-013");
-  assert.equal(await page.locator("#task-list .github-project-mark").count(), 0);
-  await page.locator('[data-page="agents"]').press("Enter");
-  await visible("#agent-map");
+  await visible("#agent-map .task-progress-summary");
+  assert.equal(await page.locator("#agent-map .task-progress-summary").count(), 1);
+  await idText("#agent-map", "VIEW-013");
+  assert.equal(await page.locator("#agent-map .github-project-mark").count(), 0);
   assert.equal(new URL(page.url()).searchParams.get("owner"), "fixture-person");
+  await page.locator("#agent-map .task-progress-summary").press("Enter");
+  await page.locator(".agent-task-focus").press("Enter");
+  await visible("#task-detail");
+  assert.equal(await page.locator("#full-path .neighbor").filter({hasText:"条件外"}).count(), 2);
+  assert.equal(await page.locator("#full-path button.neighbor").count(), 0);
 
-  await open("/project/index.html?f=1&view=agents&model=GPT-6.2+sol&role=テスト");
+  await open("/project/index.html?f=1&view=progress&model=GPT-6.2+sol&role=テスト");
   await visible("#no-filter-results");
   assert.equal(await page.locator(".agent-entry").count(), 0);
+  await open("/project/index.html?f=1&view=progress&owner=fixture-org");
+  await page.locator("#clock-toggle").press("Enter");
+  await openFilter();
+  for (const [field, value] of [["model", "GPT-6.2 sol"], ["role", "実装"], ["location", "LLM-01"],
+    ["connection", "connected"], ["freshness", "fresh"], ["run", "active"], ["ci", "running"]]) {
+    await choice(field, value).press("Space");
+  }
+  await page.locator("#filter-apply").press("Enter");
+  const filtered = page.locator('#agent-map [data-task-id="HUB-024"]');
+  await filtered.locator(":scope > summary").press("Enter");
+  assert.equal(await page.locator("#agent-map .agent-task-group").count(), 1);
+  assert.equal(await filtered.locator(".agent-entry").count(), 1);
+  assert.deepEqual(await filtered.locator(".ci-evidence [data-ci]").first().getAttribute("data-ci"), "running");
+  const filteredURL = page.url();
+  await filtered.locator(".agent-task-focus").press("Enter");
+  await visible("#task-detail");
+  assert.equal(await page.locator("#full-path .run-detail").count(), 2);
+  assert.equal(new URL(page.url()).searchParams.get("role"), null);
+  assert.equal(new URL(page.url()).searchParams.get("owner"), "fixture-org");
+  await page.locator("#task-back").press("Enter");
+  assert.equal(page.url(), filteredURL);
+  assert.equal(await filtered.locator(".agent-task-focus").evaluate(node => document.activeElement === node), true);
   await open("/project/index.html?f=1&view=history&ci=failure&review=changes");
   await visible("#review-list .history-task");
   assert.equal(await page.locator("#review-list .history-row").count(), 1);
@@ -207,9 +269,15 @@ try {
   await visible("#work-results .work-project-link");
   assert.equal(await page.locator("#work-results .github-project-mark").count(), 1);
   assert.equal(await page.locator("#work-results .work-project-link").count(), 2);
-  await open("/management#project=");
+  await open("/project/");
+  await page.locator("#settings-toggle").press("Enter");
+  await visible("#settings-management");
+  await page.locator("#settings-management").press("Enter");
   await visible(".management-card");
   assert.equal(await page.locator(".management-card").count(), 2);
+  assert.equal(await page.locator("#agent-map").count(), 0);
+  await open("/management#project=");
+  await visible(".management-card");
   assert.equal(await page.locator(".management-work li").count(), 0);
   await openFilter();
   await page.locator("#filter-reset").press("Enter");
@@ -219,8 +287,7 @@ try {
   assert.equal(await page.locator(".management-card").count(), 1);
   await page.setViewportSize({width:320, height:900});
   for (const [path, target] of [
-    ["/project/index.html?f=1&view=progress", ".editorial-row"],
-    ["/project/index.html?f=1&view=agents", ".agent-entry"],
+    ["/project/index.html?f=1&view=progress", ".task-progress-summary"],
     ["/project/index.html?f=1&view=history", ".history-current"],
     ["/project/work.html?f=1&view=attention", ".work-task-link"],
     ["/project/work.html?f=1&view=search", ".work-task-link"],
@@ -237,7 +304,10 @@ try {
     await page.keyboard.press("Escape");
   }
   assert.deepEqual(errors, []);
-  console.log("Edge: graph, progress, agents, PR/CI, search, Attention, Projects, management and task details");
+  console.log("Edge: 1280 CSS px / 100%, 320 CSS px / 200%; graph, progress, PR/CI, search, Attention, Projects, management and task details");
+} catch (error) {
+  console.error("Edge URL:", page.url(), "browser errors:", JSON.stringify(errors));
+  throw error;
 } finally {
   await context.close();
 }

@@ -83,11 +83,13 @@ function setSelect(doc, win, selector, value) {
 }
 
 async function selectFromVisibleList(doc, win, id, localFailures, label) {
-  if (doc.querySelector("#list-view")?.hidden) {
+  if (doc.querySelector("#progress")?.hidden) {
     doc.querySelector('#nav [data-page="progress"]')?.click();
     await paint(win);
   }
-  const row = doc.querySelector(`#task-list [data-task="${CSS.escape(id)}"]`);
+  const group = doc.querySelector(`#agent-map .agent-task-group[data-task-id="${CSS.escape(id)}"]`);
+  if (group) group.open = true;
+  const row = group?.querySelector(".agent-task-focus");
   reportCheck(localFailures, Boolean(row && visible(row)), `${label}: visible task-list row ${id} is missing`);
   if (!row) return false;
   row.click();
@@ -136,7 +138,7 @@ function checkIdentityCard(doc, node, task, label, localFailures) {
   reportCheck(localFailures, Boolean(identity && identity.scrollWidth <= identity.clientWidth + 1 &&
     identity.scrollHeight <= identity.clientHeight + 1 && visibleLinesFit),
     `${label}: task code or ID is clipped inside the branch card`);
-  return {visibleIdentity, box: cardBox};
+  return {visibleIdentity:scope + " / " + normalizedText(identity), box:cardBox};
 }
 
 function checkIdentityCards(doc, label, localFailures) {
@@ -393,8 +395,8 @@ async function runCase(width, scale) {
     reportCheck(localFailures, doc.documentElement.clientWidth === width, `${label}: app viewport width mismatch`);
     for (const resource of externalResources(win)) localFailures.push(`${label}: external browser request ${resource}`);
 
-    const listView = doc.querySelector("#list-view"), branchView = doc.querySelector("#branch-view");
-    const taskList = doc.querySelector("#task-list"), taskRows = [...doc.querySelectorAll("#task-list [data-task]")];
+    const listView = doc.querySelector("#progress"), branchView = doc.querySelector("#branch-view");
+    const taskList = doc.querySelector("#agent-map"), taskRows = [...doc.querySelectorAll("#agent-map .agent-task-group[data-task-id]")];
     reportCheck(localFailures, visible(listView) && doc.querySelector('#nav [data-page="progress"]')?.getAttribute("aria-current") === "page",
       `${label}: explicit progress/list route is not usable`);
     reportCheck(localFailures, Boolean(taskList && taskRows.length), `${label}: task list is empty`);
@@ -436,11 +438,9 @@ async function runCase(width, scale) {
       });
     }, `${label} routed SVG paths`);
     checkGraphGeometry(doc, win, width, scale, localFailures, measurement);
-    const plotBox = rect(plot), progressBox = rect(doc.querySelector("#progress"));
-    reportCheck(localFailures, plotBox.width <= progressBox.width + 1,
-      `${label}: branch plot exceeds its progress panel`);
-    reportCheck(localFailures, rect(branchView).width <= rect(doc.querySelector("#progress")).width + 1,
-      `${label}: branch view exceeds its progress panel`);
+    const plotBox = rect(plot), branchBox = rect(branchView);
+    reportCheck(localFailures, plotBox.width <= branchBox.width + 1,
+      `${label}: branch plot exceeds the branch view`);
     reportCheck(localFailures, doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1 &&
       doc.body.scrollWidth <= doc.documentElement.clientWidth + 1,
       `${label}: app page overflows horizontally outside the plot`);
@@ -528,10 +528,11 @@ async function runCase(width, scale) {
       `${label}: HUB-024 could not be restored through the visible task list`);
     doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
-    doc.querySelector('#nav [data-page="agents"]')?.click();
+    doc.querySelector('#nav [data-page="progress"]')?.click();
     await paint(win);
     const agentGroups = [...doc.querySelectorAll("#agent-map .agent-task-group")];
     const hubGroup = doc.querySelector('#agent-map .agent-task-group[data-task-id="HUB-024"]');
+    if (hubGroup) hubGroup.open = true;
     const expectedRuns = readTask(prepareFrame(demoFrame(0), tasks), taskById.get("HUB-024")).activity.runs;
     const hubEntries = [...(hubGroup?.querySelectorAll(".agent-entry") || [])];
     reportCheck(localFailures, agentGroups.length > 0 && hubEntries.length === expectedRuns.length && hubEntries.length > 0,
@@ -543,8 +544,11 @@ async function runCase(width, scale) {
         `${label}: agent vendor, model and machine are missing`);
       reportCheck(localFailures, facts.join(" ") === "実行状態 接続状況 役割",
         `${label}: execution, connection and role are not separately exposed`);
-      reportCheck(localFailures, Boolean(entry.querySelector(".agent-track[role=progressbar]") &&
-        entry.querySelector('.agent-checkpoints [aria-current="step"]')),
+      const track = entry.querySelector('.agent-checkpoints[role="list"]');
+      const markers = track?.querySelectorAll('.agent-checkpoint-dot[aria-hidden="true"]');
+      const lines = track?.querySelectorAll('.agent-checkpoint-line[aria-hidden="true"]');
+      reportCheck(localFailures, Boolean(markers?.length > 1 && lines?.length === markers.length - 1 &&
+        track.querySelector('[aria-current="step"] > .sr-only')),
         `${label}: the recorded agent checkpoints are missing`);
     }
     reportCheck(localFailures, agentGroups.every(group => !group.querySelector(".agent-task-state")),

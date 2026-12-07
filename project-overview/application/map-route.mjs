@@ -9,7 +9,7 @@ export function legacyProject(filters, projects) {
 }
 
 export const pageNames = Object.freeze({
-  overview: "概要", progress: "進捗一覧", agents: "エージェント", history: "PR・CI",
+  overview: "概要（分岐図）", progress: "進捗", history: "PR・CI",
 });
 
 export function mapQuery(task, project, view, mode) {
@@ -57,8 +57,7 @@ export function readMapRoute(query, tasks, projects, catalog) {
   const selected = requested && scoped(requested) ? requested : tasks.find(scoped);
   const name = query.get("view");
   const mode = query.get("mode");
-  const legacyTask = name === "relations" ||
-    ((name === "agents" || name === "progress") && query.get("scope") === "task");
+  const legacyTask = name === "relations" || (name === "progress" && query.get("scope") === "task");
   const taskPage = legacyTask || (name === "overview" && mode === "task");
   let view = Object.hasOwn(pageNames, name) ? name : "overview";
   if (taskPage || (name === "progress" && mode === "branch")) view = "overview";

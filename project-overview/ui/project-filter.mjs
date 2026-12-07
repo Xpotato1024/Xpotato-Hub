@@ -1,5 +1,5 @@
 import {filterSummary} from "../application/filters.mjs";
-import {projectNameHTML} from "./project-label.mjs";
+import {esc, projectNameHTML} from "./project-label.mjs";
 
 export function mountHubHeader(doc, {apply}) {
   const get = id => doc.getElementById(id);
@@ -41,9 +41,9 @@ export function mountHubHeader(doc, {apply}) {
         for (const value of draft[id] ?? []) {
           if (!listed.some(option => option.id === value)) listed.push({id:value, name:"利用できない選択 (" + value + ")"});
         }
-        function checkbox(name, value, checked, project) {
+        function checkbox(name, value, checked, project, prefix) {
           const caption = doc.createElement("span");
-          if (project) caption.innerHTML = projectNameHTML(project);
+          if (project) caption.innerHTML = esc(prefix) + projectNameHTML(project);
           else caption.textContent = name;
           const input = doc.createElement("input");
           input.type = "checkbox";
@@ -57,8 +57,8 @@ export function mountHubHeader(doc, {apply}) {
         }
         const unrestricted = checkbox("すべて（制限なし）", "", draft[id] === undefined);
         if (id === "project") unrestricted.id = "filter-all";
-        const inputs = listed.map(({id:value, name, project}) =>
-          checkbox(name, value, draft[id]?.includes(value) ?? false, project));
+        const inputs = listed.map(({id:value, name, project, prefix}) =>
+          checkbox(name, value, draft[id]?.includes(value) ?? false, project, prefix));
         const description = doc.createElement("p");
         description.className = "filter-selection";
         const sync = () => {

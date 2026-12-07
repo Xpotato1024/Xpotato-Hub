@@ -8,6 +8,7 @@ import {mapLink, readMapRoute} from "./map-route.mjs";
 import {readWorkRoute, readWorkRows} from "./work.mjs";
 import {filterId, matchesScope, NONE, projectFilterId, taskCatalog, taskIdentity, UNKNOWN} from "./task-scope.mjs";
 import {taskLabelHTML} from "../ui/task-label.mjs";
+import {taskProgressHTML} from "../ui/task-progress.mjs";
 import {branchLayout} from "../ui/branch-layout.mjs";
 
 const ownerA = {id:"org", name:"組織"};
@@ -35,13 +36,15 @@ const ids = filters => sourceTasks.filter(task => matchesScope(task, catalog, fi
 test("所属を二行で表示し、所有者・PR と独立したタスク ID・プロジェクト出典を守る", () => {
   const [, b, c, d, e, f, g] = sourceTasks;
   assert.deepEqual(sourceTasks.map(task => taskIdentity(task, catalog).scope),
-    ["組織 / 同名", "個人 / 同名", "組織 / 同名", "組織 / 同名", "組織 / プロジェクト不明", "組織 / 同名",
+    ["組織 / 同名", "組織 / 同名", "個人 / 同名", "組織 / 同名", "組織 / プロジェクト不明", "組織 / 同名",
       "所有者対象外 / リポジトリなし"]);
-  assert.match(taskLabelHTML(b, catalog), /個人 \/ 同名<svg[\s\S]+LAB-016/);
+  assert.match(taskLabelHTML(b, catalog), /組織 \/ 同名<svg[\s\S]+LAB-016/);
+  assert.equal(taskIdentity(b, catalog).repoName, "個人 / 同名");
   assert.doesNotMatch(taskLabelHTML(c, catalog), /<svg|#122/);
   for (const task of [d, e, g]) assert.doesNotMatch(taskLabelHTML(task, catalog), /<svg/);
   assert.equal(taskIdentity(f, catalog).repoName, "リポジトリなし");
-  assert.equal(taskIdentity({...base, repositoryId:"missing"}, catalog).scope, "所有者不明 / 同名");
+  assert.equal(taskIdentity({...base, repositoryId:"missing"}, catalog).scope, "組織 / 同名");
+  assert.equal(taskIdentity({...base, projectId:projectEmpty.id}, catalog).scope, "所有者不明 / 空のプロジェクト");
   assert.doesNotMatch(taskLabelHTML({...base, hubTaskId:null}, catalog), /#122|class="hub-task-id"/);
   const renamed = taskCatalog({owners:[ownerA], repositories:[{...repoA, name:"改名"}], projects:[{...projectA, name:"改名"}]});
   assert.equal(taskIdentity(base, renamed).id, "task-a");
@@ -54,6 +57,10 @@ test("三軸は軸内 OR・軸間 AND。全解除、明示なし、既存関係�
   assert.deepEqual(ids({}), sourceTasks.map(task => task.id));
   assert.deepEqual(ids({project:[]}), []);
   assert.deepEqual(ids({project:[UNKNOWN]}), ["task-e"]);
+  for (const projectId of [null, undefined, ""]) {
+    assert.ok(matchesScope({...base, projectId}, catalog, {project:[UNKNOWN]}));
+    assert.ok(!matchesScope({...base, projectId}, catalog, {project:[NONE]}));
+  }
   assert.deepEqual(ids({owner:[UNKNOWN], repository:[NONE]}), []);
   assert.deepEqual(ids({owner:[NONE]}), []);
   assert.deepEqual(ids({repository:[NONE], project:[NONE]}), ["task-g"]);
@@ -73,7 +80,7 @@ test("Project 一覧には空の登録済みプロジェクト、未所属・不
 });
 
 test("未知選択と他画面の条件が URL で広がらず、範囲外の詳細は開かない", () => {
-  const filters = {owner:["fixture-person", "removed"], repository:[], project:[projectFilterId(projects[1])], role:["テスト"]};
+  const filters = {owner:["fixture-person", "removed"], repository:[], project:[projectFilterId(projects[1])], role:["テスト"], review:["changes"]};
   const params = writeFilters(new URLSearchParams({view:"progress"}), filters);
   assert.deepEqual(readFilters(params), filters);
   assert.equal(params.get("source"), "demo");
@@ -81,6 +88,7 @@ test("未知選択と他画面の条件が URL で広がらず、範囲外の詳
   const summary = filterSummary(filterGroups(demoCatalog, frame, "progress"), filters);
   assert.match(summary, /利用できない選択 \(removed\)/);
   assert.match(summary, /リポジトリ 選択なし/);
+  assert.match(summary, /役割 テスト/);
   assert.match(summary, /適用外の条件 1 件/);
   const detail = {view:"overview", mode:"task", task:"HUB-024", filters:{owner:["fixture-person"]}};
   const query = new URL(mapLink(detail), "http://localhost/project/").searchParams;
@@ -92,6 +100,11 @@ test("未知選択と他画面の条件が URL で広がらず、範囲外の詳
 
 test("モデルと役割を別の試行から拾わず、詳細には兄弟試行が残る", () => {
   const task = demoCatalog.byId.get("HUB-024");
+  const noRun = demoCatalog.byId.get("HUB-025");
+  assert.deepEqual(filteredTasks([task, noRun], demoCatalog, frame, "progress", {}), [task, noRun]);
+  assert.deepEqual(filteredTasks([task, noRun], demoCatalog, frame, "progress", {role:[]}), []);
+  assert.deepEqual(filteredTasks([task, noRun], demoCatalog, frame, "progress",
+    {model:["GPT-6.2 sol"], role:["テスト"]}), []);
   assert.equal(matchingRuns(task, frame, {model:["GPT-6.2 sol"], role:["テスト"]}).length, 0);
   assert.equal(matchingRuns(task, frame, {model:["GPT-6.2 sol"], role:["実装"], location:["LLM-01"]}).length, 1);
   assert.equal(matchingRuns(task, frame, {}).length, 2);
@@ -112,6 +125,14 @@ test("複数 PR・評価対象版があっても CI と判定、対応を同一�
   assert.equal(matchingCI(task, updated, {ci:["failure"], review:["changes"]}).length, 0);
   assert.equal(matchingCI(task, updated, {ci:["unknown"], review:["changes"]})[0].pr, 211);
   assert.equal(matchingCI(task, updated, {ci:["failure"], remediation:["unstarted"]})[0].pr, 21);
+  const progress = taskProgressHTML([task], {
+    now:updated.now,
+    renderTaskLabel:task => taskLabelHTML(task, demoCatalog),
+    runsForTask:() => [],
+    ciForTask:task => matchingCI(task, updated, {ci:["failure"]}),
+  });
+  assert.match(progress, /PR #21 · <strong data-ci="failure"/);
+  assert.doesNotMatch(progress, /PR #211|data-ci="unknown"/);
   assert.deepEqual(filteredTasks(tasks, demoCatalog, frame, "history", {ci:["failure"], review:["changes"]})
     .map(task => task.id), ["HUB-027"]);
 });

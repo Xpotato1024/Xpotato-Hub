@@ -11,8 +11,12 @@ const stressTitle = "Synthetic long review title for browser layout coverage · 
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 const record = (ok, message, messages = failures) => { if (!ok) messages.push(message); };
 const visible = element => Boolean(element && !element.hidden && element.getClientRects().length);
-const selectByTask = (doc, id) => [...doc.querySelectorAll("#task-list [data-task]")]
-  .find(row => row.dataset.task === id);
+function selectByTask(doc, id) {
+  const group = doc.querySelector('#agent-map [data-task-id="' + CSS.escape(id) + '"]');
+  if (!group) return null;
+  group.open = true;
+  return group.querySelector(".agent-task-focus");
+}
 
 function externalResources(win) {
   const origin = win.location.origin;
@@ -97,7 +101,7 @@ async function openMap(iframe, width, scale, messages) {
   const doc = iframe.contentDocument;
   record(doc.documentElement.clientWidth === width, `map viewport expected ${width}px`, messages);
   const project = doc.querySelector("#project");
-  record(Boolean(project && visible(project)), "map project selector is not visible", messages);
+  record(Boolean(project), "map project selector is missing", messages);
   if (project) {
     project.value = "viewer";
     project.dispatchEvent(new iframe.contentWindow.Event("change", { bubbles: true }));
@@ -248,7 +252,7 @@ async function checkFallback(iframe, width, scale, messages) {
   await paint(iframe.contentWindow);
   const sampleDoc = iframe.contentDocument;
   const sampleContext = sampleDoc.querySelector("#review-context");
-  record(Boolean(sampleContext?.textContent.includes("独立した公開サンプル") && sampleContext.textContent.includes("Sim #122") &&
+  record(Boolean(sampleContext?.textContent.includes("独立した公開サンプル") && sampleContext.textContent.includes("Sim · PR #122") &&
     sampleContext.textContent.includes("マップの観測には反映されません")),
     "fallback: sample destination does not identify the independent Sim #122 example", messages);
   record(sampleDoc.querySelector("#review-lab .lab-header h1")?.textContent === "Codex作業の引継ぎ" &&

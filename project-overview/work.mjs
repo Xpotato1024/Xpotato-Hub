@@ -38,7 +38,7 @@ function projectRow({project, label, count, href}) {
   const title = element("h2", "");
   title.innerHTML = project ? esc(ownerName(demoCatalog.owners.get(project.ownerId))) + " / " + projectNameHTML(project) : esc(label);
   anchor.dataset.focusKey = "project:" + (project?.id ?? label);
-  anchor.append(title, element("span", `タスク ${count}件`, "work-meta"));
+  anchor.append(title, element("span", `タスク ${count} 件`, "work-meta"));
   row.append(anchor);
   return row;
 }

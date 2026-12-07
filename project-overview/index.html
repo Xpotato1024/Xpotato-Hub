@@ -34,11 +34,6 @@
   <nav class="hub-nav" aria-label="メイン">
     <div class="hub-nav-inner hub-pages">
       <div id="nav"></div>
-      <div id="secondary-nav"></div>
-      <div class="hub-nav-menu">
-        <select id="nav-page" aria-label="表示する画面"></select>
-        <button id="nav-go" type="button">移動</button>
-      </div>
     </div>
   </nav>
   <main id="main" tabindex="-1">
@@ -67,7 +62,6 @@
     <p id="task-route-notice" role="status" hidden>指定のタスクは現在の範囲にないか、登録されていません。</p>
     <p id="no-project-selection" hidden>選択なしの条件があるため、結果は 0 件です。</p>
     <p id="no-filter-results" hidden>条件に一致する記録はありません。</p>
-    <section id="progress" aria-labelledby="page-name">
       <section id="branch-view" aria-labelledby="branch-heading">
         <div id="project-changes" class="event-panel" role="group" aria-label="プロジェクトの変更">
           <div class="overview-history-entry">
@@ -89,22 +83,16 @@
           <h2 id="branch-heading">タスクの分岐と合流</h2>
           <a id="open-task" aria-labelledby="open-task branch-selection" hidden>タスク詳細</a>
         </div>
-        <div class="branch-key" aria-label="線の種類"><span>確定</span><span>候補・未確認</span></div>
+        <div class="branch-key" aria-label="依存関係の確度">
+          <span data-certainty="confirmed">確定</span>
+          <span data-certainty="candidate">候補</span>
+          <span data-certainty="unknown">関係未確認</span>
+        </div>
         <div id="branch-plot" role="region" aria-labelledby="branch-heading" tabindex="0"></div>
         <h2 id="branch-selection" tabindex="-1">選択中のタスク</h2>
+        <p class="branch-readiness-key">確定した依存関係の充足　充足・未充足・充足不明</p>
         <div id="branch-detail"></div>
       </section>
-      <div id="list-view" class="task-list-view" hidden>
-        <section class="task-region" aria-labelledby="tasks-heading">
-          <div class="section-title"><h2 id="tasks-heading">タスク一覧</h2><span class="count" id="task-count"></span></div>
-          <div id="task-list" class="editorial-list"></div>
-        </section>
-        <details class="list-summary">
-          <summary>状態別の件数</summary>
-          <div id="summary" class="summary" aria-label="状態別の件数"></div>
-        </details>
-      </div>
-    </section>
     <section id="task-detail" class="task-detail" aria-labelledby="page-name" hidden>
       <p id="task-context" class="task-context"></p>
       <div class="task-detail-actions">
@@ -124,8 +112,8 @@
         </div>
       </section>
     </section>
-    <section id="agents" aria-labelledby="page-name" hidden>
-      <div class="section-title"><h2>タスク別の担当</h2><span class="map-interval" id="map-interval">5 秒ごとに更新</span></div>
+    <section id="progress" aria-labelledby="page-name" hidden>
+      <p class="map-interval" id="map-interval">5 秒ごとに更新</p>
       <div id="agent-map" tabindex="-1"></div>
     </section>
     <section id="history" aria-labelledby="page-name" hidden>

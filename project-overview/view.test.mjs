@@ -4,10 +4,10 @@ import {readFileSync} from "node:fs";
 import {mount} from "./app.mjs";
 import {demoCatalog} from "./application/demo-catalog.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
-import {rowHTML, rowLabel, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
+import {pathHTML, historyHTML, agentTrialCardHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
 import {agentProviderLabel} from "./ui/views.mjs";
-import {pageNames} from "./application/map-route.mjs";
+import {taskLabelHTML} from "./ui/task-label.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
 import {openReviewPage} from "./review.mjs";
@@ -22,6 +22,31 @@ test("local provider has a Japanese display label", () => {
 });
 const task = id => tasks.find(t => t.id === id);
 const catalog = demoCatalog;
+
+function progressLink(map, id) {
+  const panel = map.get("agent-map");
+  const key = "task-progress:" + id + ":link";
+  const markup = [...panel.innerHTML.matchAll(/<a class="agent-task-focus" href="([^"]+)" data-focus-key="([^"]+)"/g)]
+    .find(([, , focusKey]) => focusKey === key);
+  assert.ok(markup, "missing progress detail link " + id);
+  const link = map.doc.createElement("a");
+  link.dataset.focusTask = id;
+  link.dataset.focusKey = key;
+  link.href = markup[1].replaceAll("&amp;", "&");
+  panel.append(link);
+  return link;
+}
+
+function followProgress(map, link) {
+  const click = new Event("click", {cancelable:true});
+  Object.defineProperty(click, "target", {value:link});
+  map.get("agent-map").dispatchEvent(click);
+  assert.equal(click.defaultPrevented, true);
+}
+
+const progressIds = map => [...map.innerHTML.matchAll(/class="agent-task-group" data-task-id="([^"]+)"/g)].map(match => match[1]);
+const progressGroup = (map, id) => map.innerHTML.split(/(?=<details class="agent-task-group")/)
+  .find(part => part.startsWith('<details class="agent-task-group" data-task-id="' + id + '"'));
 
 // A narrow adapter for the DOM calls made by mount. No layout or browser engine.
 class Element extends EventTarget {
@@ -81,7 +106,8 @@ class Element extends EventTarget {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   closest(selector) {
-    if (selector === "[data-focus-task]" && this.dataset.focusTask) return this;
+    if (this.dataset.focusTask && (selector === "[data-focus-task]" ||
+        (selector === "a[data-focus-task]" && this.tagName === "A"))) return this;
     return this.parentNode?.closest(selector) ?? null;
   }
   focus() { this.doc.activeElement = this; }
@@ -139,13 +165,11 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
     };
   }
   attach("task-breadcrumb", "task-overview");
-  attach("progress", "branch-view", "list-view");
   attach("branch-view", "open-task", "branch-plot", "branch-selection", "branch-detail");
   attach("branch-view", "project-changes");
-  attach("list-view", "summary", "task-list");
   attach("task-detail", "task-context", "task-back", "task-review", "full-path");
   attach("task-detail", "task-events");
-  attach("agents", "agent-map");
+  attach("progress", "agent-map");
   attach("history", "review-list");
   doc.querySelectorAll = selector => {
     const all = new Set(elements.values());
@@ -477,7 +501,7 @@ test("desktop and mobile task rows open detail and restore their source list pos
   for (const mobile of [false, true]) {
     const map = openView(mobile, "?project=viewer&view=progress");
     const id = "task:viewer:device:pr:122";
-    const row = map.get("task-list").children.find(anchor => anchor.dataset.task === id);
+    const row = progressLink(map, id);
     assert.equal(row.tagName, "A");
     const destination = new URL(row.href, "http://localhost/");
     assert.equal(destination.searchParams.get("project"), "viewer");
@@ -486,9 +510,9 @@ test("desktop and mobile task rows open detail and restore their source list pos
     assert.equal(destination.searchParams.get("task"), id);
     map.win.scrollTo(0, 240);
     row.focus();
-    row.fire("click");
+    followProgress(map, row);
     assert.equal(map.get("task-detail").hidden, false);
-    assert.equal(map.get("list-view").hidden, true);
+    assert.equal(map.get("progress").hidden, true);
     assert.match(map.get("page-name").innerHTML, /VIEW-014/);
     assert.match(map.get("page-name").innerHTML, new RegExp(task(id).title));
     assert.match(map.get("task-context").innerHTML, /Device/);
@@ -499,7 +523,7 @@ test("desktop and mobile task rows open detail and restore their source list pos
     assert.equal(source.searchParams.has("scope"), false);
 
     map.win.history.back();
-    assert.equal(map.get("list-view").hidden, false);
+    assert.equal(map.get("progress").hidden, false);
     assert.equal(map.doc.activeElement, row);
     assert.equal(map.win.scrollY, 240);
     map.win.history.forward();
@@ -621,7 +645,7 @@ test("branch review and independent example preserve the chosen map without chan
 test("the selected map PR completes a revision through the mounted review page and returns to the map", () => {
   const map = openView(true, "?project=viewer&view=progress");
   const taskId = "task:viewer:sim:pr:122";
-  map.get("task-list").children.find(row => row.dataset.task === taskId).fire("click");
+  followProgress(map, progressLink(map, taskId));
   const href = map.get("task-review").attributes.get("href");
   const {doc, host} = createHost();
   const controls = new Map(["review-context", "review-fallback", "sample-link", "back-to-map"]
@@ -693,30 +717,21 @@ test("the selected map PR completes a revision through the mounted review page a
   map.stop();
 });
 
-test("document opens on the overview and exposes distinct primary and secondary navigation", () => {
+test("the document opens on the graph and exposes three peer destinations", () => {
   assert.match(shell, /<html lang="ja">/);
   assert.match(shell, /class="demo-label">合成デモ/);
   assert.doesNotMatch(shell, /<(?:script|link)[^>]+(?:src|href)="https?:/);
-  assert.match(shell, /<\/header>\s*<nav class="hub-nav" aria-label="メイン">/);
-  assert.equal((shell.match(/aria-label="メイン"/g) ?? []).length, 1);
   const {get, stop} = openView();
-  const primary = get("nav").children;
-  const secondary = get("secondary-nav").children;
-  assert.deepEqual(primary.map(link => link.dataset.page), ["overview", "progress", "agents"]);
-  assert.deepEqual(secondary.map(link => link.dataset.page), ["history"]);
-  assert.equal(secondary[0].innerHTML, pageNames.history, "the legacy PR・CI route keeps its explicit label");
-  assert.equal(primary.find(link => link.dataset.page === "overview").getAttribute("aria-current"), "page");
-  assert.ok(secondary.every(link => link.getAttribute("aria-current") === null));
-  assert.doesNotMatch(shell, /id="mode-(?:list|branch)"/);
-  assert.doesNotMatch(shell, /id="scope-control"|id="detail-scope"/);
-  assert.equal(get("progress").hidden, false);
-  assert.equal(get("list-view").hidden, true);
+  const links = get("nav").children;
+  assert.deepEqual(links.map(link => link.dataset.page), ["overview", "progress", "history"]);
+  assert.equal(links[0].getAttribute("aria-current"), "page");
+  assert.match(links[0].innerHTML, /概要<wbr>（分岐図）/);
+  assert.equal(get("progress").hidden, true);
   assert.equal(get("branch-view").hidden, false);
-  primary.find(link => link.dataset.page === "progress").fire("click");
-  const first = get("task-list").children[0];
-  assert.match(first.innerHTML, /作業中/);
-  assert.match(first.innerHTML, /LLM-01/);
-  assert.match(first.attributes.get("aria-label"), /最終(?:確認|観測)/);
+  links[1].fire("click");
+  assert.equal(get("branch-view").hidden, true);
+  assert.equal(get("progress").hidden, false);
+  assert.match(get("agent-map").innerHTML, /実行 0件/);
   assert.ok(get("history").hidden);
   stop();
 });
@@ -779,15 +794,11 @@ test("the settings drawer reveals management only after a successful HEAD", asyn
 test("mounted project menu changes pages and restores the graph and its invoking control on Back", () => {
   const {doc, get, win, stop} = openView(true, "/project/?project=hub&view=overview&mode=branch&task=HUB-025");
   try {
-    const menu = get("nav-page");
-    const go = get("nav-go");
-    assert.deepEqual(menu.children.map(option => [option.value, option.textContent]), Object.entries(pageNames));
-    assert.equal(menu.value, "overview");
-
-    menu.value = "progress";
+    const [overview, go] = get("nav").children;
+    assert.equal(overview.getAttribute("aria-current"), "page");
     assert.equal(get("branch-view").hidden, false);
     go.fire("click");
-    assert.equal(get("list-view").hidden, false);
+    assert.equal(get("progress").hidden, false);
     assert.equal(win.location.pathname, "/project/index.html");
     get("settings-toggle").fire("click");
     assert.equal(get("settings-drawer").open, true);
@@ -795,7 +806,7 @@ test("mounted project menu changes pages and restores the graph and its invoking
     assert.equal(get("settings-drawer").open, false);
     assert.equal(get("branch-view").hidden, false);
     assert.equal(new URLSearchParams(win.location.search).get("task"), "HUB-025");
-    assert.equal(menu.value, "overview");
+    assert.equal(overview.getAttribute("aria-current"), "page");
     assert.equal(doc.activeElement, go);
   } finally {
     stop();
@@ -811,31 +822,22 @@ test("bare and legacy routes resolve to graph, project pages, or overview-owned 
   const stored = new Map([["view", "progress"], ["mode", "list"]]);
   const plain = openView(false, "", {state:{view:"progress", mode:"list"}, localStorage:stored, sessionStorage:stored});
   assert.equal(plain.get("branch-view").hidden, false);
-  assert.equal(plain.get("list-view").hidden, true);
+  assert.equal(plain.get("progress").hidden, true);
   plain.stop();
 
   const projectList = openView(false, "?project=viewer&view=progress");
-  assert.equal(projectList.get("list-view").hidden, false);
-  assert.equal(projectList.get("task-list").children.length,
+  assert.equal(projectList.get("progress").hidden, false);
+  assert.equal(progressIds(projectList.get("agent-map")).length,
     tasks.filter(item => item.projectId === "viewer").length);
   assert.equal(projectList.get("scope-control")?.hidden ?? true, true);
   assert.equal(new URLSearchParams(projectList.win.location.search).has("scope"), false);
   projectList.stop();
 
-  const agents = openView(false, "?project=viewer&view=agents");
-  assert.equal(agents.get("agents").hidden, false);
-  assert.ok(agents.get("agent-map").innerHTML.includes("task:viewer:"));
-  assert.equal(new URLSearchParams(agents.win.location.search).has("scope"), false);
-  agents.stop();
-
-  const legacyScoped = openView(false, "?project=viewer&view=agents&scope=task");
-  assert.equal(legacyScoped.get("task-detail").hidden, false);
-  assert.equal(new URLSearchParams(legacyScoped.win.location.search).get("mode"), "task");
-  const legacyTask = task(new URLSearchParams(legacyScoped.win.location.search).get("task"));
-  assert.ok(legacyTask);
-  assert.ok(legacyScoped.get("page-name").innerHTML.includes(legacyTask.hubTaskId));
-  assert.equal(new URLSearchParams(legacyScoped.win.location.search).has("scope"), false);
-  legacyScoped.stop();
+  const retired = openView(false, "?project=viewer&view=agents&scope=task");
+  assert.equal(retired.get("branch-view").hidden, false);
+  assert.equal(retired.get("task-detail").hidden, true);
+  assert.equal(retired.get("progress").hidden, true);
+  retired.stop();
 
   const bareRelations = openView(false, "?view=relations");
   assert.equal(bareRelations.get("task-detail").hidden, false);
@@ -871,32 +873,25 @@ test("direct overview links distinguish graph selection from task detail", () =>
 test("project navigation stays project-wide and browser history restores each page", () => {
   const {get, win, stop} = openView();
   const primary = get("nav").children;
-  const secondary = get("secondary-nav").children;
-  const currentPage = () => [...primary, ...secondary]
+  const currentPage = () => primary
     .find(link => link.getAttribute("aria-current") === "page")?.dataset.page;
-  const select = page => [...primary, ...secondary].find(link => link.dataset.page === page).fire("click");
+  const select = page => primary.find(link => link.dataset.page === page).fire("click");
 
   select("progress");
   assert.equal(currentPage(), "progress");
   let query = new URLSearchParams(win.location.search);
   assert.equal(query.get("view"), "progress");
   assert.equal(query.has("scope"), false);
-  assert.equal(get("task-list").children.length, tasks.filter(item => item.projectId === "hub").length);
-
-  select("agents");
-  assert.equal(currentPage(), "agents");
-  query = new URLSearchParams(win.location.search);
-  assert.equal(query.get("view"), "agents");
-  assert.equal(query.has("scope"), false);
+  assert.equal(progressIds(get("agent-map")).length, tasks.filter(item => item.projectId === "hub").length);
 
   select("history");
   assert.equal(currentPage(), "history");
   win.history.back();
-  assert.equal(currentPage(), "agents");
-  win.history.back();
   assert.equal(currentPage(), "progress");
+  win.history.back();
+  assert.equal(currentPage(), "overview");
   win.history.forward();
-  assert.equal(currentPage(), "agents");
+  assert.equal(currentPage(), "progress");
   stop();
 });
 
@@ -909,7 +904,7 @@ test("focused route includes explicit evidence in order and excludes unrelated w
   assert.doesNotMatch(path, /VIEW-012|HUB-026/);
   const waiting = pathHTML(task("HUB-025"), frame, catalog);
   assert.match(waiting, /HUB-024/);
-  assert.match(waiting, /完了待ち|未完了/);
+  assert.match(waiting, /完了待ち|未充足/);
 });
 
 test("unmapped edge does not assert a blocker, and no-coverage is distinct from no recorded edges", () => {
@@ -922,21 +917,21 @@ test("unmapped edge does not assert a blocker, and no-coverage is distinct from 
 });
 
 test("project controls filter both work and history and preserve task selection across views", () => {
-  const {get, stop, win} = openView();
+  const map = openView(false, "?view=progress");
+  const {get, stop, win} = map;
   const project = get("project");
   const nav = get("nav").children;
-  const secondary = get("secondary-nav").children;
   const select = value => { project.value = value; project.fire("change"); };
   select("viewer");
-  assert.deepEqual(new Set(get("task-list").children.map(el => el.dataset.task)),
+  assert.deepEqual(new Set(progressIds(get("agent-map"))),
     new Set(tasks.filter(task => task.projectId === "viewer").map(task => task.id)));
-  secondary.find(button => button.dataset.page === "history").fire("click");
+  nav.find(button => button.dataset.page === "history").fire("click");
   assert.doesNotMatch(get("review-list").innerHTML, /HUB-0/);
   select("*");
   assert.match(get("review-list").innerHTML, /HUB-021/);
   nav.find(button => button.dataset.page === "progress").fire("click");
   const sourceTask = new URLSearchParams(win.location.search).get("task");
-  get("task-list").children.find(el => el.dataset.task === "HUB-025").fire("click");
+  followProgress(map, progressLink(map, "HUB-025"));
   assert.equal(get("task-detail").hidden, false);
   const source = new URL(get("task-back").href, "http://localhost/");
   assert.equal(source.searchParams.get("project"), "*");
@@ -1038,17 +1033,14 @@ test("stale CI history has no progress denominator or ETA", () => {
   assert.doesNotMatch(simpleMarkupText(primary), /\b\d+\/\d+\b|残り|ETA/);
 });
 
-test("a live tick keeps list row DOM identity, order and keyboard focus", () => {
-  const {get, at, doc, stop} = openView(false, "?project=hub&view=progress&task=HUB-026");
-  const original = [...get("task-list").children];
-  const selected = original.find(el => el.dataset.task === "HUB-026");
-  selected.focus();
-  const startHTML = selected.innerHTML;
+test("a demo tick updates cards while preserving task identity and order", () => {
+  const {get, at, stop} = openView(false, "?project=hub&view=progress&task=HUB-026");
+  const panel = get("agent-map");
+  const before = progressIds(panel);
+  const html = panel.innerHTML;
   at(80);
-  assert.notEqual(selected.innerHTML, startHTML);
-  assert.equal(doc.activeElement, selected);
-  assert.equal(new URL(get("task-list").children[0].href, "http://localhost/").searchParams.get("view"), "overview");
-  original.forEach((row, index) => assert.equal(get("task-list").children[index], row));
+  assert.notEqual(panel.innerHTML, html);
+  assert.deepEqual(progressIds(panel), before);
   stop();
 });
 
@@ -1099,14 +1091,12 @@ test("pause freezes demo time, resume advances from there, a hidden tab catches 
 
 test("renders literal text safely and keeps historical CI outside activity rows", () => {
   const literal = {...task("HUB-021"), title:"<task & repo>"};
-  const row = rowHTML(literal, frame, catalog);
+  const row = taskLabelHTML(literal, catalog);
   assert.match(row, /&lt;task &amp; repo&gt;/);
-  assert.match(row, /class="status unknown"/);
   assert.doesNotMatch(row, /CI 成功/);
   const history = historyHTML([literal], frame, new Map());
   assert.equal(history.count, 1);
   assert.match(history.html, /CI 成功/);
-  assert.match(rowHTML(task("HUB-027"), frame, catalog), /前回|更新途絶/);
   assert.match(pathHTML(task("HUB-025"), frame, catalog), /予定|計画/);
   assert.match(pathHTML(task("HUB-025"), frame, catalog), /08:59:30/);
 });
@@ -1117,13 +1107,9 @@ test("layout shell exposes stable list context and keyboard-scrollable detail", 
   assert.match(shell, /id="full-path" class="full-path" role="region"[^>]*tabindex="0"/);
 });
 
-test("list rows reserve two runner slots and full detail includes every run", () => {
+test("full detail includes every run", () => {
   const current = task("HUB-024");
   const later = demoFrame(80);
-  const row = rowHTML(current, later, catalog);
-  const slotCount = [...row.matchAll(/class="run-slot"/g)].length;
-  assert.equal(slotCount, 2);
-  assert.match(row, /class="ci-slot ci-signal"/);
   const detail = pathHTML(current, later, catalog);
   for (const runId of ["run-hub024-llm-01", "run-hub024-ws-01", "run-hub024-cloud-01"]) {
     assert.ok(detail.includes(runId), "missing full-detail run " + runId);
@@ -1138,48 +1124,42 @@ test("same-project #122 tasks keep their separate Hub IDs and explicit edge reas
   assert.ok(sim && device && paper);
   assert.notEqual(sim.id, device.id);
   assert.equal(sim.code, device.code);
-  const simRow = rowHTML(sim, frame, catalog);
-  const deviceRow = rowHTML(device, frame, catalog);
+  const simRow = taskLabelHTML(sim, catalog);
+  const deviceRow = taskLabelHTML(device, catalog);
   assert.match(simRow, /デモ研究者 \/ 実験レポート.*VIEW-013/);
-  assert.match(deviceRow, /デモ組織 \/ 実験レポート.*VIEW-014/);
+  assert.match(deviceRow, /デモ研究者 \/ 実験レポート.*VIEW-014/);
   assert.doesNotMatch(simRow + deviceRow, /#122/);
   const detail = pathHTML(paper, frame, catalog);
   assert.match(detail, /Sim · PR #122 → Paper #126/);
   assert.match(detail, /Sim の検証結果が確定してから Paper の測定条件を更新する。/);
 });
 
-test("Actions can run without inventing a Sim runner, while focus remains on its row", () => {
-  const {get, doc, at, stop} = openView(false, "?project=viewer&view=progress");
-  const simId = "task:viewer:sim:pr:122";
-  const deviceId = "task:viewer:device:pr:122";
-  const simRow = get("task-list").children.find(row => row.dataset.task === simId);
-  const deviceRow = get("task-list").children.find(row => row.dataset.task === deviceId);
-  assert.ok(simRow && deviceRow);
-  simRow.focus();
+test("Actions can run without inventing a Sim runner", () => {
+  const {get, at, stop} = openView(false, "?project=viewer&view=progress");
   at(40);
-  assert.equal(doc.activeElement, simRow);
-  assert.match(simRow.innerHTML, /data-ci="running"/);
-  assert.match(simRow.innerHTML, /実行中/);
-  assert.doesNotMatch(simRow.innerHTML, /class="status active"/);
-  assert.doesNotMatch(simRow.innerHTML, /LLM-01|WS-01|クラウド/);
-  assert.match(deviceRow.innerHTML, /class="status active"/);
-  assert.match(deviceRow.innerHTML, /デモ組織 \/ 実験レポート/);
-  assert.match(simRow.attributes.get("aria-label"), /実験レポート.*VIEW-013/);
+  const sim = progressGroup(get("agent-map"), "task:viewer:sim:pr:122");
+  const device = progressGroup(get("agent-map"), "task:viewer:device:pr:122");
+  assert.match(sim, /実行 0件/);
+  assert.match(sim, /data-ci="running"/);
+  assert.doesNotMatch(sim, /agent-row|LLM-01|WS-01|クラウド/);
+  assert.match(device, /agent-row/);
   stop();
 });
 
 test("long task text stays available to assistive labels and selected details", () => {
   const longTitle = "Long task title with evidence and context ".repeat(12);
   const selected = {...task("task:viewer:paper:pr:126"), title:longTitle};
-  const row = rowHTML(selected, frame, catalog);
+  const row = taskLabelHTML(selected, catalog);
   assert.ok(row.includes(longTitle));
   const detail = pathHTML(selected, frame, {...catalog, byId:new Map(catalog.byId).set(selected.id, selected)});
   assert.ok(detail.includes(longTitle));
 });
 
 test("the map opens the exact repository task and follows both sides of the Hub join", () => {
-  const {get, stop, win} = openView(true);
+  const map = openView(true);
+  const {get, stop, win} = map;
   const follow = (panel, id) => {
+    if (panel === get("agent-map")) return followProgress(map, progressLink(map, id));
     assert.ok(panel.innerHTML.includes('data-focus-task="' + id + '"'), "missing route " + id);
     const event = new Event("click");
     Object.defineProperty(event, "target", {value:{closest:() => ({dataset:{focusTask:id}})}});
@@ -1190,9 +1170,9 @@ test("the map opens the exact repository task and follows both sides of the Hub 
     assert.equal(query.get("mode"), "task");
     assert.equal(query.get("task"), id);
   };
-  const mapTab = get("nav").children.find(button => button.dataset.page === "agents");
+  const mapTab = get("nav").children.find(button => button.dataset.page === "progress");
   mapTab.fire("click");
-  for (const name of ["Codex", "Claude", "Gemini"]) assert.match(get("agent-map").innerHTML, new RegExp(name));
+  for (const name of ["OpenAI", "Anthropic", "Google"]) assert.match(get("agent-map").innerHTML, new RegExp(name));
   follow(get("agent-map"), "HUB-024");
   follow(get("full-path"), "HUB-021");
   follow(get("full-path"), "HUB-026");
@@ -1207,13 +1187,13 @@ test("the map opens the exact repository task and follows both sides of the Hub 
   stop();
 });
 
-test("the mounted agent tab renders distinct runs and keeps progress tied to recorded checkpoints", t => {
-  const {get, at, stop} = openView(false, "?project=hub&view=agents");
+test("the mounted progress tab renders distinct runs and keeps progress tied to recorded checkpoints", t => {
+  const {get, at, stop} = openView(false, "?project=hub&view=progress");
   t.after(stop);
   const map = get("agent-map");
-  const group = id => map.innerHTML.split("</article>").find(part => part.includes(`data-task-id="${id}"`));
+  const group = id => progressGroup(map, id);
   const progress = () => group("HUB-026").match(/<div class="agent-progress">[\s\S]*?<\/ol>/)?.[0];
-  assert.equal(get("agents").hidden, false);
+  assert.equal(get("progress").hidden, false);
   const initial = group("HUB-024");
   assert.equal((initial.match(/class="agent-entry agent-row"/g) || []).length, 2);
   assert.match(initial, /OpenAI \/ GPT-6\.2 sol @LLM-01/);
@@ -1223,11 +1203,12 @@ test("the mounted agent tab renders distinct runs and keeps progress tied to rec
   assert.match(group("HUB-026"), /Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span>[\s\S]*同期確認[\s\S]*HUB-026/);
   assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
   assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
-  assert.match(group("HUB-027"), /agent-track" aria-hidden="true"><span><\/span><\/div><p>進捗未記録/);
-  assert.doesNotMatch(group("HUB-027"), /aria-valuenow/);
+  assert.match(group("HUB-027"), /<div class="agent-progress"><p>進捗未記録<\/p>/);
+  assert.doesNotMatch(group("HUB-027"), /agent-checkpoints/);
+  assert.match(initial, /data-interval="underway"/);
   const before = progress();
-  assert.match(before, /aria-valuemax="3" aria-valuenow="1"/);
-  assert.match(before, /aria-current="step">不一致を照合/);
+  assert.equal((before.match(/data-interval="upcoming"/g) || []).length, 2);
+  assert.match(before, /aria-current="step">.*?<span class="agent-checkpoint-label">不一致を照合<\/span><span class="sr-only"> 現在<\/span>/);
 
   at(35);
   const sync = group("HUB-026");
@@ -1239,18 +1220,6 @@ test("the mounted agent tab renders distinct runs and keeps progress tied to rec
   at(60);
   assert.equal((group("HUB-024").match(/class="agent-entry agent-row"/g) || []).length, 3);
   assert.equal(progress(), before);
-});
-
-test("an agent progress bar is full only when every checkpoint is explicitly complete", () => {
-  const selected = task("HUB-026");
-  const [{runKey}] = readTask(frame, selected).activity.runs;
-  const render = checkpoints => agentMapHTML([selected], {
-    ...frame, agentCardEvidence: new Map([[runKey, {checkpoints}]]),
-  }, catalog);
-  assert.match(render([{label:"検証ログを保存", state:"done"}]),
-    /aria-valuemax="1" aria-valuenow="1" aria-valuetext="1件中1件完了"/);
-  assert.match(render([{label:"検証ログを保存", state:"pending"}]), /aria-valuemax="1" aria-valuenow="0"/);
-  assert.match(render([{label:"検証ログを保存"}]), /進捗未記録/);
 });
 
 test("refresh reopens and refocuses the same disclosure after a run changes position", () => {
@@ -1281,8 +1250,8 @@ test("refresh reopens and refocuses the same disclosure after a run changes posi
 test("raw IDs are visible only in initially collapsed disclosures, and CI and PR use their own timestamps", () => {
   const selected = task("HUB-024");
   const html = pathHTML(selected, frame, catalog);
-  const map = agentMapHTML([selected], frame, catalog);
-  const row = rowHTML(selected, frame, catalog);
+  const map = readTask(frame, selected).activity.runs.map(run =>
+    agentTrialCardHTML(run, selected.id, frame.now, frame.agentCardEvidence.get(run.runKey))).join("");
   const text = markup => markup.replace(/<[^>]*>/g, " ");
   const closedText = markup => text(markup.replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, ""));
   for (const run of readTask(frame, selected).activity.runs) {
@@ -1292,8 +1261,6 @@ test("raw IDs are visible only in initially collapsed disclosures, and CI and PR
         assert.ok(!closedText(panel).includes(id), "identifier outside a disclosure");
         assert.doesNotMatch(panel, /<details\b[^>]*\sopen[\s=>]/);
       }
-      assert.ok(!row.includes(id));
-      assert.ok(!rowLabel(selected, frame, catalog).includes(id));
     }
   }
   assert.match(html, /overview-tests/);

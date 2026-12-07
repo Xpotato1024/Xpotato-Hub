@@ -12,7 +12,7 @@ const esc = value => String(value).replace(/[&<>"']/g, char => ({
 function edgeState(edge) {
   if (edge.certainty !== "confirmed") return "充足不明";
   if (edge.satisfied === true) return "充足";
-  if (edge.satisfied === false) return "未完了";
+  if (edge.satisfied === false) return "未充足";
   return "充足不明";
 }
 
@@ -49,6 +49,9 @@ function related(edge, direction, catalog) {
   const evidence = '<span class="provenance"><strong>根拠:</strong> ' + esc(edge.source) + reason + "</span>";
   const content = identity + '<span class="node-line">' + certainty + state + "</span>" + evidence;
   if (!neighbor) return '<div class="neighbor neighbor-unmapped">' + content + "</div>";
+  if (catalog.visibleIds && !catalog.visibleIds.has(neighbor.id)) {
+    return '<div class="neighbor">' + content + '<span class="provenance">条件外</span></div>';
+  }
   const focusKey = "prerequisite-" + direction + "-" + neighbor.id;
   const label = [direction === "before" ? "先行タスク" : "後続タスク", taskLabelText(neighbor, catalog), certaintyLabel(edge.certainty), edgeState(edge), edge.source, edge.reason].filter(Boolean).join("、");
   return '<button class="neighbor neighbor-button" type="button" data-focus-task="' + esc(neighbor.id) +

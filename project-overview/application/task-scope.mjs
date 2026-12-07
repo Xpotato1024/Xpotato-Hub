@@ -36,7 +36,7 @@ export function taskScope(task, catalog) {
   const owner = repository.value === NONE
     ? {record:null, value:null}
     : relationship(repository.record?.ownerId, false, catalog?.owners);
-  const displayOwner = repository.value === NONE ? catalog?.owners?.get(project.record?.ownerId) : owner.record;
+  const displayOwner = project.record ? catalog?.owners?.get(project.record.ownerId) : owner.record;
   return {owner, repository, project, displayOwner};
 }
 

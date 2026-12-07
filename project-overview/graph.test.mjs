@@ -121,7 +121,7 @@ test("candidate and unknown relations stay distinct and never count as confirmed
 
   const html = pathHTML(task(paperId), frame, catalog, false, renderSelected);
   assert.match(html, /Sim · PR #122 → Paper #126/);
-  assert.match(html, /デモ組織 \/ 実験レポート[\s\S]*VIEW-014/);
+  assert.match(html, /デモ研究者 \/ 実験レポート[\s\S]*VIEW-014/);
   assert.match(html, /候補/);
   assert.match(html, /Sim の検証結果が確定してから Paper の測定条件を更新する。/);
   assert.match(html, /data-focus-task="task:viewer:sim:pr:122"/);

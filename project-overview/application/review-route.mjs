@@ -34,8 +34,7 @@ export function reviewEntry(query, tasks, readRecord) {
   const view = query.get("view");
   const current = query.get("f") === "1" ? readMapRoute(query, tasks, [...demoCatalog.projectsById.values()], demoCatalog) : null;
   const legacySource = task && (project === "*" || included.includes(task.projectId)) &&
-    (view === "overview" || view === "progress" || view === "relations" ||
-      (view === "agents" && query.get("scope") === "task")) ? task : null;
+    (view === "overview" || view === "progress" || view === "relations") ? task : null;
   const source = current ? (current.mode === "task" ? task : null) : legacySource;
   const back = source ? (current ? mapLink(current) : mapLocation(source.id, project, "overview", "task")) : "./index.html";
   const route = source && reviewRoute(source, readRecord(source));
