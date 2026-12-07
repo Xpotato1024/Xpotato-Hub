@@ -7,8 +7,8 @@ export function htmlIfChanged(el, html) {
 function key(node) {
   if (node.nodeType !== 1) return undefined;
   const {detailKey, focusKey, historyKey} = node.dataset;
-  // A run's disclosure carries its identity even when the run moves in the list.
-  const childKey = node.matches(".agent-entry, .run-detail")
+  // A disclosure carries its card's identity even when the card moves in the list.
+  const childKey = node.matches(".task-progress-item, .agent-entry, .run-detail")
     ? node.querySelector(":scope > details[data-detail-key]")?.dataset.detailKey : undefined;
   return detailKey ?? focusKey ?? childKey ?? historyKey;
 }

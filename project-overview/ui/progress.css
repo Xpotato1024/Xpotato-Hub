@@ -280,22 +280,70 @@
   .agent-map, .agent-task-group, .detail-section, .run-detail {
     min-width: 0; overflow-wrap: anywhere;
   }
-  .agent-task-group { border-block-start: 1px solid var(--color-rule); padding-block: .6rem 1rem; }
   .task-progress { max-inline-size: 46rem; }
-  .task-progress summary.task-progress-summary {
-    display: list-item;
-    padding-inline: .25rem;
+  .task-progress-item {
+    --task-title-size: 1.2rem;
+    --task-title-leading: 1.35;
+    --task-title-line: calc(var(--task-title-size) * var(--task-title-leading));
+    --task-first-row: max(var(--spacing-target), var(--task-title-line));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-block-start: 1px solid var(--color-rule);
+    padding-block: .6rem 1rem;
+  }
+  .task-progress-item > * { grid-area: 1 / 1; }
+  .task-progress-item > .agent-task-focus {
+    z-index: 1;
+    place-self: start end;
+    display: grid;
+    place-items: center;
+    inline-size: var(--spacing-target);
+    min-block-size: var(--task-first-row);
+    border-radius: var(--radius-control);
+    color: var(--color-accent);
+  }
+  .task-progress-item > .agent-task-focus:hover { background: var(--color-accent-soft); }
+  .task-progress-item:has(> .agent-task-focus) .task-progress-summary {
+    margin-inline-end: var(--spacing-target);
+  }
+  .task-progress .task-progress-summary,
+  .task-progress .agent-disclosure {
+    display: grid;
+    align-items: start;
+    padding-block: 0;
+    border-radius: var(--radius-control);
+  }
+  .task-progress-summary::-webkit-details-marker,
+  .agent-disclosure::-webkit-details-marker { display: none; }
+  .task-progress .task-progress-summary {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: .35rem;
+    padding-inline: .35rem;
+  }
+  .task-progress-summary > .icon {
+    margin-block-start: calc((var(--task-first-row) - 1.25rem) / 2);
+  }
+  .task-progress :is(.agent-task-focus, .task-progress-summary, .agent-disclosure) > .icon {
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+  }
+  .task-progress details[open] > :is(.task-progress-summary, .agent-disclosure) > .icon {
+    rotate: 90deg;
+  }
+  .task-progress :is(.agent-task-focus, .task-progress-summary, .agent-disclosure):focus-visible {
+    outline-offset: -2px;
   }
   .task-progress-summary .agent-task-heading {
-    display: inline-grid;
-    inline-size: calc(100% - 2rem);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: .2rem;
-    vertical-align: middle;
   }
   .task-progress-summary .hub-task-title {
-    font-size: 1.2rem;
+    /* Give the first line the same center as the controls, even when more lines follow. */
+    padding-block: calc((var(--task-first-row) - var(--task-title-line)) / 2);
+    font-size: var(--task-title-size);
     font-weight: 750;
-    line-height: 1.35;
+    line-height: var(--task-title-leading);
   }
   .trial-markers {
     display: flex; flex-wrap: wrap; align-items: center; gap: .2rem;
@@ -311,21 +359,12 @@
   .trial-marker-empty { color: var(--color-muted); }
   .trial-marker-empty { border-style: dashed; }
   .task-progress-body { padding-block-start: .35rem; }
-  .task-progress-body .agent-task-focus {
-    display: inline-flex;
-    align-items: center;
-    min-block-size: var(--spacing-target);
-    min-inline-size: var(--spacing-target);
-    padding-inline: .25rem;
-    font-size: .85rem;
-    text-underline-offset: .15em;
-  }
   .task-summary-count { color: var(--color-muted); font-size: .78rem; }
-  .agent-task-focus, .neighbor button, button.neighbor {
+  .neighbor button, button.neighbor {
     color: var(--color-accent); font-weight: 650; text-align: start;
     min-height: var(--spacing-target); max-width: 100%;
   }
-  .agent-task-focus:hover, .neighbor button:hover { text-decoration: underline; }
+  .neighbor button:hover { text-decoration: underline; }
   .agent-run-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; margin-block-start: .4rem; }
   .agent-row, .run-detail {
     background: var(--color-paper); border: 1px solid var(--color-rule);
@@ -336,7 +375,14 @@
     gap: .55rem;
     padding: var(--spacing-inset);
   }
-  .agent-identity { line-height: 1.35; }
+  .task-progress .agent-disclosure {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .35rem;
+    font-size: 1rem;
+  }
+  .agent-disclosure:hover > .icon { background: var(--color-accent-soft); }
+  .agent-identity { color: var(--color-ink); line-height: 1.35; }
   .agent-facts { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
   /* Agent checkpoint track */
   .agent-progress {
@@ -510,4 +556,11 @@
     .full-path .stage { padding-inline-start: .75rem; }
     .full-path .selected-node, .agent-row, .run-detail { padding: .4rem; }
   }
+}
+
+.task-progress-summary .hub-task-title .hub-task-id {
+  /* Align the badge's first baseline, lifting its smaller glyphs toward the title's center. */
+  display: inline-grid;
+  max-inline-size: calc(100% - .15em);
+  vertical-align: .22em;
 }

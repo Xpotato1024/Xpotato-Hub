@@ -418,7 +418,7 @@ async function runCase(width, scale) {
     url = currentURL(iframe);
     checkQuery(url, {view: "progress", project: "viewer"}, `${width}/${scale} selected project`, messages);
     checkOmitted(url, ["scope"], `${width}/${scale} selected project`, messages);
-    record(taskRows(doc).every(group => group.localName === "details" && !group.open && group.querySelector(".agent-task-focus")?.href),
+    record(taskRows(doc).every(group => group.localName === "details" && !group.open && group.parentElement.querySelector(".agent-task-focus")?.href),
       "each task has a collapsed disclosure and a detail link", messages);
     record(!visible(doc.querySelector("#scope-control")),
       `${width}/${scale}: progress list still shows the task-scope selector`, messages);
@@ -427,7 +427,7 @@ async function runCase(width, scale) {
 
     const simGroup = taskRows(doc).find(row => row.dataset.taskId === simTask);
     if (simGroup) simGroup.open = true;
-    const simRow = simGroup?.querySelector(".agent-task-focus");
+    const simRow = simGroup?.parentElement.querySelector(".agent-task-focus");
     record(Boolean(simRow), `${width}/${scale}: Sim #122 task row is missing`, messages);
     if (simRow) {
       simRow.scrollIntoView({block: "center"});
@@ -475,7 +475,7 @@ async function runCase(width, scale) {
       await waitForHistory(iframe, "back", sourceListURL, "progress",
         `${width}/${scale} browser Back to source list`, messages);
       doc = iframe.contentDocument;
-      const restoredRow = taskRows(doc).find(row => row.dataset.taskId === simTask)?.querySelector(".agent-task-focus");
+      const restoredRow = taskRows(doc).find(row => row.dataset.taskId === simTask)?.parentElement.querySelector(".agent-task-focus");
       record(sameDocumentURL(currentURL(iframe), sourceListURL),
         `${width}/${scale}: browser Back changed the source list URL`, messages);
       record(doc.activeElement === restoredRow || doc.activeElement?.dataset.focusTask === simTask,

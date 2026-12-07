@@ -194,15 +194,15 @@ try {
       await checkTaskIdentity(identity);
       const action = await page.evaluate(container => {
         const group = document.querySelector(container);
-        const link = group.querySelector('.agent-task-focus');
+        const link = group.parentElement.querySelector('.agent-task-focus');
         const {width, height} = link.getBoundingClientRect();
-        return { open:group.open, action:link.textContent, width, height,
-          smaller:parseFloat(getComputedStyle(link).fontSize) < parseFloat(getComputedStyle(group.querySelector('.hub-task-title')).fontSize),
+        return { open:group.open, action:link.getAttribute('aria-label'), width, height,
+          icon:Boolean(link.querySelector('svg[aria-hidden="true"]')),
           markers:[...group.querySelectorAll('[data-trial-shape]')].map(marker => marker.dataset.trialShape) };
       }, container);
-      assert.ok(action.open && action.action === 'タスク詳細' && action.width >= 44 && action.height >= 44 && action.smaller);
+      assert.ok(action.open && action.action.startsWith('タスク詳細を開く: ') && action.width >= 44 && action.height >= 44 && action.icon);
       assert.deepEqual(action.markers, ['play', 'pause']);
-      await page.click(container + ' .agent-task-focus');
+      await page.click('.task-progress-item:has(> ' + container + ') > .agent-task-focus');
       await checkTaskIdentity({title:'#page-name', scope:'#task-scope', container:'#main'});
       await open(origin + '/project/work.html?view=search&q=HUB-024');
       await page.evaluate(percent => { document.documentElement.style.fontSize = percent + '%'; }, percent);

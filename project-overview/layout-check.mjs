@@ -75,12 +75,16 @@ async function runCase(width, scale) {
     const focusKey = toggle.dataset.focusKey;
     const before = selectedGroup.querySelectorAll(".agent-entry").length;
     const longTask = {...liveTask, title:longTitle};
+    const longModel = "ModelWithAnUnbrokenName".repeat(8);
     const hubTasks = tasks.filter(task => task.projectId === "hub")
       .map(task => task.id === longTask.id ? longTask : task);
-    const links = new Map(groups.map(group => [group.dataset.taskId, group.querySelector(".agent-task-focus").href]));
+    const links = new Map(groups.map(group => [group.dataset.taskId, group.parentElement.querySelector(".agent-task-focus").href]));
     updatePanel(map, taskProgressHTML(hubTasks, {
       now:tick.now, renderTaskLabel:task => taskLabelHTML(task, catalog),
-      runsForTask:task => readTask(tick, task).activity.runs.map(run => ({run, evidence:tick.agentCardEvidence.get(run.runKey)})),
+      runsForTask:task => readTask(tick, task).activity.runs.map(run => ({
+        run, evidence:task === longTask ? {...tick.agentCardEvidence.get(run.runKey), model:longModel} :
+          tick.agentCardEvidence.get(run.runKey),
+      })),
       taskDetailHref:task => links.get(task.id),
     }));
     await paint(win);
@@ -92,12 +96,18 @@ async function runCase(width, scale) {
     record(refreshed.open && doc.activeElement?.dataset.focusKey === focusKey && doc.activeElement.closest("details").open,
       "refresh preserved both disclosures and keyboard focus");
     record(refreshed.querySelector(".hub-task-title").textContent.includes(longTitle), "long title is present");
+    const id = refreshed.querySelector(".hub-task-id");
+    record(id.textContent === longTask.id && id.scrollWidth <= id.clientWidth + 1, "complete task ID is visible");
+    const identity = refreshed.querySelector(".agent-identity");
+    record(identity.textContent.includes(longModel) && identity.scrollWidth <= identity.clientWidth + 1,
+      "long agent identity wraps without overflow");
     record(map.scrollWidth <= map.clientWidth + 1 && doc.documentElement.scrollWidth <= viewport + 1, "progress fits viewport");
-    for (const target of [...summaries.map(summary => one('[data-focus-key="' + summary.dataset.focusKey + '"]')), ...all("#nav a")]) {
+    for (const target of all(".task-progress-summary, .agent-task-focus, .agent-disclosure, #nav a")) {
+      if (!target.getClientRects().length) continue;
       const box = rect(target);
       record(box.width >= 44 && box.height >= 44, "progress target under 44px");
     }
-    refreshed.querySelector(".agent-task-focus").click();
+    refreshed.parentElement.querySelector(".agent-task-focus").click();
     await paint(win);
     const fullPath = one("#full-path"), selected = one("#full-path .selected-node");
     const selectedTitle = one("#page-name");
@@ -155,7 +165,7 @@ async function checkDesktopDetail() {
     await waitForProgress(doc);
     const group = doc.querySelector('#agent-map [data-task-id="HUB-024"]');
     group.open = true;
-    group.querySelector(".agent-task-focus").click();
+    group.parentElement.querySelector(".agent-task-focus").click();
     await paint(iframe.contentWindow);
     const detail = doc.querySelector("#full-path");
     const rows = [...detail.querySelectorAll(".neighbor")];

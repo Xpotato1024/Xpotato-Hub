@@ -125,7 +125,7 @@ const fit = async () => {
 
 try {
   await preparePage();
-  for (const width of [1280, 320]) {
+  for (const width of [1280, 390, 320]) {
     await page.setViewportSize({width, height:900});
     await open("/project/?project=hub&task=HUB-024");
     await visible('[data-branch-task="HUB-024"]');
@@ -178,6 +178,7 @@ try {
     await visible("#agent-map .task-progress-summary");
     const progress = page.locator('#agent-map [data-task-id="HUB-024"]');
     const summary = progress.locator(":scope > summary");
+    const detailLink = progress.locator("..").getByRole("link", {name:"タスク詳細を開く: 進行パネル"});
     const noRun = page.locator('#agent-map [data-task-id="HUB-025"]');
     assert.equal(await noRun.getByRole("img", {name:"実行の記録はありません"}).isVisible(), true);
     await noRun.locator(":scope > summary").press("Space");
@@ -189,15 +190,58 @@ try {
       nodes.map(node => node.dataset.trialShape)), ["play", "pause"]);
     assert.doesNotMatch(await summary.textContent(), /実行 2件/);
     assert.equal(await progress.locator(".agent-entry").first().isVisible(), false);
-    assert.equal(await progress.locator(".agent-task-focus").isVisible(), false);
+    const titleLayout = () => detailLink.evaluate(link => {
+      const summary = link.parentElement.querySelector(".task-progress-summary");
+      const title = summary.querySelector(".hub-task-title");
+      const id = title.querySelector(".hub-task-id");
+      const target = link.getBoundingClientRect(), heading = title.getBoundingClientRect();
+      const badge = id.getBoundingClientRect(), disclosure = summary.getBoundingClientRect();
+      const chevron = summary.firstElementChild.getBoundingClientRect();
+      return {width:target.width, height:target.height, titleX:heading.x, titleOffset:heading.top - target.top,
+        disclosureWidth:disclosure.width, disclosureHeight:disclosure.height,
+        separated:disclosure.right <= target.left && chevron.right <= heading.left && heading.right <= target.left,
+        atEdge:target.right === link.parentElement.getBoundingClientRect().right,
+        fits:badge.left >= heading.left && badge.right <= heading.right + 1 && id.scrollWidth <= id.clientWidth + 1};
+    });
+    const closedTitle = await titleLayout();
+    assert.ok(closedTitle.width >= 44 && closedTitle.height >= 44 && closedTitle.disclosureWidth >= 44 &&
+      closedTitle.disclosureHeight >= 44 && closedTitle.separated && closedTitle.atEdge &&
+      closedTitle.titleOffset === 0 && closedTitle.fits, JSON.stringify(closedTitle));
     await summary.press("Enter");
+    assert.deepEqual(await titleLayout(), closedTitle);
     assert.equal(await progress.locator(".agent-entry").count(), 2);
     await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
     const connector = progress.locator('.agent-checkpoint-line[data-interval="underway"]').first();
     assert.equal(await connector.evaluate(node => getComputedStyle(node).getPropertyValue("--checkpoint-fill").trim()), "50%");
     const technical = progress.locator(".agent-entry details summary").first();
+    const card = progress.locator(".agent-entry").first();
+    const expanded = card.locator(".agent-expanded");
+    const agentLayout = await technical.evaluate(node => {
+      const identity = node.querySelector(".agent-identity").getBoundingClientRect();
+      const chevron = node.querySelector("svg").getBoundingClientRect();
+      const target = node.getBoundingClientRect();
+      return {width:target.width, height:target.height, gap:chevron.left - identity.right,
+        inset:target.right - chevron.right, rowOffset:Math.abs((chevron.top + chevron.bottom - identity.top - identity.bottom) / 2)};
+    });
+    assert.ok(agentLayout.width >= 44 && agentLayout.height >= 44 && agentLayout.gap >= 0 &&
+      Math.abs(agentLayout.inset) <= 1 && agentLayout.rowOffset <= 1, JSON.stringify(agentLayout));
+    await technical.focus();
+    assert.equal(await technical.evaluate(node => node.matches(":focus-visible") &&
+      getComputedStyle(node).outlineStyle !== "none"), true);
+    assert.equal(await expanded.isVisible(), false);
+    assert.equal(await card.locator(".agent-facts").isVisible(), true);
+    assert.equal(await card.locator(".agent-checkpoints").isVisible(), true);
+    const closedChevron = await technical.locator("svg").evaluate(node => getComputedStyle(node).rotate);
     await technical.press("Space");
     assert.equal(await technical.evaluate(node => node.parentElement.open), true);
+    assert.equal(await expanded.isVisible(), true);
+    assert.equal(await technical.locator("svg").evaluate(node => getComputedStyle(node).rotate), "90deg");
+    await technical.press("Enter");
+    assert.equal(await expanded.isVisible(), false);
+    assert.equal(await technical.locator("svg").evaluate(node => getComputedStyle(node).rotate), closedChevron);
+    assert.equal(await card.locator(".agent-facts").isVisible(), true);
+    assert.equal(await card.locator(".agent-checkpoints").isVisible(), true);
+    await technical.press("Space");
     const ci = progress.locator(".ci-disclosure");
     const ciSummary = ci.locator("summary");
     assert.match(await ciSummary.getAttribute("aria-label"), /PR #24.*CI検証中.*ジョブ完了 1\/5.*残り約\d+分.*CI の詳細/);
@@ -236,11 +280,18 @@ try {
   await idText("#agent-map", "VIEW-013");
   assert.equal(await page.locator("#agent-map .github-project-mark").count(), 0);
   assert.equal(new URL(page.url()).searchParams.get("owner"), "fixture-person");
-  await page.locator("#agent-map .task-progress-summary").press("Enter");
-  await page.locator(".agent-task-focus").press("Enter");
+  const collapsed = page.locator("#agent-map .agent-task-group");
+  const closedLink = page.locator(".agent-task-focus");
+  await closedLink.focus();
+  assert.equal(await closedLink.evaluate(node => node.matches(":focus-visible") &&
+    getComputedStyle(node).outlineStyle !== "none"), true);
+  await closedLink.locator("svg").click();
   await visible("#task-detail");
   assert.equal(await page.locator("#full-path .neighbor").filter({hasText:"条件外"}).count(), 2);
   assert.equal(await page.locator("#full-path button.neighbor").count(), 0);
+  await page.locator("#task-back").press("Enter");
+  assert.equal(await collapsed.evaluate(node => node.open), false);
+  assert.equal(await closedLink.evaluate(node => node === document.activeElement), true);
 
   await open("/project/index.html?f=1&view=progress&model=GPT-6.2+sol&role=テスト");
   await visible("#no-filter-results");
@@ -258,14 +309,15 @@ try {
   assert.equal(await filtered.locator(".agent-entry").count(), 1);
   assert.deepEqual(await filtered.locator(".ci-evidence [data-ci]").first().getAttribute("data-ci"), "running");
   const filteredURL = page.url();
-  await filtered.locator(".agent-task-focus").press("Enter");
+  const filteredLink = filtered.locator("..").locator(".agent-task-focus");
+  await filteredLink.press("Enter");
   await visible("#task-detail");
   assert.equal(await page.locator("#full-path .run-detail").count(), 2);
   assert.equal(new URL(page.url()).searchParams.get("role"), null);
   assert.equal(new URL(page.url()).searchParams.get("owner"), "fixture-org");
   await page.locator("#task-back").press("Enter");
   assert.equal(page.url(), filteredURL);
-  assert.equal(await filtered.locator(".agent-task-focus").evaluate(node => document.activeElement === node), true);
+  assert.equal(await filteredLink.evaluate(node => document.activeElement === node), true);
   await open("/project/index.html?f=1&view=history&ci=failure&review=changes");
   await visible("#review-list .history-task");
   assert.equal(await page.locator("#review-list .history-row").count(), 1);
@@ -340,7 +392,7 @@ try {
     await page.keyboard.press("Escape");
   }
   assert.deepEqual(errors, []);
-  console.log("Edge: 1280 CSS px / 100%, 320 CSS px / 200%; graph, progress, PR/CI, search, Attention, Projects, management and task details");
+  console.log("Edge: 1280 and 390 CSS px / 100%, 320 CSS px / 200%; graph, progress, PR/CI, search, Attention, Projects, management and task details");
 } catch (error) {
   console.error("Edge URL:", page.url(), "browser errors:", JSON.stringify(errors));
   throw error;

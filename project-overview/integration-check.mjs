@@ -17,7 +17,7 @@ function selectByTask(doc, id) {
   const group = doc.querySelector('#agent-map [data-task-id="' + CSS.escape(id) + '"]');
   if (!group) return null;
   group.open = true;
-  return group.querySelector(".agent-task-focus");
+  return group.parentElement.querySelector(".agent-task-focus");
 }
 
 function externalResources(win) {
