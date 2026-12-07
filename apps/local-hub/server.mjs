@@ -9,12 +9,40 @@ import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
 import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
+import { providerIds, renderProviderOnboarding } from '../../project-overview/ui/provider-onboarding-status.mjs';
+import { validId } from '../local-runner/protocol.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
 const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', repositoryRoot));
 
 const reviewMount = '/local-review';
+const providerTargetId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u;
+
+function enrolledProviderTargets(targets) {
+  const enrolled = new Map();
+  for (const target of targets) {
+    const { runnerId, endpointId, profileId } = target ?? {};
+    if (!validId(runnerId) || typeof endpointId !== 'string' || !providerTargetId.test(endpointId) ||
+        typeof profileId !== 'string' || !providerTargetId.test(profileId)) continue;
+    enrolled.set(JSON.stringify([runnerId, endpointId, profileId]), { runnerId, endpointId, profileId });
+  }
+  return [...enrolled.values()];
+}
+
+function readProviderResults(target, read) {
+  if (typeof read !== 'function') return [];
+  return providerIds.flatMap(provider => {
+    try {
+      const scope = Object.freeze({ ...target, provider });
+      const result = read(scope);
+      if (!result || !Object.keys(scope).every(key => Object.hasOwn(result, key) && result[key] === scope[key])) return [];
+      return [{ provider, installation: result.installation, account: result.account }];
+    } catch {
+      return [];
+    }
+  });
+}
 
 function localSourceCatalog(tasks) {
   const ids = new Map();
@@ -36,8 +64,10 @@ function localSourceCatalog(tasks) {
 
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake,
+  readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservation,
 } = {}) {
+  // 起動側だけが対象を指定する。同期 reader が現行の登録・承認と観測の有効期限を照合する。
+  const providerTargets = enrolledProviderTargets(providerStateTargets);
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
   let writing = false;
@@ -158,7 +188,13 @@ export function createServer(dataPath = defaultDataPath, {
         const [filename, type] = url.pathname === '/management'
           ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];
         if (url.pathname === '/management') res.setHeader('X-Hub-Local-Management', 'available');
-        return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, filename)), `${type}; charset=utf-8`);
+        if (req.method === 'HEAD') return reply(200, '', `${type}; charset=utf-8`);
+        const asset = await readFile(resolve(publicPath, filename), 'utf8');
+        const body = url.pathname === '/management' ? asset.replace('<!-- provider-onboarding-status -->', () =>
+          renderProviderOnboarding(providerTargets.map(target => ({
+            target, results: readProviderResults(target, readProviderObservation),
+          })))) : asset;
+        return reply(200, body, `${type}; charset=utf-8`);
       }
       if (url.pathname === '/api/tasks' && req.method === 'GET') {
         res.setHeader('X-Hub-Local-Management', 'available');

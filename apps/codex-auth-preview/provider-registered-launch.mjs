@@ -123,7 +123,7 @@ export async function startRegisteredProviderPreview({
         }
       },
     }, {
-      inspectPath,
+      inspectPath, clock, observeRechecks: true,
       fetch() { throw unavailable(); },
     });
     preview = authPreview({
@@ -148,7 +148,9 @@ export async function startRegisteredProviderPreview({
     const listening = once(server, 'listening');
     server.listen({ host, port });
     await listening;
-    return Object.freeze({ address: Object.freeze(server.address()), stop });
+    return Object.freeze({ address: Object.freeze(server.address()), stop,
+      readProviderObservation: coordinator.readProviderObservation,
+    });
   } catch {
     await stop();
     throw unavailable();

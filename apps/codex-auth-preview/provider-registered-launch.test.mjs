@@ -10,6 +10,7 @@ import { isAbsolute, join, parse } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 import test from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
+import { PROVIDER_OBSERVATION_MAX_AGE_MS } from '../local-runner/provider-observations.mjs';
 import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
 import { openHub } from '../local-runner/storage.mjs';
 import { createRunnerServer, runnerRequest } from '../local-runner/transport.mjs';
@@ -125,7 +126,7 @@ async function fixture(t, disk = false) {
       sideEffects.executableReads++;
       return executable;
     },
-    verifyExistingExecutable: input => input.executablePath === executable && input.release === release,
+    verifyExistingExecutable: input => !state.cliUnverified && input.executablePath === executable && input.release === release,
   };
   const approval = operation => ({
     scope: { ...identity, provider: release.provider, version: release.version, digest: release.digest, operation },
@@ -243,7 +244,10 @@ for (const disk of [false, true]) {
       const expired = Date.parse(new X509Certificate(config.runnerTls.cert).validTo);
       await assert.rejects(startRegisteredProviderPreview(config, { ...options, clock: () => expired }), launchError);
     }
-    const { send } = await start(t, config, options);
+    const { preview, send } = await start(t, config, options);
+    const { readProviderObservation } = preview;
+    const target = { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile',
+      provider: release.provider };
     assert.deepEqual((await send(setupPath + 'plan')).body, { error: 'owner-session-required' });
     assert.equal((await send('/api/session', { key: config.key }, undefined,
       { 'Tailscale-User-Login': 'other@example.invalid' })).status, 403);
@@ -268,16 +272,46 @@ for (const disk of [false, true]) {
       assert.equal((await send(route, undefined, cookie)).status, 404);
     }
     assert.equal(sideEffects.probes, 0);
+    assert.equal(readProviderObservation(target), null);
+    state.time = options.clock();
+    const checkedAt = state.time;
     assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+    const expectedObservation = {
+      ...target, version, installation: 'installed', installationObservedAtMs: checkedAt,
+      account: 'account-verified', accountObservedAtMs: checkedAt,
+    };
+    assert.deepEqual(readProviderObservation(target), expectedObservation);
+    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+    assert.deepEqual(readProviderObservation(target), expectedObservation);
+    state.sid = 'S-1-5-21-2000';
+    assert.equal(readProviderObservation(target), null);
+    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
+    state.sid = config.expectedExecution.executionIdentity;
     state.trusted = false;
+    assert.equal(readProviderObservation(target), null);
     assert.equal((await send(setupPath + 'recheck', undefined, cookie)).status, 403);
     state.trusted = true;
     state.grantTrusted = false;
+    assert.equal(readProviderObservation(target), null);
     assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
     state.grantTrusted = true;
+    assert.deepEqual(readProviderObservation(target), expectedObservation);
+    state.cliUnverified = true;
+    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
+    assert.equal(readProviderObservation(target), null);
+    state.cliUnverified = false;
+    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+    assert.deepEqual(readProviderObservation(target), expectedObservation);
+    if (!disk) {
+      state.time += PROVIDER_OBSERVATION_MAX_AGE_MS;
+      assert.equal(readProviderObservation(target), null);
+      assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+      assert.equal(readProviderObservation(target).account, 'account-verified');
+    }
     hub.revoke(config.expectedIdentity.runnerId);
+    assert.equal(readProviderObservation(target), null);
     assert.deepEqual((await send(setupPath + 'plan', undefined, cookie)).body, { state: 'setup-unavailable' });
-    assert.equal(sideEffects.probes, 1);
+    assert.equal(sideEffects.probes, disk ? 3 : 4);
   });
 }
 
@@ -327,4 +361,6 @@ test('stop cancels a native status probe before the preview closes', {
   assert.equal(await state.killedProbe.promise, 'SIGKILL');
   const result = await recheck;
   assert.notEqual(result.body?.state, 'account-verified');
+  const { runnerId, endpointId, profileId } = config.expectedIdentity;
+  assert.equal(preview.readProviderObservation({ runnerId, endpointId, profileId, provider: release.provider }), null);
 });

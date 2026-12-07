@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { open, readdir } from 'node:fs/promises';
 import { dirname, join, parse } from 'node:path';
+import { createProviderObservationStore, PROVIDER_OBSERVATION_MAX_AGE_MS } from '../local-runner/provider-observations.mjs';
 import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
 import { createProviderSetupRuntime } from '../local-runner/provider-setup-runtime.mjs';
 import { identity as fileIdentity, inside, inspect, localPath, version as fileVersion } from '../local-runner/workspace-paths.mjs';
@@ -12,6 +13,10 @@ const contextFields = ['executionIdentity', 'profileId', 'installMode', 'userDat
 const identityFields = ['runnerId', 'endpointId', 'certificateFingerprint', ...contextFields];
 const safeId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 const unavailable = () => new Error('Local Runner provider setup context unavailable');
+const accountStates = new Map([
+  ['account-verified', 'account-verified'], ['official-account-flow', 'auth-required'],
+  ['account-denied', 'auth-rejected'], ['account-unknown', 'unknown'],
+]);
 
 async function managedCli(path, release, inspectPath, files, verifySigner) {
   const directory = dirname(path);
@@ -37,7 +42,7 @@ async function managedCli(path, release, inspectPath, files, verifySigner) {
     if (hash.digest('hex') !== release.digest || stamp !== fileVersion(await file.stat({ bigint: true })) ||
         (release.signer !== undefined && await verifySigner?.(path, release.signer) !== true) ||
         stamp !== fileVersion(inspectPath(path, 'isFile'))) throw unavailable();
-    return true;
+    return stamp;
   } finally {
     await file.close();
   }
@@ -52,7 +57,8 @@ export function createProviderSetupCoordinator({
   verifyExistingExecutable, probeAccount, verifySigner,
 }, runtimeOptions = {}) {
   const { platform = process.platform, arch = process.arch, inspectPath = inspect,
-    files = { open, readdir }, fetch: fetchRelease = globalThis.fetch } = runtimeOptions;
+    files = { open, readdir }, fetch: fetchRelease = globalThis.fetch,
+    observeRechecks = false, clock = Date.now } = runtimeOptions;
   if (platform !== 'win32' || arch !== 'x64' || ![
     readRegisteredIdentity, readExecutionContext, evaluateGrant, readApprovedExecutable,
     verifyExistingExecutable, probeAccount,
@@ -99,23 +105,40 @@ export function createProviderSetupCoordinator({
   }
 
   if (!directoryStamp || !PROVIDER_RELEASE_CATALOG.some(permits)) throw unavailable();
+  const observations = observeRechecks && createProviderObservationStore({
+    readRegisteredIdentity: currentIdentity, evaluateGrant,
+  }, { clock });
+
+  function discardRecheck(provider) {
+    const release = releases.get(provider);
+    if (!release || !permits(release)) return;
+    const { version, digest } = release;
+    if (evaluateGrant({ ...identity, provider, version, digest, operation: 'provider-account-consent' }) === true) {
+      observations.discard(provider);
+    }
+  }
 
   async function resolve(provider) {
     const release = releases.get(provider);
     if (!release || !permits(release)) return;
+    const issuedAtMs = observations ? clock() : undefined;
+    const observationId = observations ? randomUUID() : undefined;
     const scope = { provider, identity };
     const approved = await readApprovedExecutable(scope);
     const managedRoot = join(directory, 'provider-bootstrap');
+    const executable = approved ?? join(managedRoot, provider, release.version, filenames[provider]);
     let installed;
+    let verifiedStamp;
     let approvedStamp;
     if (approved === null) {
-      const managed = join(managedRoot, provider, release.version, filenames[provider]);
-      installed = await managedCli(managed, release, inspectPath, files, verifySigner);
+      verifiedStamp = await managedCli(executable, release, inspectPath, files, verifySigner);
+      installed = Boolean(verifiedStamp);
     } else {
       if (localPath(approved) !== approved || inside(managedRoot, approved) || !/\.exe$/iu.test(approved)) return;
       approvedStamp = fileVersion(inspectPath(approved, 'isFile'));
       installed = await verifyExistingExecutable({ ...scope, executablePath: approved, release }) === true;
       if (!installed || approvedStamp !== fileVersion(inspectPath(approved, 'isFile'))) return;
+      verifiedStamp = approvedStamp;
     }
     if (!permits(release)) return;
 
@@ -151,6 +174,25 @@ export function createProviderSetupCoordinator({
     return {
       identity,
       cli: installed ? 'installed' : 'missing',
+      ...(observations && {
+        recordRecheck(state) {
+          const accountState = accountStates.get(state);
+          const missing = !installed && state === 'cli-required';
+          if (!missing && !(installed && accountState &&
+              verifiedStamp === fileVersion(inspectPath(executable, 'isFile')))) {
+            discardRecheck(provider);
+            return;
+          }
+          const scope = { ...identity, provider, version: release.version, digest: release.digest };
+          const accountScope = { ...scope, operation: 'provider-account-consent' };
+          if (!evaluateGrant(accountScope)) return;
+          const stamp = { id: observationId, issuedAtMs, expiresAtMs: issuedAtMs + PROVIDER_OBSERVATION_MAX_AGE_MS };
+          if (observations.record({ ...stamp, scope: { ...scope, operation: 'provider-setup' },
+            state: missing ? 'missing' : 'installed' }) && !missing) {
+            observations.record({ ...stamp, scope: accountScope, state: accountState });
+          }
+        },
+      }),
       service: {
         plan: requested => requested === provider ? runtime.plan(provider) : undefined,
         setup: requested => requested === provider ? runtime.setup(provider) : undefined,
@@ -159,5 +201,7 @@ export function createProviderSetupCoordinator({
     };
   }
 
-  return Object.freeze({ resolve, runnerId: identity.runnerId, close() { closed = true; } });
+  return Object.freeze({ resolve, runnerId: identity.runnerId, close() { closed = true; },
+    ...(observations && { discardRecheck, readProviderObservation: observations.read }),
+  });
 }

@@ -41,6 +41,7 @@ export const hubAssets = [
   // Browser files shared by the project preview, management header and local review.
   'project-overview/browser-assets.mjs',
   ...Array.from(browserAssets.values(), ([filename]) => 'project-overview/' + filename),
+  'project-overview/ui/provider-onboarding-status.mjs',
   // Local review request handler and its optional GitHub adapter.
   'project-overview/server.mjs',
   'project-overview/github-canary.mjs',

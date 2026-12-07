@@ -376,6 +376,12 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
   margin: 0;
   font-size: 1.1rem;
 }
+#management-providers { margin-block-start: 12px; }
+#management-providers th, #management-providers td {
+  padding: .25rem .5rem;
+  text-align: start;
+  vertical-align: top;
+}
 .management-icon { display: inline-flex; flex: none; color: var(--hub-accent); }
 .management-registration {
   padding: .1em .55em;

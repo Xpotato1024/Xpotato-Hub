@@ -168,6 +168,89 @@ test('snapshot rejects a missing or non-SQLite file without disclosing the path'
   assert.deepEqual(await response.json(), { status: 'unavailable' });
 });
 
+const providerTarget = { runnerId: 'fixture-active', endpointId: 'fixture-endpoint', profileId: 'fixture-profile' };
+const providerSection = html => html.match(/<section id="management-providers"[\s\S]+?<\/section>/)?.[0];
+
+test('management keeps provider status unknown without a trusted observation', async () => {
+  for (const options of [{}, { providerStateTargets: [providerTarget] }, {
+    providerStateTargets: [providerTarget],
+    readProviderObservation() { throw new Error('private reader failure'); },
+  }]) {
+    const response = await localHandler(options)('/management');
+    assert.equal(response.status, 200);
+    const section = providerSection(await response.text());
+    assert.equal(section.match(/<td>未確認<\/td>/g).length, 6);
+    assert.doesNotMatch(section, /private reader failure/);
+  }
+});
+
+test('management binds trusted provider observations to each exact configured target', async () => {
+  const other = { ...providerTarget, profileId: 'other-profile' };
+  const fields = {
+    installation: 'installed', account: 'account-verified',
+    executionIdentity: 'private-sid', deviceCode: 'private-code', rawOutput: 'private-output',
+  };
+  const calls = [];
+  let observationCurrent = true;
+  const request = localHandler({
+    providerStateTargets: [providerTarget, other, { ...other, endpointId: '<invalid>' }],
+    readProviderObservation(scope) {
+      calls.push(scope);
+      if (!observationCurrent) return null;
+      if (scope.provider === 'codex') return { ...scope, ...fields, ...providerTarget };
+      if (scope.provider === 'google-antigravity') return { ...scope, ...fields, provider: 'codex' };
+      if (scope.profileId === providerTarget.profileId) return { ...scope, installation: 'missing', account: 'unknown' };
+      return null;
+    },
+  });
+  const response = await request('/management');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(calls, [providerTarget, other].flatMap(target =>
+    ['codex', 'google-antigravity', 'anthropic'].map(provider => ({ ...target, provider }))));
+  const html = await response.text();
+  assert.doesNotMatch(html, /private-sid|private-code|private-output|<invalid>/);
+  const [matching, mismatching] = providerSection(html).split('<h3>').slice(1);
+  assert.match(matching, /fixture-profile/);
+  assert.match(matching, /Codex<\/th><td>導入済み<\/td><td>不要<\/td>/);
+  assert.match(matching, /Google Antigravity CLI<\/th><td>未確認<\/td><td>未確認<\/td>/);
+  assert.match(matching, /Claude Code<\/th><td>利用可能な CLI なし<\/td><td>未確認<\/td>/);
+  assert.match(mismatching, /other-profile/);
+  assert.equal(mismatching.match(/<td>未確認<\/td>/g).length, 6);
+  observationCurrent = false;
+  const refreshed = providerSection(await (await request('/management')).text());
+  assert.equal(refreshed.match(/<td>未確認<\/td>/g).length, 12);
+});
+
+test('provider reader is unreachable outside the authorized management GET', async () => {
+  let calls = 0;
+  const options = {
+    providerStateTargets: [providerTarget],
+    readProviderObservation(scope) {
+      calls++;
+      return { ...scope, installation: 'installed', account: 'account-verified' };
+    },
+  };
+  const request = localHandler(options);
+  const readOnlyRequest = localHandler({ ...options, readOnlyData: { tasks: [] } });
+  for (const [response, expected] of [
+    [await request('/management', { remoteAddress: '100.64.0.2' }), 403],
+    [await request('/management', { headers: { origin: 'https://untrusted.invalid' } }), 403],
+    [await request('/management', { method: 'HEAD' }), 200],
+    [await request('/management', { method: 'POST' }), 405],
+    [await request('/management?profile=other-profile'), 404],
+    [await request('/management.mjs'), 200],
+    [await request(api), 200],
+    [await request('/project/ui/provider-onboarding-status.mjs'), 404],
+    [await readOnlyRequest('/management'), 404],
+    [await readOnlyRequest('/api/tasks'), 200],
+  ]) {
+    assert.equal(response.status, expected);
+    assert.doesNotMatch(await response.text(), /management-providers|fixture-profile|導入済み/);
+  }
+  assert.equal(calls, 0);
+});
+
 test('disk snapshot serves projected data without modifying the database or creating sidecars', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'hub-runner-snapshot-'));
   const path = join(dir, 'pilot #1.sqlite');

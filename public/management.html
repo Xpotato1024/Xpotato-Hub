@@ -34,10 +34,15 @@
         <h1>端末・作業管理</h1>
         <a href="/management/schedules">定期実行の管理</a>
       </div>
-      <button id="management-reload" class="hub-control" type="button">再読込</button>
+      <button id="management-reload" class="hub-control" type="button">端末情報を再読込</button>
     </div>
     <p id="management-status" role="status">端末情報を読み込んでいます…</p>
     <div id="management-endpoints"></div>
+    <section id="management-providers" class="management-card" aria-labelledby="management-providers-title">
+      <h2 id="management-providers-title">プロバイダーの状態</h2>
+      <p>ページを開いた時点の照会結果です。</p>
+      <!-- provider-onboarding-status -->
+    </section>
   </main>
   <dialog id="project-filter" class="hub-dialog hub-filter" aria-labelledby="filter-title">
     <div class="hub-dialog-heading">

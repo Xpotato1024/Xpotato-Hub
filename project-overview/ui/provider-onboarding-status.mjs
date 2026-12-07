@@ -1,0 +1,45 @@
+const providers = [
+  { id: 'codex', name: 'Codex' },
+  { id: 'google-antigravity', name: 'Google Antigravity CLI' },
+  { id: 'anthropic', name: 'Claude Code' },
+];
+
+export const providerIds = Object.freeze(providers.map(({ id }) => id));
+
+/**
+ * 設定画面用の表示行を作る。入力には、呼び出し元が権限を確認した
+ * 対象端末・プロファイルに対する既存の Runner セットアップ結果だけを使う。
+ * 照会経路がない場合や結果を破棄した場合は、入力を省略する。
+ * @param {ReadonlyArray<{provider: string, installation: string, account: string}>} results
+ */
+export function providerOnboardingRows(results = []) {
+  return providers.map(({ id, name }) => {
+    const matches = results.filter(result => result.provider === id);
+    const result = matches.length === 1 ? matches[0] : undefined;
+    let installation = '未確認';
+    let officialLogin = '未確認';
+
+    if (result?.installation === 'missing') {
+      installation = '利用可能な CLI なし';
+    } else if (result?.installation === 'installed') {
+      installation = '導入済み';
+      if (result.account === 'account-verified') officialLogin = '不要';
+      if (result.account === 'auth-required') officialLogin = '必要';
+    }
+
+    return { id, name, installation, officialLogin };
+  });
+}
+
+export function renderProviderOnboarding(targets) {
+  const groups = targets.length ? targets : [{ results: [] }];
+  return groups.map(({ target, results }) => {
+    // Hub が登録 ID の文字種を検証してから呼び出す。
+    const heading = target
+      ? `<h3>端末 ${target.endpointId} / プロファイル ${target.profileId} / Runner ${target.runnerId}</h3>`
+      : '<p>照会対象の登録情報を確認できません。</p>';
+    const rows = providerOnboardingRows(results).map(({ name, installation, officialLogin }) =>
+      `<tr><th scope="row">${name}</th><td>${installation}</td><td>${officialLogin}</td></tr>`).join('');
+    return `${heading}<table><thead><tr><th scope="col">プロバイダー</th><th scope="col">CLI の導入</th><th scope="col">公式ログイン</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }).join('');
+}

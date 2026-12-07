@@ -77,14 +77,18 @@ export function providerSetupRoutes(coordinator) {
             if (!identity || identity.runnerId !== coordinator.runnerId ||
                 !['installed', 'missing'].includes(binding.cli) ||
                 typeof binding.service?.recommendAccountConsent !== 'function') {
+              coordinator.discardRecheck?.(provider);
               return [200, { state: 'setup-denied' }];
             }
             // This service operation requires both grants and only probes an
             // existing verified CLI. Its login recommendation is just data.
             const result = await binding.service.recommendAccountConsent(provider);
             const { state } = publicResult(result, provider, 'account');
+            if (!isActive()) return [403, { error: 'denied' }];
+            binding.recordRecheck?.(state);
             return [200, { state: state === 'official-account-flow' ? 'auth-required' : state }];
           } catch {
+            if (isActive()) coordinator.discardRecheck?.(provider);
             return [200, unavailable];
           } finally {
             busy = false;
