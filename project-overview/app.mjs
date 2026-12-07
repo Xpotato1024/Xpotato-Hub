@@ -21,9 +21,53 @@ async function readSyntheticHistory(request) {
   return readDemoHistory(request);
 }
 
+function mountSettings(el, win) {
+  const toggle = el("settings-toggle");
+  const drawer = el("settings-drawer");
+  const management = el("settings-management");
+  const unavailable = el("settings-management-unavailable");
+  const controller = new AbortController();
+  const {signal} = controller;
+  let pressedBackdrop = false;
+  function onBackdrop(event) {
+    if (event.target !== drawer) return false;
+    const {left, right, top, bottom} = drawer.getBoundingClientRect();
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+  }
+  function dismiss() {
+    if (drawer.open) drawer.close();
+  }
+  if (typeof drawer.showModal === "function") {
+    toggle.addEventListener("click", () => {
+      pressedBackdrop = false;
+      // Pointer activation does not always focus buttons before showModal().
+      toggle.focus({preventScroll:true});
+      drawer.showModal();
+    }, {signal});
+    el("settings-close").addEventListener("click", dismiss, {signal});
+    drawer.addEventListener("pointerdown", event => { pressedBackdrop = onBackdrop(event); }, {signal});
+    drawer.addEventListener("click", event => {
+      if (pressedBackdrop && onBackdrop(event)) dismiss();
+      pressedBackdrop = false;
+    }, {signal});
+    toggle.hidden = false;
+    if (win.location.pathname.startsWith("/project/")) {
+      el("settings-desk").hidden = false;
+      win.fetch(management.href, {method:"HEAD", redirect:"error", signal}).then(response => {
+        if (!signal.aborted && response.ok) {
+          management.hidden = false;
+          unavailable.hidden = true;
+        }
+      }).catch(() => { /* The unavailable label also covers failed requests. */ });
+    }
+  }
+  return {dismiss, dispose() { controller.abort(); dismiss(); }};
+}
+
 export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
+  const navPage = el("nav-page");
   const readLocation = () => readMapRoute(new URLSearchParams(win.location.search), displayOrder, projects);
   let route = readLocation();
   const href = (destination = route) =>
@@ -189,6 +233,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       if (page === view) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
+    navPage.value = view;
 
     openTask.hidden = !selected;
     if (selected) openTask.href = href(taskDestination());
@@ -312,7 +357,8 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   }
   for (const id of ["branch-detail", "full-path", "agent-map"]) el(id).addEventListener("click", followTask);
 
-  for (const [page, label] of Object.entries(pageNames)) {
+  const pages = Object.entries(pageNames);
+  for (const [page, label] of pages) {
     const link = doc.createElement("a");
     link.dataset.page = page;
     link.dataset.focusKey = "nav:" + page;
@@ -322,6 +368,12 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     el(primary ? "nav" : "secondary-nav").append(link);
     navLinks.set(page, link);
   }
+  setOptions(navPage, pages);
+  el("nav-go").addEventListener("click", event => {
+    const page = navPage.value;
+    go(destination(page), page === "overview" ? "overview" : "heading", event.currentTarget);
+  });
+  const settings = mountSettings(el, win);
   connect(openTask, () => {
     if (!openTask.hidden) go(taskDestination(), "heading", openTask);
   });
@@ -359,6 +411,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     return true;
   }
   function restoreHistory() {
+    settings.dismiss();
     rememberPosition(position());
     const previous = route;
     route = readLocation();
@@ -378,7 +431,10 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     const snapshot = entryPositions.get(entryId) ?? state?.position;
     if (snapshot || !focusFragment()) place("history", snapshot);
   }
-  const pageHide = () => saveEntry(leavingForReview ? reviewLink : undefined);
+  const pageHide = () => {
+    saveEntry(leavingForReview ? reviewLink : undefined);
+    settings.dismiss();
+  };
   function pageShow(event) {
     if (event.persisted && leavingForReview) place("review", win.history.state?.position);
     leavingForReview = false;
@@ -442,6 +498,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   if (!focusFragment()) place(returning ? "review" : snapshot ? "history" : initialIntent, snapshot);
   schedule();
   return () => {
+    settings.dispose();
     stopNavigation?.();
     win.removeEventListener("pagehide", pageHide);
     win.removeEventListener("pageshow", pageShow);

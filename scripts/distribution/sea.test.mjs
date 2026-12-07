@@ -165,7 +165,8 @@ async function withServed(work, env, dataPath, check) {
 
 async function assertServed(work, env, dataPath, expectedTasks) {
   await withServed(work, env, dataPath, async request => {
-    for (const path of ['/', '/app.mjs', '/model.mjs', '/style.css', '/api/tasks']) {
+    for (const path of ['/', '/app.mjs', '/model.mjs', '/style.css', '/api/tasks',
+      '/project/', '/project/app.mjs', '/project/ui/branch-diagram.mjs', '/project/ui/branch.css']) {
       const response = await request(path);
       assert.equal(response.status, 200, path);
       if (path === '/api/tasks') {

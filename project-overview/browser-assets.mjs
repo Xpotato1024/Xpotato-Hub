@@ -1,0 +1,35 @@
+export const browserAssets = new Map([
+  ["/index.html", ["index.html", "text/html; charset=utf-8"]],
+  ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
+  ["/app.mjs", ["app.mjs", "text/javascript; charset=utf-8"]],
+  ["/views.mjs", ["views.mjs", "text/javascript; charset=utf-8"]],
+  ["/demo.mjs", ["demo.mjs", "text/javascript; charset=utf-8"]],
+  ["/model.mjs", ["model.mjs", "text/javascript; charset=utf-8"]],
+  ["/review.html", ["review.html", "text/html; charset=utf-8"]],
+  ["/simulation/ui/lab.css", ["simulation/ui/lab.css", "text/css; charset=utf-8"]],
+  ["/ui/progress.css", ["ui/progress.css", "text/css; charset=utf-8"]],
+  ["/ui/branch.css", ["ui/branch.css", "text/css; charset=utf-8"]],
+  ["/ui/github-review.css", ["ui/github-review.css", "text/css; charset=utf-8"]],
+  ...[
+    "domain/activity.mjs", "domain/graph.mjs", "adapters/synthetic.mjs",
+    "domain/ci-evidence.mjs", "adapters/synthetic-ci.mjs",
+    "domain/history.mjs", "application/history.mjs", "ui/history.mjs", "adapters/history-demo.mjs",
+    "application/progress.mjs", "application/map-route.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
+    "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs",
+    "ui/navigation.mjs",
+    "ui/branch-layout.mjs", "ui/branch-diagram.mjs",
+    "ui/branch-zoom.mjs", "ui/branch-pinch.mjs", "ui/branch-scale.mjs",
+    "review.mjs", "ui/github-review.mjs", "domain/github-review.mjs",
+    "simulation/application.mjs", "simulation/domain.mjs", "simulation/session.mjs",
+    "simulation/ui/lab.mjs", "simulation/ui/labels.mjs",
+  ].map(module => ["/" + module, [module, "text/javascript; charset=utf-8"]]),
+]);
+
+// Use the same exact paths for localhost and the read-only proxy.
+export function projectAsset(target) {
+  if (!target.startsWith("/project/")) return undefined;
+  const relativeTarget = target.slice("/project".length);
+  const pathname = relativeTarget.split("?", 1)[0];
+  const asset = browserAssets.get(pathname === "/" ? "/index.html" : pathname);
+  if (asset && (asset[0].endsWith(".html") || relativeTarget === pathname)) return asset;
+}

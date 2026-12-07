@@ -20,16 +20,27 @@
         <span class="brand"><span class="brand-mark" aria-hidden="true">X</span><span>Xpotato <b>Hub</b></span></span>
         <span class="demo-label">合成デモ</span>
       </div>
-      <label class="project-control">
-        <span class="project-label">プロジェクト</span>
-        <span class="select-wrap"><select id="project" aria-label="プロジェクト"></select></span>
-      </label>
+      <div class="mast-controls">
+        <label class="project-control">
+          <span class="project-label">プロジェクト</span>
+          <span class="select-wrap"><select id="project" aria-label="プロジェクト"></select></span>
+        </label>
+        <button id="settings-toggle" class="settings-toggle" type="button" aria-label="設定メニュー"
+          aria-haspopup="dialog" aria-controls="settings-drawer" hidden>
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
+        </button>
+      </div>
     </div>
   </header>
   <nav class="hub-nav" aria-label="メイン">
     <div class="hub-nav-inner hub-pages">
       <div id="nav"></div>
       <div id="secondary-nav"></div>
+      <div class="hub-nav-menu">
+        <select id="nav-page" aria-label="表示する画面"></select>
+        <button id="nav-go" type="button">移動</button>
+      </div>
     </div>
   </nav>
   <main id="main" tabindex="-1">
@@ -115,5 +126,18 @@
     <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
   </main>
   <footer><span class="footer-line"><span class="footer-mark" aria-hidden="true">X</span> Xpotato Hub</span><span>合成データのみ · 閲覧専用</span></footer>
+  <dialog id="settings-drawer" class="settings-drawer" aria-labelledby="settings-title">
+    <div class="settings-heading">
+      <h2 id="settings-title">設定メニュー</h2>
+      <button id="settings-close" type="button" autofocus>閉じる</button>
+    </div>
+    <ul class="settings-items">
+      <li id="settings-desk" hidden><a id="desk-link" href="/">タスクデスクへ</a></li>
+      <li>
+        <a id="settings-management" href="/management" hidden>端末・接続</a>
+        <span id="settings-management-unavailable">端末・接続（利用不可）</span>
+      </li>
+    </ul>
+  </dialog>
 </body>
 </html>

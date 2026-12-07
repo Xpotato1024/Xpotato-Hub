@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
 import { readRunnerSnapshot } from './runner-management.mjs';
+import { projectAsset } from '../../project-overview/browser-assets.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -23,6 +24,16 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
     try {
+      if (req.url.startsWith('/project/')) {
+        const asset = projectAsset(req.url);
+        if (!asset) return reply(404, '{"error":"見つかりません"}');
+        if (!['GET', 'HEAD'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        const [filename, type] = asset;
+        return reply(200, req.method === 'HEAD' ? '' : await readFile(new URL('project-overview/' + filename, repositoryRoot)), type);
+      }
       if (req.url.startsWith(`${reviewMount}/`)) {
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');

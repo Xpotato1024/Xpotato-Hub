@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { projectAsset } from '../../project-overview/browser-assets.mjs';
 
 const paths = new Set(['/', '/app.mjs', '/model.mjs', '/style.css', '/api/tasks']);
 const securityHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", 'X-Task-Desk-Access': 'read-only' };
@@ -26,7 +27,7 @@ export function viewRejection(req, c) {
   if (countHeader(req, 'origin') > 1 || (req.headers.origin !== undefined && req.headers.origin !== origin)) return [403, '別originからの読取は拒否します'];
   if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return [403, '別siteからの読取は拒否します'];
   if (!['GET', 'HEAD'].includes(req.method)) return [403, 'この入口は閲覧専用です。更新はlocalhostから行ってください'];
-  if (!paths.has(req.url)) return [404, '見つかりません'];
+  if (!paths.has(req.url) && !projectAsset(req.url)) return [404, '見つかりません'];
   if (req.headers['transfer-encoding'] || (req.headers['content-length'] && req.headers['content-length'] !== '0')) return [400, '読取requestにbodyは不要です'];
   return null;
 }

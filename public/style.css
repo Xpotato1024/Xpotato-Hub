@@ -325,7 +325,7 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
 .access.read-only { background: #f3eafa; color: #5b2c91; }
 #reload.dads-button { font-size: .875rem; padding: 6px 8px; min-width: 64px; }
 .shell { max-width: 1440px; margin: auto; padding: 0 24px 24px; }
-.management-entry:not([hidden]), .management-nav a {
+.project-entry, .management-entry:not([hidden]), .management-nav a {
   display: flex;
   align-items: center;
   min-height: 44px;
