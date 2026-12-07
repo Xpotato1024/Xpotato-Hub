@@ -69,13 +69,13 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
     assert.equal(root.status, 200);
     assert.match(root.headers["content-type"], /^text\/html; charset=utf-8$/);
     assert.match(root.body, /<!doctype html>/i);
-    assert.match(root.body, /合成デモ/);
 
     for (const pathname of ["/index.html", "/styles.css", "/app.mjs", "/views.mjs", "/demo.mjs", "/model.mjs", "/layout-check.html", "/layout-check.mjs",
       "/application/progress.mjs", "/application/map-route.mjs", "/overview-check.html", "/overview-check.mjs",
       "/domain/activity.mjs", "/domain/graph.mjs", "/adapters/synthetic.mjs",
-      "/domain/history.mjs", "/application/history.mjs", "/ui/history.mjs", "/adapters/history-demo.mjs",
-      "/ui/progress.css", "/ui/views.mjs", "/ui/graph.mjs", "/ui/panel.mjs"]) {
+      "/domain/history.mjs", "/application/history.mjs", "/application/ui-source.mjs", "/review-check-link.mjs",
+      "/ui/history.mjs", "/adapters/history-demo.mjs", "/adapters/ui-fixture.mjs",
+      "/ui/progress.css", "/ui/views.mjs", "/ui/agent-checkpoints.mjs", "/ui/task-progress.mjs", "/ui/graph.mjs", "/ui/panel.mjs"]) {
       const response = await request(origin, pathname);
       assert.equal(response.status, 200, pathname);
       if (pathname === "/styles.css") {
@@ -102,7 +102,8 @@ test("map, review and browser fixtures load their transitive assets from loopbac
     for (const pathname of pending) {
       const {status, headers, body} = await request(origin, pathname);
       assert.equal(status, 200, pathname);
-      const connectPolicy = pathname === "/review.html" ? /connect-src 'self';/ : /connect-src 'none';/;
+      const connectPolicy = ["/index.html", "/work.html", "/review.html"].includes(pathname)
+        ? /connect-src 'self';/ : /connect-src 'none';/;
       assert.match(headers["content-security-policy"], connectPolicy, pathname);
       const refs = pathname.endsWith(".html")
         ? body.matchAll(/<(?:link|script)\b[^>]+?(?:src|href)=["']([^"']+)["']/g)
@@ -134,6 +135,33 @@ test("serves the standalone browser fixture and its embedded page with compatibl
     const cached = await request(origin, page, {headers: {"if-none-match": standalone.headers.etag}});
     assert.equal(cached.status, 304);
     assert.equal(cached.headers["content-security-policy"], standalone.headers["content-security-policy"]);
+  });
+});
+
+test("normal standalone source is fixture-only at the exact same-origin path", async () => {
+  await withServer(async origin => {
+    const source = await request(origin, "/ui-source.json");
+    assert.equal(source.status, 200);
+    assert.deepEqual(JSON.parse(source.body), {version: 1, source: "fixture"});
+    assert.equal((await request(origin, "/api/tasks")).status, 404);
+    assert.equal((await request(origin, "/adapters/ui-fixture.mjs")).status, 200);
+    assert.equal(source.headers["cache-control"], "no-store");
+    assert.equal(source.headers["access-control-allow-origin"], undefined);
+    const head = await request(origin, "/ui-source.json", {method: "HEAD"});
+    assert.equal(head.status, 200);
+    assert.equal(head.body, "");
+    const post = await request(origin, "/ui-source.json", {method: "POST"});
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.allow, "GET, HEAD");
+    for (const pathname of ["/ui-source.json?switch=local", "/%75i-source.json"]) {
+      assert.notEqual((await request(origin, pathname)).status, 200, pathname);
+    }
+    for (const headers of [{origin: "http://evil.example"}, {"sec-fetch-site": "cross-site"}]) {
+      assert.equal((await request(origin, "/ui-source.json", {headers})).status, 403);
+    }
+    for (const pathname of ["/", "/index.html", "/work.html"]) {
+      assert.match((await request(origin, pathname)).headers["content-security-policy"], /connect-src 'self';/);
+    }
   });
 });
 
@@ -191,7 +219,7 @@ test("projects bounded run, plan, Actions and PR sources through loopback", asyn
       assert.ok(Array.isArray(task.activity.runs));
       for (const run of task.activity.runs) {
         assert.deepEqual(Object.keys(run).sort(), ["alias", "connection", "freshness", "location", "observedAt", "parentAlias", "parentRunKey", "phase", "provider", "registrationKey", "runId", "runKey", "runner", "sessionId", "status", "tool"]);
-        assert.ok(["codex", "claude", "gemini"].includes(run.provider));
+        assert.ok(["codex", "claude", "gemini", "local"].includes(run.provider));
         assert.ok(run.alias && run.tool && run.runKey && run.sessionId);
         assert.ok(["fresh", "disconnected", "expired", "awaiting-heartbeat"].includes(run.freshness));
         assert.ok(run.observedAt === null || Number.isSafeInteger(run.observedAt));
@@ -243,6 +271,9 @@ test("projects bounded run, plan, Actions and PR sources through loopback", asyn
     assert.equal(byId["VIEW-012"].review.pr, "#122");
     assert.equal(byId["VIEW-012"].review.repositoryId, "repo-viewer");
     assert.equal(byId["VIEW-012"].review.ciStatus, "success");
+    const localRun = runById(byId["VIEW-012"], "run-view012-llm-01");
+    assert.equal(localRun.provider, "local");
+    assert.equal(localRun.alias, "ローカル");
 
     const sim = byId["task:viewer:sim:pr:122"];
     const device = byId["task:viewer:device:pr:122"];

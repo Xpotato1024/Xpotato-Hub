@@ -2,7 +2,7 @@
 
 ## ローカルのタスク管理
 
-ローカル Hub の[編集サーバー](../../apps/local-hub/server.mjs)は localhost で編集画面を配信し、[閲覧サーバー](../../apps/local-hub/tailnet-view.mjs)は既存の Tailscale IPv4 にバインドします。どちらもリポジトリ直下の起動入口から実行できます。[起動・停止とアクセスの境界](../runbooks/local-operations.md)
+ローカル Hub の[編集サーバー](../../apps/local-hub/server.mjs)は localhost で管理画面と更新 API を提供し、[閲覧サーバー](../../apps/local-hub/tailnet-view.mjs)は既存の Tailscale IPv4 にバインドします。どちらも `/` から同じ概要画面 `/project/` に移動します。localhost が原本から概要用の読み取り応答を作り、Tailnet は既存の ACL の範囲でその応答と `/api/tasks` を中継します。[起動・停止とアクセスの境界](../runbooks/local-operations.md)
 
 タスクの原本は Git 管理外の `runtime/data/tasks.json` です。実行台帳は同じ原本を共有し、業務状態と実行状態、実行結果の確認を分けて記録します。[台帳の操作と回復](../runbooks/execution-ledger.md)
 
@@ -10,7 +10,7 @@
 
 ## プロジェクト概要の合成デモ
 
-[project-overview/](../../project-overview/) の進捗マップ、履歴、PR・CI 表示は架空データで動きます。CI はリビジョン別の模擬証跡です。レビューとマージはページのメモリー内でシミュレーションします。SQLite の履歴アダプターはローカルの検証用です。[デモの起動と操作](../../project-overview/README.md)
+[project-overview/](../../project-overview/) の単体デモでは、進捗マップ、履歴、PR・CI 表示に架空データを使います。CI はリビジョン別の模擬証跡です。レビューとマージはページのメモリー内でシミュレーションします。SQLite の履歴アダプターはローカルの検証用です。[デモの起動と操作](../../project-overview/README.md)
 
 ## GitHub App の読み取り専用検証
 

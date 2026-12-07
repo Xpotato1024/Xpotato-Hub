@@ -80,6 +80,9 @@ test('the desk advertises and serves only matching task review links when enable
   assert.equal((await fetch(enabled + href.replace('review-task', 'missing-task'))).status, 404);
   assert.equal((await fetch(`${enabled}${href}&task=review-task`)).status, 400);
   assert.equal((await fetch(enabled + href, { method: 'POST' })).status, 405);
+  for (const path of ['/local-review/ui-source.json', '/local-review/adapters/ui-fixture.mjs']) {
+    assert.equal((await fetch(enabled + path)).status, 404, path);
+  }
   const ciPath = '/local-review/api/github-review?pr=44';
   assert.equal(await (await fetch(enabled + ciPath)).text(), 'overview');
   assert.deepEqual(calls, [

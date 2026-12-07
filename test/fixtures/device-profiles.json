@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "devices": [
+    {
+      "id": "fixture-desktop",
+      "kind": "desktop",
+      "label": "試験用デスクトップ",
+      "os": "Fixture OS 1",
+      "cpuModel": "Fixture Processor 16",
+      "logicalCores": 16,
+      "allocatedLogicalCores": 8,
+      "memoryCapacityBytes": 34359738368,
+      "memoryQuotaBytes": 17179869184,
+      "workspaceStorageLimitBytes": 107374182400,
+      "gpus": [
+        { "name": "Fixture GPU A", "capacityBytes": 8589934592 },
+        { "name": "Fixture GPU B", "capacityBytes": 17179869184 }
+      ],
+      "measurement": {
+        "measuredAt": 1700000000000,
+        "cpuPercent": 0,
+        "memoryPercent": 37.5,
+        "workspaceUsedBytes": 134217728000,
+        "gpuPercents": [0, 21]
+      }
+    },
+    { "id": "fixture-cloud", "kind": "cloud", "label": "試験用クラウド" },
+    { "id": "fixture-laptop", "kind": "laptop", "gpus": [] },
+    { "id": "fixture-server", "kind": "server" }
+  ]
+}

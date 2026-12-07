@@ -43,7 +43,7 @@ const VIEWER_EVENTS = [
   {
     taskId: SIM.taskId,
     kind: "approval",
-    title: "演習履歴: Sim #122 の固定 r1 対象に対する承認結果",
+    title: "Sim #122 の固定 r1 対象に対する承認結果",
     target: SIM,
     relatedTaskIds: ["task:viewer:paper:pr:126"],
   },
@@ -71,7 +71,7 @@ const VIEWER_EVENTS = [
   {
     taskId: DEVICE.taskId,
     kind: "approval",
-    title: "演習履歴: Device #122 の固定 r1 対象に対する承認結果",
+    title: "Device #122 の固定 r1 対象に対する承認結果",
     target: DEVICE,
   },
   {
@@ -98,7 +98,7 @@ const VIEWER_EVENTS = [
   {
     taskId: SIM.taskId,
     kind: "change",
-    title: "Sim #122 の演習結果を確認しやすい順に整理",
+    title: "Sim #122 の検証結果を確認しやすい順に整理",
   },
   {
     taskId: "task:viewer:paper:pr:126",
@@ -148,7 +148,7 @@ const VIEWER_EVENTS = [
   {
     taskId: SIM.taskId,
     kind: "dependency",
-    title: "Sim #122 の演習記録から参照する項目を選定",
+    title: "Sim #122 の検証記録から参照する項目を選定",
   },
   {
     taskId: DEVICE.taskId,

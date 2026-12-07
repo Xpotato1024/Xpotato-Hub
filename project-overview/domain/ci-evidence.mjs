@@ -61,12 +61,22 @@ function estimate(history, run, now) {
 export function ciEvidence(input, task, now) {
   const result = {status:"unknown", jobs:[], progress:null, etaMinutes:null, remediation:null,
     pr:null, workflow:null, revision:null, sha:null, attempt:null, observedAt:null};
-  if (!input || !timestamp(now)) return result;
+  if (!input || !timestamp(now)) return {...result, decision:"unknown"};
   const targets = list(input.targets).filter(row => row?.repositoryId === task.repositoryId && row.taskId === task.id);
+  result.decision = "unknown";
   if (targets.length !== 1 || !validTarget(targets[0])) return result;
   const target = targets[0];
+  const decisions = list(input.reviewDecisions).filter(row => row?.source === "synthetic-review" &&
+    row.taskId === target.taskId && row.repositoryId === target.repositoryId && row.pr === target.pr &&
+    row.revision === target.revision && row.sha === target.sha && timestamp(row.observedAt) && row.observedAt <= now);
+  const latestDecision = Math.max(...decisions.map(row => row.observedAt));
+  const currentDecisions = decisions.filter(row => row.observedAt === latestDecision);
+  if (currentDecisions.length === 1 && ["approved", "changes", "excluded"].includes(currentDecisions[0].decision)) {
+    result.decision = currentDecisions[0].decision;
+  }
   Object.assign(result, {pr:target.pr, workflow:target.workflow, revision:target.revision, sha:target.sha,
     attempt:positive(target.attempt) ? target.attempt : null});
+  if (key(target.originLabel)) result.originLabel = target.originLabel;
   const policy = target.policy?.source === "synthetic-policy" ? target.policy : null;
   const required = validKeys(policy?.requiredJobs) ? policy.requiredJobs : [];
   if (!Array.isArray(input.snapshots)) return result;
@@ -122,4 +132,17 @@ export function ciEvidence(input, task, now) {
   else if (has("skipped")) result.status = "skipped";
   else if (run.status === "success") result.status = "success";
   return result;
+}
+
+export function ciEvaluationRecords(input, task, now) {
+  const groups = new Map();
+  for (const target of list(input?.targets)) {
+    if (target?.repositoryId !== task.repositoryId || target?.taskId !== task.id || !validTarget(target)) continue;
+    const id = JSON.stringify([target.pr, target.revision, target.sha, target.workflow]);
+    const previous = groups.get(id) ?? [];
+    previous.push(target);
+    groups.set(id, previous);
+  }
+  return groups.size ? [...groups.values()].map(targets => ciEvidence({...input, targets}, task, now)) :
+    [ciEvidence(input, task, now)];
 }

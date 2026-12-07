@@ -7,8 +7,20 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test",
+    "lint": "eslint --max-warnings=0 --no-inline-config server.mjs tailnet-view.mjs \"apps/local-hub/**/*.mjs\" scripts/check-css-tokens.mjs",
+    "typecheck": "tsc --noEmit -p packages/hub-contracts/tsconfig.json",
+    "check:css-tokens": "node scripts/check-css-tokens.mjs",
     "validate": "node scripts/data.mjs validate",
     "data": "node scripts/data.mjs"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "color-name": "1.1.4",
+    "eslint": "10.16.0",
+    "postcss": "8.5.26",
+    "postcss-value-parser": "4.2.0",
+    "typescript": "5.9.3"
+  }
 }

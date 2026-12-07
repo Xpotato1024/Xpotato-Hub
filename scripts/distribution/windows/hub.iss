@@ -12,7 +12,16 @@
 #endif
 
 #define HubVersion "1.0.0"
-#ifdef PilotDataRoot
+#ifdef GuiConsentPilot
+  #ifndef PilotDataRoot
+    #error GuiConsentPilot requires PilotDataRoot.
+  #endif
+  #define HubAppId "{{D65AC953-8492-4E42-B911-CBE8BAC8FBB2}"
+  #define HubName "Xpotato Hub (GUI Pilot)"
+  #define HubGroup "Xpotato Hub GUI Pilot"
+  #define HubInstallDir PilotDataRoot + "\program"
+  #define HubOutputName "xpotato-hub-gui-pilot-setup-x64"
+#elif defined(PilotDataRoot)
   #define HubAppId "{{AC224F5C-A6E6-455C-A7FF-05FB1CFA1CB7}"
   #define HubName "Xpotato Hub (Pilot)"
   #define HubGroup "Xpotato Hub Pilot"
@@ -43,7 +52,15 @@ UsePreviousGroup=no
 CloseApplications=no
 RestartApplications=no
 Uninstallable=yes
+#ifdef GuiConsentPilot
+; The unpacked CI build lets the harness address the wizard by its exact process ID.
+; https://jrsoftware.org/inno-setup/documentation/topic_setup_usesetupldr.htm
+UseSetupLdr=no
+AppVerName={#HubName}
+CreateUninstallRegKey=no
+#else
 CreateUninstallRegKey=yes
+#endif
 OutputDir={#HubOutputDir}
 OutputBaseFilename={#HubOutputName}
 
@@ -58,7 +75,11 @@ Source: "..\..\..\third_party\dads\SOURCE.json"; DestDir: "{app}\licenses"; Dest
 
 #ifdef PilotDataRoot
 [CustomMessages]
+  #ifdef GuiConsentPilot
+HubPilotDataRoot={#PilotDataRoot}\data
+  #else
 HubPilotDataRoot={#PilotDataRoot}
+  #endif
 #else
 [Icons]
 Name: "{group}\Xpotato Hub"; Filename: "{app}\xpotato-hub.exe"; Parameters: "--data ""{localappdata}\Xpotato\data\hub\tasks.json"" --port 4317"; WorkingDir: "{app}"
@@ -104,17 +125,21 @@ end;
 
 function InitializeSetup(): Boolean;
 begin
+#ifdef GuiConsentPilot
+  Result := not WizardSilent;
+#else
   if WizardSilent then
   begin
     Result := HasSilentLicenseConsent();
     Exit;
   end;
 
-#ifdef PilotDataRoot
+  #ifdef PilotDataRoot
   Result := False;
   MsgBox('Run the pilot installer with /VERYSILENT, /ACCEPTLICENSE=Apache-2.0, and an explicit /LOG path.', mbError, MB_OK);
-#else
+  #else
   Result := True;
+  #endif
 #endif
 end;
 

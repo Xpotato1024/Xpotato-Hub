@@ -11,11 +11,12 @@ export async function launchBrowser(executablePath, directory, errors) {
   await mkdir(directory, { recursive: true });
   const profile = join(directory, 'browser-profile-' + randomUUID());
   const log = await open(join(directory, 'browser.log'), 'w');
-  const child = spawn(executablePath, ['--headless=new', '--disable-gpu', '--in-process-gpu', '--disable-breakpad', '--disable-extensions', '--disable-component-update', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--disable-background-networking', '--no-first-run', '--no-default-browser-check', 'about:blank'], {
+  const child = spawn(executablePath, ['--headless=new', '--disable-gpu', '--in-process-gpu', '--disable-breakpad', '--disable-extensions', '--disable-component-update', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--disable-background-networking', '--no-first-run', '--no-default-browser-check', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank'], {
     windowsHide: true, stdio: ['ignore', log.fd, log.fd], env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory }
   });
   let spawnError; child.on('error', e => { spawnError = e; });
   let logClosed=false;
+  let port, browserSocketPath;
   const stop = async () => {
     try {
     if(child.exitCode===null && child.pid){
@@ -26,13 +27,44 @@ export async function launchBrowser(executablePath, directory, errors) {
     if(child.pid && child.exitCode===null && child.signalCode===null)throw Error('QA browserの終了を確認できません');
     } finally { if(!logClosed){await log.close();logClosed=true;} }
   };
+  async function closeBrowser() {
+    const endpoint = `http://127.0.0.1:${port}/json/version`;
+    const isClosed = async () => {
+      try { await fetch(endpoint, { signal: AbortSignal.timeout(250) }); }
+      catch (error) { return error.cause?.code === 'ECONNREFUSED'; }
+      return false;
+    };
+    if (await isClosed()) return;
+    const browser = new WebSocket(`ws://127.0.0.1:${port}${browserSocketPath}`);
+    await new Promise(resolve => {
+      const timer = setTimeout(() => { browser.close(); resolve(); }, 2000);
+      const done = () => { clearTimeout(timer); resolve(); };
+      browser.addEventListener('open', () => browser.send(JSON.stringify({id:1, method:'Browser.close'})), {once:true});
+      browser.addEventListener('close', done, {once:true});
+      browser.addEventListener('error', done, {once:true});
+    });
+    for (let i = 0; i < 40; i++) {
+      if (await isClosed()) return;
+      await delay(100);
+    }
+    throw Error(`QA browserの終了を確認できません: ${profile}`);
+  }
   try {
   await appendFile(join(directory,'owned-browser-processes.jsonl'),JSON.stringify({pid:child.pid,profile})+'\n');
-  let port;
   for (let i=0; i<200; i++) {
     if (spawnError) throw spawnError;
-    if (child.exitCode !== null) throw Error(`headless browser終了: ${child.exitCode}`);
-    try { port = Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]); break; } catch {}
+    // Edge on Windows can hand the isolated profile to a replacement process.
+    if (child.exitCode !== null && !(process.platform === 'win32' && child.exitCode === 0)) {
+      throw Error(`headless browser終了: ${child.exitCode}`);
+    }
+    try {
+      const [number, path] = (await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split(/\r?\n/);
+      if (/^[1-9]\d{0,4}$/.test(number) && /^\/devtools\/browser\/[\da-f-]+$/i.test(path)) {
+        port = Number(number);
+        browserSocketPath = path;
+        break;
+      }
+    } catch { /* The browser creates this file after starting DevTools. */ }
     await delay(50);
   }
   assert.ok(port, '自分のprofileのDevToolsActivePort');
@@ -79,12 +111,21 @@ export async function launchBrowser(executablePath, directory, errors) {
     async fill(selector,value) { await evaluate(({selector,value}) => { const e=document.querySelector(selector);e.focus();e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true})); },{selector,value}); },
     async key(key,shift=false) { const codes={Tab:9,Escape:27,Enter:13,ArrowLeft:37};const params={key,code:key,windowsVirtualKeyCode:codes[key],nativeVirtualKeyCode:codes[key],modifiers:shift?8:0};await send('Input.dispatchKeyEvent',{type:'keyDown',...params,...(key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});await send('Input.dispatchKeyEvent',{type:'keyUp',...params});await delay(30); },
     async close() {
-      await send('Browser.close').catch(()=>{});
-      ws.close();
-      // PIDはこの関数がspawnしたものだけ。既存browser/processは操作しない。
-      if(child.exitCode===null)await Promise.race([new Promise(r=>child.once('exit',r)),delay(1000)]);
-      await stop();
+      try { await closeBrowser(); }
+      finally {
+        ws.close();
+        if(child.exitCode===null)await Promise.race([new Promise(r=>child.once('exit',r)),delay(1000)]);
+        await stop();
+      }
     }
   };
-  } catch(error) { await stop();throw error; }
+  } catch(error) {
+    try {
+      if (port) await closeBrowser();
+      else if (process.platform === 'win32' && child.exitCode === 0) {
+        throw new Error(`QA browserの起動先と終了を確認できません: ${profile}`, {cause:error});
+      }
+    } finally { await stop(); }
+    throw error;
+  }
 }
