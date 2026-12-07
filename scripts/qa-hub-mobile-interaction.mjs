@@ -126,6 +126,56 @@ try {
   });
   assert.deepEqual(reordered, {order:["c", "a", "b"], retained:true, open:true, focused:true, label:"更新後"});
 
+  const ciUpdates = await page.evaluate(async () => {
+    const {updatePanel} = await import("/project/ui/panel.mjs");
+    const {historyHTML} = await import("/project/ui/views.mjs");
+    const fixture = document.createElement("div");
+    fixture.style.paddingBlock = "700px";
+    const panel = fixture.appendChild(document.createElement("section"));
+    document.body.append(fixture);
+    const task = {id:"qa-ci-task", repositoryId:"qa-ci-repo", title:"架空の CI タスク"};
+    const render = workflows => historyHTML([task], {now:0, byTask:new Map([
+      [task.id, {ciRecords:workflows.map(workflow => ({
+        pr:85, revision:"pr-head", sha:"a".repeat(40), workflow, status:"unknown",
+        attempt:null, observedAt:null, jobs:[],
+      }))}],
+    ])}).html;
+    try {
+      updatePanel(panel, render(["retained", "existing"]));
+      const row = panel.firstElementChild;
+      const workflows = () => [...panel.querySelectorAll(".history-current > details")];
+      const [detail] = workflows();
+      const summary = detail.firstElementChild;
+      detail.open = true;
+      summary.focus({preventScroll:true});
+      window.scrollBy({top:summary.getBoundingClientRect().top - 160, behavior:"instant"});
+      const top = summary.getBoundingClientRect().top;
+      const initial = {top, y:scrollY, width:innerWidth};
+      const orders = [["inserted", "retained", "existing"], ["existing", "retained", "inserted"],
+        ["retained", "inserted"]];
+      const updates = orders.map(order => {
+        updatePanel(panel, render(order));
+        const current = workflows();
+        const retained = current[order.indexOf("retained")];
+        return {order, count:current.length, first:current[0].dataset.detailKey,
+          sameRow:panel.firstElementChild === row, sameDetail:retained === detail,
+          sameSummary:retained.firstElementChild === summary, open:retained.open,
+          focused:document.activeElement === summary, top:retained.firstElementChild.getBoundingClientRect().top};
+      });
+      return {initial, updates};
+    } finally {
+      fixture.remove();
+    }
+  });
+  assert.equal(ciUpdates.initial.width, 320);
+  assert.ok(ciUpdates.initial.y > 600 && Math.abs(ciUpdates.initial.top - 160) <= 2, JSON.stringify(ciUpdates.initial));
+  for (const update of ciUpdates.updates) {
+    assert.equal(update.count, update.order.length);
+    assert.ok(update.first.endsWith(":" + update.order[0] + ":qa-ci-task"), JSON.stringify(update));
+    assert.ok(update.sameRow && update.sameDetail && update.sameSummary && update.open && update.focused &&
+      Math.abs(update.top - ciUpdates.initial.top) <= 2, JSON.stringify({initial:ciUpdates.initial, update}));
+  }
+
   for (const path of ["/project/?view=progress", "/project/work.html?view=projects", "/management"]) {
     await page.goto(origin + path);
     await page.waitForFunction(() => {
@@ -162,7 +212,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log("Edge 320×568: 通常更新、実行の追加、絞り込み中の更新、履歴、3 画面の操作列（100% / 200%）");
+  console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの追加・並べ替え・削除、絞り込み中の更新、履歴、3 画面の操作列（100% / 200%）");
 } finally {
   try { await browser?.close(); }
   finally { if (server.listening) await new Promise(resolve => server.close(resolve)); }

@@ -517,7 +517,8 @@ export function historyHTML(tasks, frame, catalog = demoCatalog, filters = {}, d
     const observationHTML = record => record === review ? historyPRLine(record, frame.now) : historyCILine(record, frame.now);
     const unmatched = observations.filter(record => !records.some(ci => ci.pr !== null && record.pr === "#" + ci.pr));
     if (unmatched.length && (records.some(ci => ci.pr === null) || (!filters.ci && !filters.review && !filters.remediation))) {
-      unbound.push('<article class="history-row" data-task-id="' + esc(task.id) + '">' + taskLink(task) +
+      unbound.push('<article class="history-row" data-task-id="' + esc(task.id) +
+        '" data-history-key="unbound-task:' + esc(JSON.stringify(task.id)) + '">' + taskLink(task) +
         '<p>評価対象 PR 未確認</p>' + past(unmatched.map(observationHTML).join(""), task.id + ":unbound") + '</article>');
     }
     for (const ci of records) {
@@ -533,7 +534,8 @@ export function historyHTML(tasks, frame, catalog = demoCatalog, filters = {}, d
       for (const record of observations) if (record.pr === "#" + ci.pr) group.observations.add(observationHTML(record));
     }
   }
-  const rows = [...groups].map(([key, group]) => '<article class="history-row" data-task-id="' + esc(group.task.id) + '">' +
+  const rows = [...groups].map(([key, group]) => '<article class="history-row" data-task-id="' + esc(group.task.id) +
+    '" data-history-key="ci-group:' + esc(key) + '">' +
     '<section class="history-current ci-evidence"><h3>' + esc(repositoryName(catalog.repos.get(group.task.repositoryId), catalog)) +
     ' · PR #' + group.pr + '</h3>' + [...group.records.values()].join("") + [...group.linked.values()].map(taskLink).join("") +
     '</section>' + past([...group.observations].join(""), key) + '</article>');

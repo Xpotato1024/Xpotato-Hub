@@ -6,13 +6,10 @@ export function htmlIfChanged(el, html) {
 
 function key(node) {
   if (node.nodeType !== 1) return undefined;
-  const {detailKey, focusKey} = node.dataset;
+  const {detailKey, focusKey, historyKey} = node.dataset;
   // A run's disclosure carries its identity even when the run moves in the list.
   const childKey = node.matches(".agent-entry, .run-detail")
     ? node.querySelector(":scope > details[data-detail-key]")?.dataset.detailKey : undefined;
-  const historyKey = node.matches(".history-row")
-    ? node.querySelector(".history-current > details[data-detail-key]")?.dataset.detailKey ?? node.dataset.taskId
-    : undefined;
   return detailKey ?? focusKey ?? childKey ?? historyKey;
 }
 

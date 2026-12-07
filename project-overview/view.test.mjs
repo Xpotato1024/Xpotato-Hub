@@ -6,7 +6,7 @@ import {demoCatalog} from "./application/demo-catalog.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {pathHTML, historyHTML, agentTrialCardHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
-import {agentProviderLabel, evidenceHTML} from "./ui/views.mjs";
+import {agentProviderLabel, esc, evidenceHTML} from "./ui/views.mjs";
 import {taskLabelHTML} from "./ui/task-label.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
@@ -1008,6 +1008,9 @@ test("a newer unknown target attempt stays primary over a successful older PR", 
   const row = historyArticleMarkup(rendered, selected.id);
   const primary = historyCurrentMarkup(row);
   const older = rendered.split("</article>").find(article => article.includes("評価対象 PR 未確認"));
+  const groupKey = JSON.stringify([selected.repositoryId, currentCI.pr, currentCI.revision, currentCI.sha]);
+  assert.ok(row.includes('data-history-key="ci-group:' + esc(groupKey) + '"'));
+  assert.ok(older.includes('data-history-key="unbound-task:' + esc(JSON.stringify(selected.id)) + '"'));
   assert.equal(primaryCIStatus(primary), "unknown");
   assert.match(primary, /PR #211/);
   assert.match(primary, /試行 2/);
