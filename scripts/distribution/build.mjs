@@ -9,6 +9,7 @@ import { browserAssets } from '../../project-overview/browser-assets.mjs';
 const assets = [
   'apps/local-hub/server.mjs',
   'apps/local-hub/runner-management.mjs',
+  'apps/local-hub/device-profiles.mjs',
   'apps/local-runner/protocol.mjs',
   'apps/local-runner/document-review.mjs',
   'apps/local-runner/git-contract.mjs',

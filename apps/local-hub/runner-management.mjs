@@ -1,9 +1,9 @@
 import { lstatSync, openSync, readSync, closeSync, realpathSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expectedAnswer, SCOPE, validId } from '../local-runner/protocol.mjs';
 import { REVIEW_PROFILE, REVIEW_SCOPE } from '../local-runner/document-review.mjs';
 import { GIT_PROFILE, gitScope } from '../local-runner/git-contract.mjs';
+import { deviceLimit, localPath, readDeviceProfiles } from './device-profiles.mjs';
 
 export const runnerProjects = Object.freeze([
   { id: SCOPE.projectId, name: '合成試験' },
@@ -12,12 +12,8 @@ export const runnerProjects = Object.freeze([
   { id: 'unclassified', name: 'プロジェクト不明' },
 ]);
 
-const endpointLimit = 30;
 const workLimit = 6;
 const maxSnapshotBytes = 16 * 1024 * 1024;
-const localPath = path => typeof path === 'string' && isAbsolute(path)
-  && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path) && !path.slice(2).includes(':'))
-  && !path.startsWith('//');
 
 function snapshotUri(path) {
   if (!localPath(path)) throw new Error('Expected an absolute local snapshot path');
@@ -55,10 +51,16 @@ function projectOf(brief) {
   }
 }
 
-export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(project => project.id)) {
+function configuredEndpoint(name, profile) {
+  return { name, profile, registration: null, lastActivityAt: null, workTruncated: false, work: [] };
+}
+
+export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(project => project.id), profiles = new Map()) {
   const endpoints = db.prepare(`
     SELECT runner AS name, state AS registration FROM runners ORDER BY runner LIMIT ?
-  `).all(endpointLimit + 1);
+  `).all(deviceLimit + 1);
+  const registrations = new Map(endpoints.map(({ name, registration }) => [name, registration]));
+  const names = [...new Set([...registrations.keys(), ...profiles.keys()])].sort();
   const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(column => column.name));
   const presence = column => columns.has(column) ? `${column} IS NOT NULL` : '0';
   db.function('runner_project', { deterministic: true }, projectOf);
@@ -81,8 +83,11 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
   return {
     status: 'snapshot',
     projects: runnerProjects,
-    endpointsTruncated: endpoints.length > endpointLimit,
-    endpoints: endpoints.slice(0, endpointLimit).map(({ name, registration }) => {
+    endpointsTruncated: names.length > deviceLimit,
+    endpoints: names.slice(0, deviceLimit).map(name => {
+      const profile = profiles.get(name);
+      if (!registrations.has(name)) return configuredEndpoint(name, profile);
+      const registration = registrations.get(name);
       if (!validId(name) || !['pending', 'active', 'revoked'].includes(registration)) {
         throw new Error('Invalid Runner registration record');
       }
@@ -92,24 +97,33 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
         return { id, projectId, state, startedAt: recordedAt(startedAt), completedAt: recordedAt(completedAt) };
       });
       const { lastActivityAt } = activity.get(name);
-      return { name, registration, lastActivityAt: recordedAt(lastActivityAt), workTruncated: rows.length > workLimit, work };
+      return { name, registration, lastActivityAt: recordedAt(lastActivityAt), workTruncated: rows.length > workLimit, work,
+        ...(profile && { profile }) };
     }),
   };
 }
 
-export async function readRunnerSnapshot(path, projectIds) {
-  if (path === undefined) return { status: 'not-configured' };
+export async function readRunnerSnapshot(path, projectIds, profilePath) {
+  const { profiles, ...profileNotice } = readDeviceProfiles(profilePath);
+  const offline = status => ({
+    status, ...profileNotice,
+    ...(profiles.size && {
+      projects: runnerProjects, endpointsTruncated: false,
+      endpoints: [...profiles.keys()].sort().map(name => configuredEndpoint(name, profiles.get(name))),
+    }),
+  });
+  if (path === undefined) return offline('not-configured');
   try {
     const uri = snapshotUri(path);
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(uri, { readOnly: true });
     try {
       db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;');
-      return projectRunnerSnapshot(db, projectIds);
+      return { ...projectRunnerSnapshot(db, projectIds, profiles), ...profileNotice };
     } finally {
       db.close();
     }
   } catch {
-    return { status: 'unavailable' };
+    return offline('unavailable');
   }
 }

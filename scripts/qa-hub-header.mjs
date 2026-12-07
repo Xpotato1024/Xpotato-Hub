@@ -411,10 +411,10 @@ try {
   await waitSnapshot();
   assert.deepEqual((await cards()).map(card => card.work), [[], [], []]);
   await page.evaluate(() => history.back());
-  await page.waitFor(() => document.querySelector('#management-status').textContent.includes('文書レビュー'));
+  await page.waitFor(() => document.querySelector('.management-work strong')?.textContent === 'fixture-git');
   assert.deepEqual(await cards(), filtered);
   await page.evaluate(() => history.back());
-  await page.waitFor(() => document.querySelector('#management-status').textContent.includes('すべての対象'));
+  await page.waitFor(() => document.querySelector('.management-work strong')?.textContent === 'fixture-sum');
   assert.deepEqual(await cards(), allCards);
   await page.click('#settings-toggle');
   await page.click('#overview-link');

@@ -6,7 +6,7 @@ const { tmpdir } = require('node:os');
 const { dirname, join, parse: parsePath } = require('node:path');
 
 const usage = [
-  'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>]',
+  'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
 ].join('\n');
 
@@ -14,12 +14,12 @@ function parse(args) {
   const options = new Map();
   for (let index = 0; index < args.length; index += 2) {
     const [flag, value] = [args[index], args[index + 1]];
-    if (!['--data', '--port'].includes(flag) || options.has(flag) || !value || value.startsWith('--')) return;
+    if (!['--data', '--port', '--device-profiles'].includes(flag) || options.has(flag) || !value || value.startsWith('--')) return;
     options.set(flag, value);
   }
   const port = options.get('--port') ?? '4317';
   if (options.has('--data') && /^\d{1,5}$/.test(port) && (+port === 0 || (+port >= 1024 && +port <= 65535))) {
-    return { data: options.get('--data'), port: Number(port) };
+    return { data: options.get('--data'), port: Number(port), deviceProfilesPath: options.get('--device-profiles') };
   }
 }
 
@@ -103,6 +103,7 @@ async function main(args) {
     error = 'Could not serve the application on the requested loopback port.';
     const server = createServer(dataPath, {
       ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+      deviceProfilesPath: options.deviceProfilesPath,
     });
     await new Promise((resolve, reject) => {
       server.once('error', reject);

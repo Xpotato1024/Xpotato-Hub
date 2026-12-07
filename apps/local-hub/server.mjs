@@ -14,7 +14,7 @@ const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', reposit
 
 const reviewMount = '/local-review';
 
-export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo, runnerSnapshotPath } = {}) {
+export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   let writing = false;
   return http.createServer(async (req, res) => {
@@ -79,7 +79,8 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
           return reply(403, '{"error":"別originからのアクセスはできません"}');
         }
         if (snapshotRequest) {
-          return reply(200, req.method === 'HEAD' ? '' : JSON.stringify(await readRunnerSnapshot(runnerSnapshotPath, selected)));
+          return reply(200, req.method === 'HEAD' ? '' :
+            JSON.stringify(await readRunnerSnapshot(runnerSnapshotPath, selected, deviceProfilesPath)));
         }
         const [filename, type] = url.pathname === '/management'
           ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];
@@ -122,12 +123,12 @@ export async function loadLocalReviewOptions() {
   return { reviewHandler: createOverviewRequestHandler({ reviewRepo }), reviewRepo };
 }
 
-export async function startServer() {
+export async function startServer(deviceProfilesPath) {
   const port = Number(process.env.PORT || 4317);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
   await loadData(defaultDataPath);
   const server = createServer(defaultDataPath, {
-    ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+    ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
   });
   server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });
