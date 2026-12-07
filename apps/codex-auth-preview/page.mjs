@@ -145,31 +145,44 @@ function screen(window, document) {
     }
     if (unlocked) void act('status');
   });
-  const providerMessages = {
+  const apiMessages = {
     connected: '公式 API がキーを受け付けました。',
     'setup-required': '設定が必要です。承認済みの API キーをホストで設定してください。',
     'auth-rejected': '公式 API がキーを拒否しました。ホストでキーと権限を確認してください。',
     unavailable: 'API キーを確認できません。もう一度お試しください。',
   };
 
-  for (const name of ['claude', 'gemini']) {
-    const button = element(name + '-check');
-    const result = element(name + '-result');
+  const accountMessages = {
+    claude: {
+      unavailable: 'Claude アカウントの認証は、ホストの公式 Claude Code で行ってください。',
+    },
+    gemini: {
+      'setup-required': 'ホストで確認用の Google Antigravity CLI の設定が必要です。',
+      'auth-required': 'ホストの Google Antigravity CLI で Google アカウントにログインしてください。',
+      'account-response-unverified': 'クォータ照会は終了しました。Google アカウントの認証は未確認です。',
+      unavailable: 'Google Antigravity の認証状態を確認できません。',
+    },
+  };
+
+  for (const [name, mode] of [['claude', 'account'], ['gemini', 'account'], ['claude', 'api'], ['gemini', 'api']]) {
+    const button = element(name + '-' + mode + '-check');
+    const result = element(name + '-' + mode + '-result');
+    const route = 'providers/' + name + (mode === 'api' ? '/api' : '');
+    const messages = mode === 'api' ? apiMessages : accountMessages[name];
+    const unavailable = mode === 'api' ? apiMessages.unavailable : '認証状態を取得できません。';
     button.addEventListener('click', async () => {
       if (hidden || panel.hidden || button.disabled) return;
+      const revision = accessRevision;
       button.disabled = true;
       result.textContent = '確認中…';
       try {
-        const { status: response, data } = await request('providers/' + name);
-        if (hidden || panel.hidden) return;
-        if (response === 401 || response === 403) denyAccess(response);
-        else {
-          result.textContent = response === 200 && Object.hasOwn(providerMessages, data.state)
-            ? providerMessages[data.state]
-            : providerMessages.unavailable;
-        }
+        const { status: response, data } = await request(route);
+        if (hidden || panel.hidden || revision !== accessRevision) return;
+        if (response === 401 || response === 403 || response === 410) return denyAccess(response);
+        result.textContent = response === 200 && data?.mode === mode && Object.hasOwn(messages, data.state)
+          ? messages[data.state] : unavailable;
       } catch {
-        if (!hidden && !panel.hidden) result.textContent = providerMessages.unavailable;
+        if (!hidden && !panel.hidden && revision === accessRevision) result.textContent = unavailable;
       } finally {
         button.disabled = false;
       }
@@ -243,6 +256,8 @@ const style = `
   .official { display: block; text-align: center; border: 1px solid currentColor; border-radius: .25rem; }
   #code { display: block; text-align: center; font: bold 1.6rem ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
   #target, #return-address { overflow-wrap: anywhere; }
+  details { margin-block: .85rem; }
+  summary { cursor: pointer; }
 `;
 const hash = source => `'sha256-${createHash('sha256').update(source).digest('base64')}'`;
 export const pagePolicy = [
@@ -266,6 +281,7 @@ export const page = ({ serveOnly }) => `<!doctype html>
 ${serveOnly ? '' : unlockForm}
 <section id="panel" hidden>
   <p id="target"></p>
+  <h2>ChatGPT アカウント</h2>
   <p>コードを発行する前に、Safari アプリで <strong id="return-address"></strong> を開いてください。</p>
   <button id="check" type="button">認証状態を確認</button>
   <button id="start" type="button" hidden>デバイスコードを発行</button>
@@ -283,17 +299,33 @@ ${serveOnly ? '' : unlockForm}
   <button id="cancel" type="button" hidden>取り消す</button>
   <section aria-labelledby="claude-heading">
     <h2 id="claude-heading">Claude</h2>
-    <p>ホストに設定した Claude API キーを確認できます。購読アカウントでのログインはこの試用画面では未対応です。</p>
-    <a class="official" href="https://platform.claude.com/keys/api-keys" target="_blank" rel="noopener noreferrer">Claude Console の API キーを開く</a>
-    <button id="claude-check" type="button">Claude API キーを確認</button>
-    <p id="claude-result" role="status"></p>
+    <h3>Claude アカウント</h3>
+    <p>ホストの公式 Claude Code を使い、本人が Hub の外でログインします。</p>
+    <a class="official" href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener noreferrer">Claude Code の公式手順を開く</a>
+    <button id="claude-account-check" type="button">Claude アカウント確認の対応状況</button>
+    <p id="claude-account-result" role="status"></p>
+    <details>
+      <summary>API キーで接続確認（任意）</summary>
+      <p>ボタンを押すと、ホストで設定済みのキーを使い、Anthropic の公式 API にモデル一覧を問い合わせます。</p>
+      <a href="https://platform.claude.com/keys/api-keys" target="_blank" rel="noopener noreferrer">Claude Console の API キー設定</a>
+      <button id="claude-api-check" type="button">Claude API キーを確認</button>
+      <p id="claude-api-result" role="status"></p>
+    </details>
   </section>
   <section aria-labelledby="gemini-heading">
     <h2 id="gemini-heading">Gemini</h2>
-    <p>ホストに設定した Gemini API キーを確認できます。購読アカウントでのログインはこの試用画面では未対応です。</p>
-    <a class="official" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio の API キーを開く</a>
-    <button id="gemini-check" type="button">Gemini API キーを確認</button>
-    <p id="gemini-result" role="status"></p>
+    <h3>Google アカウント</h3>
+    <p>ホストの Google Antigravity CLI（<code>agy</code>）で本人がログインします。認証状態の確認には、ホストでの CLI 設定が必要です。</p>
+    <a class="official" href="https://antigravity.google/docs/install/" target="_blank" rel="noopener noreferrer">Google Antigravity の公式認証手順を開く</a>
+    <button id="gemini-account-check" type="button">Google アカウントの認証状態を確認</button>
+    <p id="gemini-account-result" role="status"></p>
+    <details>
+      <summary>API キーで接続確認（任意）</summary>
+      <p>ボタンを押すと、ホストで設定済みのキーを使い、Google の公式 API にモデル一覧を問い合わせます。</p>
+      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio の API キー設定</a>
+      <button id="gemini-api-check" type="button">Gemini API キーを確認</button>
+      <p id="gemini-api-result" role="status"></p>
+    </details>
   </section>
 </section>
 <noscript>この画面には JavaScript が必要です。</noscript>

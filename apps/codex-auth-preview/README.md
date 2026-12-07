@@ -59,6 +59,23 @@ try {
 
 デバイスコードは試行中だけメモリーに保持します。URL やブラウザーの永続ストレージには書き込みません。プレビューはプロファイルの認証ファイルを開きません。Codex は独自のプロファイル管理用ファイルを作ることがあります。試用の成功判定は認証確認までです。
 
+## プロバイダーの認証方式
+
+Codex は ChatGPT アカウント、Gemini は Google Antigravity CLI（`agy`）で使う Google アカウント、Claude は公式 Claude Code で使う Claude アカウントが既定です。Codex と Claude Code は対応する既存の公式 CLI を使い、任意導入は別途設計します。Codex の API 方式は方針だけを定義しており、この画面にキー入力や API 用の認証ルートはありません。Claude のアカウント認証は本人が Hub の外で公式 Claude Code を使って行います。[方式ごとの対応と公式資料](../../docs/architecture/runner-onboarding.md#プロバイダーごとの経路) · [Anthropic の認証・資格情報の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
+
+Gemini のアカウント確認を使う場合は、ホスト側で検証済みの公式 `agy.exe` の絶対パスを `HUB_CODEX_AUTH_AGY_EXE`、公式配布物の SHA-512 を `HUB_CODEX_AUTH_AGY_SHA512` に設定します。所有者が「Google アカウントの認証状態を確認」を押した場合だけ、固定した実行ファイルで `agy usage --json` を実行します。認証の操作は本人が CLI 側で行い、試用画面はプロンプトを送信しません。[Antigravity CLI のクォータ照会](https://antigravity.google/docs/cli/commands/usage/)
+
+Gemini と Claude の API キー確認を使う場合は、所有者が承認したキーをホスト側で `HUB_CODEX_AUTH_GEMINI_API_KEY` または `HUB_CODEX_AUTH_CLAUDE_API_KEY` として設定します。画面の「API キーで接続確認（任意）」を開き、対象の確認ボタンを押した場合だけ、対応する公式 API のモデル一覧を 1 件問い合わせます。応答は認証の状態だけを返します。キーを設定しても既定の方式は変わらず、アカウントを確認できない場合も API へ自動で切り替わりません。確認操作は推論や課金設定の変更を行いません。
+
+所有者セッションの同一オリジン POST で、`/api/providers/gemini` と `/api/providers/claude` はアカウント方式を扱います。任意の API キー確認は末尾に `/api` を付けたルートで受け付けます。Gemini のアカウント照会は次の固定状態を返します。CLI の生出力は返しません。
+
+| `state` | `checked` | 意味 |
+| --- | --- | --- |
+| `setup-required` | `false` | ホスト設定が不足しているか、実行ファイルを検証できなかった |
+| `auth-required` | `true` | CLI がログインを求めた |
+| `account-response-unverified` | `true` | 照会は終了したが、アカウントの認証は未確認 |
+| `unavailable` | `false` | 照会結果を判定できなかった |
+
 ## ホスト側の診断出力（任意）
 
 診断が必要な起動時だけ `$env:HUB_CODEX_AUTH_DIAGNOSTICS = '1'` を設定します。終了後は `Remove-Item Env:HUB_CODEX_AUTH_DIAGNOSTICS` で解除できます。既定では診断出力は無効です。有効にすると、プレビューの標準エラー出力に `phase`（処理段階）、`reason`（結果）、`atMs`（Unix エポックからのミリ秒）の JSON を 1 行ずつ出力します。試行ごとに最大 3 行、プレビューの起動ごとに最大 256 行で、上限に達すると出力を止めます。ブラウザーへの診断配信やプレビューによるログファイルの作成はありません。
@@ -78,7 +95,7 @@ try {
 ## 検証
 
 ```powershell
-node --test apps/codex-auth-preview/server.test.mjs
+node --test apps/codex-auth-preview/provider-auth-policy.test.mjs apps/codex-auth-preview/providers.test.mjs apps/codex-auth-preview/server.test.mjs
 ```
 
 偽の子プロセスと Node.js の HTTP パーサーで、ブラウザー用の入口から認証状態の遷移を検証します。ループバック TCP が許可された環境では、`HUB_CODEX_AUTH_TEST_TCP=1` を設定して同じテストを実ソケット経由で実行できます。実 Codex のログインと Tailscale 越しのスマホ試験は公開担当と所有者が行います。

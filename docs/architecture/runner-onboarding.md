@@ -1,11 +1,11 @@
 # Runner の初回準備とモバイル認証
 
-状態は #103 の設計提案です。モバイル Auth UI は未実装で、実端末からの認証・再認証は未検証です。[実装順と受入条件](../roadmap.md#runner-の初回準備とモバイル認証) · [Runner の登録契約](runner-enrollment.md)
+状態は #103 の設計提案です。独立した試用画面で認証経路を確認します。本番の Runner 連携と、実端末からの認証・再認証は受入試験の対象です。[実装順と受入条件](../roadmap.md#runner-の初回準備とモバイル認証) · [Runner の登録契約](runner-enrollment.md)
 
 ## 初回だけ行う準備
 
 1. 管理者の承認を得て、Runner を対象 Windows ユーザーの領域に導入し、端末登録、作業プロファイル、所有者限定のプライベート HTTPS 入口を設定します。既存の localhost 編集と Tailscale IPv4 の閲覧専用プレビューを維持します。この準備を済ませた端末では、以後の Codex の初回認証と再認証をスマホで完結できる設計とします。RustDesk、デスクトップへのアクセス、ホスト側のブラウザー操作は不要とします。
-2. Runner は承認済みの絶対パスにある公式 Codex CLI と、対象プロファイルの認証状態を確認します。対応 CLI が導入済みなら導入を省き、有効な認証があればログインも省きます。CLI が未導入なら、承認済みの公式配布経路と固定バージョンが確認できた場合だけ、ユーザー領域に導入します。管理者権限・グローバル PATH の変更は不要とし、非対応版や確認不能な配布物では作業を保留します。
+2. Codex と Claude Code は、承認済みの絶対パスにある対応版の公式 CLI を先に使います。Codex は対象プロファイルの有効な認証も再利用します。CLI がない場合の任意導入は、公式配布経路、固定バージョン、利用者の承認を扱う別設計です。試用画面に導入操作はありません。
 3. 固定編集では既存の専用 `CODEX_HOME` を維持し、そこで有効な既存認証をそのまま使います。一般用ホームの指示が固定編集に混入しないことを証明できるまで、一般用ホームへの切替を保留します。認証ストアのコピーやプロファイル・端末・利用者間の認証共有は行いません。
 
 ## Codex のデバイスコード
@@ -24,10 +24,15 @@ LLM-01 に実際に導入された Codex App Server のスキーマに `chatgptD
 
 ## プロバイダーごとの経路
 
-| 対象 | 設計方針 |
-| --- | --- |
-| ローカル Runner の Codex | 上記の App Server 経路を使います。Codex のホスト型デプロイメントは独立した経路とし、その公式の認証・権限要件を個別に確認します。Runner の認証状態や資格情報は引き渡しません。 |
-| Claude | Hub に Claude の OAuth ログインを組み込まず、購読資格・セッショントークンの取得や仲介も行いません。Hub 連携には利用者自身のキーによる公式対応 API を使います。ネイティブの Claude 利用は、本人が Hub の外で独立した公式フローを使います。[Anthropic の Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) |
-| Gemini | 上流 CLI の `NO_BROWSER` は手動認証経路です。Hub 連携としての動作は未検証で、CLI の OAuth 情報は取得・転用しません。Hub 連携の候補は Gemini API または Vertex AI の公式認証です。[上流の手動認証](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/oauth2.ts) · [公式の認証方式](https://geminicli.com/docs/get-started/authentication/) · [OAuth の利用境界](https://geminicli.com/docs/faq/) |
+アカウント経路のあるプロバイダーは `account` を既定にします。試用画面ではモードを先に確定して、選んだ方式の確認だけを実行します。アカウントの認証状態を確認できない場合も選択を維持します。API キーの有無による自動切替や、従量課金経路への自動移行は行いません。
 
-API キーを使う場合は、利用者が管理する実行環境の保管先で対象アダプターにだけ供給します。Hub の認証画面、台帳、モバイル経路でキーを預かりません。
+| 対象 | 既定の方式 | 試用画面での対応 |
+| --- | --- | --- |
+| ローカル Runner の Codex | `account/codex` | App Server の公式デバイスコード経路で ChatGPT 認証を確認します。明示選択の `api/openai-api` は方針だけを定義し、キー入力や認証ルートは未実装です。ホスト型デプロイメントの認証・権限は個別に確認します。 |
+| Gemini | `account/google-antigravity` | 本人が公式 `agy` でログインし、所有者の操作で試用画面からクォータ照会を行えます。明示選択の `api/gemini-api` は、公式 API のモデル一覧でキーを確認します。[Google Antigravity の認証](https://antigravity.google/docs/install/) · [Gemini API のモデル一覧](https://aistudio.google.com/api-reference/models/list-models) |
+| Claude | `account/anthropic` | 本人が Hub の外で公式 Claude Code の認証フローを使います。Hub は Claude の OAuth を組み込まず、アカウント資格情報を取得・中継しません。明示選択の `api/anthropic-api` は、公式 API のモデル一覧でキーを確認します。[Anthropic の認証・資格情報の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) · [Claude API のモデル一覧](https://platform.claude.com/docs/en/api/models/list) |
+| DeepSeek | `api/deepseek-api` | API を既定にできる方針だけを定義しています。試用画面に操作や API 通信の実装はありません。[DeepSeek API の認証](https://api-docs.deepseek.com/api/deepseek-api/) |
+
+Gemini の個人向けアカウント経路は Antigravity を使います。所有者が明示的に確認した場合だけ、試用画面はホストで固定した実行ファイルを SHA-512 で検証し、非対話の `agy usage --json` を呼びます。公式 v1.5.25 の未ログイン環境では、ログインを開始せずに拒否されることを確認済みです。クォータ照会の終了コード 0 からアカウント認証や利用資格は判定できないため、成功応答は未確認として扱います。Hub はこの照会からモデルへのプロンプト送信や Runner の実行を開始しません。[個人向け Gemini CLI の提供終了](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals) · [Antigravity CLI のクォータ照会](https://antigravity.google/docs/cli/commands/usage/)
+
+アカウントの認証情報は公式のクライアントが管理します。Hub は認証ストアを読み取らず、認証ファイルやトークンを移しません。API キーの確認には、利用者が実行環境で対象アダプター向けに設定したキーを、その方式を選んだリクエストでだけ供給します。Hub の認証画面、台帳、モバイル経路でキーを預かりません。

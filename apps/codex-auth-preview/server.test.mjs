@@ -189,6 +189,8 @@ test('preview requires owner and a one-use launch key for all API access', async
   assert.equal((await f.call('/', { method: 'GET', headers: { 'Tailscale-Funnel-Request': '?1' } })).status, 403);
   assert.equal((await f.call('/', { method: 'GET', headers: { Host: '127.0.0.1' } })).status, 403);
   assert.equal((await f.call('/api/start')).status, 401);
+  assert.equal((await f.call('/api/providers/gemini')).status, 401);
+  assert.equal((await f.call('/api/providers/gemini/api')).status, 401);
   assert.equal((await f.call('/api/session', { body: { key }, headers: { Origin: 'https://other.ts.net' } })).status, 403);
   assert.equal((await f.call('/api/session?key=fixture', { body: { key } })).status, 404);
   const session = await f.unlock();
@@ -201,6 +203,78 @@ test('preview requires owner and a one-use launch key for all API access', async
   assert.equal((await f.call('/api/start', { method: 'GET' })).status, 404);
   assert.equal((await f.call('/api/status', { headers: { 'Tailscale-User-Login': 'other' } })).status, 403);
   assert.equal((await f.state('unchecked')).headers['cache-control'], 'no-store, max-age=0');
+  assert.equal(f.children.length, 0);
+});
+
+test('provider POST routes require explicit API selection and keep the Serve guards', async t => {
+  const calls = [];
+  const executablePath = 'C:\\fixture\\agy.exe';
+  const expectedSha512 = 'a'.repeat(128);
+  const reads = [];
+  const antigravityCheck = t.mock.fn(async () => ({
+    state: 'auth-required', stderr: 'fixture-private-output',
+  }));
+  const f = await fixture(t, {
+    mode: 'serve-only',
+    key: undefined,
+    providerEnv: new Proxy({
+      HUB_CODEX_AUTH_AGY_EXE: executablePath,
+      HUB_CODEX_AUTH_AGY_SHA512: expectedSha512,
+      HUB_CODEX_AUTH_CLAUDE_API_KEY: 'fixture-claude-key',
+      HUB_CODEX_AUTH_GEMINI_API_KEY: 'fixture-gemini-key',
+    }, { get: (env, field) => { reads.push(field); return env[field]; } }),
+    antigravityCheck,
+    providerFetch: async (url, options) => {
+      calls.push({ url, options });
+      return Response.json({ models: [{ name: 'models/fixture-secret' }] });
+    },
+  });
+
+  const gemini = '/api/providers/gemini';
+  assert.equal((await f.call(gemini, { method: 'GET' })).status, 404);
+  assert.equal((await f.call(gemini, { headers: { Origin: 'https://other.ts.net' } })).status, 403);
+  assert.equal((await f.call(gemini, { headers: { 'Tailscale-Funnel-Request': '?1' } })).status, 403);
+  assert.equal((await f.call(gemini, { headers: { 'Tailscale-User-Login': 'other' } })).status, 403);
+  assert.equal((await f.call(gemini, { body: { executablePath: 'fixture-user-path' } })).status, 400);
+  assert.equal((await f.call(gemini + '?mode=api')).status, 404);
+  assert.equal((await f.call('/api/providers/codex/api')).status, 404);
+  assert.equal((await f.call('/api/providers/deepseek')).status, 404);
+  assert.equal((await f.call('/api/providers/deepseek/api')).status, 404);
+  assert.equal(antigravityCheck.mock.callCount(), 0);
+  assert.deepEqual(reads, []);
+
+  const account = await f.call(gemini);
+  assert.equal(account.status, 200);
+  assert.equal(account.headers['cache-control'], 'no-store, max-age=0');
+  assert.deepEqual(account.data, {
+    mode: 'account', method: 'google-antigravity', state: 'auth-required', checked: true,
+  });
+  assert.doesNotMatch(account.text, /fixture/);
+  const claude = await f.call('/api/providers/claude');
+  assert.equal(claude.status, 200);
+  assert.deepEqual(claude.data, { mode: 'account', method: 'anthropic', state: 'unavailable', checked: false });
+  assert.equal(antigravityCheck.mock.callCount(), 1);
+  assert.deepEqual(antigravityCheck.mock.calls[0].arguments, [{ executablePath, expectedSha512 }]);
+  assert.deepEqual(reads, ['HUB_CODEX_AUTH_AGY_EXE', 'HUB_CODEX_AUTH_AGY_SHA512']);
+
+  const api = gemini + '/api';
+  assert.equal((await f.call(api, { method: 'GET' })).status, 404);
+  assert.equal((await f.call(api, { headers: { Origin: 'https://other.ts.net' } })).status, 403);
+  assert.equal((await f.call(api, { headers: { 'Tailscale-Funnel-Request': '?1' } })).status, 403);
+  assert.equal((await f.call(api, { headers: { 'Tailscale-User-Login': 'other' } })).status, 403);
+  assert.equal((await f.call(api, { body: { key: 'fixture-user-key' } })).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal(f.children.length, 0);
+
+  const result = await f.call(api);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { mode: 'api', method: 'gemini-api', state: 'connected' });
+  assert.equal(calls.length, 1);
+  assert.equal(antigravityCheck.mock.callCount(), 1);
+  assert.equal(calls[0].url, 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1');
+  assert.equal(calls[0].options.method, 'GET');
+  assert.deepEqual(calls[0].options.headers, { 'x-goog-api-key': 'fixture-gemini-key' });
+  assert.doesNotMatch(result.text, /fixture/);
   assert.equal(f.children.length, 0);
 });
 
@@ -513,6 +587,50 @@ async function mobilePage(f) {
   }
   return { html, elements, handlers, timers, document, window, selection, until, requests };
 }
+
+test('provider controls show account setup first and opt in to API checks by click', async t => {
+  let probeState;
+  const antigravityCheck = t.mock.fn(async () => ({ state: probeState }));
+  const providerFetch = t.mock.fn();
+  const f = await fixture(t, {
+    mode: 'serve-only',
+    key: undefined,
+    providerEnv: {
+      HUB_CODEX_AUTH_AGY_EXE: 'C:\\fixture\\agy.exe',
+      HUB_CODEX_AUTH_AGY_SHA512: 'a'.repeat(128),
+    },
+    antigravityCheck,
+    providerFetch,
+  });
+  const mobile = await mobilePage(f);
+  await mobile.until(() => !mobile.elements.get('panel').hidden);
+  assert.deepEqual(mobile.requests, ['/api/status']);
+  assert.equal(antigravityCheck.mock.callCount(), 0);
+  assert.match(mobile.html.text, /href="https:\/\/antigravity\.google\/docs\/install\/"/);
+  for (const provider of ['claude', 'gemini']) {
+    assert.ok(mobile.html.text.indexOf(`id="${provider}-account-check"`) <
+      mobile.html.text.indexOf(`id="${provider}-api-check"`));
+    await mobile.handlers.get(provider + '-api-check:click')();
+    assert.match(mobile.elements.get(provider + '-api-result').textContent, /設定が必要/);
+    assert.equal(mobile.requests.at(-1), '/api/providers/' + provider + '/api');
+  }
+  const cases = [
+    ['setup-required', /CLI の設定が必要/],
+    ['auth-required', /ログインしてください/],
+    ['account-response-unverified', /認証は未確認/],
+    ['unavailable', /認証状態を確認できません/],
+  ];
+  for (const [state, message] of cases) {
+    probeState = state;
+    const before = mobile.requests.length;
+    await mobile.handlers.get('gemini-account-check:click')();
+    assert.match(mobile.elements.get('gemini-account-result').textContent, message);
+    assert.deepEqual(mobile.requests.slice(before), ['/api/providers/gemini']);
+  }
+  assert.equal(providerFetch.mock.callCount(), 0);
+  assert.equal(antigravityCheck.mock.callCount(), cases.length);
+  assert.equal(f.children.length, 0);
+});
 
 test('Serve-only recovers the same pending attempt in a fresh Safari page without a key', async t => {
   const f = await fixture(t, { mode: 'serve-only', key: undefined });

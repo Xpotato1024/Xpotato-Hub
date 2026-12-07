@@ -15,8 +15,10 @@ const keyPattern = /^[A-Za-z0-9_-]{43}$/;
 const digest = value => createHash('sha256').update(value).digest();
 const actions = new Set(['/api/check', '/api/start', '/api/reauth', '/api/cancel', '/api/status']);
 const providerActions = new Map([
-  ['/api/providers/claude', 'claude'],
-  ['/api/providers/gemini', 'gemini'],
+  ['/api/providers/claude', ['claude']],
+  ['/api/providers/gemini', ['gemini']],
+  ['/api/providers/claude/api', ['claude', 'api']],
+  ['/api/providers/gemini/api', ['gemini', 'api']],
 ]);
 
 function reply(res, status, body, headers = {}) {
@@ -50,7 +52,8 @@ function hasHeader(req, name, expected) {
 }
 
 export function authPreview({
-  origin, owner, target, key, spawnChild, challengeMs, rpcMs, providerEnv, diagnosticSink,
+  origin, owner, target, key, spawnChild, challengeMs, rpcMs, providerEnv, providerFetch, diagnosticSink,
+  antigravityCheck,
   mode = 'keyed', bootstrapMs = 15 * 60_000, sessionMs = 30 * 60_000,
 }) {
   const url = new URL(origin);
@@ -61,7 +64,7 @@ export function authPreview({
     throw new Error('Invalid preview configuration');
   }
   const login = deviceLogin(spawnChild, { challengeMs, rpcMs, diagnosticSink });
-  const checkProvider = createProviderCheck({ env: providerEnv });
+  const checkProvider = createProviderCheck({ env: providerEnv, fetchImpl: providerFetch, antigravityCheck });
   const html = page({ serveOnly });
   let bootstrap = serveOnly ? undefined : digest(key);
   const bootDeadline = Date.now() + bootstrapMs;
@@ -143,7 +146,7 @@ export function authPreview({
       return reply(res, 400, { error: 'unexpected-body' });
     }
     if (provider) {
-      const result = await checkProvider(provider);
+      const result = await checkProvider(...provider);
       if (!activeSession(req)) return sessionRequired(res);
       return reply(res, 200, result);
     }
