@@ -80,7 +80,7 @@ async function smoke(dir, runner, gitExe, openssl) {
     });
     await assert.rejects(invoke('run'), (error) => {
       assert.equal(error.code, 1);
-      assert.match(error.stderr, /Insufficient Runner workspace capacity/u);
+      assert.deepEqual(JSON.parse(error.stdout), { state: 'waiting-for-workspace-capacity', workId: 'sum-proof' });
       return true;
     });
     assert.equal(hub.inspect().tasks.find(task => task.workId === 'sum-proof').startedAt, null);
@@ -111,14 +111,31 @@ async function smoke(dir, runner, gitExe, openssl) {
     assert.deepEqual(checkoutSnapshot(stateDir), stateBefore);
     assert.deepEqual(checkoutSnapshot(workspaceRoot), workspaceBefore);
 
+    // A ready bridge assignment must never fall through to the packaged arithmetic worker.
+    const workId = 'a'.repeat(64);
+    const releasedAt = Date.now();
+    const { fingerprint } = hub.inspect().runners.find(entry => entry.runner === runnerId);
+    const release = { runner: runnerId, fingerprint, repoId: 'fixture', taskId: 'fixture-review',
+      attemptId: `correction:${workId}`, repositoryId: '123', prId: '456', number: 1,
+      baseSha: '1'.repeat(40), headSha, file: 'fixture.txt', expectedBytes: 0,
+      expectedSha256: createHash('sha256').digest('hex'), releasedAt, expiresAt: releasedAt + 60_000 };
+    const assignment = hub.releaseCorrection(workId, release, () => true);
+    hub.activateCorrectionBridge(workId, release, assignment.attemptId);
+    const queued = hub.inspect().tasks.find(task => task.workId === workId);
+    assert.equal(queued.startedAt, null);
+    assert.deepEqual(await invoke('run'), { state: 'idle', replayed: 0 });
+    assert.deepEqual(hub.inspect().tasks.find(task => task.workId === workId), queued);
+    assert.deepEqual(checkoutSnapshot(workspaceRoot), workspaceBefore);
+    console.log('The packaged Runner left the registered correction unstarted and created no workspace.');
+
     writeFileSync(join(stateDir, `${journal}-journal`), 'synthetic busy marker\n', { flag: 'wx' });
     const busyState = checkoutSnapshot(stateDir);
     const rejected = inventory();
     assert.ifError(rejected.error);
     assert.equal(rejected.status, 1, rejected.stderr);
     assert.equal(rejected.stdout, '');
-    // Node 26 SEA can prepend this warning and its trace hint to the application error.
-    const seaWarning = /^\(node:\d+\) ExperimentalWarning: Single executable application is an experimental feature and might change at any time\r?\n\(Use `(?:node|xpotato-runner(?:\.exe)?) --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/u;
+    // The runtime warning can precede or follow the application error.
+    const seaWarning = /^\(node:\d+\) ExperimentalWarning: Single executable application is an experimental feature and might change at any time\r?\n\(Use `(?:node|xpotato-runner(?:\.exe)?) --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/mu;
     assert.equal(rejected.stderr.replace(seaWarning, '').trimEnd(),
       'Workspace inventory unavailable: check the local Runner config, journal, and canonical paths');
     assert.deepEqual(checkoutSnapshot(stateDir), busyState);

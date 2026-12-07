@@ -12,6 +12,12 @@ On first run, use `init --data` with the absolute path to a new file in an exist
 
 The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. The Web command requires an explicit, existing Hub JSON file. The local task and execution APIs use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. The URL printed on stdout opens the synthetic overview at `/project/`, and the root URL redirects there. Management remains available at `/management`. Press Ctrl+C to stop and remove the unpacked application files.
 
+## Windows 版で使えるレビュー機能
+
+Web 版では、明示設定したリポジトリのローカルレビュー画面を表示できます。レビュー受付と手動修正の検証に必要な `correction-revision.mjs`、`supervised-correction.mjs` などは配布アセットに含まれません。レビュー受付、手動修正の検証、登録 Runner への送出は、配布 exe では利用できません。
+
+Web 起動時に `HUB_REVIEW_REGISTERED_*` が設定されている場合は、台帳を開く前に終了コード `1` で終了します。登録 Runner 連携を設定しない通常の起動では、localhost のスケジュール管理を利用できます。Runner 側の範囲は [Windows x64 Runner の単体ビルド](runner/README.md) を参照してください。
+
 ## ローカルの読み取り専用 MCP
 
 対応する MCP クライアントの設定で、同じ `xpotato-hub.exe` をローカルの stdio サーバーとして登録します。`--data` には既存の Hub JSON ファイルの絶対パスを指定します。アクセスを許可するタスクの ID を完全一致で指定し、複数の場合は `--task-id` を繰り返します。

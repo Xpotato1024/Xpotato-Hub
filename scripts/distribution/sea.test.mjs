@@ -291,6 +291,21 @@ test('SEA executable serves the embedded UI and explicit data over IPv4 loopback
   assertServed(work, env, resolve(data))
 )));
 
+test('SEA Web rejects registered Runner configuration before extracting or opening data', { skip: !exe }, () => withTemp((work, env) => {
+  const dataPath = join(work, 'tasks.json');
+  assert.equal(runExe(work, env, ['init', '--data', dataPath]).status, 0);
+  const original = readFileSync(dataPath);
+  const result = runExe(work, { ...env, HUB_REVIEW_REGISTERED_QUEUE_DB: join(work, 'unused.sqlite') },
+    ['--data', dataPath, '--port', '0']);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  const [message, ...warnings] = result.stderr.split(/\r?\n/u);
+  assert.equal(message, 'Registered Runner review is unsupported by the Windows Hub executable.');
+  assertSeaStderr(warnings.join('\n'));
+  assert.deepEqual(readFileSync(dataPath), original);
+  assert.deepEqual(readdirSync(work), ['tasks.json']);
+}));
+
 test('SEA executable accepts an explicit local display configuration without a Runner ledger', { skip: !exe }, () => withTemp(async (work, env) => {
   const dataPath = join(work, 'empty tasks.json');
   const profilePath = join(work, 'device profiles.json');

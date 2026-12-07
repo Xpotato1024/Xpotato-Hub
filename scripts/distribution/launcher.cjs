@@ -64,6 +64,9 @@ async function main(args) {
   if (!mcp && !init && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
+  if (!mcp && Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name))) {
+    return fail('Registered Runner review is unsupported by the Windows Hub executable.');
+  }
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();

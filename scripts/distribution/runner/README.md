@@ -20,6 +20,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の実行ファイル検証に失敗' }
 
 実行端末では Node.js は不要です。前景で `& $Runner --help`、または `& $Runner $Config status` のように、`$Runner` に exe、`$Config` に Runner 設定 JSON の絶対パスを指定します。接続先 HTTPS オリジン、CA、端末証明書と秘密鍵は既存の [Runner パイロット手順](../../../apps/local-runner/README.md) に従います。`run` と `watch` には既存設定で指定した別途用意済みの `codex.exe`、専用の Codex ホーム、ジョブ用ワークスペース、Runner 状態ディレクトリが必要です。招待は `join` の標準入力に渡します。
 
+配布 exe の `run` と `watch` は、登録 Runner のレビュー修正用アダプターを読み込みません。標準の `hub.mjs serve` も、修正開始時に台帳と PR を照合する `checkReviewBridge` を接続しません。レビューから送出された登録修正は独自のソース連携とローカル承認を要し、配布版の運用対象外です。
+
 通常の `node --test` でも、SEA の固定アセット一覧が Runner CLI の静的 import と再エクスポートの推移的な依存関係に過不足なく一致することを確認します。exe を指定した場合は、子プロセスの PATH を空にして `--help` に `workspace-inventory` が表示されることと、相対パスの設定や不正な試行 ID を終了コード `1` で拒否することを確認します。
 
 Runner を停止し、状態 DB の更新が止まったことを確認してから、Hub の台帳にある試行 ID を `& $Runner $Config workspace-inventory $AttemptId` に渡します。Windows のパス属性の確認にはシステムの PowerShell が必要です。出力の読み方と診断できる範囲は [試行の作業フォルダーを確認する](../../../apps/local-runner/README.md#試行の作業フォルダーを確認する) を参照してください。
@@ -37,7 +39,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の Git・算術・作業フォルダ�
 
 スモークは `127.0.0.1` の空きポートで Hub の HTTPS サーバーを起動します。使い捨ての SQLite 台帳、当日限りのテスト用証明書、架空の linked worktree を用意し、PATH を空にした Runner exe で登録・実行・結果返却を確認します。Git 事前確認では固定パスの実 Git を起動し、Hub に記録された HEAD と、作業ツリー・Git 管理ファイルの検査前後の内容と更新時刻を照合します。算術では Codex の代わりに、標準入力の架空課題 `17, 25` を確認して JSONL で `42` を返すテスト専用 exe を使います。実行時に使うファイルはすべて `$Scratch` の下に生成し、Git と算術の検証用ディレクトリはヘルパーの終了時に削除します。
 
-算術の結果を Hub が受領し `run` が終了した後、同じ試行 ID で `workspace-inventory` を呼び出します。作業フォルダーが `residual-unverified`、ローカルの試行記録が `no-attempt-record` と報告され、ファイルの内容と更新時刻が変わらないことを確認します。状態 DB と同名の `-journal` 補助ファイルを置いた場合は終了コード `1` と固定のエラーを確認します。
+算術の結果を Hub が受領し `run` が終了した後、同じ試行 ID で `workspace-inventory` を呼び出します。作業フォルダーが `residual-unverified`、ローカルの試行記録が `no-attempt-record` と報告され、ファイルの内容と更新時刻が変わらないことを確認します。取得可能な架空の登録修正を台帳に置いた場合は、配布 exe の `run` が `idle` を返し、試行が未開始のままで作業フォルダーも増えないことを確認します。状態 DB と同名の `-journal` 補助ファイルを置いた場合は終了コード `1` と固定のエラーを確認します。
 
 `watch` の前景停止を実機で確認する場合は、専用の Windows コンソールと使い捨て Hub を使います。合成算術を 1 件だけ割り当て、Hub の開始受領と結果 `42` を照合します。その後、専用コンソールで Ctrl+C を押して `{"state":"stopped"}` と終了コード `0` を確認します。
 
