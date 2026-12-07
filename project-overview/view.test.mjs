@@ -113,11 +113,9 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
     if (get(parent)) get(parent).append(...children.filter(id => get(id)).map(get));
   };
   attach("main", "task-breadcrumb");
-  attach("settings-drawer", "settings-close", "settings-desk", "settings-management", "settings-management-unavailable");
-  attach("settings-desk", "desk-link");
+  attach("settings-drawer", "settings-close", "settings-management", "settings-management-unavailable");
   attach("project-filter", "filter-close", "filter-all", "filter-projects", "filter-apply");
   get("settings-toggle").hidden = true;
-  get("settings-desk").hidden = true;
   get("settings-management").hidden = true;
   get("settings-management").href = "/management";
   get("settings-management-unavailable").hidden = false;
@@ -742,7 +740,8 @@ test("Back from persistent navigation restores the open history, document positi
 
 test("the settings drawer reveals management only after a successful HEAD", async () => {
   assert.match(shell, /<header class="hub-header mast">[\s\S]*?<button id="settings-toggle"[^>]+aria-label="設定メニュー"[^>]+hidden>/);
-  assert.match(shell, /<dialog id="settings-drawer"[^>]+aria-labelledby="settings-title">[\s\S]*?<a id="desk-link" href="\/">/);
+  assert.match(shell, /<dialog id="settings-drawer"[^>]+aria-labelledby="settings-title">/);
+  assert.doesNotMatch(shell, /desk-link|タスクデスクへ/);
   for (const status of [200, 404, null]) {
     const requests = [];
     const {doc, get, win, stop} = openView(true, "/project/", {fetch:async (path, options) => {
@@ -754,8 +753,6 @@ test("the settings drawer reveals management only after a successful HEAD", asyn
       const drawer = get("settings-drawer");
       const toggle = get("settings-toggle");
       assert.equal(toggle.hidden, false);
-      assert.equal(get("settings-desk").hidden, false);
-      assert.ok(drawer.contains(get("desk-link")));
       assert.equal(get("settings-management").hidden, true);
       await Promise.resolve();
       assert.deepEqual(requests, [["/management", "HEAD", "error"]]);
@@ -778,7 +775,6 @@ test("mounted project menu changes pages and restores the graph and its invoking
   try {
     const menu = get("nav-page");
     const go = get("nav-go");
-    assert.equal(get("settings-desk").hidden, false);
     assert.deepEqual(menu.children.map(option => [option.value, option.textContent]), Object.entries(pageNames));
     assert.equal(menu.value, "overview");
 

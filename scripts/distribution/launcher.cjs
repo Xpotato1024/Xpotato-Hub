@@ -108,7 +108,7 @@ async function main(args) {
       server.once('error', reject);
       server.once('close', resolve);
       server.listen({ host: '127.0.0.1', port: options.port, signal: shutdown.signal }, () => {
-        console.log(`Task desk: http://127.0.0.1:${server.address().port}`);
+        console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
       });
     });
   } catch {

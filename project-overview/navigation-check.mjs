@@ -78,8 +78,8 @@ async function checkSettings(doc) {
     !trigger.textContent.trim() && trigger.querySelector("svg") && button.width >= 44 && button.height >= 44 &&
     Math.abs(button.top - filterBox.top) <= 1 && filterBox.right <= button.left &&
     button.right <= doc.documentElement.clientWidth && !project.closest(".mast"), "設定ボタンと漏斗の配置");
-  check(drawer.contains(get("desk-link")) && !drawer.getClientRects().length &&
-    !doc.querySelector(".hub-nav").querySelector('a[href="/"]'), "ドロワーにリンクを格納");
+  check(!drawer.getClientRects().length && !drawer.querySelector('a[href="/"]') &&
+    !doc.querySelector(".hub-nav").querySelector('a[href="/"]'), "旧画面へのリンクがなくドロワーは初期状態で閉じている");
 
   trigger.click();
   await Promise.all(drawer.getAnimations().map(animation => animation.finished));

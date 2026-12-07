@@ -121,10 +121,9 @@ function localHandler(options) {
 
 test('localhost management serves the real UI and a truthful unconfigured API', async () => {
   const request = localHandler();
-  const home = await request('/');
-  assert.match(await home.text(), /id="management-link"[^>]+href="\/management" hidden/);
   const management = await (await request('/management')).text();
   const overview = await (await request('/project/')).text();
+  assert.match(overview, /id="settings-management"[^>]+href="\/management" hidden/);
   const header = page => page.match(/<header class="hub-header mast">[\s\S]+?<\/header>/)[0]
     .replace(/(id="hub-logo"[^>]+href=")[^"]+/, '$1');
   assert.equal(header(management), header(overview));

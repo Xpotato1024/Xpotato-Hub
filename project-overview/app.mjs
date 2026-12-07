@@ -25,7 +25,6 @@ async function readSyntheticHistory(request) {
 
 function enableLocalMenu(el, win, signal) {
   if (!win.location.pathname.startsWith("/project/")) return;
-  el("settings-desk").hidden = false;
   const management = el("settings-management");
   win.fetch(management.href, {method:"HEAD", redirect:"error", signal}).then(response => {
     if (!signal.aborted && response.ok) {

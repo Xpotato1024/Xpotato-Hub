@@ -153,8 +153,8 @@ async function withServed(work, env, dataPath, check) {
       once(output, 'line', { signal: AbortSignal.timeout(10_000) }),
       once(child, 'exit').then(([code]) => { throw new Error(`Executable exited before readiness (${code}).`); }),
     ]);
-    assert.match(line, /^Task desk: http:\/\/127\.0\.0\.1:\d+$/);
-    const base = line.slice('Task desk: '.length);
+    assert.match(line, /^Xpotato Hub: http:\/\/127\.0\.0\.1:\d+\/project\/$/);
+    const base = new URL(line.slice('Xpotato Hub: '.length)).origin;
     await check((path, options) => fetch(base + path, { signal: AbortSignal.timeout(5_000), ...options }));
   } finally {
     output.close();
@@ -165,7 +165,15 @@ async function withServed(work, env, dataPath, check) {
 
 async function assertServed(work, env, dataPath, expectedTasks) {
   await withServed(work, env, dataPath, async request => {
-    for (const path of ['/', '/app.mjs', '/model.mjs', '/style.css', '/api/tasks',
+    for (const method of ['GET', 'HEAD']) {
+      const root = await request('/', { method, redirect: 'manual' });
+      assert.equal(root.status, 302);
+      assert.equal(root.headers.get('location'), '/project/');
+    }
+    for (const path of ['/index.html', '/app.mjs', '/model.mjs']) {
+      assert.equal((await request(path)).status, 404, path);
+    }
+    for (const path of ['/management', '/management.mjs', '/style.css', '/api/tasks',
       '/project/', '/project/app.mjs', '/project/ui/branch-diagram.mjs', '/project/ui/branch.css']) {
       const response = await request(path);
       assert.equal(response.status, 200, path);
@@ -174,7 +182,10 @@ async function assertServed(work, env, dataPath, expectedTasks) {
         assert.ok(Array.isArray(tasks));
         if (expectedTasks !== undefined) assert.deepEqual(tasks, expectedTasks);
       } else {
-        assert.ok((await response.text()).length > 0, path);
+        const body = await response.text();
+        assert.ok(body.length > 0, path);
+        if (path === '/project/') assert.match(body, /合成データのみ/);
+        if (path === '/project/' || path === '/management') assert.doesNotMatch(body, /desk-link|タスクデスクへ/);
       }
     }
   });

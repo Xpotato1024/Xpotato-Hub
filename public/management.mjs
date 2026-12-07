@@ -124,7 +124,6 @@ const header = mountHubHeader(document, {
 });
 header.setProjects(projects, '*');
 get('settings-overview').hidden = false;
-get('settings-desk').hidden = false;
 get('settings-management').hidden = false;
 get('settings-management').setAttribute('aria-current', 'page');
 get('settings-management-unavailable').hidden = true;

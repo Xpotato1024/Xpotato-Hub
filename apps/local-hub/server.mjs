@@ -101,10 +101,14 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
         try { return reply(200, JSON.stringify(await (url.pathname === '/api/execution' ? execute : mutate)(dataPath, JSON.parse(Buffer.concat(chunks).toString('utf8'))))); } finally { writing = false; }
       }
       if (!['GET', 'HEAD'].includes(req.method)) return reply(405, '{"error":"不正なmethod"}');
-      const files = { '/': ['index.html', 'text/html'], '/app.mjs': ['app.mjs', 'text/javascript'], '/model.mjs': ['model.mjs', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
-      const entry = files[url.pathname];
-      if (!entry) return reply(404, '{"error":"見つかりません"}');
-      reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, entry[0])), `${entry[1]}; charset=utf-8`);
+      if (req.url === '/') {
+        res.writeHead(302, { ...headers, Location: '/project/' });
+        return res.end();
+      }
+      if (url.pathname === '/style.css') {
+        return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, 'style.css')), 'text/css; charset=utf-8');
+      }
+      return reply(404, '{"error":"見つかりません"}');
     } catch (e) { reply(e.status || 400, JSON.stringify({ error: e.message })); }
   });
 }
@@ -124,6 +128,6 @@ export async function startServer() {
   const server = createServer(defaultDataPath, {
     ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
   });
-  server.listen(port, '127.0.0.1', () => console.log(`Task desk: http://localhost:${port} (loopback only)`));
+  server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });
 }

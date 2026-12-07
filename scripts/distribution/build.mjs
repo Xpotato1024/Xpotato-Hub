@@ -19,10 +19,8 @@ const assets = [
   'apps/local-hub/mcp/server.mjs',
   'apps/local-hub/mcp/events.mjs',
   'apps/local-hub/mcp/delegation-contract.mjs',
-  'public/index.html',
   'public/management.html',
   'public/management.mjs',
-  'public/app.mjs',
   'public/model.mjs',
   'public/style.css',
   // Browser files shared by the project preview, management header and local review.

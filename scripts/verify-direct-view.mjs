@@ -20,10 +20,14 @@ const report = { at: new Date().toISOString(), url: `${origin}/`, scope: 'actual
 const cases = [
   ['API read without identity', {}, 200],
   ['HEAD API', { method: 'HEAD' }, 200],
-  ['HTML', { path: '/' }, 200],
-  ['app', { path: '/app.mjs' }, 200],
-  ['model', { path: '/model.mjs' }, 200],
-  ['CSS', { path: '/style.css' }, 200],
+  ['overview redirect', { path: '/' }, 302],
+  ['overview redirect HEAD', { path: '/', method: 'HEAD' }, 302],
+  ['overview HTML', { path: '/project/' }, 200],
+  ['overview app', { path: '/project/app.mjs' }, 200],
+  ['legacy HTML unavailable', { path: '/index.html' }, 404],
+  ['legacy app unavailable', { path: '/app.mjs' }, 404],
+  ['root model unavailable', { path: '/model.mjs' }, 404],
+  ['management stylesheet unavailable', { path: '/style.css' }, 404],
   ['same-origin read', { headers: { Origin: origin } }, 200],
   ['identity header ignored; ACL is access boundary', { headers: { 'Tailscale-User-Login': 'other@example.invalid' } }, 200],
   ['wrong Host', { headers: { Host: 'evil.example.invalid:4319' } }, 403],
@@ -40,7 +44,9 @@ const cases = [
 ];
 for (const [name, options, expected] of cases) {
   const r = await probe(options); assert.equal(r.status, expected, name);
-  if (r.status === 200) { assert.equal(r.headers['x-task-desk-access'], 'read-only'); assert.equal(r.headers['access-control-allow-origin'], undefined); }
+  if (r.status === 200 || r.status === 302) { assert.equal(r.headers['x-task-desk-access'], 'read-only'); assert.equal(r.headers['access-control-allow-origin'], undefined); }
+  if (r.status === 302) assert.equal(r.headers.location, '/project/');
+  if (name === 'overview HTML') assert.match(r.body, /合成データのみ/);
   if (name === 'API read without identity') assert.deepEqual(JSON.parse(r.body), baseline);
   if (name === 'HEAD API') assert.equal(r.body, '');
   report.checks.push({ name, status: r.status, pass: true });
