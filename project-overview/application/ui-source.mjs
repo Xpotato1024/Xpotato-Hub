@@ -76,7 +76,7 @@ async function readPayload(win, url) {
         return {status:"error"};
       }
       if (serverError) return {status:"transient"};
-      return {body};
+      return {body, reviewLink:response.headers?.get("X-Hub-Local-Review-Link")};
     } catch {
       return {status:"transient"};
     }
@@ -100,7 +100,7 @@ export function createUiSource(win) {
       try {
         const url = new URL("./ui-source.json", win.location.href);
         if (url.origin !== win.location.origin) return empty("error", win);
-        const {status, body} = await readPayload(win, url);
+        const {status, body, reviewLink} = await readPayload(win, url);
         if (status) return empty(status, win);
         if (body?.version !== 1) return empty("error", win);
         if (body.source === "fixture" && ownKeys(body, ["version", "source"])) {
@@ -110,14 +110,16 @@ export function createUiSource(win) {
         if (body.source !== "local" || !ownKeys(body, ["version", "source", "catalog"])) {
           return empty("error", win);
         }
-        const signature = JSON.stringify(body.catalog);
+        const signature = JSON.stringify([body.catalog, reviewLink]);
         if (local && signature === localSignature) return local;
         const {projects, tasks} = localCatalog(body.catalog);
+        const reviewTask = /^\/local-review\/review\.html\?source=github&pr=[1-9][0-9]*&task=([a-z0-9][a-z0-9-]{1,79})$/
+          .exec(reviewLink ?? "")?.[1];
         const catalog = taskCatalog({projects, tasks});
         const now = win.Date.now();
         const frame = prepareFrame({now, state:{now}}, tasks);
         local = {status:"ready", source:"local", catalog, projects, tasks, frame,
-          capabilities:unavailableCapabilities};
+          capabilities:unavailableCapabilities, ...(reviewTask ? {reviewLink:{taskId:reviewTask, href:reviewLink}} : {})};
         localSignature = signature;
         return local;
       } catch {

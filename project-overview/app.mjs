@@ -20,6 +20,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
   let catalog = taskCatalog({});
+  let reviewLink;
   let projects = [];
   let tasks = [];
   let displayOrder = [];
@@ -202,6 +203,12 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     el("branch-view").hidden = !graph;
     el("task-breadcrumb").hidden = !detail;
     el("task-detail").hidden = !detail;
+    const taskReview = el("task-local-review");
+    if (taskReview) {
+      taskReview.hidden = !detail || !reviewLink || selected?.id !== reviewLink.taskId;
+      if (taskReview.hidden) taskReview.removeAttribute("href");
+      else taskReview.href = reviewLink.href;
+    }
     el("history").hidden = empty || view !== "history";
     for (const [page, link] of navLinks) {
       link.href = href(destination(page));
@@ -527,6 +534,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     }
     const previousCatalog = catalog;
     catalog = next.catalog;
+    reviewLink = next.reviewLink;
     projects = next.projects;
     tasks = next.tasks;
     frame = next.frame?.byTask ? next.frame : prepareFrame(next.frame, tasks);
