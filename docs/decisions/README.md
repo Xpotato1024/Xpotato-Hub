@@ -18,6 +18,7 @@ ADR は判断の背景、採用した方法、代替案や制約を残す文書�
 | [ADR-0111](ADR-0111-windows-user-installation.md) | Windows のユーザー単位インストールと配布ライセンス | 提案。Hub 本体の MIT とプログラム／データの分離 |
 | [ADR-0112](ADR-0112-local-runner-management.md) | ローカル Hub の端末・作業管理 | 提案。Runner 実証台帳の読み取り専用表示 |
 | [ADR-0113](ADR-0113-task-progress.md) | タスクと試行を同じ進捗画面で読む | 2026-12-07 採用。合成デモ |
+| [ADR-0114](ADR-0114-delegated-execution-evidence.md) | 委譲したローカル実行の証拠を判定する | 提案。独立した判定関数と架空レシートによる単体検証 |
 | [ADR-0117](ADR-0117-task-intake.md) | 起票候補から成果物のレビューまでを一つのタスクで追跡 | 提案。ローカル Hub の入力・準備・実行・レビュー |
 
 ## 採番と状態
