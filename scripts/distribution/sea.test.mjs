@@ -310,6 +310,39 @@ test('SEA executable accepts an explicit local display configuration without a R
   assert.deepEqual(readFileSync(profilePath), original);
 }));
 
+test('SEA localhost schedule management uses the explicitly configured Runner ledger', { skip: !exe }, () => withTemp(async (work, env) => {
+  const { openHub } = await import('../../apps/local-runner/storage.mjs');
+  const dataPath = join(work, 'tasks.json');
+  const ledger = join(work, 'runner ledger.sqlite');
+  assert.equal(runExe(work, env, ['init', '--data', dataPath]).status, 0);
+  const hub = openHub(ledger);
+  try {
+    const identity = { fingerprint: 'fixture', validFrom: Date.now() - 1000, validTo: Date.now() + 3600_000 };
+    hub.join(identity, hub.invite('fixture-runner').token);
+    hub.approve('fixture-runner', identity.fingerprint);
+    const isolatedEnv = { SystemRoot: env.SystemRoot, TMP: work, TEMP: work, PATH: '', HUB_RUNNER_SCHEDULE_DB: ledger };
+    await withServed(work, isolatedEnv, dataPath, async request => {
+      assert.equal((await request('/management/schedules')).status, 200);
+      assert.equal((await request('/management/schedules.mjs')).status, 200);
+      const path = '/api/local/schedules';
+      const response = await request(path);
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).runners, ['fixture-runner']);
+      const headers = { Origin: new URL(response.url).origin, 'Content-Type': 'application/json' };
+      const create = await request(path, { method: 'POST', headers, body: JSON.stringify({
+        scheduleId: 'sea-sum', runner: 'fixture-runner', firstUtc: new Date().toISOString(), intervalSeconds: '60',
+      }) });
+      assert.equal(create.status, 200);
+      assert.equal(hub.listSchedules('sea-sum').schedule.enabled, true);
+      const pause = await request(path, { method: 'PATCH', headers, body: JSON.stringify({ scheduleId: 'sea-sum' }) });
+      assert.equal(pause.status, 200);
+      assert.equal(hub.listSchedules('sea-sum').schedule.enabled, false);
+    });
+  } finally {
+    hub.close();
+  }
+}));
+
 test('SEA init creates a blank Hub file once and Web serves it', { skip: !exe }, () => withTemp(async (work, env) => {
   const dataPath = join(work, 'new hub.json');
   const args = ['init', '--data', dataPath];

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>定期実行の管理 | Xpotato Hub</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/project/ui/hub-header.css">
+  <script type="module" src="/management/schedules.mjs"></script>
+</head>
+<body class="management-page">
+  <header class="hub-header mast">
+    <div class="hub-header-row"><a class="hub-logo" href="/management">端末・作業管理へ戻る</a></div>
+  </header>
+  <main class="management-layout">
+    <div class="management-heading">
+      <h1>定期実行の管理</h1>
+      <button id="schedule-reload" class="hub-control" type="button">再読込</button>
+    </div>
+    <p id="schedule-status" role="status">定期実行を読み込んでいます…</p>
+    <section id="schedule-controls" hidden aria-labelledby="schedule-list-title">
+      <p>固定の合計試験を実行します。割り当てには、Runner Hub が定期実行を有効にして稼働している必要があります。</p>
+      <h2 id="schedule-list-title">登録済みの予定</h2>
+      <div id="schedule-list"></div>
+      <h2>予定を登録</h2>
+      <p id="schedule-target-note" hidden>登録先にできる承認済み Runner がありません。</p>
+      <form id="schedule-create">
+        <fieldset class="schedule-fields" disabled>
+          <label>予定 ID
+            <input class="dads-input-text__input" name="scheduleId" required maxlength="64" pattern="[a-z0-9][a-z0-9\-]{0,63}">
+          </label>
+          <label>Runner <select name="runner" required></select></label>
+          <label>初回時刻（UTC）
+            <input class="dads-input-text__input" name="firstUtc" required maxlength="24" placeholder="2026-12-07T06:00:00Z">
+          </label>
+          <label>間隔（60〜86,400 秒）
+            <input class="dads-input-text__input" name="intervalSeconds" type="number" min="60" max="86400" step="1" value="120" required>
+          </label>
+          <button class="hub-control" type="submit">登録する</button>
+        </fieldset>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

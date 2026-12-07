@@ -6,6 +6,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
+import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
 
@@ -34,8 +35,8 @@ function localSourceCatalog(tasks) {
 }
 
 export function createServer(dataPath = defaultDataPath, {
-  reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, readOnlyData,
-  reviewIntake,
+  reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
+  readOnlyData, reviewIntake,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
@@ -117,6 +118,22 @@ export function createServer(dataPath = defaultDataPath, {
         return await reviewHandler(req, res, target);
       }
       const url = new URL(req.url, `http://${host}`);
+      if (url.pathname === '/api/local/schedules') {
+        if (req.url !== url.pathname) return reply(404, '{"error":"見つかりません"}');
+        if (!['GET', 'POST', 'PATCH'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, POST, PATCH');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        return reply(200, JSON.stringify(await manageSchedules(req, runnerScheduleDbPath, runnerSnapshotPath)));
+      }
+      if (req.url === '/management/schedules' || req.url === '/management/schedules.mjs') {
+        if (!['GET', 'HEAD'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        const [filename, type] = req.url.endsWith('.mjs') ? ['schedules.mjs', 'text/javascript'] : ['schedules.html', 'text/html'];
+        return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, filename)), `${type}; charset=utf-8`);
+      }
       if (['/management', '/management.mjs', '/api/local/runner-management'].includes(url.pathname)) {
         const snapshotRequest = url.pathname === '/api/local/runner-management';
         const scope = url.searchParams.get('project');
@@ -225,6 +242,7 @@ export async function startServer(deviceProfilesPath) {
   await loadData(defaultDataPath);
   const server = createServer(defaultDataPath, {
     ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
+    runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
   });
   server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });

@@ -332,6 +332,11 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
   font-weight: 700;
 }
 .management-page { background: #f5f7fc; color: var(--hub-ink); font-size: 1rem; }
+.schedule-list { padding: 0; list-style: none; }
+.schedule-list li { padding: 1rem; margin-block: 0.75rem; background: #fff; border: 1px solid #d4dae5; border-radius: 8px; overflow-wrap: anywhere; }
+.schedule-list h3, .schedule-list p { margin: 0 0 0.5rem; }
+.schedule-fields { display: grid; gap: 1rem; max-width: 32rem; min-width: 0; padding: 0; margin: 0; border: 0; }
+.schedule-fields button { justify-self: start; }
 .management-layout {
   max-inline-size: 80rem;
   margin-inline: auto;
