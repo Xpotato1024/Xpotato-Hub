@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { maxOwnerBindingBytes, parseProviderOwnerBinding as parse } from './provider-owner-binding.mjs';
 import { readWindowsProviderOwnerBinding as read } from './provider-owner-binding-windows.mjs';
+import { assembleWindowsProviderRegistration as assemble } from './provider-windows-registration.mjs';
 
 const target = { runnerId: 'runner-fixture', endpointId: 'endpoint:fixture', profileId: 'profile-fixture' };
 const binding = { schemaVersion: 1, ...target };
@@ -118,4 +119,61 @@ test('Windows binding requires a canonical local application root and an enrolle
     assert.equal(await read({ ...options, enrolledTargets: [{ ...target, [field]: 'other' }] },
       observed(fixture())), null);
   }
+});
+
+test('Windows startup join requires the owner binding and the same live registration on every read', async () => {
+  const certificate = 'fixture public certificate';
+  const certificateFingerprint = 'AB:'.repeat(31) + 'AB';
+  const enrolledTarget = { ...target, certificateFingerprint };
+  const dbPath = applicationRoot + '\\queue.sqlite';
+  const input = { applicationRoot, expectedOwnerSid, enrolledTarget, dbPath, certificate };
+  const key = { runner: target.runnerId, fingerprint: certificateFingerprint };
+  const active = { ...key, state: 'active' };
+  const expiresAt = 200;
+  let now = 100;
+  let snapshot = fixture();
+  let registration = active;
+  let reads = 0;
+  const readers = {
+    windowsOptions: { run: async () => Buffer.from(JSON.stringify(snapshot)) },
+    registrationReader(launch) {
+      assert.deepEqual(launch, { dbPath, ...key, certificate });
+      return request => {
+        reads++;
+        assert.deepEqual(request, key);
+        return now < expiresAt ? registration : null;
+      };
+    },
+  };
+
+  assert.equal(await assemble({ ...input, expectedOwnerSid: undefined }, readers), null);
+  assert.equal(await assemble({ ...input, enrolledTarget: undefined }, readers), null);
+  assert.equal(reads, 0);
+  for (const unavailable of [null, { ...active, state: 'pending' }]) {
+    registration = unavailable;
+    assert.equal(await assemble(input, readers), null);
+  }
+  registration = active;
+  const readRegisteredTarget = await assemble(input, readers);
+  const selected = await readRegisteredTarget();
+  assert.deepEqual(selected, enrolledTarget);
+  assert.ok(Object.isFrozen(selected));
+
+  for (const nextBinding of [null, ...Object.keys(target).map(field =>
+    fixture(JSON.stringify({ ...binding, [field]: 'replacement' })))]) {
+    snapshot = nextBinding;
+    const before = reads;
+    assert.equal(await readRegisteredTarget(), null);
+    assert.equal(reads, before);
+  }
+  snapshot = fixture();
+  for (const next of [null, { ...active, state: 'revoked' }, { ...active, runner: 'replacement' },
+    { ...active, fingerprint: 'CD:'.repeat(31) + 'CD' }]) {
+    registration = next;
+    assert.equal(await readRegisteredTarget(), null);
+  }
+  registration = active;
+  now = expiresAt;
+  assert.equal(await readRegisteredTarget(), null);
+  assert.equal(await assemble(input, readers), null);
 });

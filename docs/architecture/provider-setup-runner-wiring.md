@@ -50,7 +50,9 @@
 
 **結合試験。** 同じテストプロセスで、合成証明書で登録・承認した Runner、ループバックの登録済みプレビュー、通常の `createServer` を使う。Codex の模擬ステータスを再照会し、対象別の HTML、承認・登録失効直後の HTML、表示時の CLI 起動なしを確認する。ローカル TCP 接続が拒否される環境では、実際にループバックで待ち受けた両 HTTP サーバーにメモリ内ソケットで要求する。ディスク試験は `HUB_PILOT_TEST_ROOT` がある場合に限り、実 SQLite・承認ファイルで起動、再照会 1 回、観測読取、登録失効後の読取を確認する。Windows のディスク読み取りは、登録 DB の検査や承認ディレクトリ・ファイルの前後確認ごとに、再解析ポイントを検査する PowerShell 子プロセスを起動する。繰り返しのシナリオはメモリ内で実行し、実運用向けの照合は省略しない。[結合試験とディスク試験](../../apps/codex-auth-preview/provider-registered-launch.test.mjs) · [パス検査](../../apps/local-runner/workspace-paths.mjs)
 
-**未配線と次の 1 ステップ。** 通常起動、SEA、インストーラーには設定供給、起動、管理画面への注入、終了連動の配線がなく、別プロセスで起動したプレビューの観測は通常 Hub に渡らない。次は、所有者が明示的に有効化した場合に限り、配布版 Hub の起動処理で信頼済みの Windows 実行環境・登録・承認設定からプレビューを同一プロセスに組み立てる。その起動処理で照合済みの対象と reader を `createServer` に渡し、Hub の終了時にプレビューも停止する。[配布版 Hub の起動処理](../../scripts/distribution/launcher.cjs)
+**Windows 起動用の登録照合。** `assembleWindowsProviderRegistration` は、起動側が独立に固定したアプリケーションルートと所有者 SID で所有者設定を検証する。選択された Runner・端末・プロファイルが起動側の登録対象と一致し、同じキューに固定した Runner ID と証明書指紋で有効な登録がある場合だけ reader を返す。reader は呼び出しごとに所有者設定を読み直した後、証明書と登録の期限、現行の登録状態、キューの同一性を検証する。この照合で得られるのは登録対象までで、プロバイダー操作の承認は別の原本で判定する。[Windows 起動用の登録照合](../../apps/local-runner/provider-windows-registration.mjs)
+
+**次に接続する起動箇所。** SEA ランチャーの `loadLocalReviewOptions` から `createServer` までの間で、所有者が明示的に有効化した場合に限り、独立して固定した所有者・登録情報と、所有者の現行承認を読む `lookupGrant(scope)` を内部の組み立て処理に渡す。現在の差し戻し設定が供給するのはレビュー用の情報であり、プロバイダー承認の読取口はここにない。接続時は許可済みの状態照会の直前と結果の取込時に `readRegisteredTarget()` を待ち、その後に認証済み登録・実行環境・操作別承認の既存の検証を行う。照合済みの観測は既存の `providerStateTargets` と `readProviderObservation` で `createServer` に渡す。管理画面では既存の同期観測読取の前に非同期の登録照合を待ち、照合できない場合は「未確認」を返す。[配布版 Hub の起動処理](../../scripts/distribution/launcher.cjs) · [登録・実行環境・承認の契約](../../apps/local-runner/provider-registered-context.mjs)
 
 | 確認対象 | 完了判定に使う証跡 |
 | --- | --- |
