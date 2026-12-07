@@ -1,0 +1,350 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { Duplex } from 'node:stream';
+import { setTimeout as wait } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import test from 'node:test';
+import { authPreview } from './server.mjs';
+
+const origin = 'https://trial.example.ts.net:8443';
+const owner = 'owner@example.invalid';
+const key = 'A'.repeat(43);
+const officialUrl = 'https://auth.openai.com/codex/device';
+const id = 'c0deface-5432-1111-8888-0123456789ab';
+const target = '試験端末 / 専用プロファイル';
+const signedOut = { account: null, requiresOpenaiAuth: true };
+const signedIn = {
+  account: { type: 'chatgpt', email: 'fixture-email@example.invalid', accessToken: 'fixture-token' },
+  requiresOpenaiAuth: true,
+};
+const code = 'TEST-0123';
+const loginResponse = { type: 'chatgptDeviceCode', loginId: id, verificationUrl: officialUrl, userCode: code };
+
+// Use Node's real HTTP parser over an in-memory socket pair in restricted environments.
+function memoryConnection(server) {
+  function endpoint() {
+    const socket = new Duplex({
+      read() {},
+      write(chunk, _encoding, callback) {
+        if (!this.peer.destroyed) this.peer.push(chunk);
+        callback();
+      },
+      final(callback) {
+        if (!this.peer.destroyed) this.peer.push(null);
+        callback();
+      },
+      destroy(error, callback) {
+        if (!this.peer.destroyed) this.peer.push(null);
+        callback(error);
+      },
+    });
+    socket.remoteAddress = '127.0.0.1';
+    socket.setTimeout = () => socket;
+    socket.setNoDelay = () => socket;
+    socket.destroySoon = () => socket.end();
+    return socket;
+  }
+  const client = endpoint();
+  const host = endpoint();
+  client.peer = host;
+  host.peer = client;
+  server.emit('connection', host);
+  return client;
+}
+
+const fakeSource = `
+  import { createInterface } from 'node:readline';
+  const fixture = JSON.parse(process.argv[1]);
+  let account = fixture.account;
+  function send(message) { process.stdout.write(JSON.stringify(message) + '\\n'); }
+  function complete(params) { send({ method: 'account/login/completed', params }); }
+  process.on('message', ({ account: current, notice, disconnect }) => {
+    if (disconnect) process.exit(4);
+    if (current) account = current;
+    if (notice) complete(notice);
+  });
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { method, params, id } = JSON.parse(line);
+    process.send({ method, params });
+    const respond = result => send({ id, result });
+    switch (method) {
+      case 'initialize': respond({ userAgent: 'fixture' }); break;
+      case 'initialized': break;
+      case 'account/read': respond(account); break;
+      case 'account/login/start':
+        if (fixture.stall) break;
+        if (fixture.startError) send({ id, error: { message: 'fixture-token' } });
+        else {
+          if (fixture.earlyCompletion) {
+            account = fixture.earlyCompletion;
+            complete({ loginId: fixture.login.loginId, success: true });
+          }
+          respond(fixture.login);
+        }
+        break;
+      case 'account/login/cancel':
+        complete({ loginId: params.loginId, success: true });
+        respond({ status: 'canceled' });
+        break;
+      default: process.exit(5);
+    }
+  }
+`;
+
+async function fixture(t, overrides = {}) {
+  const children = [];
+  const messages = [];
+  let account = overrides.account ?? signedOut;
+  let cookie;
+  const preview = authPreview({
+    origin, owner, target, key, ...overrides,
+    spawnChild() {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', fakeSource, JSON.stringify({
+        account, login: overrides.login ?? loginResponse, earlyCompletion: overrides.earlyCompletion,
+        startError: overrides.startError, stall: overrides.stall,
+      })], { stdio: ['pipe', 'pipe', 'ignore', 'ipc'], windowsHide: true });
+      child.on('message', message => messages.push(message));
+      children.push(child);
+      return child;
+    },
+  });
+  t.after(() => preview.stop());
+  const tcp = process.env.HUB_CODEX_AUTH_TEST_TCP === '1';
+  if (tcp) {
+    preview.server.listen(0, '127.0.0.1');
+    await once(preview.server, 'listening');
+  }
+
+  function call(path, { headers, method = 'POST', body, useCookie = true } = {}) {
+    const encoded = body === undefined ? undefined : JSON.stringify(body);
+    return new Promise((resolve, reject) => {
+      const req = request({
+        hostname: '127.0.0.1', path, method,
+        ...(tcp ? { port: preview.server.address().port } : {
+          createConnection: () => memoryConnection(preview.server),
+        }),
+        headers: {
+          Host: new URL(origin).host, Origin: origin, 'Content-Type': 'application/json',
+          'X-Forwarded-Proto': 'https', 'Tailscale-User-Login': owner,
+          ...(cookie && useCookie ? { Cookie: cookie } : {}),
+          ...(encoded ? { 'Content-Length': Buffer.byteLength(encoded) } : {}),
+          ...headers,
+        },
+      }, res => {
+        res.setEncoding('utf8');
+        let text = '';
+        res.on('data', chunk => { text += chunk; });
+        res.on('error', reject);
+        res.on('end', () => {
+          if (path === '/api/session' && res.statusCode === 200) cookie = res.headers['set-cookie'][0].split(';')[0];
+          resolve({
+            status: res.statusCode, headers: res.headers, text,
+            data: res.headers['content-type']?.startsWith('application/json') ? JSON.parse(text) : undefined,
+          });
+        });
+      });
+      req.on('error', reject);
+      req.end(encoded);
+    });
+  }
+  async function unlock() {
+    const response = await call('/api/session', { body: { key } });
+    assert.equal(response.status, 200);
+    return response;
+  }
+  async function state(expected) {
+    const deadline = Date.now() + 3000;
+    let response;
+    do {
+      response = await call('/api/status');
+      if (response.data.state === expected && !response.data.busy) return response;
+      await wait(15);
+    } while (Date.now() < deadline);
+    assert.fail(`Expected ${expected}, received ${response.data.state}`);
+  }
+  return {
+    call, unlock, state, children, messages, preview,
+    setAccount: next => { account = next; },
+    notify: (notice, current) => children.at(-1).send({ notice, account: current }),
+  };
+}
+
+test('preview requires owner and a one-use launch key for all API access', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.call('/', { method: 'GET', headers: { 'Tailscale-User-Login': 'other' } })).status, 403);
+  assert.equal((await f.call('/', { method: 'GET', headers: { 'Tailscale-Funnel-Request': '?1' } })).status, 403);
+  assert.equal((await f.call('/', { method: 'GET', headers: { Host: '127.0.0.1' } })).status, 403);
+  assert.equal((await f.call('/api/start')).status, 401);
+  assert.equal((await f.call('/api/session', { body: { key }, headers: { Origin: 'https://other.ts.net' } })).status, 403);
+  assert.equal((await f.call('/api/session?key=fixture', { body: { key } })).status, 404);
+  const session = await f.unlock();
+  assert.match(session.headers['set-cookie'][0], /^__Host-.*; Path=\/; Max-Age=1800; Secure; HttpOnly; SameSite=Strict$/);
+  assert.doesNotMatch(session.text, /fixture|AAAA/);
+  assert.equal((await f.call('/api/session', { body: { key } })).status, 429);
+  assert.equal((await f.call('/api/start', { headers: { Origin: 'null' } })).status, 403);
+  assert.equal((await f.call('/api/start', { headers: { 'Content-Type': 'text/plain' } })).status, 403);
+  assert.equal((await f.call('/api/start', { body: { profile: 'different' } })).status, 400);
+  assert.equal((await f.call('/api/start', { method: 'GET' })).status, 404);
+  assert.equal((await f.call('/api/status', { headers: { 'Tailscale-User-Login': 'other' } })).status, 403);
+  assert.equal((await f.state('unchecked')).headers['cache-control'], 'no-store, max-age=0');
+  assert.equal(f.children.length, 0);
+});
+
+test('bootstrap locks after five failures and expires without spawning a child', async t => {
+  const f = await fixture(t);
+  for (let n = 0; n < 5; n++) {
+    assert.equal((await f.call('/api/session', { body: { key: 'bad' } })).status, 401);
+  }
+  assert.equal((await f.call('/api/session', { body: { key } })).status, 429);
+  const expired = await fixture(t, { bootstrapMs: 1 });
+  await wait(15);
+  assert.equal((await expired.call('/api/session', { body: { key } })).status, 429);
+  assert.equal(f.children.length + expired.children.length, 0);
+});
+
+test('matching completion triggers a fresh ChatGPT account read and does not expose account data', async t => {
+  const f = await fixture(t);
+  await f.unlock();
+  assert.equal((await f.call('/api/check')).data.state, 'auth-required');
+  const start = await f.call('/api/start');
+  assert.equal(start.data.state, 'waiting');
+  assert.equal(start.data.code, code);
+  assert.ok(start.data.expiresAt > Date.now());
+  assert.equal(start.headers['cache-control'], 'no-store, max-age=0');
+  assert.doesNotMatch(start.text, new RegExp(id));
+  assert.equal((await f.call('/api/status', { useCookie: false })).status, 401);
+  assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  assert.equal(f.children.length, 2);
+  f.notify({ loginId: 'other-attempt', success: true });
+  assert.equal((await f.state('waiting')).data.code, code);
+  f.notify({ loginId: id, success: true }, signedIn);
+  const result = await f.state('auth-recognized');
+  assert.doesNotMatch(result.text, /example\.invalid|fixture-token|TEST-0123/);
+  assert.deepEqual(f.messages.map(message => message.method), [
+    'initialize', 'initialized', 'account/read',
+    'initialize', 'initialized', 'account/read', 'account/login/start', 'account/read',
+  ]);
+  assert.deepEqual(f.messages.filter(x => x.method === 'account/read').map(x => x.params),
+    Array(3).fill({ refreshToken: false }));
+  assert.deepEqual(f.messages.find(x => x.method === 'account/login/start').params, { type: 'chatgptDeviceCode' });
+  f.setAccount(signedIn);
+  assert.equal((await f.call('/api/start')).data.state, 'auth-recognized');
+  assert.equal((await f.call('/api/reauth')).data.state, 'waiting');
+});
+
+test('early matching completion still requires a fresh account and an API key cannot confirm it', async t => {
+  const f = await fixture(t, {
+    earlyCompletion: { account: { type: 'apiKey', accessToken: 'fixture-token' }, requiresOpenaiAuth: true },
+  });
+  await f.unlock();
+  const result = await f.call('/api/start');
+  assert.equal(result.data.state, 'unavailable');
+  assert.doesNotMatch(result.text, /fixture-token|TEST-0123/);
+  assert.equal(f.messages.filter(x => x.method === 'account/read').length, 2);
+});
+
+test('cancel, expiry and shutdown clear the challenge and send its exact login ID', async t => {
+  for (const mode of ['cancelled', 'expired', 'shutdown']) {
+    const f = await fixture(t, { challengeMs: mode === 'expired' ? 250 : 10_000 });
+    await f.unlock();
+    assert.equal((await f.call('/api/start')).data.state, 'waiting');
+    if (mode === 'cancelled') await f.call('/api/cancel');
+    if (mode === 'shutdown') await f.preview.stop();
+    else assert.equal((await f.state(mode)).data.code, undefined);
+    assert.deepEqual(f.messages.filter(x => x.method === 'account/login/cancel'),
+      [{ method: 'account/login/cancel', params: { loginId: id } }]);
+    assert.notEqual(f.children[0].signalCode ?? f.children[0].exitCode, null);
+  }
+});
+
+test('rejects a different verification URL, sanitizes errors and recovers after disconnect', async t => {
+  const invalid = await fixture(t, { login: { ...loginResponse, verificationUrl: officialUrl + '?x=1' } });
+  await invalid.unlock();
+  const bad = await invalid.call('/api/start');
+  assert.equal(bad.data.state, 'unavailable');
+  assert.doesNotMatch(bad.text, /TEST-0123|https:/);
+  assert.equal(invalid.messages.at(-1).method, 'account/login/cancel');
+
+  const error = await fixture(t, { startError: true });
+  await error.unlock();
+  assert.doesNotMatch((await error.call('/api/start')).text, /fixture-token/);
+
+  const f = await fixture(t);
+  await f.unlock();
+  await f.call('/api/start');
+  f.children[0].send({ disconnect: true });
+  assert.equal((await f.state('unavailable')).data.code, undefined);
+  assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  f.notify({ loginId: id, success: false, error: 'sensitive fixture' });
+  assert.doesNotMatch((await f.state('failed')).text, /sensitive fixture|TEST-0123/);
+});
+
+test('a stalled login-start clears its state after timeout', async t => {
+  const f = await fixture(t, { stall: true, rpcMs: 500 });
+  await f.unlock();
+  assert.equal((await f.call('/api/start')).data.state, 'unavailable');
+  assert.equal((await f.state('unavailable')).data.code, undefined);
+  assert.notEqual(f.children[0].signalCode ?? f.children[0].exitCode, null);
+});
+
+test('the owner session deadline cancels an active challenge and prevents further access', { timeout: 5000 }, async t => {
+  const f = await fixture(t, { sessionMs: 1200 });
+  await f.unlock();
+  assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  const child = f.children[0];
+  await once(child, 'close');
+  assert.equal((await f.call('/api/status')).status, 401);
+  assert.deepEqual(f.messages.at(-1), { method: 'account/login/cancel', params: { loginId: id } });
+});
+
+test('mobile page checks, manually starts and cancels against the same HTTP routes', async t => {
+  const f = await fixture(t);
+  const html = await f.call('/', { method: 'GET' });
+  assert.equal(html.status, 200);
+  assert.match(html.text, /<meta name="viewport"/);
+  assert.ok(html.text.includes(`href="${officialUrl}"`));
+  assert.match(html.headers['content-security-policy'], /frame-ancestors 'none'/);
+  const elements = new Map();
+  const handlers = new Map();
+  const timers = [];
+  const document = { getElementById: name => {
+    if (!elements.has(name)) elements.set(name, {
+      hidden: true, textContent: '', value: '',
+      addEventListener: (event, fn) => handlers.set(name + ':' + event, fn),
+    });
+    return elements.get(name);
+  } };
+  const window = {
+    addEventListener: (event, fn) => handlers.set(event, fn),
+    setInterval: fn => { timers.push(fn); },
+    async fetch(url, options) {
+      const response = await f.call(url, { body: options.body ? JSON.parse(options.body) : undefined });
+      return { status: response.status, json: async () => response.data };
+    },
+  };
+  runInNewContext(html.text.match(/<script>([\s\S]*?)<\/script>/)[1], { window, document });
+  handlers.get('pageshow')();
+  async function until(condition) {
+    const deadline = Date.now() + 3000;
+    while (!condition() && Date.now() < deadline) await wait(15);
+    assert.ok(condition());
+  }
+  await until(() => !elements.get('unlock').hidden);
+  assert.equal(f.children.length, 0);
+  elements.get('key').value = key;
+  await handlers.get('unlock:submit')({ preventDefault() {} });
+  assert.equal(elements.get('key').value, '');
+  await until(() => !elements.get('panel').hidden);
+  assert.equal(f.children.length, 0);
+  handlers.get('check:click')();
+  await until(() => !elements.get('start').hidden);
+  handlers.get('start:click')();
+  await until(() => elements.get('code').textContent === code);
+  handlers.get('cancel:click')();
+  await until(() => elements.get('status').textContent.includes('取り消しました'));
+  assert.equal(elements.get('code').textContent, '');
+  handlers.get('pagehide')();
+  assert.equal(timers.length, 1);
+});
