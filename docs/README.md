@@ -2,6 +2,7 @@
 
 | 確認したいこと | 参照先 |
 | --- | --- |
+| 人のレビューを依頼する前の機械検証 | [レビュー前の機械検証](runbooks/review-checks.md) |
 | ローカル Hub の構成と接続の境界 | [構成と接続状況](architecture/overview.md) |
 | ローカル Hub の初回準備、起動・停止、稼働確認 | [ローカル Hub の運用](runbooks/local-operations.md) |
 | タスクの状態・根拠の更新 | [明示更新の手順](runbooks/task-updates.md) |

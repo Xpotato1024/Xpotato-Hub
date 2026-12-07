@@ -63,6 +63,12 @@ npm run build:css
 npm run check:css
 ```
 
+表示色は `tailwind.css` の `@theme` にある共有の `--color-*` を参照します。ルートの `npm run check:css-tokens` は `tailwind.css` と `ui/` 直下の自作 CSS の宣言値に対し、16 進色、`rgb()` や `oklch()` などの色関数、色を取るプロパティでの名前付き色を検査します。`tailwind.css` のトップレベルの `@theme` に置く `--color-*` の定義、`transparent`、`currentColor` は使用できます。
+
+[既存例外の一覧](../scripts/css-token-baseline.json) は、ファイル、セレクタとその外側の条件、プロパティ、値ごとに記録しています。既存の宣言を共有トークンに置き換えたら、対応する例外を削除します。新しい宣言には既存トークンを使い、新しい色が設計上必要な場合は `@theme` の変更をレビューします。
+
+生成済みの `styles.css`、テストと fixture、シミュレーション、`public/` の共用ページ CSS、サードパーティーの CSS は対象外です。HTML や `@apply` のクラス指定、色の意味や対比、レイアウトの重複はレビューで確認します。[レビュー前の機械検証](../docs/runbooks/review-checks.md)
+
 幅 320・390 CSS px と文字サイズ 100%・200% で、図のピンチ、全体表示、再拡大、ページ幅とタスク選択を確認できます。[図のズーム試験](http://127.0.0.1:4173/zoom-check.html)
 
 ## ソースの所在

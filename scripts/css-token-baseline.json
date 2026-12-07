@@ -1,0 +1,28 @@
+{
+  "tailwind.css": [
+    ["@layer components > .skip", "background", "white"],
+    ["@layer components > .brand-mark", "color", "white"],
+    ["@layer components > .demo-label", "border", "1px solid #dfd8ed"],
+    ["@layer components > .stale .status-dot", "background", "#be914f"],
+    ["@layer components > .editorial-row[aria-pressed=\"true\"]", "background", "#f8f6fc"],
+    ["@layer components > .stage:not(:last-child)::before", "border-left", "1px solid #c3bacf"],
+    ["@layer components > .stage::after", "background", "white"],
+    ["@layer components > .stage::after", "border", "1.5px solid #938b9f"],
+    ["@layer components > .selected-node", "border", "1px solid #dcd4ed"]
+  ],
+  "ui/branch.css": [
+    ["@layer components > .branch-edge", "stroke", "#817b89"],
+    ["@layer components > .branch-edge[data-certainty=\"unknown\"]", "stroke", "#77717f"],
+    ["@layer components > .branch-node[aria-pressed=\"true\"]", "border-color", "#b9aada"],
+    ["@layer components > .branch-node[aria-pressed=\"true\"]", "background", "#f8f6fc"],
+    ["@layer components > .branch-node[data-card-state=\"working\"]", "background-color", "#e7f3e9"],
+    ["@layer components > .branch-node[data-card-state=\"ci\"]", "background-color", "#e7eefb"],
+    ["@layer components > .branch-task-status[data-status=\"ci\"]", "color", "#365681"],
+    ["@layer components > @media (hover: hover) > .branch-node:hover", "border-color", "#b9aada"]
+  ],
+  "ui/progress.css": [
+    ["@layer components > .progress-modes [aria-pressed=\"true\"]", "color", "white"],
+    ["@layer components > #open-task", "color", "white"],
+    ["@layer components > .review-link:not([hidden])", "color", "white"]
+  ]
+}
