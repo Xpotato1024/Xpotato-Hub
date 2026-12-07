@@ -1,4 +1,23 @@
-# ローカル Runner の定期実行を試す
+# ローカル Runner の定期実行を管理する
+
+## localhost の管理画面
+
+Hub を起動する PowerShell セッションで、Runner Hub の `serve` に渡す初期化済み SQLite ファイルの絶対パスを指定します。Node 版と Windows 配布版で同じ環境変数を使います。
+
+```powershell
+$env:HUB_RUNNER_SCHEDULE_DB = 'C:\path\outside-repo\runner.sqlite'
+```
+
+1. 通常の手順で localhost 版 Hub を起動し、「端末・作業管理」から「定期実行の管理」を開きます。
+2. 予定 ID、承認済み Runner、初回 UTC 時刻、60〜86,400 秒の間隔を入力して登録します。対象は固定の `pilot-codex-sum-v1`（`17 + 25`）です。
+3. 「再読込」で次回予定、直近の予定回の状態、最後に受領した結果を確認します。見送りの後も最後の結果を参照できます。開始許可や割り当ての記録だけの段階では結果は表示されません。
+4. 「停止する」で次回以降の割り当てを止めます。確定済みの割り当てと履歴は残ります。同じ ID の再登録で停止は解除されません。再開する場合は新しい ID で登録します。
+
+定期判定は Runner Hub 側で行います。実際に割り当てるには `serve --enable-schedules` で稼働させてください。画面に表示される次回予定は SQLite に保存された時刻です。
+
+設定と SQLite ファイルは信頼済み OS ユーザーの管理下に置きます。端末一覧用の `HUB_RUNNER_PILOT_SNAPSHOT` には従来どおり別の読み取り専用コピーを指定します。画面は Runner 台帳の新規作成やスキーマ更新を行いません。管理ポートはローカルの OS セッションから使い、プロキシで公開しないでください。Tailnet 閲覧入口では定期実行画面と API を公開しません。解除は起動用シェルで `Remove-Item Env:HUB_RUNNER_SCHEDULE_DB` を実行し、次回の Hub 起動に反映します。
+
+## 管理 CLI で試す
 
 LLM-01 の試験用 Hub から、承認済みの WS-01 Runner 一台へ定期的に割り当てます。固定プロファイル `pilot-codex-sum-v1` の入力は架空の整数 `17, 25` で、期待結果は 42 です。Runner は従来どおり、端末に導入済みで認証済みの Codex CLI の GPT-6.2 Sol を起動します。
 
@@ -38,3 +57,12 @@ $First = [DateTimeOffset]::UtcNow.AddSeconds(20).ToString("yyyy-MM-dd'T'HH:mm:ss
 - 開始許可を保存済みの割り当ては、端末が応答しなくても枠を保持します。`inspect` の `startedAt` は Hub が開始を許可した時刻です。許可の応答を失った場合や端末での実行状況が不明な場合は、[端末での確認と照合](../../apps/local-runner/README.md#開始が不確かな割り当てを閉じる) に従います。手動で割り当てた作業に開始期限はありません。
 - 同じ予定 ID と同じ内容を指定すると既存の登録を返します。内容の変更は拒否します。無効化した予定は履歴を保持し、再開する場合は新しい ID で明示的に登録します。`schedule-list <予定 ID>` は直近 50 件の判定を新しい順に表示します。
 - 判定、割り当て、次回予定の更新は同じ SQLite トランザクションです。割り当てが確定しても、モデルの実行成功は Runner の返却で確認します。自動試験は架空の証明書と結果を使います。端末間の到達性と実際の Codex 実行は上記の実機手順で確認します。
+
+## 自動テスト
+
+```powershell
+npm test
+node --test test/schedule-management.test.mjs apps/local-runner/schedule.test.mjs
+```
+
+管理 API の試験は一時 SQLite と架空の Runner を使い、登録、割り当て、開始許可、結果の受領、停止まで確認します。`HUB_PILOT_TEST_ROOT` に使い捨ての絶対ディレクトリを指定すると、CLI と複数 SQLite 接続での競合試験も実行します。

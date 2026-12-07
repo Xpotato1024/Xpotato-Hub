@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 
-export function openDatabase(path, schema) {
-  const db = new DatabaseSync(path);
+export function openDatabase(path, schema, { readOnly = false, busyTimeout = 5000 } = {}) {
+  const db = new DatabaseSync(path, { readOnly });
   try {
-    db.exec('PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;');
+    db.exec(`PRAGMA busy_timeout = ${busyTimeout}; PRAGMA synchronous = FULL;`);
     db.exec(schema);
     return db;
   } catch (error) {
