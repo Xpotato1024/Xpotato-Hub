@@ -1,6 +1,4 @@
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import { expectedAnswer, fail, fields, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 import { encodeGitResult, GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
@@ -42,12 +40,11 @@ export function parseOutput(output, brief) {
   return { status: 'completed', answer: Number(answer) };
 }
 
-export async function launchCodex(config, task, signal) {
-  // The Hub has validated these identifiers. Validate again before using one as a directory name.
-  if (!validId(task.attemptId)) fail(400, 'Invalid attempt ID');
-  const cwd = join(config.workspaceRoot, task.attemptId);
+export async function launchCodex(config, task, signal, allocation) {
+  if (signal?.aborted) return { status: 'worker-failed' };
+  let cwd;
   try {
-    await mkdir(cwd);
+    cwd = allocation.createAttempt(task.attemptId);
   } catch {
     return { status: 'launch-failed' };
   }
@@ -116,7 +113,7 @@ async function postResult(request, outbox, envelope) {
   outbox.ack(envelope.attemptId);
 }
 
-export async function runOnce(request, outbox, launch, { reviewEnabled = false, launchGit, signal } = {}) {
+export async function runOnce(request, outbox, launch, { reviewEnabled = false, launchGit, signal, beforeCodexStart } = {}) {
   const stopped = { state: 'stopped' };
   let replayed = 0;
   for (const envelope of outbox.pending()) {
@@ -147,7 +144,13 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
   else if (review) validateSnapshot(task.snapshot);
   else expectedAnswer(task.brief);
   const { workId, attemptId } = task;
-  if (task.startedAt !== null || !outbox.reserveStart(attemptId)) return { state: 'start-uncertain', workId };
+  const uncertain = { state: 'start-uncertain', workId };
+  if (task.startedAt !== null) return uncertain;
+  if (!git && !review && beforeCodexStart) {
+    if (outbox.hasStart(attemptId)) return uncertain;
+    beforeCodexStart(attemptId);
+  }
+  if (!outbox.reserveStart(attemptId)) return uncertain;
   // An acknowledgement is a one-shot launch permit. Never retry this transition blindly.
   try {
     const start = await request('start', { workId, attemptId });

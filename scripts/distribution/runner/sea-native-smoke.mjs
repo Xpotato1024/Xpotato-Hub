@@ -61,6 +61,9 @@ async function smoke(dir, runner, gitExe, openssl) {
       assert.deepEqual(recorded.result, result);
       return recorded.attemptId;
     };
+    const settings = JSON.parse(readFileSync(configPath, 'utf8'));
+    const setBudget = (workspaceBudgetBytes) => writeFileSync(configPath, JSON.stringify({ ...settings, workspaceBudgetBytes }));
+    setBudget(Number.MAX_SAFE_INTEGER);
     hub.dispatchGit(runnerId, 'linked-proof', 'fixture', headSha);
     await runAssignment('linked-proof', { status: 'matched', headSha, dirty: false });
     assert.deepEqual(snapshot(), before, 'Git preflight changed the fixture worktrees or Git metadata');
@@ -68,11 +71,27 @@ async function smoke(dir, runner, gitExe, openssl) {
     console.log(`Linked worktree read-only result recorded by Hub at ${headSha}.`);
 
     hub.dispatch(runnerId, 'sum-proof', arithmeticBrief);
+    await assert.rejects(invoke('workspace-config'), (error) => {
+      assert.equal(error.code, 1);
+      const report = JSON.parse(error.stdout);
+      assert.equal(report.workspaceRoot, workspaceRoot);
+      assert.equal(report.budgetSatisfied, false);
+      return true;
+    });
+    await assert.rejects(invoke('run'), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /Insufficient Runner workspace capacity/u);
+      return true;
+    });
+    assert.equal(hub.inspect().tasks.find(task => task.workId === 'sum-proof').startedAt, null);
+    assert.deepEqual(readdirSync(workspaceRoot), []);
+    setBudget(0);
+    assert.equal((await invoke('workspace-config')).budgetSatisfied, true);
     const attemptId = await runAssignment('sum-proof', { status: 'completed', answer: 42 });
     assert.deepEqual(readdirSync(workspaceRoot), [attemptId], 'Expected the workspace for the single recorded arithmetic attempt');
     console.log('Arithmetic result 42 recorded by Hub using the synthetic Codex executable.');
 
-    const { stateDir } = JSON.parse(readFileSync(configPath, 'utf8'));
+    const { stateDir } = settings;
     const [journal, ...otherState] = readdirSync(stateDir);
     assert.match(journal, /^outbox-[0-9a-f]{64}\.sqlite$/u);
     assert.deepEqual(otherState, [], 'Expected a stopped Runner with one journal');

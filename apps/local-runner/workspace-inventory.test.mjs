@@ -8,6 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openOutbox } from './sqlite.mjs';
 import { inventoryFromConfig, readAttemptRecord, runnerOutboxName } from './workspace-inventory.mjs';
+import { workspaceAllocation } from './workspace-allocation.mjs';
+import { launchCodex, runOnce } from './runner.mjs';
+import { PROFILE, SCOPE, sumBrief } from './protocol.mjs';
 
 // Public certificate for synthetic fixtures. Only its fingerprint is used.
 const cert = '-----BEGIN CERTIFICATE-----\n' + [
@@ -99,6 +102,105 @@ function inventoryFixture(t) {
   }));
   return { config, configPath, dbPath, foreign };
 }
+
+test('workspace config reports a local capacity snapshot without creating state', diskFixture, (t) => {
+  const { config, configPath } = inventoryFixture(t);
+  const diagnose = () => runCli(configPath, 'workspace-config');
+  const set = (options) => writeFileSync(configPath, JSON.stringify({ ...config, ...options }));
+  const legacy = diagnose();
+  assert.equal(legacy.status, 0, legacy.stderr);
+  const report = JSON.parse(legacy.stdout);
+  assert.equal(report.workspaceRoot, config.workspaceRoot);
+  assert.equal(report.configuredBudgetBytes, null);
+  assert.equal(report.budgetSatisfied, true);
+  assert.equal(report.effectiveBudgetBytes, report.volumeAvailableBytes);
+  assert.ok(report.volumeCapacityBytes >= report.volumeAvailableBytes);
+  assert.doesNotMatch(legacy.stdout, /codex-home|cert\.pem|absent\.key/u);
+
+  const impossible = Number.MAX_SAFE_INTEGER;
+  set({ workspaceBudgetBytes: impossible });
+  const insufficient = diagnose();
+  assert.equal(insufficient.status, 1, insufficient.stderr);
+  const rejected = JSON.parse(insufficient.stdout);
+  assert.equal(rejected.budgetSatisfied, false);
+  assert.equal(rejected.effectiveBudgetBytes, rejected.volumeAvailableBytes);
+  for (const value of [-1, 1.5, null, '4294967296', impossible + 1]) {
+    set({ workspaceBudgetBytes: value });
+    const invalid = diagnose();
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, '');
+    assert.match(invalid.stderr, /non-negative safe integer/u);
+  }
+  assert.deepEqual(readdirSync(config.stateDir), []);
+  assert.deepEqual(readdirSync(config.workspaceRoot), []);
+});
+
+test('arithmetic admission stops before start and rechecks the attempt after acknowledgement', diskFixture, async (t) => {
+  const { config, configPath, dbPath, foreign } = inventoryFixture(t);
+  const attemptId = randomUUID();
+  const task = { workId: 'fixture', attemptId, profile: PROFILE, scope: SCOPE, brief: sumBrief('1, 2'),
+    startedAt: null, receipt: { status: 'claimed', requestId: attemptId, expectedRevision: 0, revision: 1 } };
+  const outbox = openOutbox(dbPath);
+  const actions = [];
+  const request = (action) => {
+    actions.push(action);
+    if (action === 'claim') return task;
+    if (action === 'start') {
+      symlinkSync(foreign, join(config.workspaceRoot, attemptId), process.platform === 'win32' ? 'junction' : 'dir');
+      return { startedAt: 1 };
+    }
+    return { workId: task.workId, attemptId, completedAt: 2 };
+  };
+  const run = (workspaceBudgetBytes) => {
+    const allocation = workspaceAllocation({ ...config, workspaceBudgetBytes }, configPath);
+    return runOnce(request, outbox, (assignment) => launchCodex(config, assignment, undefined, allocation),
+      { beforeCodexStart: allocation.checkAttempt });
+  };
+
+  try {
+    await assert.rejects(run(Number.MAX_SAFE_INTEGER), /Insufficient Runner workspace capacity/u);
+    assert.deepEqual(actions.splice(0), ['claim']);
+    assert.equal(outbox.hasStart(attemptId), false);
+    assert.deepEqual(readdirSync(config.workspaceRoot), []);
+
+    assert.equal(outbox.reserveStart(attemptId), true);
+    assert.equal((await run(Number.MAX_SAFE_INTEGER)).state, 'start-uncertain');
+    assert.deepEqual(actions.splice(0), ['claim']);
+    outbox.ack(attemptId);
+    const result = await run(0);
+    assert.deepEqual(result, { state: 'returned', workId: task.workId, result: { status: 'launch-failed' } });
+    assert.deepEqual(actions, ['claim', 'start', 'result']);
+    assert.deepEqual(readdirSync(foreign), []);
+    assert.deepEqual(readdirSync(config.workspaceRoot), [attemptId]);
+  } finally {
+    outbox.close();
+  }
+});
+
+test('workspace allocation rejects aliases, overlap and Git checkouts, and creates a fresh attempt once', diskFixture, (t) => {
+  const { config, configPath, foreign } = inventoryFixture(t);
+  const allocate = (paths = {}) => workspaceAllocation({ ...config, ...paths }, configPath);
+  const alias = join(foreign, 'workspace-alias');
+  symlinkSync(config.workspaceRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const checkout = join(foreign, 'checkout');
+  const jobs = join(checkout, 'jobs');
+  mkdirSync(jobs, { recursive: true });
+  writeFileSync(join(checkout, '.git'), 'gitdir: fixture\n');
+  for (const paths of [
+    { workspaceRoot: alias }, { workspaceRoot: jobs }, { workspaceRoot: config.stateDir },
+    { workspaceRoot: foreign + '/.' }, { codexHome: join(config.workspaceRoot, 'home') },
+    { keyFile: join(config.workspaceRoot, 'secret.pem') },
+    { gitPreflight: { checkouts: { fixture: config.workspaceRoot } } },
+  ]) assert.throws(() => allocate(paths).diagnose(), /Unsafe Runner workspace layout/u);
+  const allocation = allocate();
+  assert.throws(() => allocation.createAttempt('../foreign'), /Invalid attempt ID/u);
+  const id = randomUUID();
+  const path = allocation.createAttempt(id);
+  assert.equal(path, join(config.workspaceRoot, id));
+  assert.deepEqual(readdirSync(path), []);
+  assert.throws(() => allocation.createAttempt(id), /Unsafe Runner workspace layout/u);
+  assert.deepEqual(readdirSync(config.workspaceRoot), [id]);
+});
 
 test('inventory observes one real attempt and distinguishes residual, unsupported and unsafe paths', diskFixture, (t) => {
   const { config, configPath, dbPath, foreign } = inventoryFixture(t);
