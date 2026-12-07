@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { createOverviewRequestHandler } from '../../project-overview/server.mjs';
+import { createGitHubReviewReader, createOverviewRequestHandler } from '../../project-overview/server.mjs';
 import { launchBrowser } from '../../scripts/readability-browser.mjs';
 import { initReviewIntake, createReviewIntake } from './review-intake.mjs';
 import { createServer } from './server.mjs';
@@ -26,7 +26,7 @@ const supplement = {
   interpretation: '修正メモ欄の保存ボタンの配置を確認する', unresolved: [],
 };
 
-async function fixture(t) {
+async function fixture(t, { app = false } = {}) {
   const temp = await mkdtemp(join(tmpdir(), 'hub-intake-'));
   t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const path = join(temp, 'intake.db');
@@ -49,10 +49,35 @@ async function fixture(t) {
     baseSha, headRef: 'topic', headSha, checks: [],
   };
   let beforeObserve;
-  const readReview = async number => {
+  let failApp;
+  const repo = { id: 20, owner: { id: 30, login: 'fixture-owner' }, name: 'review' };
+  const appReader = app && createGitHubReviewReader({
+    HUB_GITHUB_LIVE_REVIEW_ENABLED: '1', HUB_GITHUB_CANARY_ENABLED: '1',
+    HUB_GITHUB_INSTALLATION_ID: '10', HUB_GITHUB_REPOSITORY_ID: '20', HUB_GITHUB_OWNER_ID: '30',
+    HUB_GITHUB_TOKEN_INSTALLATION_ID: '10', HUB_GITHUB_INSTALLATION_TOKEN: 'ghs_fixture',
+    HUB_GITHUB_TOKEN_EXPIRES_AT: new Date(Date.now() + 3_600_000).toISOString(),
+  }, async url => {
+    const failure = failApp?.(url.pathname);
+    if (failure === 'timeout') throw new DOMException('Fixture timed out', 'TimeoutError');
+    if (failure) return new Response(null, { status: failure });
+    switch (url.pathname.split('/').at(-1)) {
+      case 'repositories': return Response.json({ total_count: 1, repositories: [repo] });
+      case '20': return Response.json(repo);
+      case '7': return Response.json({ id: observation.pullId, number: 7, title: observation.title,
+        state: observation.pullState, head: { repo, ref: 'topic', sha: observation.headSha },
+        base: { repo, ref: 'main', sha: observation.baseSha } });
+      case 'check-suites': return Response.json({ total_count: 0, check_suites: [] });
+      case 'check-runs': return Response.json({ total_count: 0, check_runs: [] });
+      case 'statuses': return Response.json([]);
+      default: throw new Error('Unexpected fixture App request');
+    }
+  }, Date.now, reviewRepo, undefined, true);
+  const readReview = async (number, files, expected) => {
     assert.equal(number, 7);
-    await beforeObserve?.();
-    return { ...observation, observedAt: Date.now(), expiresAt: Date.now() + 5000 };
+    const override = await beforeObserve?.();
+    const actual = app ? await appReader(number, files, expected) :
+      { ...observation, observedAt: Date.now(), expiresAt: Date.now() + 5000 };
+    return override ? { ...actual, ...override } : actual;
   };
   const start = async ({ correction, ...options } = {}) => {
     const server = createServer(dataPath, {
@@ -85,7 +110,8 @@ async function fixture(t) {
     });
     return { call, cli, close, origin };
   };
-  return { start, observation, temp, onObserve: callback => { beforeObserve = callback; } };
+  return { start, observation, temp, onObserve: callback => { beforeObserve = callback; },
+    failApp: callback => { failApp = callback; } };
 }
 
 test('rough Japanese is stored verbatim on the exact scope and requires a resolved supplement or direct send', async t => {
@@ -189,8 +215,8 @@ const originalText = 'This is teh verification text.\n';
 const correctedText = 'This is the verification text.\n';
 const hash = content => createHash('sha256').update(content).digest('hex');
 
-async function correctionFixture(t) {
-  const hub = await fixture(t);
+async function correctionFixture(t, options) {
+  const hub = await fixture(t, options);
   const cwd = await realpath(hub.temp);
   const checkout = join(cwd, 'checkout');
   const env = { SYSTEMROOT: process.env.SYSTEMROOT, WINDIR: process.env.WINDIR,
@@ -290,6 +316,88 @@ test('local correction reserves once across servers and records independently me
     f.observation.headSha = 'd'.repeat(40);
     assert.deepEqual(await finish(restarted), left);
   });
+
+test('explicit finish retries an unavailable App on the same attempt and only acknowledges once',
+  gitRequired, async t => {
+    const f = await correctionFixture(t, { app: true });
+    const { body: { attempt: { attemptId } } } = await f.release();
+    const started = await f.call('start-correction', { attemptId });
+    assert.equal(started.status, 202);
+    await writeFile(f.path, correctedText);
+
+    f.failApp(() => 503);
+    const finish = (client = f.server) => f.call('finish-correction', { attemptId }, client);
+    const pending = await finish();
+    assert.equal(pending.status, 200);
+    assert.equal(pending.body.state, 'released');
+    assert.equal(pending.body.attempt.status, 'pending-verification');
+    assert.equal(pending.body.attempt.receipt, undefined);
+    assert.equal(pending.body.attempt.attemptId, attemptId);
+    const evidence = pending.body.attempt.unpromotedEvidence;
+    assert.equal(evidence.fileSha256, hash(correctedText));
+    f.failApp(() => 'timeout');
+    assert.deepEqual(await finish(), pending);
+    f.failApp(undefined);
+    f.onObserve(() => ({ observedAt: Date.now() - 1000, expiresAt: Date.now() - 1 }));
+    assert.deepEqual(await finish(), pending);
+    f.onObserve(undefined);
+    const peer = await f.startPeer();
+    assert.equal((await f.call('run', {}, peer)).body.error, 'supervised-correction-required');
+    assert.deepEqual(await f.call('start-correction', { attemptId }),
+      { status: 409, body: { error: 'correction-reconciliation-required' } });
+    let reads = 0;
+    f.onObserve(() => { reads++; });
+    assert.deepEqual((await f.call('observe-correction', { attemptId })).body, pending.body);
+    assert.equal(reads, 0);
+
+    const second = await f.start();
+    const completed = await finish(second);
+    assert.equal(completed.body.state, 'acknowledged');
+    const { receipt, ...attempt } = completed.body.attempt;
+    assert.equal(attempt.status, 'completed');
+    assert.equal(attempt.attemptId, attemptId);
+    assert.equal(attempt.startedAt, started.body.attempt.startedAt);
+    assert.deepEqual(attempt.claimReceipt, started.body.attempt.claimReceipt);
+    const { completedAt, acknowledgement, ...output } = receipt;
+    assert.ok(completedAt && acknowledgement);
+    assert.deepEqual(output, evidence);
+    assert.deepEqual(await finish(), completed);
+    assert.equal(reads, 1);
+  });
+
+for (const variant of ['moved PR', 'closed PR', 'different PR ID', 'moved base', 'permission', 'invalid App evidence',
+  'changed checkout', 'edit during lookup']) {
+  test(`pending correction becomes permanently non-promotable after ${variant}`, gitRequired, async t => {
+    const f = await correctionFixture(t, { app: true });
+    const { body: { attempt: { attemptId } } } = await f.release();
+    assert.equal((await f.call('start-correction', { attemptId })).status, 202);
+    await writeFile(f.path, correctedText);
+    const finish = () => f.call('finish-correction', { attemptId });
+    f.failApp(() => 503);
+    assert.equal((await finish()).body.attempt.status, 'pending-verification');
+    const original = { ...f.observation };
+    f.failApp(path => path.endsWith('/check-suites') ? 503 : undefined);
+    if (variant === 'moved PR') f.observation.headSha = 'd'.repeat(40);
+    if (variant === 'closed PR') f.observation.pullState = 'closed';
+    if (variant === 'different PR ID') f.observation.pullId++;
+    if (variant === 'moved base') f.observation.baseSha = 'e'.repeat(40);
+    if (variant === 'permission') f.failApp(() => 403);
+    if (variant === 'invalid App evidence') f.observation.baseSha = 'invalid';
+    if (variant === 'changed checkout') await writeFile(f.path, 'Different bytes\n');
+    if (variant === 'edit during lookup') {
+      f.failApp(undefined);
+      f.onObserve(async () => { await writeFile(f.path, 'Different bytes\n'); });
+    }
+    const historical = await finish();
+    assert.equal(historical.body.attempt.status, 'needs-reconciliation');
+    assert.equal(historical.body.attempt.receipt, undefined);
+    Object.assign(f.observation, original);
+    f.failApp(undefined);
+    f.onObserve(undefined);
+    await writeFile(f.path, correctedText);
+    assert.deepEqual(await finish(), historical);
+  });
+}
 
 for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale PR at start']) {
   test(`local correction with ${variant} cannot promote evidence`, gitRequired, async t => {

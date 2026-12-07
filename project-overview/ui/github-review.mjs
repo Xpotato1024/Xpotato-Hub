@@ -148,6 +148,7 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
         completed: "ローカル修正の差分を確認済み",
         blocked: "ローカル修正を保留しました",
         abandoned: "運用者がローカル修正を終了しました",
+        "pending-verification": "ローカル修正済み · 運用者による完了の再確認待ち",
         "needs-reconciliation": "ローカル修正の状態を運用者が確認する必要があります",
       };
       const hasCorrectionStatus = ["local-verification-text-v1", "operator-text-correction-v1"]

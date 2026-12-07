@@ -87,9 +87,10 @@ CI と変更ファイルの取得では、PR の読み取り前と取得後に�
 2. 運用 CLI に `taskId`、`baseSha`、`headSha`、`scopeId`、送出時の `attemptId` と `operation: "start-correction"` を渡します。Hub が PR を再観測し、同じ HEAD の clean checkout を検査して台帳の排他を取得します。HTTP 202 の `handoff` に対象版、ファイル、原文、補足、送出記録が入ります。引き渡しは開始に成功した一件だけに返ります。
 3. 運用者が引き渡しを確認し、Hub の外で承認済み checkout を作業先に指定して native Codex を起動します。GPT-6.2 Sol を指定し、書き込み先を workspace に限定する実効サンドボックスを確認します。ワーカーのネットワークを無効化し、モデル接続には CLI 本体の認証を使います。Hub キー、GitHub 資格情報、外部連携、push/deploy 権限をワーカー環境に渡さず、承認昇格も無効にします。試行が失敗または拒否された場合は停止し、台帳と checkout を照合します。
 4. ワーカーの終了後、同じ識別子と `operation: "finish-correction"` を渡します。Hub は Git diff、HEAD、変更パスと、承認済み SHA-256 に対するファイルの実バイト列を独立に測定します。成功レシートには版と試行の識別子、差分とファイルの SHA-256、検査結果が入ります。差分は専用 checkout に未ステージのまま残ります。
-5. `observe-correction` は同じ識別子で履歴を読み出せます。PR が移動しても元の原文、補足、試行を保持し、成功レシートの発行を止めます。測定できた差分の証拠は `unpromotedEvidence` に残ります。
+5. ローカル測定が通り、App の HTTP 503、タイムアウト、観測期限切れで照合を完了できない場合、試行は `pending-verification` になります。運用者は checkout をそのまま保ち、App が復旧してから同じ識別子で `finish-correction` を再送します。Hub は checkout を再測定し、保存した差分とファイルの証拠が一致し、リポジトリと開いている PR の識別子、base、head を新しい観測で照合できたときだけ成功レシートを一度発行します。完了後の再送には保存済みのレシートを返します。再確認は運用者の操作で行い、ワーカーの再起動や App の自動ポーリングはありません。
+6. `observe-correction` は同じ識別子で台帳の状態を読み出します。PR の移動・クローズ、対象や権限の不一致、無効な観測、ローカル測定の失敗は `needs-reconciliation` になります。元の原文、補足、試行を保持し、測定済みの証拠があれば `unpromotedEvidence` に残します。以前の head が戻っても、この状態から成功レシートは発行されません。
 
-`running` と `needs-reconciliation` が残っている間は新しい開始を止めます。開始応答を失った場合は `observe-correction` で照合します。プロセスの停止と checkout を運用者が確認した後、同じ識別子の `abandon-correction` で試行を終了できます。Hub は checkout の復元を行いません。旧プロファイルの開始中の記録がある場合は、切り替え前に旧版で照合を済ませます。
+`running`、`pending-verification`、`needs-reconciliation` が残っている間は新しい開始を止めます。開始応答を失った場合は `observe-correction` で照合します。プロセスの停止と checkout を運用者が確認した後、同じ識別子の `abandon-correction` で試行を終了できます。Hub は checkout の復元を行いません。旧プロファイルの開始中の記録がある場合は、切り替え前に旧版で照合を済ませます。
 
 Hub が実行するのは固定引数の読み取り専用 Git と組み込みのバイト検査です。送出本文からコマンドや検査結果を受け付けません。デーモン、自動起動、Runner の自動配布や結果回収、GitHub への書き込みは対象外です。次に Runner へ統合する場合は、実効隔離を確認した起動と、ワーカーから独立した検証器による測定結果の回収を Runner の claim/start/result に接続します。
 
@@ -100,3 +101,9 @@ Hub が実行するのは固定引数の読み取り専用 Git と組み込み�
 - `synthetic service state`。ローカルタスク、台帳、GitHub App インストール ID、チェック観測は試験用です。PR の状態と版は公開 API で再取得し、専用のネイティブ clone で [PR #1](https://github.com/Xpotato1024/hub-github-fixture/pull/1) の HEAD `0e8c0a9c01d22e3c69f501977006fd81e2fe2e15` を確認しました。
 - 「マーカー、もう少し分かりやすく。」を保存し、未解決時の直接送出が拒否されることを確認しました。既存の `review-ready` を残し、次行に `operator-supervised` を追加するという補足で送出しました。native Codex CLI 0.172.0 に `gpt-6.2-sol` を指定し、MXC workspace で一ファイルの変更を観測しました。CLI の実行イベントにプロバイダー側の確定モデル ID は含まれませんでした。
 - task は `operator-supervised-public-proof-2`、attempt は `correction:1150503fba799039d92cbc02d427a0cfce0f5ec828ec2034ded4ee1f87ab25d8` です。Hub の開始前 HEAD、期待バイト列、一ファイルの未ステージ差分の各検査が成功しました。対象は `integration-marker.txt`、diff SHA-256 は `f4ed56f665143ee39ee2dfd175b8a80556476bdfed2abdb4fea89a3bba3b49a1` です。別途 `git diff --check` と `review-ready` の完全一致行を確認しました。
+
+#### 実 GitHub App を使った独立受入確認（Dot、19:15 JST）
+
+- 公開フィクスチャの PR #1、完全な head SHA `0e8c0a9c01d22e3c69f501977006fd81e2fe2e15` を、対象フィクスチャだけに読み取りアクセスを持つ実 GitHub App で照合しました。そのアクセスは確認後に取り消されました。[対象 PR](https://github.com/Xpotato1024/hub-github-fixture/pull/1)
+- 運用者の立ち会いのもと、MXC 上の native Codex がローカルの `integration-marker.txt` に `operator-supervised` の行を追加しました。同じ試行で三つの観測を測定し、diff SHA-256 は `f4ed56f665143ee39ee2dfd175b8a80556476bdfed2abdb4fea89a3bba3b49a1` でした。
+- 作業範囲はローカル checkout の一行修正と App による読み取り照合でした。リモートのフィクスチャへの書き込み、自動オンボーディング、Runner の起動は行われませんでした。
