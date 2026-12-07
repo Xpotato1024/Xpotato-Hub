@@ -27,6 +27,33 @@ test('local export includes observed inventory only and emits a valid optional p
   assert.throws(() => inventoryProfile('fixture-laptop', 'invalid', inventory));
 });
 
+test('exported hostname preserves case and joins the desktop by its registered Runner ID', () => {
+  const document = inventoryProfile('ws-01', 'desktop', {
+    host: 'WS-01', models: [], credential: 'fixture-secret',
+  });
+  assert.deepEqual(document, {
+    version: 1, devices: [{ id: 'ws-01', kind: 'desktop', label: 'WS-01' }],
+  });
+  const db = createLedger(':memory:');
+  try {
+    db.prepare("INSERT INTO runners VALUES (?, 'active')").run('ws-01');
+    const profiles = parseDeviceProfiles(JSON.stringify(document));
+    const { endpoints } = projectRunnerSnapshot(db, undefined, profiles);
+    assert.deepEqual(endpoints.map(({ name }) => name), ['fixture-desktop', 'fixture-unknown', 'ws-01']);
+    assert.equal(endpoints[2].registration, 'active');
+    assert.equal(endpoints[2].profile.label, 'WS-01');
+  } finally {
+    db.close();
+  }
+});
+
+test('export omits missing, unknown and invalid hostnames without changing the ID', () => {
+  for (const host of [undefined, '', 'UnKnOwN', 'WS 01', 'WS..01', '/private/host', 'user@example.test']) {
+    assert.deepEqual(inventoryProfile('ws-01', 'desktop', { host, models: [] }).devices,
+      [{ id: 'ws-01', kind: 'desktop' }]);
+  }
+});
+
 test('device settings preserve zero, unknown, absent GPU and dated measurements', () => {
   const profiles = parseDeviceProfiles(JSON.stringify(fixture), measuredAt);
   const desktop = profiles.get('fixture-desktop');
