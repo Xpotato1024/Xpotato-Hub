@@ -58,7 +58,7 @@ function projectActivity(current) {
       runKey: safeText(run.runKey),
       registrationKey: safeId(run.registrationKey),
       sessionId: safeId(run.sessionId),
-      provider: ["codex", "claude", "gemini"].includes(run.provider) ? run.provider : null,
+      provider: ["codex", "claude", "gemini", "local"].includes(run.provider) ? run.provider : null,
       tool: safeText(run.tool),
       alias: safeText(run.alias),
       location: RUNNER_LABELS.has(run.location) ? run.location : null,

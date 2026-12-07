@@ -86,10 +86,39 @@ const PROVIDER_FOR_RUN = new Map([
   ["run-hub024-ws-01", { provider: "claude", tool: "Claude Code", alias: "Claude" }],
   ["run-hub024-cloud-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
   ["run-hub026-ws-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
-  ["run-view012-llm-01", { provider: "codex", tool: "Codex CLI", alias: "Codex" }],
+  ["run-view012-llm-01", { provider: "local", tool: "ローカル LLM（合成）", alias: "ローカル" }],
   ["run-viewer-sim-llm-01", { provider: "codex", tool: "Codex CLI", alias: "Codex" }],
   ["run-viewer-device-cloud-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
   ["run-hub027-ws-last", { provider: "claude", tool: "Claude Code", alias: "Claude" }],
+]);
+
+// Synthetic card records. Checkpoints are observed milestones, independent of the replay clock.
+const AGENT_CARD_FIXTURES = new Map([
+  ["run-hub024-llm-01", {
+    vendor: "OpenAI", model: "GPT-6.2 sol", role: "実装",
+    checkpoints: [
+      { label: "変更点を整理", state: "done" },
+      { label: "差分を作成", state: "current" },
+      { label: "回帰確認", state: "pending" },
+    ],
+  }],
+  ["run-hub024-ws-01", {
+    vendor: "Anthropic", model: "Claude Sonnet 4.6", role: "テスト",
+    checkpoints: [
+      { label: "ケースを作成", state: "done" },
+      { label: "テスト実行", state: "current" },
+    ],
+  }],
+  ["run-hub024-cloud-01", { vendor: "Google", model: "Gemini 3 Pro", role: "同期検証" }],
+  ["run-view012-llm-01", { vendor: "ローカル", model: "Qwen4-35b-a3b", role: "テスト" }],
+  ["run-hub026-ws-01", {
+    vendor: "Google", model: "Gemini 3 Pro", role: "調査",
+    checkpoints: [
+      { label: "同期ログを採取", state: "done" },
+      { label: "不一致を照合", state: "current" },
+      { label: "結果を記録", state: "pending" },
+    ],
+  }],
 ]);
 
 function legacyRunIdentity(run) {
@@ -318,8 +347,15 @@ export function demoFrame(elapsedSeconds) {
 
   addRun(runs, "HUB-028", "run-hub028-unverified", "runner-unverified", DEMO_START - 3 * 60_000);
 
+  const agentRegistry = registeredAgentFixture(runs, heartbeats, connections);
+  const agentCardEvidence = new Map();
+  for (const {runId, runKey} of agentRegistry.registrations) {
+    const evidence = AGENT_CARD_FIXTURES.get(runId);
+    if (evidence) agentCardEvidence.set(runKey, structuredClone(evidence));
+  }
   return {
     now,
+    agentCardEvidence,
     state: {
       now,
       plans,
@@ -328,7 +364,7 @@ export function demoFrame(elapsedSeconds) {
         heartbeats,
         connections,
       },
-      agentRegistry: registeredAgentFixture(runs, heartbeats, connections),
+      agentRegistry,
       githubReviews,
       githubActions: frameGithubActions,
       ciEvidence: syntheticCI(DEMO_START, now),

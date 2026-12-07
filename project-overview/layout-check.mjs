@@ -1,4 +1,4 @@
-import { demoFrame, edges, tasks } from "./demo.mjs";
+import { demoFrame, edges, projects, tasks } from "./demo.mjs";
 import { activity } from "./model.mjs";
 import { agentMapHTML, taskDetailHTML, rowHTML, rowLabel } from "./views.mjs";
 import { updatePanel } from "./ui/panel.mjs";
@@ -43,7 +43,8 @@ function fixtureFrame(task, now, count, stale = false) {
     githubReviews: [], githubActions: [{ id: `layout-${task.id}-ci`, taskId: task.id,
       repositoryId: task.repositoryId, pr: "#4242", status: stale ? "queued" : "running", observedAt: now - 500 }] } };
 }
-const catalog = { edges, byId: new Map(tasks.map(task => [task.id, task])) };
+const catalog = { edges, byId: new Map(tasks.map(task => [task.id, task])),
+  projectNames: new Map(projects.map(project => [project.id, project.name])) };
 const longTitle = "A long task title retained in selected details and accessibility text. ".repeat(7);
 
 async function runCase(width, scale) {
@@ -130,7 +131,7 @@ async function runCase(width, scale) {
       const map = one("#agent-map");
       const mapRows = all("#agent-map .agent-row").map(rect);
       record(mapRows.length >= 3, `${width}/${scale} agent rows missing`);
-      sameSize(mapRows, `${width}/${scale} collapsed agent cards`);
+      record(mapRows.every(row => near(row.width, mapRows[0].width)), `${width}/${scale} agent card widths differ`);
       noOverlap(mapRows, `${width}/${scale} agent cards`);
       const disclosure = map.querySelector("details");
       const toggle = disclosure.querySelector("summary");

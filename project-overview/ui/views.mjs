@@ -27,6 +27,7 @@ const providerNames = {
   codex: "OpenAI Codex",
   claude: "Anthropic Claude",
   gemini: "Google Gemini",
+  local: "ローカル",
 };
 
 const runStates = {
@@ -461,47 +462,66 @@ function stableRunToken(task, run) {
   return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
 }
 
-function agentRow(run, task, now) {
+function agentProgress(checkpoints) {
+  if (!Array.isArray(checkpoints) || !checkpoints.length || !checkpoints.every(point =>
+    typeof point?.label === "string" && point.label.trim() &&
+    ["done", "current", "pending"].includes(point.state)) ||
+    checkpoints.filter(point => point.state === "current").length > 1) {
+    return '<div class="agent-progress"><div class="agent-track" aria-hidden="true"><span></span></div>' +
+      '<p>進捗未記録</p></div>';
+  }
+  const done = checkpoints.filter(point => point.state === "done").length;
+  const segments = checkpoints.map(point => '<span data-step-state="' + point.state + '"></span>').join("");
+  const steps = checkpoints.map(point => {
+    const current = point.state === "current";
+    const label = {done:"完了", current:"現在", pending:"未完了"}[point.state];
+    return '<li' + (current ? ' aria-current="step"' : '') + '>' + esc(point.label) +
+      ' <span class="agent-step-status">' + label + '</span></li>';
+  }).join("");
+  return '<div class="agent-progress"><div class="agent-track" role="progressbar" aria-label="チェックポイントの進捗"' +
+    ' aria-valuemin="0" aria-valuemax="' + checkpoints.length + '" aria-valuenow="' + done +
+    '" aria-valuetext="' + checkpoints.length + '件中' + done + '件完了">' + segments +
+    '</div><ol class="agent-checkpoints" role="list">' + steps + '</ol></div>';
+}
+
+function agentRow(run, task, now, evidence) {
   const key = "agent:" + task.id + ":" + stableRunToken(task, run);
-  const state = run.freshness !== "fresh" ? freshness(run) :
-    run.status === "waiting-approval" ? "承認待ち" : "稼働中";
-  const fact = (label, value) => '<span class="agent-fact"><span class="field-label">' + label +
-    '</span><span class="field-value">' + esc(value) + '</span></span>';
-  return '<details class="agent-entry" data-detail-key="' + esc(key) +
-    '"><summary class="agent-row" data-focus-key="' + esc(key + ":summary") + '">' +
-    '<span class="agent-row-head"><strong class="agent-identity">' + esc(run.alias || providerLabel(run.provider)) +
-    '</strong><span class="agent-run-state">' + state + '</span></span>' +
-    '<span class="agent-row-facts">' + fact("段階", phase(run)) + fact("実行先", location(run)) + '</span>' +
-    '</summary><div class="agent-expanded">' + technicalFields(run, now) + '</div></details>';
+  const identity = (evidence?.vendor?.trim() || "ベンダー未記録") + " / " +
+    (evidence?.model?.trim() || "モデル未記録") + " @" + location(run);
+  const linkState = run.freshness === "expired" ? connection(run) + "・更新途絶" :
+    run.freshness === "disconnected" || run.freshness === "awaiting-heartbeat" ? freshness(run) : connection(run);
+  const detail = [
+    datum("ツール", esc(run.tool || "未確認")),
+    datum("最終観測", observed(run.observedAt, now)),
+    datum("セッション", esc(run.sessionId || "未登録")),
+    datum("実行キー", esc(run.runKey || run.runId)),
+  ];
+  if (run.parentAlias) detail.push(datum("親エージェント", esc(run.parentAlias)));
+  return '<div class="agent-entry agent-row"><strong class="agent-identity">' + esc(identity) + '</strong>' +
+    '<dl class="agent-facts">' + datum("実行状態", runStatus(run)) + datum("接続状況", linkState) +
+    datum("役割", esc(evidence?.role?.trim() || "未記録")) + '</dl>' +
+    agentProgress(evidence?.checkpoints) +
+    '<details data-detail-key="' + esc(key) + '"><summary data-focus-key="' + esc(key + ":summary") +
+    '">実行の詳細</summary><dl class="agent-expanded">' + detail.join("") + '</dl></details></div>';
 }
 
 export function agentMapHTML(scoped, frame, catalog) {
   const groups = [];
-  let totalRuns = 0;
-  let activeRuns = 0;
-  let staleRuns = 0;
-  let approvalRuns = 0;
   for (const task of scoped) {
     const {activity} = readTask(frame, task);
     const runs = activity.runs || [];
     if (!runs.length) continue;
-    totalRuns += runs.length;
-    staleRuns += runs.filter(run => run.freshness !== "fresh").length;
-    activeRuns += runs.filter(run => run.status === "active" && run.freshness === "fresh").length;
-    approvalRuns += runs.filter(run => run.status === "waiting-approval" && run.freshness === "fresh").length;
-    const repo = catalog?.repos?.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
+    const project = catalog?.projectNames?.get(task.projectId) || task.projectId || "プロジェクト不明";
     const taskButtonKey = "agent-map-task:" + task.id;
     groups.push('<article class="agent-task-group" data-task-id="' + esc(task.id) + '"><header class="agent-task-head">' +
-      '<div class="agent-task-heading"><span class="node-code">' + esc(repo + " / " + (task.code || task.id)) +
-      '</span><strong>' + esc(task.title) + '</strong><span class="agent-task-state">' + esc(kinds[activity.kind] || kinds.unknown) +
-      '</span></div><button type="button" class="agent-task-focus" data-focus-task="' + esc(task.id) +
+      '<div class="agent-task-heading"><h3 class="node-code">' + esc(project + " / " + (task.code || task.id)) +
+      '</h3><p>' + esc(task.title) + '</p></div><button type="button" class="agent-task-focus" data-focus-task="' + esc(task.id) +
       '" data-focus-key="' + esc(taskButtonKey) + '">タスクを開く</button></header><div class="agent-run-list">' +
-      runs.map(run => agentRow(run, task, frame.now)).join("") + '</div></article>');
+      runs.map(run => agentRow(run, task, frame.now, frame.agentCardEvidence?.get(run.runKey))).join("") +
+      '</div></article>');
   }
   if (!groups.length) return '<section class="agent-map"><p class="agent-empty">登録済みの実行はありません。</p></section>';
-  const stats = '稼働中 ' + activeRuns + '件 · 承認待ち ' + approvalRuns + '件 · 更新途絶 ' + staleRuns + '件 · 合計 ' + totalRuns + '件';
-  return '<section class="agent-map" aria-label="エージェント実行マップ"><p class="agent-map-count">' + esc(stats) +
-    '</p><div class="agent-task-groups">' + groups.join("") + '</div></section>';
+  return '<section class="agent-map" aria-label="エージェント実行マップ">' + groups.join("") + '</section>';
 }
 
 function historyCILine(record, now) {

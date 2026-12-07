@@ -191,7 +191,7 @@ test("projects bounded run, plan, Actions and PR sources through loopback", asyn
       assert.ok(Array.isArray(task.activity.runs));
       for (const run of task.activity.runs) {
         assert.deepEqual(Object.keys(run).sort(), ["alias", "connection", "freshness", "location", "observedAt", "parentAlias", "parentRunKey", "phase", "provider", "registrationKey", "runId", "runKey", "runner", "sessionId", "status", "tool"]);
-        assert.ok(["codex", "claude", "gemini"].includes(run.provider));
+        assert.ok(["codex", "claude", "gemini", "local"].includes(run.provider));
         assert.ok(run.alias && run.tool && run.runKey && run.sessionId);
         assert.ok(["fresh", "disconnected", "expired", "awaiting-heartbeat"].includes(run.freshness));
         assert.ok(run.observedAt === null || Number.isSafeInteger(run.observedAt));
@@ -243,6 +243,9 @@ test("projects bounded run, plan, Actions and PR sources through loopback", asyn
     assert.equal(byId["VIEW-012"].review.pr, "#122");
     assert.equal(byId["VIEW-012"].review.repositoryId, "repo-viewer");
     assert.equal(byId["VIEW-012"].review.ciStatus, "success");
+    const localRun = runById(byId["VIEW-012"], "run-view012-llm-01");
+    assert.equal(localRun.provider, "local");
+    assert.equal(localRun.alias, "ローカル");
 
     const sim = byId["task:viewer:sim:pr:122"];
     const device = byId["task:viewer:device:pr:122"];

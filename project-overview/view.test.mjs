@@ -5,6 +5,7 @@ import {mount} from "./app.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {rowHTML, rowLabel, pathHTML, historyHTML, agentMapHTML} from "./views.mjs";
 import {readTask} from "./application/progress.mjs";
+import {agentProviderLabel} from "./ui/views.mjs";
 import {pageNames} from "./application/map-route.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
@@ -14,8 +15,13 @@ import {updatePanel} from "./ui/panel.mjs";
 
 const shell = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 const frame = demoFrame(0);
+
+test("local provider has a Japanese display label", () => {
+  assert.equal(agentProviderLabel("local"), "ローカル");
+});
 const task = id => tasks.find(t => t.id === id);
-const catalog = {edges, byId:new Map(tasks.map(t => [t.id, t])), repos:new Map(repositories.map(repo => [repo.id, repo]))};
+const catalog = {edges, byId:new Map(tasks.map(t => [t.id, t])), repos:new Map(repositories.map(repo => [repo.id, repo])),
+  projectNames:new Map(projects.map(project => [project.id, project.name]))};
 
 // A narrow adapter for the DOM calls made by mount. No layout or browser engine.
 class Element extends EventTarget {
@@ -1199,6 +1205,52 @@ test("the map opens the exact repository task and follows both sides of the Hub 
   follow(get("agent-map"), "task:viewer:device:pr:122");
   assert.match(get("task-context").textContent, /Device/);
   stop();
+});
+
+test("the mounted agent tab renders distinct runs and keeps progress tied to recorded checkpoints", t => {
+  const {get, at, stop} = openView(false, "?project=hub&view=agents");
+  t.after(stop);
+  const map = get("agent-map");
+  const group = id => map.innerHTML.split("</article>").find(part => part.includes(`data-task-id="${id}"`));
+  const progress = () => group("HUB-026").match(/<div class="agent-progress">[\s\S]*?<\/ol>/)?.[0];
+  assert.equal(get("agents").hidden, false);
+  const initial = group("HUB-024");
+  assert.equal((initial.match(/class="agent-entry agent-row"/g) || []).length, 2);
+  assert.match(initial, /OpenAI \/ GPT-6\.2 sol @LLM-01/);
+  assert.match(initial, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
+  assert.match(initial, /<dt>実行状態<\/dt><dd>承認待ち<\/dd>/);
+  assert.match(initial, /<dt>役割<\/dt><dd>テスト<\/dd>/);
+  assert.match(group("HUB-026"), /Xpotato Hub \/ HUB-026/);
+  assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
+  assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
+  assert.match(group("HUB-027"), /agent-track" aria-hidden="true"><span><\/span><\/div><p>進捗未記録/);
+  assert.doesNotMatch(group("HUB-027"), /aria-valuenow/);
+  const before = progress();
+  assert.match(before, /aria-valuemax="3" aria-valuenow="1"/);
+  assert.match(before, /aria-current="step">不一致を照合/);
+
+  at(35);
+  const sync = group("HUB-026");
+  assert.match(sync, /最終観測は実行中/);
+  assert.equal((sync.match(/接続途絶/g) || []).length, 1);
+  assert.doesNotMatch(sync, /段階|更新途絶/);
+  assert.equal(progress(), before);
+  assert.equal((group("HUB-027").match(/レビュー待ち/g) || []).length, 1);
+  at(60);
+  assert.equal((group("HUB-024").match(/class="agent-entry agent-row"/g) || []).length, 3);
+  assert.equal(progress(), before);
+});
+
+test("an agent progress bar is full only when every checkpoint is explicitly complete", () => {
+  const selected = task("HUB-026");
+  const [{runKey}] = readTask(frame, selected).activity.runs;
+  const render = checkpoints => agentMapHTML([selected], {
+    ...frame, agentCardEvidence: new Map([[runKey, {checkpoints}]]),
+  }, catalog);
+  assert.match(render([{label:"検証ログを保存", state:"done"}]),
+    /aria-valuemax="1" aria-valuenow="1" aria-valuetext="1件中1件完了"/);
+  assert.match(render([{label:"検証ログを保存", state:"pending"}]), /aria-valuemax="1" aria-valuenow="0"/);
+  assert.match(render([{label:"検証ログを保存"}]), /進捗未記録/);
 });
 
 test("refresh reopens and refocuses the same disclosure after a run changes position", () => {

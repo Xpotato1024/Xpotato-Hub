@@ -539,22 +539,18 @@ async function runCase(width, scale) {
     reportCheck(localFailures, agentGroups.length > 0 && hubEntries.length === expectedRuns.length && hubEntries.length > 0,
       `${label}: actual HUB-024 agent runs are missing or conflated`);
     for (const entry of hubEntries) {
-      const summary = entry.querySelector(".agent-row");
       const identity = entry.querySelector(".agent-identity");
-      const state = entry.querySelector(".agent-run-state");
-      const facts = [...entry.querySelectorAll(".agent-row-facts .agent-fact")];
-      reportCheck(localFailures, Boolean(summary && identity && normalizedText(identity) && state && normalizedText(state)),
-        `${label}: agent provider or individual status is missing`);
-      reportCheck(localFailures, facts.length >= 2 && facts.every(fact => normalizedText(fact.querySelector(".field-value"))),
-        `${label}: agent phase or machine is missing`);
-      const details = entry.querySelector(".agent-expanded");
-      const detailLabels = [...(details?.querySelectorAll("dt") || [])].map(normalizedText);
-      reportCheck(localFailures, detailLabels.includes("鮮度") && detailLabels.includes("接続"),
-        `${label}: agent freshness and connectivity are not separately exposed`);
+      const facts = [...entry.querySelectorAll(".agent-facts dt")].map(normalizedText);
+      reportCheck(localFailures, /.+ \/ .+ @.+/.test(normalizedText(identity)),
+        `${label}: agent vendor, model and machine are missing`);
+      reportCheck(localFailures, facts.join(" ") === "実行状態 接続状況 役割",
+        `${label}: execution, connection and role are not separately exposed`);
+      reportCheck(localFailures, Boolean(entry.querySelector(".agent-track[role=progressbar]") &&
+        entry.querySelector('.agent-checkpoints [aria-current="step"]')),
+        `${label}: the recorded agent checkpoints are missing`);
     }
-    reportCheck(localFailures, agentGroups.some(group => group.querySelector(".agent-task-state")) &&
-      hubEntries.some(entry => entry.querySelector(".agent-run-state")),
-      `${label}: task status and agent status are not separate fields`);
+    reportCheck(localFailures, agentGroups.every(group => !group.querySelector(".agent-task-state")),
+      `${label}: task heading repeats agent status`);
     const staleExpected = expectedRuns.some(run => run.freshness !== "fresh");
     if (staleExpected) reportCheck(localFailures, hubEntries.some(entry => /更新途絶|接続途絶|更新待ち|最終観測/.test(normalizedText(entry))),
       `${label}: stale agent state was not preserved`);

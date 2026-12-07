@@ -16,7 +16,7 @@ const initialRank = task => rank[readTask(initial, task).activity.kind];
 const displayOrder = [...tasks].sort((a,b) => initialRank(a) - initialRank(b));
 const repos = new Map(repositories.map(repo => [repo.id, repo]));
 const projectNames = new Map(projects.map(project => [project.id, project.name]));
-const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos};
+const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos, projectNames};
 
 async function readSyntheticHistory(request) {
   const {readDemoHistory} = await import("./adapters/history-demo.mjs");
@@ -353,6 +353,9 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   });
   const projectOptions = [...projects.map(p => [p.id, p.name]), ["*", "すべてのプロジェクト"]];
   const header = mountHubHeader(doc, {apply:project => changeProject(project, "filter", el("filter-toggle"))});
+  const hasProjectDialog = typeof el("project-filter").showModal === "function";
+  el("project-label").hidden = hasProjectDialog;
+  el("project").hidden = hasProjectDialog;
   enableLocalMenu(el, win, header.signal);
   connect(openTask, () => {
     if (!openTask.hidden) go(taskDestination(), "heading", openTask);
