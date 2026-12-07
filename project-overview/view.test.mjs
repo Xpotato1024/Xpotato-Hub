@@ -1223,11 +1223,12 @@ test("the mounted agent tab renders distinct runs and keeps progress tied to rec
   assert.match(group("HUB-026"), /Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span> \/ HUB-026/);
   assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
   assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
-  assert.match(group("HUB-027"), /agent-track" aria-hidden="true"><span><\/span><\/div><p>進捗未記録/);
-  assert.doesNotMatch(group("HUB-027"), /aria-valuenow/);
+  assert.match(group("HUB-027"), /<div class="agent-progress"><p>進捗未記録<\/p>/);
+  assert.doesNotMatch(group("HUB-027"), /agent-checkpoints/);
+  assert.match(initial, /data-interval="underway"/);
   const before = progress();
-  assert.match(before, /aria-valuemax="3" aria-valuenow="1"/);
-  assert.match(before, /aria-current="step">不一致を照合/);
+  assert.equal((before.match(/data-interval="upcoming"/g) || []).length, 2);
+  assert.match(before, /aria-current="step">.*?<span class="agent-checkpoint-label">不一致を照合<\/span><span class="sr-only"> 現在<\/span>/);
 
   at(35);
   const sync = group("HUB-026");
@@ -1239,18 +1240,6 @@ test("the mounted agent tab renders distinct runs and keeps progress tied to rec
   at(60);
   assert.equal((group("HUB-024").match(/class="agent-entry agent-row"/g) || []).length, 3);
   assert.equal(progress(), before);
-});
-
-test("an agent progress bar is full only when every checkpoint is explicitly complete", () => {
-  const selected = task("HUB-026");
-  const [{runKey}] = readTask(frame, selected).activity.runs;
-  const render = checkpoints => agentMapHTML([selected], {
-    ...frame, agentCardEvidence: new Map([[runKey, {checkpoints}]]),
-  }, catalog);
-  assert.match(render([{label:"検証ログを保存", state:"done"}]),
-    /aria-valuemax="1" aria-valuenow="1" aria-valuetext="1件中1件完了"/);
-  assert.match(render([{label:"検証ログを保存", state:"pending"}]), /aria-valuemax="1" aria-valuenow="0"/);
-  assert.match(render([{label:"検証ログを保存"}]), /進捗未記録/);
 });
 
 test("refresh reopens and refocuses the same disclosure after a run changes position", () => {

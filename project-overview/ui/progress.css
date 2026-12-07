@@ -321,26 +321,98 @@
   }
   .agent-identity { line-height: 1.35; }
   .agent-facts { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
-  .agent-progress { display: grid; gap: .3rem; font-size: .78rem; color: var(--color-muted); }
-  .agent-track { display: flex; gap: 2px; }
-  .agent-track span {
-    flex: 1 1 0;
-    block-size: .4rem;
-    border: 1px solid var(--color-rule);
-    border-radius: var(--radius-control);
-    background: var(--color-canvas);
+  /* Agent checkpoint track */
+  .agent-progress {
+    container: agent-progress / inline-size;
+    min-block-size: 2.2rem;
+    align-content: center;
+    font-size: .78rem;
+    color: var(--color-muted);
   }
-  .agent-track span[data-step-state="done"] {
-    background: var(--color-accent);
-    border-color: var(--color-accent);
-  }
-  .agent-track span[data-step-state="current"] { border-color: var(--color-accent); }
   .agent-checkpoints {
-    display: flex; flex-wrap: wrap; gap: .2rem .8rem;
-    padding: 0; list-style: none;
+    --checkpoint-dot: .85rem;
+    --checkpoint-stroke: 2px;
+    display: grid;
+    padding: 0;
+    list-style: none;
+    line-height: 1.35;
   }
-  .agent-checkpoints [aria-current="step"] { color: var(--color-ink); font-weight: 650; }
-  .agent-step-status { color: var(--color-muted); }
+  .agent-checkpoints > li {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--checkpoint-dot) minmax(0, 1fr);
+    align-items: start;
+    min-inline-size: 0;
+    gap: .45rem;
+    padding-block-end: .35rem;
+  }
+  .agent-checkpoints > li:last-child { padding-block-end: 0; }
+  .agent-checkpoint-dot {
+    position: relative;
+    z-index: 1;
+    box-sizing: border-box;
+    width: var(--checkpoint-dot);
+    height: var(--checkpoint-dot);
+    border: var(--checkpoint-stroke) solid currentColor;
+    border-radius: 50%;
+    background: var(--color-paper);
+  }
+  .agent-checkpoint-label { overflow-wrap: anywhere; }
+  .agent-checkpoint-line {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    inset-block-start: calc(var(--checkpoint-dot) / 2);
+    inset-inline-start: calc((var(--checkpoint-dot) - var(--checkpoint-stroke)) / 2);
+    block-size: 100%;
+    inline-size: var(--checkpoint-stroke);
+    --checkpoint-fill: 0%;
+  }
+  .agent-checkpoint-line::before, .agent-checkpoint-line::after {
+    content: "";
+    border: 0 solid currentColor;
+    border-inline-start-width: var(--checkpoint-stroke);
+  }
+  .agent-checkpoint-line::before { flex: 0 0 var(--checkpoint-fill); color: var(--color-accent); }
+  .agent-checkpoint-line::after { flex: 1; }
+  .agent-checkpoint-line[data-interval="reached"] { --checkpoint-fill: 100%; }
+  .agent-checkpoint-line[data-interval="underway"] { --checkpoint-fill: 50%; }
+  .agent-checkpoint-line[data-interval="underway"]::before { border-style: dashed; }
+  :is([data-step-state="done"], [data-underway]) > .agent-checkpoint-dot { color: var(--color-accent); }
+  [data-step-state="done"] > .agent-checkpoint-dot { background: currentColor; }
+  @container agent-progress (min-width: 10rem) {
+    .agent-checkpoints:not(:has(> :nth-child(6))) {
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      text-align: center;
+
+      & > li {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: var(--checkpoint-dot) 1fr;
+        justify-items: center;
+        gap: .25rem;
+        padding: 0 .15rem;
+      }
+      & .agent-checkpoint-line {
+        flex-direction: row;
+        inset-block-start: calc((var(--checkpoint-dot) - var(--checkpoint-stroke)) / 2);
+        inset-inline-start: 50%;
+        inline-size: 100%;
+        block-size: var(--checkpoint-stroke);
+      }
+      & .agent-checkpoint-line::before, & .agent-checkpoint-line::after {
+        border-inline-start-width: 0;
+        border-block-start-width: var(--checkpoint-stroke);
+      }
+    }
+  }
+  @media (forced-colors: active) {
+    .agent-checkpoints { color: GrayText; }
+    .agent-checkpoint-dot { forced-color-adjust: none; background: Canvas; }
+    .agent-checkpoint-line::before, .agent-checkpoint-line::after { forced-color-adjust: none; }
+    .agent-checkpoint-line::before,
+    :is([data-step-state="done"], [data-underway]) > .agent-checkpoint-dot { color: CanvasText; }
+  }
   .run-detail-agent .field-label { margin-inline-end: .45rem; }
   .run-facts {
     margin: .35rem 0 0;

@@ -75,7 +75,7 @@ test("serves only the browser asset allowlist and supports GET/HEAD", async () =
       "/application/progress.mjs", "/application/map-route.mjs", "/overview-check.html", "/overview-check.mjs",
       "/domain/activity.mjs", "/domain/graph.mjs", "/adapters/synthetic.mjs",
       "/domain/history.mjs", "/application/history.mjs", "/ui/history.mjs", "/adapters/history-demo.mjs",
-      "/ui/progress.css", "/ui/views.mjs", "/ui/graph.mjs", "/ui/panel.mjs"]) {
+      "/ui/progress.css", "/ui/views.mjs", "/ui/agent-checkpoints.mjs", "/ui/graph.mjs", "/ui/panel.mjs"]) {
       const response = await request(origin, pathname);
       assert.equal(response.status, 200, pathname);
       if (pathname === "/styles.css") {

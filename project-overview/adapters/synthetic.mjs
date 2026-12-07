@@ -98,7 +98,7 @@ const AGENT_CARD_FIXTURES = new Map([
     vendor: "OpenAI", model: "GPT-6.2 sol", role: "実装",
     checkpoints: [
       { label: "変更点を整理", state: "done" },
-      { label: "差分を作成", state: "current" },
+      { label: "差分を作成", state: "current", started: true },
       { label: "回帰確認", state: "pending" },
     ],
   }],

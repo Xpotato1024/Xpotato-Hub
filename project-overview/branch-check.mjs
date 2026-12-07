@@ -545,8 +545,11 @@ async function runCase(width, scale) {
         `${label}: agent vendor, model and machine are missing`);
       reportCheck(localFailures, facts.join(" ") === "実行状態 接続状況 役割",
         `${label}: execution, connection and role are not separately exposed`);
-      reportCheck(localFailures, Boolean(entry.querySelector(".agent-track[role=progressbar]") &&
-        entry.querySelector('.agent-checkpoints [aria-current="step"]')),
+      const track = entry.querySelector('.agent-checkpoints[role="list"]');
+      const markers = track?.querySelectorAll('.agent-checkpoint-dot[aria-hidden="true"]');
+      const lines = track?.querySelectorAll('.agent-checkpoint-line[aria-hidden="true"]');
+      reportCheck(localFailures, Boolean(markers?.length > 1 && lines?.length === markers.length - 1 &&
+        track.querySelector('[aria-current="step"] > .sr-only')),
         `${label}: the recorded agent checkpoints are missing`);
     }
     reportCheck(localFailures, agentGroups.every(group => !group.querySelector(".agent-task-state")),

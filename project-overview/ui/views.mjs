@@ -1,5 +1,6 @@
 import { readTask } from "../application/progress.mjs";
 import { buildPrerequisiteGraph } from "../domain/graph.mjs";
+import { agentCheckpointsHTML } from "./agent-checkpoints.mjs";
 import { detailPathHTML as renderDetailPath, pathHTML as renderPath } from "./graph.mjs";
 import {esc, isGitHubProject, projectNameHTML, projectNameText} from "./project-label.mjs";
 export {esc};
@@ -465,28 +466,6 @@ function stableRunToken(task, run) {
   return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
 }
 
-function agentProgress(checkpoints) {
-  if (!Array.isArray(checkpoints) || !checkpoints.length || !checkpoints.every(point =>
-    typeof point?.label === "string" && point.label.trim() &&
-    ["done", "current", "pending"].includes(point.state)) ||
-    checkpoints.filter(point => point.state === "current").length > 1) {
-    return '<div class="agent-progress"><div class="agent-track" aria-hidden="true"><span></span></div>' +
-      '<p>進捗未記録</p></div>';
-  }
-  const done = checkpoints.filter(point => point.state === "done").length;
-  const segments = checkpoints.map(point => '<span data-step-state="' + point.state + '"></span>').join("");
-  const steps = checkpoints.map(point => {
-    const current = point.state === "current";
-    const label = {done:"完了", current:"現在", pending:"未完了"}[point.state];
-    return '<li' + (current ? ' aria-current="step"' : '') + '>' + esc(point.label) +
-      ' <span class="agent-step-status">' + label + '</span></li>';
-  }).join("");
-  return '<div class="agent-progress"><div class="agent-track" role="progressbar" aria-label="チェックポイントの進捗"' +
-    ' aria-valuemin="0" aria-valuemax="' + checkpoints.length + '" aria-valuenow="' + done +
-    '" aria-valuetext="' + checkpoints.length + '件中' + done + '件完了">' + segments +
-    '</div><ol class="agent-checkpoints" role="list">' + steps + '</ol></div>';
-}
-
 function agentRow(run, task, now, evidence) {
   const key = "agent:" + task.id + ":" + stableRunToken(task, run);
   const identity = (evidence?.vendor?.trim() || "ベンダー未記録") + " / " +
@@ -503,7 +482,7 @@ function agentRow(run, task, now, evidence) {
   return '<div class="agent-entry agent-row"><strong class="agent-identity">' + esc(identity) + '</strong>' +
     '<dl class="agent-facts">' + datum("実行状態", runStatus(run)) + datum("接続状況", linkState) +
     datum("役割", esc(evidence?.role?.trim() || "未記録")) + '</dl>' +
-    agentProgress(evidence?.checkpoints) +
+    agentCheckpointsHTML(evidence?.checkpoints, run) +
     '<details data-detail-key="' + esc(key) + '"><summary data-focus-key="' + esc(key + ":summary") +
     '">実行の詳細</summary><dl class="agent-expanded">' + detail.join("") + '</dl></details></div>';
 }
