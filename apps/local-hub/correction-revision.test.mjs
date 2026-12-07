@@ -16,6 +16,7 @@ test('exact revision requires task, attempt, repository ID, PR ID and number, an
   assert.equal(correctionBinding(scope, { ...attempt, taskId: 'other' }), null);
   assert.equal(correctionBinding({ ...scope, repositoryId: 100 }, attempt), null);
   assert.equal(correctionBinding({ ...scope, headSha: 'a'.repeat(7) }, attempt), null);
+  assert.equal(decideCorrectionRevision({ ...event, assigned: {}, current: {} }), 'stale');
   assert.equal(decideCorrectionRevision(event), 'ready');
   for (const key of Object.keys(assigned)) {
     assert.equal(decideCorrectionRevision({ ...event, current: { ...assigned, [key]: 'other' } }), 'stale', key);

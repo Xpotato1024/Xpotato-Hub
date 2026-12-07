@@ -67,6 +67,19 @@ CI と変更ファイルの取得では、PR の読み取り前と取得後に�
 }
 ```
 
-`source.kind` は `human-clarification` または `review-observation` です。Hub が照合するのは対象の PR と版です。補足本文の事実確認は運用者が行います。試行はローカル台帳内の固定フィクスチャで完結し、原文は算術処理の入力にしません。GitHub のレビュー判定や修正版の作成を行う経路とは独立しています。
+`source.kind` は `human-clarification` または `review-observation` です。Hub が照合するのは対象の PR と版です。補足本文の事実確認は運用者が行います。既定の試行はローカル台帳内の固定フィクスチャで完結し、原文は算術処理の入力にしません。
 
 `node --test apps/local-hub/review-intake.test.mjs` で架空データを使った HTTP と台帳の通し検証を実行します。既存の Edge または Chromium の絶対パスを `HUB_INTAKE_TEST_BROWSER` に指定すると、概要からレビューを開いて送出するブラウザー試験も実行します。ブラウザーの一時プロファイルはテスト用一時保存先に作られます。
+
+### 運用者が立ち会うローカル修正
+
+運用者本人が所有する専用の検証リポジトリで使います。上記のレビュー対象リポジトリ ID に対応する単独 checkout の絶対パスを `HUB_REVIEW_CORRECTION_CHECKOUT` に、その環境の Git 実行ファイルの絶対パスを `HUB_REVIEW_CORRECTION_GIT` に指定します。この checkout と台帳は一対一で運用し、試行中は他のプロセスで checkout を変更しません。checkout の HEAD はレビュー済み PR head と一致し、追跡対象は UTF-8・LF の通常ファイル `verification.txt` 1 つだけとします。開始時の内容は `This is teh verification text.` と末尾の改行です。
+
+1. 原文を保存し、補足付き送出または直接送出を確定します。補足に未解決項目がある間は、解決した補足を登録するまで確認待ちになります。
+2. 運用 CLI の `queue-correction` に `taskId`、`baseSha`、`headSha`、`scopeId`、送出時の `attemptId`、`profile: "local-verification-text-v1"` を渡します。対象ファイルと訂正はプロファイルで固定されます。
+3. 同じ運用 CLI で `run-correction` に同じ識別子を渡します。`profile` はキュー登録時の項目です。Hub は Runner の claim 判定を使って台帳に開始を記録し、HTTP 202 を返してからローカルで実行します。再送時は記録済みの状態が返ります。設定中は算術試験の `run` を停止します。
+4. `inspect` で結果を確認します。成功レシートには task・attempt・repository・PR・reviewed head の識別子、Git が観測した編集直前の clean HEAD、変更パス、実際の Git diff の SHA-256、実行した検査名を記録します。訂正した `This is the verification text.` は checkout に未ステージの差分として残ります。
+
+PR を再観測できない場合や checkout が対象版と一致しない場合、成功レシートは記録されません。中断などで `running` や `needs-reconciliation` が残ったときは運用者が台帳と checkout を照合します。この状態では新しい開始を拒否し、自動再実行や差分の巻き戻しは行いません。実行は Hub 内のローカル処理で、既存のリモート Runner の接続・登録設定は不要です。
+
+実ファイルと Git diff を検証する試験は、`HUB_GIT_TEST_EXE` に Git 実行ファイルの絶対パスを設定して `node --test apps/local-hub/correction-revision.test.mjs apps/local-hub/review-intake.test.mjs` で実行します。PR の観測には架空データを使います。

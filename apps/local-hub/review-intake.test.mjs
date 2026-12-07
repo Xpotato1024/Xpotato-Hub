@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { createOverviewRequestHandler } from '../../project-overview/server.mjs';
 import { launchBrowser } from '../../scripts/readability-browser.mjs';
 import { initReviewIntake, createReviewIntake } from './review-intake.mjs';
 import { createServer } from './server.mjs';
 import { viewRejection } from './tailnet-view.mjs';
+import { CORRECTION_PROFILE, createSupervisedCorrection } from './supervised-correction.mjs';
 
 const taskId = 'review-task';
 const reviewRepo = 'fixture-owner/review';
@@ -46,14 +49,16 @@ async function fixture(t) {
     installationId: 10, ownerId: 30, pullId: 40, pullState: 'open', baseRef: 'main',
     baseSha, headRef: 'topic', headSha, checks: [],
   };
-  const readReview = number => {
+  let beforeObserve;
+  const readReview = async number => {
     assert.equal(number, 7);
+    await beforeObserve?.();
     return { ...observation, observedAt: Date.now(), expiresAt: Date.now() + 5000 };
   };
-  const start = async (options = {}) => {
+  const start = async ({ correction, ...options } = {}) => {
     const server = createServer(dataPath, {
       reviewHandler: createOverviewRequestHandler({ readReview }), reviewRepo,
-      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo }), ...options,
+      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }), ...options,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -81,7 +86,7 @@ async function fixture(t) {
     });
     return { call, cli, close, origin };
   };
-  return { start, observation, temp };
+  return { start, observation, temp, onObserve: callback => { beforeObserve = callback; } };
 }
 
 test('rough Japanese is stored verbatim on the exact scope and requires a resolved supplement or direct send', async t => {
@@ -178,6 +183,140 @@ test('Tailnet rejects intake endpoints and the read-only Hub server cannot mutat
     assert.equal((await fetch(server.origin + url, { method: 'POST' })).status, 404);
   }
 });
+
+const gitExecutable = process.env.HUB_GIT_TEST_EXE;
+const gitRequired = { skip: !gitExecutable && 'Set HUB_GIT_TEST_EXE to an absolute local Git executable' };
+const originalText = 'This is teh verification text.\n';
+const correctedText = 'This is the verification text.\n';
+
+async function correctionFixture(t) {
+  const hub = await fixture(t);
+  const cwd = await realpath(hub.temp);
+  const checkout = join(cwd, 'checkout');
+  const env = { SYSTEMROOT: process.env.SYSTEMROOT, WINDIR: process.env.WINDIR,
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0', GIT_ALLOW_PROTOCOL: '' };
+  const git = (...args) => execFileSync(gitExecutable, args, { cwd, env, timeout: 5000, encoding: 'utf8' });
+  git('init', '--quiet', '--template=', checkout);
+  const path = join(checkout, 'verification.txt');
+  await writeFile(path, originalText);
+  const inCheckout = (...args) => git('-C', checkout, ...args);
+  inCheckout('add', 'verification.txt');
+  inCheckout('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'fixture');
+  const head = inCheckout('rev-parse', 'HEAD').trim();
+  hub.observation.headSha = head;
+  const correction = createSupervisedCorrection({ checkout, executable: gitExecutable, repositoryId: '20' });
+  const start = () => hub.start({ correction });
+  const server = await start();
+  const exact = { ...scope, headSha: head };
+  const inspect = (client = server) => client.call('operator', { ...exact, operation: 'inspect' });
+  const { body: { scope: { scopeId } } } = await inspect();
+  const command = { ...exact, scopeId };
+  const call = (operation, fields = {}, client = server) => client.call('operator', { ...command, operation, ...fields });
+  assert.equal((await server.call('browser', { ...command, operation: 'submit', feedback })).status, 200);
+  const release = () => server.call('browser', { ...command, operation: 'direct' });
+  const waitFor = async getStatus => {
+    for (let i = 0; i < 500; i++) {
+      const response = await getStatus();
+      if (response.body.attempt?.status !== 'running') return response;
+      await delay(20);
+    }
+    assert.fail('Correction did not reach a durable outcome');
+  };
+  return { ...hub, start, server, checkout, path, head, git: inCheckout, call, release, inspect, waitFor };
+}
+
+test('local correction reserves once across servers and records independently measured Git diff and file bytes',
+  gitRequired, async t => {
+    const f = await correctionFixture(t);
+    const unresolved = { ...supplement, unresolved: ['Which text?'] };
+    assert.equal((await f.call('supplement', { supplement: unresolved })).body.attempt, null);
+    assert.equal((await f.release()).body.error, 'unresolved-input');
+    assert.equal(await readFile(f.path, 'utf8'), originalText);
+    const { body: { attempt: { attemptId } } } = await f.call('supplement', { supplement });
+    const plan = { attemptId, profile: CORRECTION_PROFILE };
+    assert.equal((await f.call('run')).body.error, 'supervised-correction-required');
+    assert.equal((await f.call('queue-correction', { ...plan, path: 'other.txt' })).status, 400);
+    assert.equal((await f.call('queue-correction', { ...plan, attemptId: 'stale' })).status, 409);
+    assert.equal((await f.call('queue-correction', plan)).body.attempt.status, 'queued');
+    assert.equal(await readFile(f.path, 'utf8'), originalText);
+    const second = await f.start();
+    const run = client => f.call('run-correction', { attemptId }, client);
+    const responses = await Promise.all([run(f.server), run(second)]);
+    assert.deepEqual(responses.map(value => value.status).sort(), [200, 202]);
+    const { body: result } = await f.waitFor(f.inspect);
+    const { receipt, claimReceipt } = result.attempt;
+    assert.equal(result.state, 'acknowledged');
+    assert.equal(result.attempt.status, 'completed');
+    assert.equal(claimReceipt.requestId, attemptId);
+    assert.equal(claimReceipt.status, 'claimed');
+    assert.deepEqual(receipt.binding, { taskId, attemptId, repositoryId: '20', prId: '40', number: 7, headSha: f.head });
+    assert.equal(receipt.preEditHeadSha, f.head);
+    assert.equal(await readFile(f.path, 'utf8'), correctedText);
+    assert.equal(f.git('status', '--porcelain'), ' M verification.txt\n');
+    assert.deepEqual(receipt.changedPaths, ['verification.txt']);
+    assert.deepEqual(receipt.tests, ['clean-pre-edit-head', 'verification-text-exact-bytes', 'only-allowed-unstaged-git-diff']);
+    const patch = f.git('diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', 'HEAD', '--', 'verification.txt');
+    assert.equal(receipt.diffSha256, createHash('sha256').update(patch).digest('hex'));
+    t.diagnostic(`verified diff ${receipt.changedPaths.join(', ')} sha256=${receipt.diffSha256}`);
+    const beforeReplay = (await stat(f.path, { bigint: true })).mtimeNs;
+    await f.server.close();
+    const restarted = await f.start();
+    assert.deepEqual((await run(restarted)).body, result);
+    assert.equal((await stat(f.path, { bigint: true })).mtimeNs, beforeReplay);
+    f.observation.headSha = 'd'.repeat(40);
+    assert.deepEqual(await run(restarted), { status: 409, body: { error: 'stale-review' } });
+  });
+
+for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale PR at start', 'stale PR after write']) {
+  test(`local correction with ${variant} cannot promote evidence`, gitRequired, async t => {
+    const f = await correctionFixture(t);
+    const { body: { attempt: { attemptId } } } = await f.release();
+    assert.equal((await f.call('queue-correction', { attemptId, profile: CORRECTION_PROFILE })).status, 200);
+    if (variant === 'wrong HEAD') {
+      f.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'new');
+    }
+    if (variant === 'dirty checkout') await writeFile(join(f.checkout, 'other.txt'), 'untracked');
+    if (variant === 'hardlinked file') await link(f.path, join(f.temp, 'linked.txt'));
+    let observations = 0;
+    f.onObserve(() => {
+      observations++;
+      if (variant === 'stale PR at start' && observations === 2 ||
+          variant === 'stale PR after write' && observations === 3) {
+        // Return a different observation just at the measurement or receipt boundary.
+        f.observation.pullId = 41;
+        f.onObserve(() => { f.observation.pullId = 40; });
+      }
+    });
+    const started = await f.call('run-correction', { attemptId });
+    assert.equal(started.status, 202);
+    if (variant.startsWith('stale PR')) {
+      // Let the background observation occur before polling would advance the hook.
+      for (let retries = 0; observations < (variant === 'stale PR at start' ? 2 : 3) && retries < 500; retries++) {
+        await delay(20);
+      }
+    }
+    const { body: result } = await f.waitFor(f.inspect);
+    const wrote = variant === 'stale PR after write';
+    assert.equal(result.attempt.status, wrote ? 'needs-reconciliation' : 'blocked');
+    assert.equal(result.attempt.receipt, undefined);
+    assert.equal(result.state, 'released');
+    assert.equal(await readFile(f.path, 'utf8'), wrote ? correctedText : originalText);
+    if (wrote) {
+      f.onObserve(undefined);
+      f.observation.pullId = 42;
+      const exact = { ...scope, headSha: f.head };
+      const { body: { scope: { scopeId } } } = await f.inspect();
+      const target = { ...exact, scopeId };
+      assert.equal((await f.server.call('browser', { ...target, operation: 'submit', feedback })).status, 200);
+      const next = await f.server.call('browser', { ...target, operation: 'direct' });
+      const { attemptId } = next.body.attempt;
+      assert.equal((await f.server.call('operator', { ...target, operation: 'queue-correction',
+        attemptId, profile: CORRECTION_PROFILE })).status, 200);
+      assert.deepEqual(await f.server.call('operator', { ...target, operation: 'run-correction', attemptId }),
+        { status: 409, body: { error: 'correction-reconciliation-required' } });
+    }
+  });
+}
 
 test('headless localhost overview opens the real review and saves, reloads, and directly sends', {
   skip: !process.env.HUB_INTAKE_TEST_BROWSER,

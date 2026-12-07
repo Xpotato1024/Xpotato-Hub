@@ -181,11 +181,22 @@ export async function loadLocalReviewOptions() {
   const operatorKey = process.env.HUB_REVIEW_INTAKE_OPERATOR_KEY;
   const taskId = process.env.HUB_REVIEW_INTAKE_TASK_ID;
   const intakeEnabled = path !== undefined || operatorKey !== undefined || taskId !== undefined;
+  const checkout = process.env.HUB_REVIEW_CORRECTION_CHECKOUT;
+  const executable = process.env.HUB_REVIEW_CORRECTION_GIT;
+  if ((checkout !== undefined || executable !== undefined) && !intakeEnabled) {
+    throw new Error('修正確認にはローカルレビュー受付の設定が必要です');
+  }
   const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
   const reviewHandler = createOverviewRequestHandler({ reviewRepo, readReview });
   if (!intakeEnabled) return { reviewHandler, reviewRepo };
   const { createReviewIntake } = await import('./review-intake.mjs');
-  return { reviewHandler, reviewRepo, reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo }) };
+  let correction;
+  if (checkout !== undefined || executable !== undefined) {
+    const { createSupervisedCorrection } = await import('./supervised-correction.mjs');
+    correction = createSupervisedCorrection({ checkout, executable, repositoryId: process.env.HUB_GITHUB_REPOSITORY_ID });
+  }
+  return { reviewHandler, reviewRepo,
+    reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }) };
 }
 
 export async function startServer(deviceProfilesPath) {

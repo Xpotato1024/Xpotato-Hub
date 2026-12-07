@@ -12,11 +12,16 @@ export function correctionBinding(scope, attempt) {
   return { taskId, attemptId: attempt.attemptId, repositoryId, prId, number, headSha };
 }
 
+export function sameCorrectionBinding(assigned, current) {
+  return Boolean(correctionBinding(assigned, assigned) && current &&
+    bindingKeys.every(key => assigned[key] === current[key]));
+}
+
 export function decideCorrectionRevision({ assigned, current, unresolved, measurement, reserved = false }) {
-  if (!assigned || !current || bindingKeys.some(key => assigned[key] !== current[key])) return 'stale';
+  if (!sameCorrectionBinding(assigned, current)) return 'stale';
   if (reserved) return 'duplicate';
   if (!Array.isArray(unresolved) || unresolved.length !== 0 || !measurement) return 'waiting';
-  if (!measurement.binding || bindingKeys.some(key => measurement.binding[key] !== assigned[key]) ||
+  if (!sameCorrectionBinding(assigned, measurement.binding) ||
       measurement.status !== 'matched' || measurement.headSha !== assigned.headSha || measurement.dirty !== false) {
     return 'stale';
   }

@@ -132,6 +132,18 @@ function validateConfig(output) {
 }
 
 export function createGitPreflight(config, { timeoutMs = TIMEOUT_MS } = {}) {
+  return createGitInspector(config, timeoutMs, false);
+}
+
+export const CORRECTION_FILE = 'verification.txt';
+
+// This is a local-only inspection. Its fixed path and arguments are never
+// exposed as a Runner profile or taken from a dispatch request.
+export function createCorrectionInspection(config) {
+  return createGitInspector(config, TIMEOUT_MS, true);
+}
+
+function createGitInspector(config, timeoutMs, correction) {
   fields(config, ['executable', 'checkouts']);
   const executable = localPath(realpathSync.native(localPath(config.executable)));
   if (WINDOWS && !executable.toLowerCase().endsWith('.exe')) throw new Error('Use a fixed native Git executable');
@@ -167,6 +179,15 @@ export function createGitPreflight(config, { timeoutMs = TIMEOUT_MS } = {}) {
       if (before.layout !== layout || identify(executable, 'isFile').id !== executableId) {
         throw fault('checkout-identity');
       }
+      if (correction) {
+        const metadata = commonGitDir ?? gitDir;
+        const info = join(metadata, 'objects', 'info');
+        for (const dir of [join(metadata, 'objects'), info, join(metadata, 'objects', 'pack')]) {
+          identify(dir, 'isDirectory');
+        }
+        rejectMetadata(info, ['alternates', 'http-alternates']);
+        rejectMetadata(metadata, ['info/attributes']);
+      }
       // A path below the regular config file cannot be a repository. This keeps
       // Git's config builtin from setting up the checkout before checking the file.
       const configProbe = { checkout, gitDir: join(before.configPath, '.git') };
@@ -191,14 +212,32 @@ export function createGitPreflight(config, { timeoutMs = TIMEOUT_MS } = {}) {
       const headBefore = await head();
       const index = await git(['ls-files', '-v', '--stage', '-z']);
       if (index.split('\0').some((entry) => entry && !INDEX_ENTRY.test(entry))) throw fault('unsupported-checkout');
-      const porcelain = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all', '--no-renames']);
+      const porcelain = await git(['status', '--porcelain=v1', '-z', '--untracked-files=all',
+        '--ignore-submodules=all', '--no-renames', ...(correction ? ['--ignored=matching'] : [])]);
+      let patch = null;
+      if (correction && (porcelain === '' || porcelain === ` M ${CORRECTION_FILE}\0`)) {
+        // Pin the index entry to a plain tracked file. Reject attribute files in
+        // this fixture so Git and the independent byte check see the same text.
+        const tracked = index.split('\0').filter(Boolean);
+        if (tracked.length !== 1 || !/^H 100644 [a-f0-9]+ 0\tverification\.txt$/u.test(tracked[0])) {
+          throw fault('unsupported-checkout');
+        }
+        if (porcelain) {
+          patch = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
+            '--binary', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD', '--', CORRECTION_FILE]);
+          if (!patch.startsWith(`diff --git a/${CORRECTION_FILE} b/${CORRECTION_FILE}\n`)) {
+            throw fault('invalid-output');
+          }
+        }
+      }
       if (headBefore !== await head()) throw fault('checkout-changed');
       verifyIdentity();
       const headSha = headBefore.replace(/\r?\n$/u, '');
       const dirty = porcelain.length > 0;
       if (dirty && !porcelain.endsWith('\0')) throw fault('invalid-output');
       const status = headSha !== expectedSha ? 'mismatch' : dirty ? 'dirty' : 'matched';
-      return JSON.parse(encodeGitResult({ status, headSha, dirty }, expectedSha));
+      const result = JSON.parse(encodeGitResult({ status, headSha, dirty }, expectedSha));
+      return correction ? { ...result, patch } : result;
     } catch (error) {
       return errorResult(error.preflightCode ?? (error.status ? 'invalid-output' : 'checkout-identity'));
     }

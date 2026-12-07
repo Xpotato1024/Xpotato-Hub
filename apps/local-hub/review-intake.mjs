@@ -2,9 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setImmediate as defer } from 'node:timers/promises';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
 import { applyCorrection } from '../review-acceptance-fixture/correction-queue.mjs';
+import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { localReviewPullNumber } from '../../public/model.mjs';
+import { correctionBinding, sameCorrectionBinding } from './correction-revision.mjs';
+import { CORRECTION_PROFILE } from './supervised-correction.mjs';
 
 const applicationId = 0x48554249; // HUBI
 const recipient = 'local-correction-fixture';
@@ -52,6 +56,7 @@ const browserOperations = {
 };
 const operatorOperations = {
   inspect: [], supplement: ['scopeId', 'supplement'], run: ['scopeId'],
+  'queue-correction': ['scopeId', 'attemptId', 'profile'], 'run-correction': ['scopeId', 'attemptId'],
 };
 
 function supplementOf(value) {
@@ -87,7 +92,8 @@ function apply(queue, context, command) {
   }
 }
 
-function transact(db, scope, { operation, feedback }, supplement, elevated) {
+function transact(db, scope, body, supplement, elevated, correction, now, result) {
+  const { operation, feedback } = body;
   const { scopeId, projectId, repositoryId, taskId, prId, baseSha, headSha } = scope;
   const locator = { projectId, repositoryId, taskId, requestId: scopeId };
   const current = { projectId, repositoryId, taskId, prId, baseSha, headSha, reviewId: scopeId, reviewedRevision: 1 };
@@ -102,6 +108,22 @@ function transact(db, scope, { operation, feedback }, supplement, elevated) {
   let entry = row && JSON.parse(row.entry);
   let attempt = row?.attempt && JSON.parse(row.attempt);
   let proposed = row?.supplement && JSON.parse(row.supplement);
+  const acknowledge = () => {
+    const assignment = { ...locator, target: current, id: attempt.attemptId, recipientId: recipient,
+      releaseCommandId: entry.releaseReceipt.commandId, runnerId: recipient,
+      workerId: recipient, hostId: 'local', executionAllowed: true };
+    const activeRun = { ...locator, ...assignment, runId: attempt.attemptId, assignmentId: assignment.id,
+      status: 'active', fence: attempt.fence };
+    entry = apply([entry], {
+      ...context, assignment, activeRun, actor: { ...context.actor, id: recipient, role: 'runner' },
+    }, {
+      ...locator, operation: 'ack', commandId: `run:${scopeId}`, expectedVersion: 2,
+      runId: activeRun.runId, fence: activeRun.fence,
+    });
+  };
+  const saveAttempt = () => db.prepare('UPDATE intake SET entry = ?, attempt = ? WHERE id = ?')
+    .run(JSON.stringify(entry), JSON.stringify(attempt), scopeId);
+  let reservation;
 
   if (operation === 'submit') {
     entry = apply(entry ? [entry] : [], context, {
@@ -111,6 +133,7 @@ function transact(db, scope, { operation, feedback }, supplement, elevated) {
       .run(scopeId, JSON.stringify(scope), JSON.stringify(entry));
   } else if (operation === 'direct' || operation === 'supplement') {
     if (!entry) throw fail(409, 'intake-conflict');
+    if (correction && operation === 'direct' && proposed?.unresolved.length) throw fail(409, 'unresolved-input');
     if (supplement?.unresolved.length) {
       if (entry.state !== 'awaiting_intake') throw fail(409, 'intake-conflict');
       proposed = supplement;
@@ -127,32 +150,65 @@ function transact(db, scope, { operation, feedback }, supplement, elevated) {
     db.prepare('UPDATE intake SET entry = ?, supplement = ?, attempt = ? WHERE id = ?')
       .run(JSON.stringify(entry), proposed ? JSON.stringify(proposed) : null, attempt ? JSON.stringify(attempt) : null, scopeId);
   } else if (operation === 'run') {
+    if (correction) throw fail(409, 'supervised-correction-required');
     if (!attempt) throw fail(409, 'intake-conflict');
     if (!attempt.receipt) {
-      const assignment = { ...locator, target: current, id: attempt.attemptId, recipientId: recipient,
-        releaseCommandId: entry.releaseReceipt.commandId, runnerId: recipient,
-        workerId: recipient, hostId: 'local', executionAllowed: true };
-      const activeRun = { ...locator, ...assignment, runId: attempt.attemptId, assignmentId: assignment.id,
-        status: 'active', fence: attempt.fence };
-      entry = apply([entry], {
-        ...context, assignment, activeRun, actor: { ...context.actor, id: recipient, role: 'runner' },
-      }, {
-        ...locator, operation: 'ack', commandId: `run:${scopeId}`, expectedVersion: 2,
-        runId: activeRun.runId, fence: activeRun.fence,
-      });
+      acknowledge();
       const payload = { scope: storedScope, original: entry.request.feedback,
         supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null };
       attempt = { ...attempt, status: 'completed', receipt: {
         profile: 'fixture-arithmetic', payloadSha256: digest(payload), answer: expectedAnswer(sumBrief('17, 25')),
         acknowledgement: entry.acknowledgementReceipt,
       } };
-      db.prepare('UPDATE intake SET entry = ?, attempt = ? WHERE id = ?')
-        .run(JSON.stringify(entry), JSON.stringify(attempt), scopeId);
+      saveAttempt();
+    }
+  } else if (['queue-correction', 'run-correction', 'finish-correction'].includes(operation)) {
+    if (correction?.repositoryId !== repositoryId) throw fail(403, 'correction-not-allowlisted');
+    if (!attempt || attempt.attemptId !== body.attemptId) throw fail(409, 'stale-attempt');
+    if (proposed?.unresolved.length) throw fail(409, 'unresolved-input');
+    const binding = correctionBinding(scope, attempt);
+    if (!binding) throw fail(409, 'stale-attempt');
+    if (operation === 'queue-correction') {
+      if (body.profile !== CORRECTION_PROFILE) throw fail(400, 'invalid-correction-profile');
+      if (attempt.status === 'assigned') {
+        attempt = { ...attempt, binding, profile: CORRECTION_PROFILE, status: 'queued' };
+        saveAttempt();
+      } else if (attempt.profile !== CORRECTION_PROFILE) throw fail(409, 'intake-conflict');
+    } else if (attempt.profile !== CORRECTION_PROFILE ||
+        !sameCorrectionBinding(attempt.binding, binding)) {
+      throw fail(409, 'stale-attempt');
+    } else if (operation === 'run-correction' && attempt.status === 'queued') {
+      const busy = db.prepare(`SELECT 1 FROM intake
+        WHERE json_extract(attempt, '$.status') IN ('running', 'needs-reconciliation') LIMIT 1`).get();
+      if (busy) throw fail(409, 'correction-reconciliation-required');
+      const runnerScope = { workspaceId: 'local-pilot', projectId, repoId: repositoryId };
+      const claim = decideWorkClaim({
+        runnerId: recipient,
+        request: { requestId: attempt.attemptId, workId: scopeId, scope: runnerScope, expectedRevision: 0 },
+      }, {
+        nowMs: now, grant: { runnerId: recipient, scope: runnerScope, expiresAtMs: body.expiresAt },
+        work: { workId: scopeId, scope: runnerScope, revision: 0, claimedBy: null }, prior: null,
+      });
+      if (claim.kind !== 'claim') throw fail(409, 'correction-claim-rejected');
+      attempt = { ...attempt, status: 'running', startedAt: now, claimReceipt: claim.record.receipt };
+      saveAttempt();
+      reservation = attempt.binding;
+    } else if (operation === 'finish-correction') {
+      if (attempt.status !== 'running') throw fail(409, 'stale-attempt');
+      if (result.status === 'verified') {
+        if (!sameCorrectionBinding(attempt.binding, result.evidence.binding)) throw fail(409, 'stale-attempt');
+        acknowledge();
+        attempt = { ...attempt, status: 'completed', receipt: { ...result.evidence, completedAt: now,
+          acknowledgement: entry.acknowledgementReceipt } };
+      } else {
+        attempt = { ...attempt, status: result.status, reason: result.reason };
+      }
+      saveAttempt();
     }
   }
 
-  return { scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
-    attempt: attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}) };
+  return { reservation, view: { scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
+    attempt: attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}) } };
 }
 
 async function readBody(req) {
@@ -170,7 +226,7 @@ async function readBody(req) {
   }
 }
 
-export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, clock = Date.now }) {
+export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, clock = Date.now, correction }) {
   if (typeof path !== 'string' || !isAbsolute(path) || !/^[a-f0-9]{64}$/.test(operatorKey ?? '') ||
       !/^[a-z0-9][a-z0-9-]{1,79}$/.test(taskId ?? '') || typeof readReview !== 'function') {
     throw new Error('レビュー受付の DB・運用者キー・対象タスク・読み取り設定を確認してください');
@@ -199,25 +255,58 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       const supplement = body.operation === 'supplement' ? supplementOf(body.supplement) : undefined;
       if (body.taskId !== taskId) throw fail(404, 'task-unavailable');
       const findTask = async () => (await readTasks()).tasks.find(task => task.id === taskId);
-      const task = await findTask();
-      const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
-      if (number === null) throw fail(404, 'task-unavailable');
-      const observed = await readReview(number);
-      if (!['observed', 'no-checks'].includes(observed?.status)) throw fail(503, 'review-unavailable');
-      const latest = await findTask();
-      if (observed.pullState !== 'open' || observed.repository !== reviewRepo || observed.number !== number ||
-          ![observed.repositoryId, observed.installationId, observed.ownerId, observed.pullId].every(id =>
-            (typeof id === 'number' || typeof id === 'string') && /^[1-9][0-9]{0,19}$/.test(String(id))) ||
-          observed.baseSha !== body.baseSha || observed.headSha !== body.headSha ||
-          latest?.sourceUrl !== task.sourceUrl || latest.project !== task.project) throw fail(409, 'stale-review');
-      const scope = targetFor(latest, observed);
-      if (body.operation !== 'inspect' && body.scopeId !== scope.scopeId) throw fail(409, 'stale-review');
-      const result = withLedger(path, db => {
+      const observe = async () => {
+        const task = await findTask();
+        const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
+        if (number === null) throw fail(404, 'task-unavailable');
+        const observed = await readReview(number);
+        if (!['observed', 'no-checks'].includes(observed?.status)) throw fail(503, 'review-unavailable');
+        const latest = await findTask();
+        if (observed.pullState !== 'open' || observed.repository !== reviewRepo || observed.number !== number ||
+            ![observed.repositoryId, observed.installationId, observed.ownerId, observed.pullId].every(id =>
+              (typeof id === 'number' || typeof id === 'string') && /^[1-9][0-9]{0,19}$/.test(String(id))) ||
+            observed.baseSha !== body.baseSha || observed.headSha !== body.headSha ||
+            latest?.sourceUrl !== task.sourceUrl || latest.project !== task.project) throw fail(409, 'stale-review');
+        const scope = targetFor(latest, observed);
+        if (body.operation !== 'inspect' && body.scopeId !== scope.scopeId) throw fail(409, 'stale-review');
+        const fresh = now => observed.observedAt <= now && now < observed.expiresAt;
+        if (!fresh(clock())) throw fail(503, 'review-unavailable');
+        return { scope, fresh, expiresAt: observed.expiresAt };
+      };
+      const { scope, fresh, expiresAt } = await observe();
+      const { reservation, view } = withLedger(path, db => {
         const now = clock();
-        if (!(observed.observedAt <= now && now < observed.expiresAt)) throw fail(503, 'review-unavailable');
-        return transact(db, scope, body, supplement, elevated);
+        if (!fresh(now)) throw fail(503, 'review-unavailable');
+        return transact(db, scope, { ...body, expiresAt }, supplement, elevated, correction, now);
       });
-      return reply(200, JSON.stringify(result));
+      if (reservation) {
+        const finish = async () => {
+          let result = await correction.execute(reservation, async () => {
+            const { scope: latest, fresh: stillFresh } = await observe();
+            return { binding: correctionBinding(latest, { taskId, attemptId: reservation.attemptId }),
+              fresh: () => stillFresh(clock()) };
+          });
+          let observed;
+          if (result.status === 'verified') {
+            try {
+              observed = await observe();
+            } catch {
+              result = { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
+            }
+          }
+          withLedger(path, db => {
+            const now = clock();
+            if (observed && !observed.fresh(now)) {
+              result = { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
+            }
+            transact(db, scope, { ...body, operation: 'finish-correction' }, undefined, true, correction, now, result);
+          });
+        };
+        // The persisted reservation survives a lost response or process exit.
+        // An unrecorded outcome stays running for operator reconciliation.
+        void defer().then(finish).catch(() => {});
+      }
+      return reply(reservation ? 202 : 200, JSON.stringify(view));
     } catch (error) {
       return reply(error.status ?? 503, JSON.stringify({ error: error.status ? error.message : 'intake-unavailable' }));
     }
