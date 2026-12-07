@@ -29,6 +29,26 @@ const server = createHTTPServer((req, res) => {
 });
 const taskPath = join(temp, "local-tasks.json");
 const local = createServer(taskPath);
+const localRequest = local.listeners("request")[0];
+let sourceFault;
+local.removeListener("request", localRequest);
+local.on("request", (req, res) => {
+  if (req.url !== "/project/ui-source.json" || !sourceFault) return localRequest(req, res);
+  const {kind, code, body, started} = sourceFault;
+  sourceFault = undefined;
+  started({closed:once(res, "close")});
+  const headers = {"Content-Type":"application/json", "Cache-Control":"no-store"};
+  if (kind === "body") {
+    res.writeHead(200, headers);
+    res.write('{"version":1,');
+  } else if (kind !== "headers") {
+    res.writeHead(code, headers);
+    res.end(JSON.stringify(body));
+  }
+});
+function faultOnNextRead(kind, code = 502, body = {error:"fake upstream failure"}) {
+  return new Promise(started => { sourceFault = {kind, code, body, started}; });
+}
 const ledger = structuredClone(seed);
 const task = ledger.tasks.find(item => item.status === "作業中");
 task.notes = "storage-secret-sentinel";
@@ -50,8 +70,7 @@ try {
     args:["--disable-background-networking", "--disable-component-update", "--no-first-run",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
-  await browser.route("**/*", route => [origin, localOrigin].includes(new URL(route.request().url()).origin)
-    ? route.continue() : route.abort());
+  await browser.route(url => ![origin, localOrigin].includes(url.origin), route => route.abort());
   const page = browser.pages()[0];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -65,6 +84,14 @@ try {
 
   await page.clock.install();
   await page.goto(origin + "/project/?view=progress");
+  const advanceFixture = async duration => {
+    // Give each real HTTP read time to finish before advancing its virtual deadline.
+    for (let elapsed = 0; elapsed < duration; elapsed += 5_000) {
+      const finished = page.waitForEvent("requestfinished", request => request.url() === origin + "/project/ui-source.json");
+      await page.clock.runFor(5_000);
+      await finished;
+    }
+  };
   const group = page.locator('details[data-detail-key="task-progress:HUB-024"]');
   await group.locator(":scope > summary").click();
   const beforeRuns = await group.locator(".agent-entry").count();
@@ -78,7 +105,7 @@ try {
     return {y:scrollY, top:el.getBoundingClientRect().top, key:el.dataset.focusKey};
   });
   assert.ok(before.y > 0 && Math.abs(before.top - 160) <= 2, JSON.stringify(before));
-  await page.clock.runFor(35_000);
+  await advanceFixture(35_000);
   const after = await page.evaluate(key => {
     const el = document.querySelector('[data-focus-key="' + CSS.escape(key) + '"]');
     return {y:scrollY, top:el.getBoundingClientRect().top, same:el === window.qaSummary,
@@ -96,7 +123,7 @@ try {
   const modalBefore = await fields.evaluate(el => ({top:el.scrollTop, y:scrollY}));
   assert.ok(modalBefore.top > 0 && modalBefore.y === during);
   await page.locator("#agent-map").evaluate(el => { window.qaMarkup = el.lastMarkup; });
-  await page.clock.runFor(26_000);
+  await advanceFixture(25_000);
   await page.waitForFunction(before => document.querySelector('[data-detail-key="task-progress:HUB-024"]')
     .querySelectorAll(".agent-entry").length > before, beforeRuns);
   assert.ok(await page.locator("#agent-map").evaluate(el => el.lastMarkup !== window.qaMarkup));
@@ -403,6 +430,118 @@ try {
   assert.equal(await page.locator(forbiddenChrome).count(), 0);
   assert.deepEqual(errors, []);
   console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの更新、履歴、絞り込み（100% / 200%）、通常データの画面・空・未接続・エラー・保存境界。320px・390px: タスク見出しの先頭行と ID の配置（100% / 200%）、展開、詳細への移動と復帰。");
+  await page.close();
+  const manyTasks = Array.from({length:36}, (_, index) => ({...task,
+    id:"demo-refresh-" + index, title:"更新確認用の架空タスク " + index}));
+  await writeData(taskPath, {...ledger, tasks:manyTasks});
+  const refresh = await browser.newPage();
+  refresh.on("pageerror", error => errors.push(error.message));
+  await refresh.clock.install();
+  await refresh.clock.pauseAt(new Date(Date.now() + 5_000));
+  const stale = refresh.getByRole("status").filter({hasText:"前回のデータを表示中"});
+  const refreshFault = async kind => {
+    const started = faultOnNextRead(kind);
+    await refresh.clock.runFor(5_000);
+    const {closed} = await started;
+    if (kind !== "http") await refresh.clock.runFor(4_000);
+    await stale.waitFor();
+    await closed;
+  };
+  const rememberDom = (node, focusSelector) => node.evaluate((el, selector) => {
+    const focus = selector ? el.querySelector(selector) : el;
+    focus.focus({preventScroll:true});
+    window.refreshState = {el, focus, y:scrollY, url:location.href,
+      left:document.querySelector("#branch-plot")?.scrollLeft};
+  }, focusSelector);
+  const assertDom = async node => assert.ok(await node.evaluate(el => {
+    const {el:old, focus, y, url, left} = window.refreshState;
+    return el === old && focus === document.activeElement && scrollY === y && location.href === url &&
+      document.querySelector("#branch-plot")?.scrollLeft === left;
+  }));
+  const recover = async (node, stalled = false) => {
+    await refresh.clock.runFor(stalled ? 1_000 : 5_000);
+    await stale.waitFor({state:"hidden"});
+    await assertDom(node);
+  };
+  for (const width of [320, 390]) {
+    await refresh.setViewportSize({width, height:568});
+    await refresh.goto(localOrigin + "/project/");
+    const chosen = refresh.locator('[data-branch-task="demo-refresh-8"]');
+    await chosen.waitFor();
+    await chosen.evaluate(button => button.click());
+    await rememberDom(chosen);
+    await refreshFault("headers");
+    assert.equal(await chosen.getAttribute("aria-pressed"), "true");
+    await assertDom(chosen);
+    await recover(chosen, true);
+    assert.equal(await chosen.getAttribute("aria-pressed"), "true");
+
+    await refresh.goto(localOrigin + "/project/?view=progress");
+    const card = refresh.locator('details[data-task-id="demo-refresh-27"]');
+    await card.locator("summary").click();
+    await rememberDom(card, "summary");
+    assert.ok(await refresh.evaluate(() => scrollY > 500));
+    for (const kind of ["http", "body"]) {
+      await refreshFault(kind);
+      assert.equal(await card.evaluate(el => el.open), true);
+      await assertDom(card);
+      await recover(card, kind === "body");
+      assert.equal(await card.evaluate(el => el.open), true);
+    }
+
+    await card.locator("..").getByRole("link", {name:/タスク詳細を開く/}).click();
+    const back = refresh.locator("#task-back");
+    await back.waitFor();
+    await rememberDom(back);
+    await refreshFault("http");
+    await assertDom(back);
+    await recover(back);
+
+    await refresh.goto(localOrigin + "/project/work.html?view=search");
+    const row = refresh.locator('[data-task="demo-refresh-27"]');
+    await row.scrollIntoViewIfNeeded();
+    await rememberDom(row, ".work-task-link");
+    assert.ok(await refresh.evaluate(() => scrollY > 500));
+    await refreshFault("http");
+    await assertDom(row);
+    await recover(row);
+  }
+
+  const invalidate = async (code, body, expected) => {
+    const reading = faultOnNextRead("http", code, body);
+    await refresh.clock.runFor(5_000);
+    await reading;
+    await refresh.locator("#source-status").filter({hasText:expected}).waitFor();
+    assert.equal(await stale.count(), 0);
+    assert.equal(await refresh.locator("#branch-plot [data-branch-task]").count(), 0);
+    const transient = faultOnNextRead("http");
+    await refresh.clock.runFor(5_000);
+    await transient;
+    await refresh.locator("#source-status").filter({hasText:"読み込めません"}).waitFor();
+    assert.equal(await stale.count(), 0);
+    await refresh.clock.runFor(5_000);
+    await refresh.locator("#branch-plot [data-branch-task]").first().waitFor();
+  };
+  await refresh.goto(localOrigin + "/project/");
+  await refresh.locator("#branch-plot [data-branch-task]").first().waitFor();
+  await invalidate(401, {}, "閲覧が許可されていません");
+  await invalidate(403, {}, "閲覧が許可されていません");
+  await invalidate(503, {version:1, source:"unavailable"}, "接続できません");
+  await invalidate(200, {version:1, source:"local", catalog:{}}, "読み込めません");
+
+  const firstFailure = faultOnNextRead("http");
+  await refresh.goto(localOrigin + "/project/");
+  await firstFailure;
+  await refresh.locator("#source-status").filter({hasText:"読み込めません"}).waitFor();
+  assert.equal(await stale.count(), 0);
+  assert.equal(await refresh.locator("#branch-view").isVisible(), false);
+  assert.equal(await refresh.locator("#result-count").textContent(), "");
+  await refresh.clock.runFor(5_000);
+  await refresh.locator("#branch-plot [data-branch-task]").first().waitFor();
+  assert.deepEqual(errors, []);
+  await refresh.close();
+  await unlink(taskPath);
+  console.log("Edge 320・390×568: 概要・進捗・タスク詳細・作業の更新失敗と復帰、応答・本文の期限、権限・未接続・無効データ・初回失敗");
 } finally {
   try { await browser?.close(); }
   finally {

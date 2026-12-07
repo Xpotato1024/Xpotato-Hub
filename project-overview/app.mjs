@@ -27,6 +27,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
   let currentHistory = injectedHistory;
   let capabilities = {decisions:false, ci:false, history:false};
   let sourceStatus = "loading";
+  let lastLocal;
   const repos = () => catalog.repos;
   const projectsById = () => catalog.projectsById;
   const readLocation = () => {
@@ -451,6 +452,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     sourceStatus = status;
     const message = {loading:"Hub データを確認しています…",
       unavailable:"この端末の Hub データに接続できません。",
+      unauthorized:"Hub データの閲覧が許可されていません。",
       error:"Hub データを読み込めませんでした。"}[status] ?? "";
     el("source-status").textContent = message;
     el("source-status").hidden = status === "ready";
@@ -494,7 +496,13 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     if (!focusFragment()) place(snapshot ? "history" : initialIntent, snapshot);
   }
   function acceptSnapshot(next) {
-    const status = next?.status === "ready" ? "ready" : next?.status === "unavailable" ? "unavailable" : "error";
+    const stale = next?.status === "transient" && lastLocal;
+    const notice = el("source-stale");
+    const message = stale ? "更新できません。前回のデータを表示中。" : "";
+    if (notice.textContent !== message) notice.textContent = message;
+    if (stale || (lastLocal && next === lastLocal)) return;
+    const status = ["ready", "unavailable", "unauthorized"].includes(next?.status) ? next.status : "error";
+    lastLocal = status === "ready" && next.source === "local" ? next : undefined;
     setSourceStatus(status);
     if (status !== "ready") {
       catalog = taskCatalog({});

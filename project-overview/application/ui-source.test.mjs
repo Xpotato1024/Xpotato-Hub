@@ -8,13 +8,14 @@ const local = {version:1, source:"local", catalog:{
   tasks:[{id:"stored-task", title:"Stored task", projectId, hubTaskId:"stored-task", ledgerStatus:"未確認"}],
 }};
 
-function browser(reply, {protocol = "http:"} = {}) {
+function browser(reply, {protocol = "http:", timers = {setTimeout, clearTimeout}} = {}) {
   const calls = [];
   let clock = 1_000;
   const win = {
     location:{protocol, origin:"http://localhost:4173", href:`${protocol === "file:" ? "file:///tmp" : "http://localhost:4173/project"}/work.html?view=search`},
     Date:{now:() => clock}, performance:{now:() => clock},
-    async fetch(...args) { calls.push(args); return typeof reply === "function" ? reply() : reply; },
+    ...timers,
+    async fetch(...args) { calls.push(args); return typeof reply === "function" ? reply(...args) : reply; },
   };
   return {win, calls, setClock:value => { clock = value; }};
 }
@@ -27,7 +28,9 @@ test("ordinary document reads only its same-origin source endpoint and keeps uns
   const missing = await createUiSource(unsupported.win).read();
   assert.equal(missing.status, "unavailable");
   assert.equal(unsupported.calls[0][0], "http://localhost:4173/project/ui-source.json");
-  assert.deepEqual(unsupported.calls[0][1], {cache:"no-store", credentials:"same-origin", redirect:"error"});
+  const {signal, ...options} = unsupported.calls[0][1];
+  assert.ok(signal instanceof AbortSignal);
+  assert.deepEqual(options, {cache:"no-store", credentials:"same-origin", redirect:"error"});
   assert.deepEqual(missing.projects, []);
   assert.deepEqual(missing.tasks, []);
   assert.equal(missing.catalog.byId.size, 0);
@@ -46,6 +49,7 @@ test("local DTO projects stored rows without synthetic authority and preserves i
   fake.setClock(9_000);
   const second = await source.read();
   assert.equal(first.status, "ready");
+  assert.equal(first.source, "local");
   assert.strictEqual(second.catalog, first.catalog);
   assert.strictEqual(second.projects, first.projects);
   assert.strictEqual(second.tasks, first.tasks);
@@ -63,7 +67,7 @@ test("local DTO projects stored rows without synthetic authority and preserves i
 test("malformed, failed, and unknown sources fail closed without fixture fallback", async () => {
   for (const reply of [response({...local, version:2}), response({...local, catalog:{...local.catalog,
     tasks:[{...local.catalog.tasks[0], source:"fixture"}]}}), response({version:1, source:"unknown"}),
-    response({version:1, source:"unavailable"}, 503)]) {
+    {...response(null), json:async () => { throw new SyntaxError("Invalid JSON"); }}]) {
     const result = await createUiSource(browser(reply).win).read();
     assert.equal(result.status, "error");
     assert.equal(result.catalog.byId.size, 0);
@@ -72,6 +76,57 @@ test("malformed, failed, and unknown sources fail closed without fixture fallbac
   }
   assert.equal((await createUiSource(browser(response({version:1, source:"unavailable"})).win).read()).status, "unavailable");
 });
+
+test("source separates transient failures from explicit authorization and availability responses", async () => {
+  const replies = [response(local), () => { throw new TypeError("Connection closed"); },
+    () => ({...response(null), json:async () => { throw new TypeError("Body interrupted"); }}),
+    response({message:"gateway error"}, 502), response(null, 401), response(null, 403),
+    response({version:1, source:"unavailable"}, 503), response({version:2, source:"unavailable"}, 503),
+    response({version:1, source:"unknown"}), response(local)];
+  const source = createUiSource(browser(() => {
+    const reply = replies.shift();
+    return typeof reply === "function" ? reply() : reply;
+  }).win);
+  const ready = await source.read();
+  for (const status of ["transient", "transient", "transient", "unauthorized", "unauthorized", "unavailable", "error", "error"]) {
+    const result = await source.read();
+    assert.equal(result.status, status);
+    assert.equal(result.catalog.byId.size, 0);
+  }
+  assert.strictEqual(await source.read(), ready);
+});
+
+for (const phase of ["headers", "body"]) {
+  test(`one deadline aborts a stalled ${phase} read and discards a late result`, async () => {
+    let expired;
+    let clearCount = 0;
+    const timers = {
+      setTimeout(fn, delay) { assert.equal(delay, 4000); expired = fn; return 1; },
+      clearTimeout(id) { assert.equal(id, 1); clearCount++; },
+    };
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    let enterBody;
+    const bodyStarted = new Promise(resolve => { enterBody = resolve; });
+    const replies = [phase === "headers" ? held : {...response(null), json() { enterBody(); return held; }},
+      response(local), response(local)];
+    const {win, calls} = browser(() => replies.shift(), {timers});
+    const source = createUiSource(win);
+    const stalled = source.read();
+    if (phase === "body") await bodyStarted;
+    const signal = calls[0][1].signal;
+    assert.equal(signal.aborted, false);
+    expired();
+    assert.equal(signal.aborted, true);
+    assert.equal((await stalled).status, "transient");
+    const ready = await source.read();
+    const late = {...local, catalog:{...local.catalog, tasks:[]}};
+    release(phase === "headers" ? response(late) : late);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(await source.read(), ready);
+    assert.equal(clearCount, 3);
+  });
+}
 
 test("explicit fixture starts at zero on the injected clock and advances in five-second buckets", async () => {
   const fake = browser(response({version:1, source:"fixture"}));

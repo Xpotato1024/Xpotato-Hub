@@ -1140,6 +1140,22 @@ test("loading, unavailable and error never claim a known empty result or rewrite
   view.stop();
 });
 
+test("switching from a local source to an explicit fixture clears local stale eligibility", t => {
+  const view = openView(false, "?view=progress", {deferSource:true});
+  t.after(view.stop);
+  view.source({status:"ready", source:"local", catalog:taskCatalog({}), projects:[], tasks:[],
+    frame:prepareFrame({now:frame.now, state:{now:frame.now}}, [])});
+  view.source({status:"transient"});
+  assert.match(view.get("source-stale").textContent, /前回のデータ/);
+  view.at(0);
+  assert.equal(view.get("source-stale").textContent, "");
+  assert.equal(view.get("progress").hidden, false);
+  view.source({status:"transient"});
+  assert.equal(view.get("source-stale").textContent, "");
+  assert.match(view.get("source-status").textContent, /読み込めません/);
+  assert.equal(view.get("progress").hidden, true);
+});
+
 test("Back during a source outage preserves the recovered task's return link", t => {
   const map = openView(false, "?project=hub&view=progress&task=HUB-024");
   t.after(map.stop);
