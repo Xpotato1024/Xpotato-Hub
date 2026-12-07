@@ -1,0 +1,45 @@
+# 登録済み Windows Runner のプロバイダー準備
+
+[Draft #103](https://github.com/Xpotato1024/Xpotato-Hub/pull/103) の `b53f0999ebd778636479a7a5ef064d315edeab46` を調査した次段の設計案。初回対象は Hub と同居する Windows x64 のユーザー単位 Runner。差し戻し連携の登録を再利用し、プロバイダー準備は既定で無効にする。
+
+## 現行実装と不足
+
+| 境界 | 現行ソースで確認できる事実 | 次段で埋める差分 |
+| --- | --- | --- |
+| 登録と mTLS | Runner CLI は固定設定から CA・クライアント証明書・鍵を読み、招待は標準入力で受ける。Hub の SQLite は招待と TLS で提示された証明書の SHA-256 指紋を結び付けて `pending` を作り、管理側の指紋照合後に `active` にする。TLS 1.3 で Runner は設定済み CA で Hub を検証し、Hub は TLS で鍵の保有を確認してアプリ側で指紋・期限・登録状態を判定する。[`cli.mjs`](../../apps/local-runner/cli.mjs) · [`hub.mjs`](../../apps/local-runner/hub.mjs) · [`transport.mjs`](../../apps/local-runner/transport.mjs) · [`storage.mjs`](../../apps/local-runner/storage.mjs) | 登録状態の原本は既存のキュー DB とし、同じ起動設定で mTLS の `status` を照合する。登録応答は Windows の実行ユーザーやプロバイダーの承認を含まないため、端末側の照合を追加する。 |
+| Windows の起動 | Hub の SEA ランチャーは明示設定時だけ差し戻し用 mTLS リスナーを `127.0.0.1` で起動する。Runner の SEA は固定の CLI を起動し、`watch` は前景で待機する。Inno Setup の対象はユーザー単位の Hub で、通常版はスタートメニューから起動する。[`loadLocalReviewOptions`](../../apps/local-hub/server.mjs) · [登録リスナー](../../apps/local-hub/registered-review-listener.mjs) · [Hub SEA](../../scripts/distribution/launcher.cjs) · [Runner SEA](../../scripts/distribution/runner/launcher.cjs) · [Hub インストーラー](../../scripts/distribution/windows/hub.iss) | プレビューは別の `provider-setup-cli.mjs` がローカルの `--runner-context` モジュールを読み込む。正規起動からそのアダプターを組み立てる配線、配布版への組み込み、自動起動は未実装。最初は所有者が明示起動し、停止時に子プロセスと待受まで終了させる。[`provider-setup-cli.mjs`](../../apps/codex-auth-preview/provider-setup-cli.mjs) |
+| 所有者認可 | Hub 本体の編集は localhost の Host・接続元・操作別 Origin 条件で制限され、別の Tailnet IPv4 入口は GET/HEAD のみ。プレビューは正確な HTTPS `.ts.net` ホスト、Serve の所有者ヘッダー、Funnel 拒否、起動ごとの単回解除と短命 Cookie、同一 Origin の JSON POST を要求する。[`server.mjs`](../../apps/local-hub/server.mjs) · [閲覧専用入口](../../apps/local-hub/tailnet-view.mjs) · [プレビュー認可](../../apps/codex-auth-preview/server.mjs) | スマホ用には承認済みの専用 Serve 経路だけを使い、既存の閲覧入口は引き続き GET/HEAD に限る。Serve ヘッダーの信頼は管理下のローカルプロセス境界が前提。同居する未信頼ユーザーやプロセスが待受に到達できる構成では有効化しない。別途、現在のプロバイダー承認を照合する。 [Tailscale Serve の識別ヘッダー](https://tailscale.com/docs/features/tailscale-serve#identity-headers) |
+| 導入と認証 | `plan → confirm → status` は版・取得元・サイズ・ダイジェストを提示し、端末内の検証済み CLI を再利用または配置する。`account` は別同意で公式手順を返す。セットアップ起動ではログイン子プロセスが無効で、`status` は直前結果の表示。アカウント照会の実装は別モジュールにある。[`provider-setup.mjs`](../../apps/codex-auth-preview/provider-setup.mjs) · [コーディネーター](../../apps/codex-auth-preview/provider-setup-coordinator.mjs) · [Runner ランタイム](../../apps/local-runner/provider-setup-runtime.mjs) · [公式 CLI 照会](../../apps/local-runner/provider-native-account-probes.mjs) | 登録・実行環境・承認の供給元、同じ CLI での再確認、失効後の結果表示、更新と削除が未接続。旧 Codex 試用画面の App Server ログインや任意 API 照会をセットアップから利用できないようにし、認証開始は別の本人操作として扱う。 |
+
+## 接続する契約
+
+1. **起動時に一つの登録へ固定する。** 配布元が固定した起動モジュールを Runner と同じ Windows ユーザーで実行する。正規 Runner の固定 CA・証明書で mTLS の `status` を取得し、Hub の登録 ID・指紋・`active` と照合する。以後は同居 Hub の登録原本を権限を絞った同期読取で参照し、証明書の有効期間と登録の現行性を再判定する。Windows の実行 SID はプロセストークンから取得し、端末・プロファイル ID、ユーザー単位の導入方式、正規化したユーザーデータルートを所有者の端末内設定と照合する。Codex の専用プロファイルと他 CLI のユーザープロファイルもここで固定する。環境変数の表示名や HTTP 入力を本人性に使わない。読取不能・状態不一致・パスの実体差し替えは閉じた状態に戻し、鍵更新後は再起動と再承認を要する。
+2. **許可を操作と版に束縛する。** 所有者が端末側の信頼済み経路で登録する承認を原本とし、付与者、失効状態、期限、Runner・端末 ID、証明書指紋、実行 SID、プロファイル、導入方式、データルート、プロバイダー、版、ダイジェスト、操作を記録する。`provider-setup` と `provider-account-consent` は別々に判定する。登録、差し戻し承認、ブラウザーセッション、画面の同意のどれかだけでは実行できない。承認済み実行ファイルは端末で絶対パス・由来・実体・版を検証し、確認済みの未導入だけを `null` とする。要求は固定操作と列挙済みプロバイダーに限定し、パス・URL・引数・環境の指定やジョブからの発火を受け付けない。
+3. **導入とログインの証拠を分ける。** スマホで対象・配布元・版・サイズ・ダイジェストを確認し、一度限りの同意後に Runner で公式配布物のサイズ・ハッシュとカタログに指定がある署名を検証し、同一ボリュームで原子的に配置する。完了は端末の再検証で確認する。認証が必要なら別同意後に公式手順を表示し、本人が対象 Runner の公式 CLI で開始する。Codex のスマホ入力はその CLI が発行したチャレンジに対する OpenAI 公式ページで行う。案内表示・公式ページの完了・直前結果の再表示で認証成功に遷移させず、専用の再確認で同一の CLI と実行環境を照会する。スマホには対象 ID、版、導入状態、照会時刻と認証状態だけを返す。
+4. **失効と更新を端末操作に結び付ける。** 起動、計画、同意消費、取得、公開直前、照会・結果返却で登録と承認を再判定する。取り消しと公開の順序を確定し、失効が先なら一時ファイルを片付けて公開を止める。既に配置済みのファイルは残り得るため、スマホには失効・停止確認待ちを区別して表示し、過去の認証済み表示を無効にする。セッション終了時も進行中の操作を閉じる。削除は新規受付停止・実行終了確認の後、所有を確認した管理版と専用起動設定だけを対象とする。更新では新しい固定版に再承認を取り、中断時は検証済みの現行版を保持する。前版への復帰も有効な承認を要する。公式クライアントのログアウトと Runner 登録の失効はそれぞれ別の操作とする。
+
+本人が同じ Windows ユーザー・同じプロファイルで公式 CLI にログイン済みなら、資格を公式クライアントに保持したまま状態だけを再確認できる。状態照会が示すのは認証方式と利用可否で、アカウント所有者や資格の由来までは証明しない。本人の操作と承認済みのプロファイル管理が前提であり、他人の認証キャッシュ・トークン・API キーの借用や他のユーザー領域からのコピーは対象外。認証状態による API への自動切替やジョブ解禁も行わない。
+
+## プロバイダーの対応段階
+
+| 対象と固定版 | 次段の対応 | 検証状況 |
+| --- | --- | --- |
+| Codex `0.172.0` | 先行候補。承認済みの専用プロファイルで公式 `codex login --device-auth` を本人が開始し、許可済みアカウントでスマホの公式ページから完了する。`codex login status` が ChatGPT 認証を示した場合だけ確認済み。 [OpenAI 公式認証手順](https://learn.chatgpt.com/docs/auth#login-on-headless-devices) | 固定版カタログ・照会 fixture あり。この配線での実機導入、スマホ完結、取り消しは未検証。デバイスコードが許可されない環境では対象端末の公式手順へ案内する。 |
+| Gemini（Google Antigravity CLI）`1.5.25` | 端末での公式ログインとスマホでの状態確認が候補。本人が `agy acp --login` を使い、公式フローが要求する入力はそのフローで行う。`agy usage --json` のクォータ応答を正規に確認できた場合だけ確認済み。 [Google 公式 ACP 手順](https://antigravity.google/docs/cli/acp/) | 固定版カタログ・照会 fixture あり。この配線の実機確認は未実施。スマホだけのログイン完結と Gemini CLI の別経路は対象外。 |
+| Claude Code `2.1.332` | 端末上の公式ネイティブ CLI で本人が `claude auth login` を行い、許可された購読と第一者認証を `claude auth status` で確認する候補。Hub 内ログイン・購読資格の仲介は対象外。製品経由の導入・実行は適用条件を確認するまで有効化しない。 [CLI リファレンス](https://code.claude.com/docs/en/cli-reference) · [Anthropic の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) | 固定版カタログ・照会 fixture あり。実購読での確認、管理導入、スマホからのログインは未検証。 |
+
+固定版の根拠は [配布カタログ](../../apps/local-runner/provider-release-catalog.mjs)。Windows x64 ユーザー単位以外、別ホストの Runner、公開入口、API 認証、任意コマンドは本案の対象外。
+
+## 受入マトリクス
+
+最初は架空登録・鍵・CLI 出力を使う隔離 fixture で検証する。実機行には別途承認した Windows テストユーザーとスマホを使う。記録は対象リビジョン、非機密の対象 ID・版・時刻、状態、取得・起動回数に限る。本稿での実機実行は未実施。
+
+| ID | 手順 | 合格条件 | この版の足場 |
+| --- | --- | --- | --- |
+| R1 | 正規起動で招待→`join`→指紋照合→`approve`→mTLS `status`。未承認、別証明書・CA、期限切れ、別 SID・プロファイル・データルートで繰り返す。 | 一致する `active` と現行の完全な承認がある時だけ待受と計画が有効。各負例の取得・CLI 起動は 0。 | 登録・TLS とコーディネーターは個別 fixture あり。正規起動を通す結合は未実装。 [登録試験](../../apps/local-runner/pilot.test.mjs) · [コーディネーター試験](../../apps/codex-auth-preview/provider-setup-coordinator.test.mjs) |
+| R2 | スマホで専用 Serve を開き、所有者で `plan`。別ユーザー、セッションなし・期限切れ、別 Origin、同意の再送・別プロバイダーを fixture で確認する。既存 Tailnet IPv4 入口には更新を試す。 | 所有者の一致する初回同意だけ進む。他の要求は拒否され、既存入口は閲覧専用。 | ループバックと所有者セッションの fixture あり。実 Serve・スマホは未検証。 |
+| R3 | 未導入の承認済み版を選び、スマホで拒否→再計画→確認→状態確認。同版の再確認、壊れた配布物、取得中断、許可外の配布先、並行確認を試す。 | 拒否と失敗は公開 0。正規の初回だけ取得・配置 1 回、同版再利用で追加取得 0。スマホの導入状態が実体と一致する。 | 模擬取得と再利用は fixture あり。 [ランタイム試験](../../apps/local-runner/provider-setup-runtime.test.mjs) · [取得試験](../../apps/local-runner/provider-release-fetch.test.mjs) |
+| R4 | 同一ユーザー・プロファイルの認証済み、未認証、API 方式、応答異常と、別プロファイルを模擬する。別承認を付与して公式手順を表示し、認証前後に再確認する。 | 正規応答だけが確認済み。未認証・不明・拒否を区別し、別プロファイルは起動 0。手順表示だけでは成功せず、再照会結果だけを表示。 | 固定 CLI 照会の fixture あり。再確認の結合は未実装。 [照会試験](../../apps/local-runner/provider-native-account-probes.test.mjs) |
+| R5 | 承認済み実機で Codex の公式デバイスコードを本人が開始し、スマホで完了→Runner 側で再確認。Gemini と Claude は許可された端末手順を各々完了→スマホで状態確認。中断・期限切れも確認する。 | 対象 Runner の照会でのみ認証済みに遷移する。中断・期限切れは未確認。Hub を経由する資格情報や CLI 生出力は 0。 | 実機未検証。Claude は適用条件確認後に実施。 |
+| R6 | 計画後・公開直前・照会中・切断中それぞれで、別々に承認取消し・登録失効・セッション終了を行い、再接続・再送する。 | 新規受付を拒否。公開前は配置 0。既存表示は無効。停止未確認は未確認のまま表示し、新たな承認なしに再開しない。 | 取得中取消しと結果破棄の fixture あり。実登録連携・セッション終了・状態の無効化は未検証。 |
+| R7 | 管理版 A から B へ更新する。途中で中断し、復旧後に B を再承認。許可済み A へ復帰し、最後に停止して管理版を削除、再起動する。 | 中断で A を保持。成功時だけ検証済み B へ切替。削除後は対象の管理版・待受・子プロセスがなく、外部導入 CLI、公式認証ストア、他ユーザーのデータを保持する。 | 更新・復帰・削除の統合は未実装。Hub インストーラーの削除試験では代替できない。 |
