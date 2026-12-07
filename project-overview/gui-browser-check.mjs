@@ -314,10 +314,13 @@ try {
   await page.locator("#filter-reset").press("Enter");
   await choice("registration", "active").press("Space");
   await page.locator("#filter-apply").press("Enter");
-  const assigned = page.locator(".management-card").filter({has:page.locator(".management-work li")});
-  await assigned.locator("summary").first().press("Enter");
-  await assigned.locator(".management-work li").waitFor();
+  const activeCard = page.locator(".management-card").filter({has:page.locator(".management-work li")});
+  const workRecord = activeCard.locator(".management-work li");
+  await workRecord.waitFor({state:"attached"});
   assert.equal(await page.locator(".management-card").count(), 1);
+  assert.equal(await workRecord.isVisible(), false);
+  await activeCard.locator(".management-details summary").press("Enter");
+  await workRecord.waitFor({state:"visible"});
   await page.setViewportSize({width:320, height:900});
   for (const [path, target] of [
     ["/project/index.html?f=1&view=progress", ".task-progress-summary"],

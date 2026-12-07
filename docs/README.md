@@ -2,6 +2,7 @@
 
 | 確認したいこと | 参照先 |
 | --- | --- |
+| 人のレビューを依頼する前の機械検証 | [レビュー前の機械検証](runbooks/review-checks.md) |
 | 通勤中の PR レビューに向けた実装順序と完了条件 | [実装ロードマップ](roadmap.md) |
 | ローカル Hub の構成と接続の境界 | [構成と接続状況](architecture/overview.md) |
 | ローカル Hub の初回準備、起動・停止、稼働確認 | [ローカル Hub の運用](runbooks/local-operations.md) |
