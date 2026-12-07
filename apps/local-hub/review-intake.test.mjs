@@ -217,8 +217,25 @@ async function correctionFixture(t) {
   const call = (operation, fields = {}, client = server) => client.call('operator', { ...command, operation, ...fields });
   assert.equal((await server.call('browser', { ...command, operation: 'submit', feedback })).status, 200);
   const release = () => server.call('browser', { ...command, operation: 'direct' });
-  return { ...hub, start, server, checkout, path, head, git: inCheckout, call, release, inspect, command };
+  return { ...hub, start, startPeer: () => hub.start(), server, checkout, path, head, git: inCheckout,
+    call, release, inspect, command };
 }
+
+test('supervised release binds the attempt before start and survives replay by an unconfigured peer',
+  gitRequired, async t => {
+    const f = await correctionFixture(t);
+    const peer = await f.startPeer();
+    const released = await f.release();
+    assert.equal(released.status, 200);
+    const { attempt } = released.body;
+    const run = await f.call('run', {}, peer);
+    assert.deepEqual(run, { status: 409, body: { error: 'supervised-correction-required' } });
+    assert.equal(attempt.profile, 'operator-text-correction-v1');
+    assert.deepEqual(attempt.binding, { taskId, attemptId: attempt.attemptId, repositoryId: '20',
+      prId: '40', number: 7, headSha: f.head });
+    assert.deepEqual(await peer.call('browser', { ...f.command, operation: 'direct' }), released);
+    assert.deepEqual((await f.inspect()).body.attempt, attempt);
+  });
 
 test('local correction reserves once across servers and records independently measured Git diff and file bytes',
   gitRequired, async t => {
@@ -227,11 +244,21 @@ test('local correction reserves once across servers and records independently me
     assert.equal((await f.call('supplement', { supplement: unresolved })).body.attempt, null);
     assert.equal((await f.release()).body.error, 'unresolved-input');
     assert.equal(await readFile(f.path, 'utf8'), originalText);
-    const { body: { attempt: { attemptId } } } = await f.call('supplement', { supplement });
+    const { body: { attempt: released } } = await f.call('supplement', { supplement });
+    const { attemptId } = released;
     assert.equal((await f.call('run')).body.error, 'supervised-correction-required');
     assert.equal((await f.call('start-correction', { attemptId, command: 'echo' })).status, 400);
     assert.equal((await f.call('start-correction', { attemptId: 'stale' })).status, 409);
-    assert.equal((await f.call('start-correction', { attemptId }, f.server)).status, 202);
+    const started = await f.call('start-correction', { attemptId });
+    assert.equal(started.status, 202);
+    const peer = await f.startPeer();
+    assert.deepEqual(await f.call('run', {}, peer),
+      { status: 409, body: { error: 'supervised-correction-required' } });
+    assert.equal(released.profile, 'operator-text-correction-v1');
+    assert.equal(started.body.attempt.profile, released.profile);
+    assert.deepEqual(started.body.handoff.binding, released.binding);
+    assert.deepEqual(started.body.attempt.binding, released.binding);
+    assert.deepEqual((await f.inspect(peer)).body.attempt, started.body.attempt);
     assert.equal((await f.call('start-correction', { attemptId })).body.handoff, undefined);
     assert.equal((await f.call('finish-correction', { attemptId, tests: ['passed'] })).status, 400);
     assert.equal(await readFile(f.path, 'utf8'), originalText);
@@ -251,6 +278,7 @@ test('local correction reserves once across servers and records independently me
     assert.equal(claimReceipt.status, 'claimed');
     assert.deepEqual(receipt.binding, { taskId, attemptId, repositoryId: '20', prId: '40', number: 7, headSha: f.head });
     assert.equal(receipt.preEditHeadSha, f.head);
+    assert.deepEqual(receipt.binding, released.binding);
     assert.equal(await readFile(f.path, 'utf8'), correctedText);
     assert.equal(f.git('status', '--porcelain'), ' M verification.txt\n');
     assert.deepEqual(receipt.changedPaths, ['verification.txt']);
@@ -311,6 +339,11 @@ for (const variant of ['moved PR', 'extra file', 'wrong bytes', 'staged file', '
     assert.equal(result.state, 'released');
     assert.equal(Boolean(result.attempt.unpromotedEvidence), variant === 'moved PR');
     assert.deepEqual((await f.call('observe-correction', { attemptId })).body, result);
+    if (variant === 'moved PR') {
+      assert.deepEqual(result.attempt.unpromotedEvidence.binding, result.attempt.binding);
+      f.observation.headSha = f.head;
+      assert.deepEqual((await f.call('finish-correction', { attemptId })).body, result);
+    }
     assert.equal((await f.call('abandon-correction', { attemptId })).body.attempt.status, 'abandoned');
     assert.equal((await f.call('finish-correction', { attemptId })).body.attempt.status, 'abandoned');
   });

@@ -12,6 +12,7 @@ import { CORRECTION_PROFILE } from './supervised-correction.mjs';
 const applicationId = 0x48554249; // HUBI
 const recipient = 'local-correction-fixture';
 const operator = 'local-context-operator';
+const arithmeticProfile = 'fixture-arithmetic';
 const sha = /^[a-f0-9]{40}$/;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const text = (value, limit) => typeof value === 'string' && value.length <= limit && value.trim().length > 0 &&
@@ -153,20 +154,30 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
         ...(supplement ? { note: JSON.stringify(supplement) } : {}),
       });
       proposed = supplement ?? proposed;
-      attempt ??= { taskId, attemptId: `correction:${scopeId}`, previousAttemptId: review.runId,
-        fence: 2, status: 'assigned', release: entry.releaseReceipt };
+      if (!attempt) {
+        attempt = { taskId, attemptId: `correction:${scopeId}`, previousAttemptId: review.runId,
+          fence: 2, status: 'assigned', release: entry.releaseReceipt,
+          profile: correction ? CORRECTION_PROFILE : arithmeticProfile };
+        if (correction) attempt.binding = correctionBinding(storedScope, attempt);
+      }
     }
     db.prepare('UPDATE intake SET entry = ?, supplement = ?, attempt = ? WHERE id = ?')
       .run(JSON.stringify(entry), proposed ? JSON.stringify(proposed) : null, attempt ? JSON.stringify(attempt) : null, scopeId);
   } else if (operation === 'run') {
-    if (correction) throw fail(409, 'supervised-correction-required');
+    if (correction || attempt?.profile === CORRECTION_PROFILE) throw fail(409, 'supervised-correction-required');
     if (!attempt) throw fail(409, 'intake-conflict');
+    // An old untyped release could have been supervised. Only replay an existing arithmetic receipt.
+    if (attempt.profile !== arithmeticProfile &&
+        !(attempt.profile === undefined && attempt.receipt?.profile === arithmeticProfile)) {
+      throw fail(409, 'intake-conflict');
+    }
     if (!attempt.receipt) {
+      if (attempt.status !== 'assigned' || entry.state !== 'released') throw fail(409, 'intake-conflict');
       acknowledge();
       const payload = { scope: storedScope, original: entry.request.feedback,
         supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null };
       attempt = { ...attempt, status: 'completed', receipt: {
-        profile: 'fixture-arithmetic', payloadSha256: digest(payload), answer: expectedAnswer(sumBrief('17, 25')),
+        profile: arithmeticProfile, payloadSha256: digest(payload), answer: expectedAnswer(sumBrief('17, 25')),
         acknowledgement: entry.acknowledgementReceipt,
       } };
       saveAttempt();
@@ -176,7 +187,9 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
     if (!attempt || attempt.attemptId !== body.attemptId) throw fail(409, 'stale-attempt');
     if (proposed?.unresolved.length) throw fail(409, 'unresolved-input');
     const binding = correctionBinding(scope, attempt);
-    if (!binding) throw fail(409, 'stale-attempt');
+    if (attempt.profile !== CORRECTION_PROFILE || !sameCorrectionBinding(attempt.binding, binding)) {
+      throw fail(409, 'stale-attempt');
+    }
     if (operation === 'start-correction') {
       if (attempt.status !== 'assigned' || entry.state !== 'released') throw fail(409, 'intake-conflict');
       if (correctionEpoch(db) !== result.epoch || !result.measurement) throw fail(409, 'checkout-preflight');
@@ -192,16 +205,15 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
       if (claim.kind !== 'claim') throw fail(409, 'correction-claim-rejected');
       handoff = { binding, file: measurement.file, original: entry.request.feedback,
         supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null, release: attempt.release };
-      attempt = { ...attempt, profile: CORRECTION_PROFILE, binding, start: measurement, status: 'running',
+      attempt = { ...attempt, start: measurement, status: 'running',
         startedAt: now, claimReceipt: claim.record.receipt };
       saveAttempt();
-    } else if (attempt.profile !== CORRECTION_PROFILE ||
-        !sameCorrectionBinding(attempt.binding, binding)) {
-      throw fail(409, 'stale-attempt');
     } else if (operation === 'finish-correction' && attempt.status === 'running') {
       const { evidence, fresh } = result;
+      if (evidence && (evidence.profile !== attempt.profile || !sameCorrectionBinding(binding, evidence.binding))) {
+        throw fail(409, 'stale-attempt');
+      }
       if (evidence && fresh?.(now)) {
-        if (!sameCorrectionBinding(binding, evidence.binding)) throw fail(409, 'stale-attempt');
         acknowledge();
         attempt = { ...attempt, status: 'completed', receipt: { ...evidence, completedAt: now,
           acknowledgement: entry.acknowledgementReceipt } };
