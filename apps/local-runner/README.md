@@ -1,0 +1,146 @@
+# Xpotato-Hub ローカル Runner パイロット
+
+LLM-01 上の試験用 Hub に、LLM-01 と WS-01 の Runner を別々の端末証明書で登録します。各 Runner は隔離した空の作業ディレクトリで Codex CLI の GPT-6.2 Sol を一度起動し、架空の整数の合計を同じ Hub に返します。対象は個人管理の Windows 端末と固定プロファイル `pilot-codex-sum-v1` です。
+
+試験用 Hub は専用 SQLite と `/runner/v1/` の HTTPS ポートを使います。管理 CLI は LLM-01 上で SQLite に直接アクセスするため、保存先は信頼済み OS ユーザーだけが読み書きできる場所に作ります。既存 Hub の localhost 編集、Tailscale 閲覧、MCP、業務台帳とは独立して起動します。
+
+## 1. 各端末に試験用の保存先を作る
+
+PowerShell 7 で実行します。LLM-01 の Hub は Node 24 を使い、Runner は Node 22.17 以降を使います。各端末でこのチェックアウトのパスを `$Repo` に、Git for Windows の OpenSSL の実際のパスを `$OpenSSL` に指定します。
+
+```powershell
+$Repo = 'C:\path\to\Xpotato-Hub'
+$OpenSSL = 'C:\Program Files\Git\mingw64\bin\openssl.exe'
+$Node = (Get-Command node.exe -ErrorAction Stop).Source
+$Hub = Join-Path $Repo 'apps/local-runner/hub.mjs'
+$Runner = Join-Path $Repo 'apps/local-runner/cli.mjs'
+$Base = Join-Path $env:LOCALAPPDATA "Xpotato-Hub-pilot-$([guid]::NewGuid())"
+$null = New-Item -ItemType Directory -Path $Base -ErrorAction Stop
+$Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+icacls.exe $Base /inheritance:r /grant:r "*${Sid}:(OI)(CI)F"
+if ($LASTEXITCODE -ne 0) { throw '試験ディレクトリの ACL 設定に失敗' }
+$null = New-Item -ItemType Directory -Path @(
+  (Join-Path $Base 'runner'), (Join-Path $Base 'jobs'), (Join-Path $Base 'codex')
+)
+$Base
+```
+
+以降、追加の PowerShell ウィンドウを開く場合は、同じ `$Base`、`$Repo`、`$Node`、`$Hub`、`$Runner` を設定します。
+
+## 2. LLM-01 で試験用 Hub を起動する
+
+既存の IP SAN 付きサーバー証明書と秘密鍵を PEM 形式のまま指定します。バインド先は Hub ホストの Tailnet IPv4 です。以下の例では `$HubIp` に実際のアドレスを設定します。単一端末で試す場合は `127.0.0.1` を指定し、同じ IP を SAN に含む試験用証明書を使います。空いているポートを指定します。ポート `0` を指定すると、OS が選んだポートを起動時に表示します。
+
+```powershell
+$Db = Join-Path $Base 'hub.sqlite'
+$ServerKey = 'C:\path\outside-repo\hub-server.key.pem'
+$ServerCert = 'C:\path\outside-repo\hub-server.cert.pem'
+& $Node $Hub $Db init
+& $Node $Hub $Db serve $HubIp 48443 $ServerKey $ServerCert
+```
+
+ループバック用の自己署名証明書が必要な場合は、`$ServerKey` と `$ServerCert` を `$Base` 配下の新しいファイルに設定し、次を実行します。OS の信頼ストアへの追加は不要です。
+
+```powershell
+& $OpenSSL req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 2 `
+  -subj '/CN=Xpotato-Hub-local-pilot' -addext 'subjectAltName=IP:127.0.0.1' `
+  -addext 'extendedKeyUsage=serverAuth' -keyout $ServerKey -out $ServerCert
+```
+
+## 3. 各 Runner を登録して承認する
+
+両端末の `$Base\runner\hub-ca.pem` に、別経路で確認したサーバー証明書（自己署名の場合）またはその発行元 CA の PEM を置きます。転送するのは公開証明書のみです。
+
+端末ごとに異なる鍵を生成します。LLM-01 では `$Name = 'llm-01'`、WS-01 では `$Name = 'ws-01'` とします。LLM-01 では npm パッケージの `vendor` 以下にある実体の `codex.exe`、WS-01 ではインストール済み WindowsApps 版の `codex.exe` の絶対パスを指定します。`Get-Command codex.exe -All` で候補を確認できます。
+
+```powershell
+$State = Join-Path $Base 'runner'
+$ClientKey = Join-Path $State 'client.key.pem'
+$ClientCert = Join-Path $State 'client.cert.pem'
+& $OpenSSL req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 2 `
+  -subj "/CN=$Name" -addext 'keyUsage=digitalSignature' -addext 'extendedKeyUsage=clientAuth' `
+  -keyout $ClientKey -out $ClientCert
+if ($LASTEXITCODE -ne 0) { throw '端末証明書の生成に失敗' }
+$Codex = 'C:\path\to\codex.exe'
+$Config = Join-Path $State 'runner.json'
+$Settings = @{
+  url = "https://${HubIp}:48443"
+  caFile = (Join-Path $State 'hub-ca.pem')
+  certFile = $ClientCert
+  keyFile = $ClientKey
+  executable = $Codex
+  codexHome = (Join-Path $Base 'codex')
+  workspaceRoot = (Join-Path $Base 'jobs')
+  stateDir = $State
+} | ConvertTo-Json
+[IO.File]::WriteAllText($Config, $Settings)
+$env:CODEX_HOME = Join-Path $Base 'codex'
+$env:RUST_LOG = 'error'
+& $Codex --version
+& $Codex login
+& $Node $Runner $Config fingerprint
+```
+
+両端末で専用の Codex ホームに対話ログインします。各端末で表示された指紋を、次の承認操作で照合します。
+
+LLM-01 の管理用ウィンドウで別々の招待を発行します。招待は 10 分で期限切れになります。変数の `.token` を対象者だけが読める経路で対象端末に渡します。
+
+```powershell
+$Db = Join-Path $Base 'hub.sqlite'
+$InviteLlm = & $Node $Hub $Db invite llm-01 | ConvertFrom-Json
+$InviteWs = & $Node $Hub $Db invite ws-01 | ConvertFrom-Json
+```
+
+Runner 側で招待を標準入力へ渡します。秘密をコマンド引数・履歴・ログに入れないよう、入力は非表示です。
+
+```powershell
+$Invite = Read-Host 'この端末の招待コード' -AsSecureString
+ConvertFrom-SecureString $Invite -AsPlainText | & $Node $Runner $Config join
+Remove-Variable Invite
+& $Node $Runner $Config status
+```
+
+`pending` を確認します。LLM-01 の管理側で `inspect` の指紋と各端末の表示を照合してから、端末ごとの指紋を貼り付けて承認します。
+
+```powershell
+& $Node $Hub $Db inspect
+& $Node $Hub $Db approve llm-01 (Read-Host 'LLM-01 の照合済み指紋')
+& $Node $Hub $Db approve ws-01 (Read-Host 'WS-01 の照合済み指紋')
+Remove-Variable InviteLlm, InviteWs
+```
+
+## 4. 2 件を実行して返却する
+
+LLM-01 の管理側で割り当てます。課題 ID は試験 Hub ごとに一意で、同じ宛先と入力での再送は同じ割り当てを返します。端末ごとに未完了の割り当ては一件です。
+
+```powershell
+& $Node $Hub $Db dispatch llm-01 sum-llm '17, 25'
+& $Node $Hub $Db dispatch ws-01 sum-ws '101, -9, 8'
+```
+
+LLM-01 と WS-01 の Runner 側でそれぞれ一回実行します。
+
+```powershell
+& $Node $Runner $Config status
+& $Node $Runner $Config run
+```
+
+Hub 側の `& $Node $Hub $Db inspect` で、両端末の割り当ての受領、`startedAt`、`completedAt`、`result` を確認します。期待値は `sum-llm` が 42、`sum-ws` が 100 です。`startedAt` は Hub が起動を許可した時刻です。子プロセスの起動成功は返却結果と合わせて確認します。Codex の標準出力から数値だけを検証して提出します。外部に送る入力は、この試験の架空データに限ります。
+
+返却が通信エラーになったら、同じ設定と同じ状態ディレクトリのまま `run` を実行します。Runner は保存済みの結果を先に再送します。`start-uncertain` は起動許可後の結果が Hub に届いていない状態です。Runner と作業ディレクトリを確認し、Hub の台帳と Runner の状態を保持します。起動許可の応答消失や Runner 停止を理由に、同じ課題を別端末で起動する動作はありません。管理側で `revoke <runner>` を実行すると、次の API 操作から拒否されます。すでに起動したプロセスの停止は端末側で確認します。期限切れ・失効後の再登録には、新しい端末名と鍵を使います。
+
+終了時は試験用 Hub を Ctrl+C で停止し、両端末の Runner が終了したことを確認します。保存した証跡が不要になったら、各端末で今回の `$Base` の絶対パスを確認してから試験用ファイルを削除します。
+
+## 自動試験と配布候補
+
+```powershell
+$env:HUB_PILOT_OPENSSL = $OpenSSL
+& $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs')
+# ディスク上の再起動試験も行う場合は、登録済みの使い捨て一時ルートを指定して再実行
+$env:HUB_PILOT_TEST_ROOT = $RegisteredTempRoot
+& $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs')
+```
+
+自動試験は架空の証明書と処理結果を使用します。上記の実機手順で、OS の HTTPS リスナー、端末間接続、両端末の Codex 実行を確認します。
+
+Runner の配布候補は `cli.mjs`、`runner.mjs`、`protocol.mjs`、`sqlite.mjs`、`transport.mjs` とこの README です。Node と Codex CLI は端末で用意します。試験用 Hub の `hub.mjs` と `storage.mjs` は現行リポジトリの作業取得契約を参照します。

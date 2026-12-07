@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
+import { Duplex } from 'node:stream';
+import { Agent } from 'node:https';
+import { connect as tlsConnect } from 'node:tls';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { createRunnerServer, runnerRequest } from './transport.mjs';
+import { openHub } from './storage.mjs';
+import { openOutbox } from './sqlite.mjs';
+import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
+import { PROFILE, sumBrief } from './protocol.mjs';
+
+const briefA = sumBrief('17, 25');
+const briefB = sumBrief('101, -9, 8');
+const result = (answer) => ({ status: 'completed', answer });
+const durableRoot = process.env.HUB_PILOT_TEST_ROOT;
+
+const gitOpenSsl = 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe';
+const openssl = process.env.HUB_PILOT_OPENSSL || (existsSync(gitOpenSsl) ? gitOpenSsl : 'openssl');
+const opensslAvailable = spawnSync(openssl, ['version'], { stdio: 'ignore' }).status === 0;
+
+function certificate() {
+  const proc = spawnSync(openssl, ['req', '-x509', '-newkey', 'ec',
+    '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '1',
+    '-subj', '/CN=pilot-fixture', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-keyout', '-', '-out', '-'], { encoding: 'utf8' });
+  assert.equal(proc.status, 0, proc.error?.message ?? proc.stderr);
+  const [key] = proc.stdout.match(/-----BEGIN PRIVATE KEY-----[\s\S]+?-----END PRIVATE KEY-----/);
+  const [cert] = proc.stdout.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/);
+  return { key, cert };
+}
+
+function memoryAgent(server) {
+  const agent = new Agent({ maxCachedSessions: 0 });
+  agent.createConnection = (options) => {
+    const side = () => new Duplex({
+      read() {},
+      write(chunk, encoding, callback) { this.peer.push(chunk); callback(); },
+      final(callback) { this.peer.push(null); callback(); },
+      destroy(error, callback) { this.peer?.push(null); callback(error); },
+    });
+    const client = side();
+    const peer = side();
+    client.peer = peer;
+    peer.peer = client;
+    server.emit('connection', peer);
+    return tlsConnect({ ...options, socket: client });
+  };
+  return agent;
+}
+
+test('pilot profile passes only bounded synthetic data through stdin', () => {
+  for (const input of ['1, 2\n', '1, 2; whoami', '秘密', '1, 2, '.repeat(1000), '001, 1']) {
+    assert.throws(() => sumBrief(input));
+  }
+  const config = { executable: process.execPath, codexHome: 'isolated-codex-home' };
+  const env = { PATH: 'system-path', RUNNER_SECRET: 'secret', OPENAI_API_KEY: 'key', NODE_OPTIONS: 'ignored' };
+  const invocation = codexInvocation(config, 'disposable-job', { profile: PROFILE, brief: briefA }, env);
+  assert.equal(invocation.executable, config.executable);
+  assert.equal(invocation.options.cwd, 'disposable-job');
+  assert.equal(invocation.options.shell, false);
+  assert.deepEqual(invocation.options.env, {
+    PATH: 'system-path', CODEX_HOME: config.codexHome, TEMP: 'disposable-job', TMP: 'disposable-job', RUST_LOG: 'error',
+  });
+  assert.deepEqual(invocation.args.slice(0, 11),
+    ['-a', 'never', 'exec', '-s', 'workspace-write', '--ephemeral', '--skip-git-repo-check', '-m', 'gpt-6.2-sol', '-c', 'windows.sandbox="mxc"']);
+  assert.match(invocation.input, /17, 25/);
+  assert.equal(invocation.args.includes(briefA), false);
+  assert.equal(invocation.args.at(-1), '-');
+  assert.throws(() => codexInvocation(config, 'job', { profile: 'other', brief: briefA }));
+  const output = (text) => JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } });
+  assert.deepEqual(parseOutput(output('42'), briefA), result(42));
+  assert.deepEqual(parseOutput(output('43'), briefA), { status: 'invalid-output' });
+});
+
+test('separate pilot CLI entry points reject unsupported arguments', () => {
+  for (const file of ['hub.mjs', 'cli.mjs']) {
+    const entry = fileURLToPath(new URL(file, import.meta.url));
+    const flags = file === 'cli.mjs' ? ['--no-experimental-strip-types'] : [];
+    const help = spawnSync(process.execPath, [...flags, entry, '--help'], { encoding: 'utf8' });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Pilot only/);
+    const unknown = spawnSync(process.execPath, [entry, 'relative-path', 'unexpected'], { encoding: 'utf8' });
+    assert.equal(unknown.status, 1, unknown.stderr);
+    assert.match(unknown.stderr, /Pilot only/);
+  }
+});
+
+test('pilot HTTPS flow pairs two independent workers and restricts both to their assignment', {
+  skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
+}, async (t) => {
+  const hub = openHub(':memory:');
+  t.after(() => hub.close());
+  const tls = certificate();
+  const server = createRunnerServer(hub, tls);
+  const agent = memoryAgent(server);
+  t.after(() => agent.destroy());
+  const config = { url: 'https://127.0.0.1:48443', ca: tls.cert };
+  const client = (credentials) => (path, body) => runnerRequest({ ...config, ...credentials }, path, body, agent);
+  const certA = certificate();
+  const certB = certificate();
+  const a = client(certA);
+  const b = client(certB);
+  const anonymous = client({});
+  const invitationA = hub.invite('llm-01');
+  const invitationB = hub.invite('ws-01');
+  await assert.rejects(client({ ...certA, ca: certB.cert })('status'));
+  await assert.rejects(anonymous('claim'), { status: 401 });
+  await assert.rejects(a('claim'), { status: 403 });
+  const pending = await a('join', { token: invitationA.token });
+  assert.equal(pending.state, 'pending');
+  assert.deepEqual(await a('join', { token: invitationA.token }), pending);
+  await assert.rejects(b('join', { token: invitationA.token }), { status: 403 });
+  await assert.rejects(a('claim'), { status: 403 });
+  await b('join', { token: invitationB.token });
+  assert.throws(() => hub.approve('llm-01', new X509Certificate(certB.cert).fingerprint256), { status: 409 });
+  hub.approve('llm-01', new X509Certificate(certA.cert).fingerprint256);
+  hub.approve('ws-01', new X509Certificate(certB.cert).fingerprint256);
+  hub.dispatch('llm-01', 'sum-a', briefA);
+  hub.dispatch('ws-01', 'sum-b', briefB);
+  const [assignedA, assignedB] = await Promise.all([a('claim'), b('claim')]);
+  assert.equal(assignedA.workId, 'sum-a');
+  assert.equal(assignedB.workId, 'sum-b');
+  assert.deepEqual(await a('claim'), assignedA);
+  const addressA = { workId: 'sum-a', attemptId: assignedA.attemptId };
+  await assert.rejects(a('result', { ...addressA, result: result(42) }), { status: 409 });
+  await assert.rejects(b('start', addressA), { status: 404 });
+  await assert.rejects(b('result', { ...addressA, result: result(42) }), { status: 404 });
+  const aOutbox = openOutbox(':memory:');
+  const bOutbox = openOutbox(':memory:');
+  t.after(() => { aOutbox.close(); bOutbox.close(); });
+  const launch = async ({ brief }) => brief === briefA ? result(42) : result(100);
+  // The Hub receives the first result but the Runner loses the acknowledgement.
+  const lossyA = async (action, body) => {
+    const reply = await a(action, body);
+    if (action === 'result') throw new Error('synthetic lost acknowledgement');
+    return reply;
+  };
+  await assert.rejects(runOnce(lossyA, aOutbox, launch), /lost acknowledgement/);
+  await runOnce(b, bOutbox, launch);
+  await runOnce(a, aOutbox, () => assert.fail('duplicate launch'));
+  assert.deepEqual(hub.inspect().tasks.map(task => task.result), [result(42), result(100)]);
+  await assert.rejects(a('result', { ...addressA, result: result(43) }), { status: 409 });
+  hub.dispatch('llm-01', 'start-retry', briefA);
+  const uncertain = async (action, body) => {
+    const reply = await a(action, body);
+    if (action === 'start') throw new Error('synthetic lost start acknowledgement');
+    return reply;
+  };
+  await assert.rejects(runOnce(uncertain, aOutbox, () => assert.fail('missing launch permit')), /lost start acknowledgement/);
+  assert.deepEqual(await runOnce(a, aOutbox, () => assert.fail('duplicate launch')), {
+    state: 'start-uncertain', workId: 'start-retry',
+  });
+  hub.revoke('llm-01');
+  await assert.rejects(a('status'), { status: 403 });
+  await assert.rejects(a('result', { ...addressA, result: result(42) }), { status: 403 });
+  assert.equal((await b('status')).state, 'active');
+});
+
+function enroll(hub, time) {
+  const identity = { fingerprint: 'AA', validFrom: time - 1000, validTo: time + 86400000 };
+  const invitation = hub.invite('llm-01');
+  hub.join(identity, invitation.token);
+  hub.approve('llm-01', identity.fingerprint);
+  return identity;
+}
+
+test('pilot invitation and approval expire, and dispatch is scoped and idempotent', () => {
+  let now = Date.now();
+  const hub = openHub(':memory:', () => now);
+  try {
+    const identity = enroll(hub, now);
+    hub.dispatch('llm-01', 'sum-a', briefA);
+    hub.dispatch('llm-01', 'sum-a', briefA);
+    assert.throws(() => hub.dispatch('llm-01', 'sum-a', briefB), { status: 409 });
+    assert.throws(() => hub.dispatch('llm-01', 'sum-b', briefB), { status: 409 });
+    const invite = hub.invite('ws-01');
+    const lateInvite = hub.invite('late');
+    const second = { ...identity, fingerprint: 'BB' };
+    hub.join(second, invite.token);
+    now = invite.expiresAt;
+    assert.throws(() => hub.approve('ws-01', second.fingerprint), { status: 409 });
+    assert.throws(() => hub.join({ ...second, fingerprint: 'CC' }, lateInvite.token), { status: 403 });
+    assert.throws(() => hub.dispatch('ws-01', 'sum-b', briefB), { status: 403 });
+  } finally {
+    hub.close();
+  }
+});
+
+test('pilot SQLite restart keeps a lost start receipt and never launches twice', { skip: !durableRoot && 'set HUB_PILOT_TEST_ROOT to a registered disposable root' }, async () => {
+  assert.equal(isAbsolute(durableRoot), true, 'Test root must be absolute');
+  const root = await realpath(durableRoot);
+  const dir = await mkdtemp(join(root, 'runner-restart-'));
+  const hubFile = join(dir, 'hub.sqlite');
+  const runnerFile = join(dir, 'runner.sqlite');
+  const entry = fileURLToPath(new URL('hub.mjs', import.meta.url));
+  const manage = (...args) => {
+    const proc = spawnSync(process.execPath, [entry, hubFile, ...args], { encoding: 'utf8' });
+    assert.equal(proc.status, 0, proc.stderr);
+    return JSON.parse(proc.stdout);
+  };
+  let hub;
+  let outbox;
+  try {
+    assert.deepEqual(manage('init'), { state: 'initialized' });
+    hub = openHub(hubFile);
+    outbox = openOutbox(runnerFile);
+    const identity = enroll(hub, Date.now());
+    const other = { ...identity, fingerprint: 'BB' };
+    hub.join(other, hub.invite('ws-01').token);
+    hub.approve('ws-01', other.fingerprint);
+    manage('dispatch', 'llm-01', 'sum-a', '17, 25');
+    manage('dispatch', 'ws-01', 'sum-b', '101, -9, 8');
+    const send = (peer) => async (action, body) => hub[action](peer, ...(action === 'claim' ? [] :
+      action === 'start' ? [body.workId, body.attemptId] : [body.workId, body.attemptId, body.result]));
+    const request = send(identity);
+    await assert.rejects(runOnce(async (action, body) => {
+      const reply = await request(action, body);
+      if (action === 'start') throw new Error('lost start response');
+      return reply;
+    }, outbox, () => assert.fail('launch must wait for start acknowledgement')), /lost start response/);
+    await assert.rejects(runOnce(async (action, body) => {
+      if (action === 'result') throw new Error('lost result submission');
+      return send(other)(action, body);
+    }, outbox, async () => result(100)), /lost result submission/);
+    hub.close();
+    outbox.close();
+    hub = outbox = undefined;
+    hub = openHub(hubFile);
+    outbox = openOutbox(runnerFile);
+    assert.deepEqual(await runOnce(send(other), outbox, () => assert.fail('duplicate launch')), { state: 'idle', replayed: 1 });
+    assert.deepEqual(await runOnce(request, outbox, () => assert.fail('duplicate launch')), { state: 'start-uncertain', workId: 'sum-a' });
+    assert.deepEqual(manage('inspect').tasks[1].result, result(100));
+    assert.throws(() => hub.dispatch('llm-01', 'sum-b', briefB), { status: 409 });
+  } finally {
+    hub?.close();
+    outbox?.close();
+    const owned = await realpath(dir);
+    assert.equal(owned, dir);
+    assert.equal(dirname(owned), root);
+    await rm(owned, { recursive: true });
+  }
+});
