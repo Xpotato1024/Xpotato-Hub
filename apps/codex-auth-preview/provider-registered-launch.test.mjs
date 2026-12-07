@@ -11,6 +11,7 @@ import { Duplex, PassThrough } from 'node:stream';
 import test from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
 import { createServer } from '../local-hub/server.mjs';
+import { NativeProbeCleanupError } from '../local-runner/provider-native-account-probes.mjs';
 import { PROVIDER_OBSERVATION_MAX_AGE_MS } from '../local-runner/provider-observations.mjs';
 import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
 import { openHub } from '../local-runner/storage.mjs';
@@ -161,8 +162,12 @@ async function fixture(t, disk = false) {
       assert.equal(options.env.CODEX_HOME, config.codexHome);
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
       if (state.holdProbe) {
-        child.kill = signal => state.killedProbe.resolve(signal);
-        state.holdProbe.resolve();
+        child.pid = 123;
+        child.kill = signal => {
+          state.killedProbe.resolve(signal);
+          return true;
+        };
+        state.holdProbe.resolve(child);
         return child;
       }
       queueMicrotask(() => {
@@ -224,7 +229,7 @@ async function post(port, socketServer, config, path, body, cookie, headers) {
     cookie: response.headers['set-cookie']?.[0].split(';')[0] };
 }
 
-async function start(t, config, options) {
+async function start(t, config, options, stopError) {
   let server;
   const listen = Server.prototype.listen;
   const observed = t.mock.method(Server.prototype, 'listen', function (...args) {
@@ -233,7 +238,7 @@ async function start(t, config, options) {
   });
   try {
     const preview = await startRegisteredProviderPreview(config, options);
-    t.after(() => preview.stop());
+    t.after(() => stopError ? assert.rejects(preview.stop(), stopError) : preview.stop());
     assert.equal(preview.address.address, '127.0.0.1');
     const send = (socketServer, ...args) => post(preview.address.port, socketServer, config, ...args);
     return { preview, send: send.bind(null, server), sendOnLoopback: send.bind(null, null) };
@@ -453,7 +458,7 @@ test('pending, mismatched, and untrusted fixtures never bind the preview or insp
   assert.deepEqual(sideEffects, { probes: 0, executableReads: 0 });
 });
 
-test('stop cancels a native status probe before the preview closes', {
+test('registered preview stop waits for the native status probe to close', {
   skip: !fixtureSupported, timeout: 8000,
 }, async t => {
   const { config, options, approve, state } = await fixture(t);
@@ -463,11 +468,41 @@ test('stop cancels a native status probe before the preview closes', {
   state.holdProbe = Promise.withResolvers();
   state.killedProbe = Promise.withResolvers();
   const recheck = send(setupPath + 'recheck', undefined, cookie).catch(error => error);
-  await state.holdProbe.promise;
-  await preview.stop();
+  const child = await state.holdProbe.promise;
+  const stopping = preview.stop();
+  assert.equal(preview.stop(), stopping);
+  let settled = false;
+  void stopping.then(() => { settled = true; }, () => { settled = true; });
   assert.equal(await state.killedProbe.promise, 'SIGKILL');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  child.emit('close', null, 'SIGKILL');
+  await stopping;
   const result = await recheck;
   assert.notEqual(result.body?.state, 'account-verified');
   const { runnerId, endpointId, profileId } = config.expectedIdentity;
   assert.equal(preview.readProviderObservation({ runnerId, endpointId, profileId, provider: release.provider }), null);
 });
+
+for (const phase of ['before', 'during']) {
+  test(`registered preview stop reports unconfirmed probe cleanup ${phase} shutdown`, {
+    skip: !fixtureSupported, timeout: 8000,
+  }, async t => {
+    const { config, options, approve, state } = await fixture(t);
+    approve();
+    const { preview, send } = await start(t, config, options, NativeProbeCleanupError);
+    const { cookie } = await send('/api/session', { key: config.key });
+    state.holdProbe = Promise.withResolvers();
+    state.killedProbe = Promise.withResolvers();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const recheck = send(setupPath + 'recheck', undefined, cookie).catch(error => error);
+    await state.holdProbe.promise;
+    if (phase === 'before') t.mock.timers.tick(10_000);
+    const stopping = phase === 'during' ? assert.rejects(preview.stop(), NativeProbeCleanupError) : undefined;
+    assert.equal(await state.killedProbe.promise, 'SIGKILL');
+    t.mock.timers.tick(2_000);
+    const result = await recheck;
+    if (phase === 'before') assert.deepEqual(result.body, { state: 'account-unknown' });
+    await (stopping ?? assert.rejects(preview.stop(), NativeProbeCleanupError));
+  });
+}

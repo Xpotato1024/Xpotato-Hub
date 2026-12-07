@@ -201,7 +201,11 @@ export function createProviderSetupCoordinator({
     };
   }
 
-  return Object.freeze({ resolve, runnerId: identity.runnerId, close() { closed = true; },
-    ...(observations && { discardRecheck, readProviderObservation: observations.read }),
+  const { runnerId, endpointId, profileId } = identity;
+  return Object.freeze({ resolve, runnerId, close() { closed = true; },
+    ...(observations && {
+      providerStateTarget: Object.freeze({ runnerId, endpointId, profileId }),
+      discardRecheck, readProviderObservation: observations.read,
+    }),
   });
 }

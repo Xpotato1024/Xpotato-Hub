@@ -1,7 +1,7 @@
 import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { join, parse } from 'node:path';
-import { probeNativeAccount } from '../local-runner/provider-native-account-probes.mjs';
+import { NativeProbeCleanupError, probeNativeAccount } from '../local-runner/provider-native-account-probes.mjs';
 import { createProviderRegisteredContext } from '../local-runner/provider-registered-context.mjs';
 import { createProviderRegistrationReader } from '../local-runner/provider-registration-reader.mjs';
 import { createProviderSetupGrantLookup } from '../local-runner/provider-setup-grants.mjs';
@@ -46,11 +46,18 @@ export async function startRegisteredProviderPreview({
   let preview;
   const lifetime = new AbortController();
   const activeProbes = new Set();
+  let probeCleanupError;
+  let stopping;
 
-  async function stop() {
+  function stop() {
+    if (stopping) return stopping;
     coordinator?.close();
     lifetime.abort();
-    await Promise.all([preview?.stop(), ...activeProbes]);
+    stopping = Promise.all([preview?.stop(), ...activeProbes]).then(() => {
+      // Include failures from probes whose cleanup deadline passed before stop().
+      if (probeCleanupError) throw probeCleanupError;
+    });
+    return stopping;
   }
 
   try {
@@ -114,7 +121,12 @@ export async function startRegisteredProviderPreview({
       ...context, readApprovedExecutable, verifyExistingExecutable, verifySigner,
       async probeAccount(request) {
         const signal = AbortSignal.any([request.signal, lifetime.signal]);
-        const probe = probeNativeAccount({ ...request, signal }, { codexHome: boundary.codexHome, env, spawnImpl });
+        const probe = probeNativeAccount({ ...request, signal }, { codexHome: boundary.codexHome, env, spawnImpl })
+          .catch(error => {
+            if (!(error instanceof NativeProbeCleanupError)) throw error;
+            probeCleanupError = error;
+            return 'unknown';
+          });
         activeProbes.add(probe);
         try {
           return await probe;
@@ -149,6 +161,7 @@ export async function startRegisteredProviderPreview({
     server.listen({ host, port });
     await listening;
     return Object.freeze({ address: Object.freeze(server.address()), stop,
+      providerStateTarget: coordinator.providerStateTarget,
       readProviderObservation: coordinator.readProviderObservation,
     });
   } catch {

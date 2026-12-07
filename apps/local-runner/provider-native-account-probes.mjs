@@ -3,6 +3,7 @@ import { extname, parse } from 'node:path';
 import { localPath } from './workspace-paths.mjs';
 
 const DEADLINE_MS = 10_000;
+const CLEANUP_DEADLINE_MS = 2_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 const WINDOWS = process.platform === 'win32';
 const PROFILE_ENV = WINDOWS
@@ -115,8 +116,14 @@ const PROBES = new Map([
   ['anthropic', { args: ['auth', 'status'], state: claudeState }],
 ]);
 
+export class NativeProbeCleanupError extends Error {
+  constructor() {
+    super('Native status probe closure could not be confirmed');
+  }
+}
+
 function runProbe(probe, executable, env, signal, spawnImpl) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawnImpl(executable, [...probe.args], {
       cwd: parse(executable).root,
       env,
@@ -128,30 +135,35 @@ function runProbe(probe, executable, env, signal, spawnImpl) {
     const stderr = [];
     let bytes = 0;
     let finished = false;
+    let stopping = false;
     let timer;
 
-    function finish(state) {
+    function finish(state, error) {
       finished = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', stop);
       stdout.length = stderr.length = 0;
-      resolve(state);
+      if (error) reject(error);
+      else resolve(state);
     }
 
     function stop() {
-      if (finished) return;
-      finish('unknown');
+      if (finished || stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      stdout.length = stderr.length = 0;
+      timer = setTimeout(() => finish('unknown', new NativeProbeCleanupError()), CLEANUP_DEADLINE_MS);
+      child.stdout.destroy();
+      child.stderr.destroy();
       try {
         child.kill('SIGKILL');
       } catch {
-        // A child that has already exited can race with cancellation.
+        // A failed kill can race with close. The cleanup deadline bounds that wait.
       }
-      child.stdout.destroy();
-      child.stderr.destroy();
     }
 
     function capture(chunks, chunk) {
-      if (finished) return;
+      if (finished || stopping) return;
       bytes += chunk.length;
       if (bytes > MAX_OUTPUT_BYTES) stop();
       else chunks.push(chunk);
@@ -161,11 +173,21 @@ function runProbe(probe, executable, env, signal, spawnImpl) {
     child.stderr.on('data', (chunk) => capture(stderr, chunk));
     child.stdout.on('error', stop);
     child.stderr.on('error', stop);
-    child.on('error', stop);
+    child.on('error', () => {
+      if (finished) return;
+      if (child.pid !== undefined) {
+        stop();
+        return;
+      }
+      // Node leaves pid undefined when spawn fails, so there is no process to reap.
+      finish('unknown');
+      child.stdout.destroy();
+      child.stderr.destroy();
+    });
     child.once('close', (code, exitSignal) => {
       if (finished) return;
       let state = 'unknown';
-      if (!exitSignal && !signal?.aborted) {
+      if (!stopping && !exitSignal && !signal?.aborted) {
         try {
           const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
           state = probe.state(code, decoder.decode(Buffer.concat(stdout)), decoder.decode(Buffer.concat(stderr)));
@@ -195,7 +217,8 @@ export async function probeNativeAccount({ provider, executablePath, signal } = 
       || (WINDOWS && extname(executable).toLowerCase() !== '.exe')) return 'unknown';
     const childEnv = probeEnvironment(provider, env, codexHome);
     return await runProbe(probe, executable, childEnv, signal, spawnImpl);
-  } catch {
+  } catch (error) {
+    if (error instanceof NativeProbeCleanupError) throw error;
     return 'unknown';
   }
 }

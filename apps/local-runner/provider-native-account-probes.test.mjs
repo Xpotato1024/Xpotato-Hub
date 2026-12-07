@@ -3,7 +3,7 @@ import { EventEmitter, getEventListeners } from 'node:events';
 import { join, parse } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { probeNativeAccount } from './provider-native-account-probes.mjs';
+import { NativeProbeCleanupError, probeNativeAccount } from './provider-native-account-probes.mjs';
 
 const windows = process.platform === 'win32';
 const profile = windows ? 'C:\\Users\\fixture' : '/home/fixture';
@@ -18,6 +18,7 @@ function input(provider, overrides) {
 
 function fakeChild(t, complete) {
   const child = new EventEmitter();
+  child.pid = 123;
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.kill = t.mock.fn();
@@ -195,16 +196,51 @@ test('stops timed-out, aborted, oversized, or failing children and discards outp
     const controller = new AbortController();
     const { child, spawnImpl } = fakeChild(t);
     const pending = probeNativeAccount(input('codex', { signal: controller.signal }), { ...options, spawnImpl });
+    child.stderr.write('Logged in using ChatGPT\n');
+    let settled = false;
+    void pending.then(() => { settled = true; });
     interrupt(child, controller);
-    assert.equal(await pending, 'unknown');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'kill request alone must leave the probe pending');
     assert.equal(child.kill.mock.callCount(), 1);
     assert.deepEqual(child.kill.mock.calls[0].arguments, ['SIGKILL']);
     assert.ok(child.stdout.destroyed && child.stderr.destroyed);
-    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
     child.emit('close', 0, null);
+    assert.equal(await pending, 'unknown');
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
     assert.equal(child.kill.mock.callCount(), 1);
   }
+  const { child, spawnImpl } = fakeChild(t, child => child.emit('error', new Error(privateText)));
+  child.pid = undefined;
+  assert.equal(await probeNativeAccount(input('codex'), { ...options, spawnImpl }), 'unknown');
+  assert.equal(child.kill.mock.callCount(), 0);
   assert.equal(await probeNativeAccount(input('codex'), {
     ...options, spawnImpl: () => { throw new Error(privateText); },
   }), 'unknown');
+});
+
+test('bounds cleanup and reports missing close even if kill returns success', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const kill of [() => true, () => false, () => { throw new Error(privateText); }]) {
+    const controller = new AbortController();
+    const { child, spawnImpl } = fakeChild(t);
+    child.kill = t.mock.fn(kill);
+    const pending = probeNativeAccount(input('codex', { signal: controller.signal }), { ...options, spawnImpl });
+    let settled = false;
+    const failure = assert.rejects(pending, {
+      constructor: NativeProbeCleanupError, message: 'Native status probe closure could not be confirmed',
+    }).then(() => { settled = true; });
+    controller.abort();
+    child.emit('error', new Error(privateText));
+    child.emit('exit', null, 'SIGKILL');
+    t.mock.timers.tick(1_999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    t.mock.timers.tick(1);
+    await failure;
+    assert.equal(child.kill.mock.callCount(), 1);
+    assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+    child.emit('error', new Error(privateText));
+    child.emit('close', null, 'SIGKILL');
+  }
 });
