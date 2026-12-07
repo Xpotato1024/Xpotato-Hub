@@ -127,3 +127,11 @@
 .github-review-policy p {
   margin-block: 0.25rem 0;
 }
+
+#github-review-intake {
+  margin-block-start: 1rem;
+}
+
+#github-review-intake-original {
+  white-space: pre-wrap;
+}

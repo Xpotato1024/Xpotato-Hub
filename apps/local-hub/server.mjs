@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
-import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
+import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
@@ -35,6 +35,7 @@ function localSourceCatalog(tasks) {
 
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, readOnlyData,
+  reviewIntake,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
@@ -62,7 +63,11 @@ export function createServer(dataPath = defaultDataPath, {
         }
         let source;
         try {
-          source = { version: 1, source: 'local', catalog: localSourceCatalog((await loadData(dataPath)).tasks) };
+          const { tasks } = await loadData(dataPath);
+          source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
+          const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
+          const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
+          if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);
         } catch (error) {
           if (error.code !== 'ENOENT') return reply(503, '{"version":1,"source":"unavailable"}');
           source = { version: 1, source: 'unavailable' };
@@ -80,6 +85,10 @@ export function createServer(dataPath = defaultDataPath, {
         return reply(200, req.method === 'HEAD' ? '' : await readFile(new URL('project-overview/' + filename, repositoryRoot)), type);
       }
       if (req.url.startsWith(`${reviewMount}/`)) {
+        if (reviewEnabled && reviewIntake &&
+            ['/local-review/api/intake', '/local-review/api/intake-operator'].includes(req.url)) {
+          return await reviewIntake.handle(req, { readTasks, reply, host, elevated: req.url.endsWith('-operator') });
+        }
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');
           return reply(405, '{"error":"不正なmethod"}');
@@ -166,8 +175,17 @@ export async function loadLocalReviewOptions() {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
   if (reviewRepo === undefined) return {};
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
-  const { createOverviewRequestHandler } = await import(new URL('project-overview/server.mjs', repositoryRoot).href);
-  return { reviewHandler: createOverviewRequestHandler({ reviewRepo }), reviewRepo };
+  const { createOverviewRequestHandler, createGitHubReviewReader } =
+    await import(new URL('project-overview/server.mjs', repositoryRoot).href);
+  const path = process.env.HUB_REVIEW_INTAKE_DB;
+  const operatorKey = process.env.HUB_REVIEW_INTAKE_OPERATOR_KEY;
+  const taskId = process.env.HUB_REVIEW_INTAKE_TASK_ID;
+  const intakeEnabled = path !== undefined || operatorKey !== undefined || taskId !== undefined;
+  const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
+  const reviewHandler = createOverviewRequestHandler({ reviewRepo, readReview });
+  if (!intakeEnabled) return { reviewHandler, reviewRepo };
+  const { createReviewIntake } = await import('./review-intake.mjs');
+  return { reviewHandler, reviewRepo, reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo }) };
 }
 
 export async function startServer(deviceProfilesPath) {

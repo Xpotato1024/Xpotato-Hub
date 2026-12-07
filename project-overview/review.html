@@ -69,6 +69,22 @@
         <strong class="lab-state" data-tone="warn">レビューポリシー未確認</strong>
         <p class="lab-agent-help">レビューポリシーは未確認です。レビュー判定は送信していません。</p>
       </div>
+      <section id="github-review-intake" hidden aria-labelledby="github-review-intake-title">
+        <h3 id="github-review-intake-title">Hub への修正メモ</h3>
+        <p class="lab-agent-help" id="github-review-intake-status" role="status"></p>
+        <form id="github-review-intake-form" class="lab-text">
+          <label for="github-review-intake-text">気になったこと</label>
+          <textarea id="github-review-intake-text" rows="3" maxlength="2000" required></textarea>
+          <button class="lab-action is-primary" type="submit">保存</button>
+        </form>
+        <p id="github-review-intake-original" hidden></p>
+        <details id="github-review-intake-fallback" class="lab-detail" hidden>
+          <summary>補足を待たずに送る</summary>
+          <p class="lab-agent-help">原文をこのタスクの次の試行へ渡します。</p>
+          <button class="lab-action" type="button" id="github-review-intake-direct">直接送出</button>
+        </details>
+        <button class="lab-action" type="button" id="github-review-intake-refresh" hidden>状態を更新</button>
+      </section>
     </section>
   </main>
   <noscript>レビューを表示するには JavaScript を有効にしてください。</noscript>

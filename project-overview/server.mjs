@@ -95,7 +95,7 @@ function pathFromTarget(target) {
   return pathname === "/" ? "/index.html" : pathname;
 }
 
-function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility) {
+export function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility, includeIntakeEvidence = false) {
   const credentials = githubCanaryOptions(env);
   if (env.HUB_GITHUB_LIVE_REVIEW_ENABLED !== "1" || !credentials.binding.enabled) return null;
   let reading = false;
@@ -119,9 +119,11 @@ function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVis
       return {status: result.status, number, title, repository: result.repositorySlug,
         installationId, repositoryId: result.repositoryId, ownerId, pullId,
         baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks,
-        ...(expectedVisibility !== undefined ? {pullState: result.pull.state,
+        ...(expectedVisibility !== undefined || includeIntakeEvidence ? {
+          pullState: result.pull.state, expiresAt: result.expiresAt} : {}),
+        ...(expectedVisibility !== undefined ? {
           ciTarget: result.pull.revision, testMerge: result.testMerge,
-          requiredChecks: result.requiredChecks, expiresAt: result.expiresAt} : {})};
+          requiredChecks: result.requiredChecks} : {})};
     } finally {
       reading = false;
     }
@@ -241,10 +243,10 @@ async function handleRequest(req, res, target, startedAt, clock, readReview) {
 
 export function createOverviewRequestHandler({
   clock = Date.now, env = process.env, fetchImpl, reviewRepo, expectedVisibility,
+  readReview = createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility),
 } = {}) {
   if (typeof clock !== "function") throw new TypeError("clock must be a function");
   const startedAt = clock();
-  const readReview = createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility);
   return (req, res, target = req.url) => handleRequest(req, res, target, startedAt, clock, readReview).catch(() => {
     if (res.headersSent || res.destroyed) {
       res.destroy();

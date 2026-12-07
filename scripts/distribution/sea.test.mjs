@@ -259,10 +259,13 @@ test('SEA executable mounts task-scoped GitHub review only for a trusted reposit
     const html = await page.text();
     assert.match(html, /id="github-review"/);
     assert.match(html, /レビューポリシーは未確認です。レビュー判定は送信していません。/);
-    assert.doesNotMatch(html, /<form\b/i);
-    const buttons = html.match(/<button\b[^>]*>/gi) ?? [];
-    assert.equal(buttons.length, 1);
-    assert.match(buttons[0], /\bid="github-review-files-button"/);
+    assert.match(html, /\bid="github-review-files-button"/);
+    assert.match(html, /\bid="github-review-intake" hidden\b/);
+    for (const route of ['intake', 'intake-operator']) {
+      const disabled = await request('/local-review/api/' + route, { method: 'POST' });
+      assert.equal(disabled.status, 405);
+      await disabled.text();
+    }
 
     for (const [asset, type] of [
       ['review.mjs', /javascript/],
