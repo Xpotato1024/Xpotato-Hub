@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
+import { readRunnerSnapshot } from './runner-management.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -11,7 +12,7 @@ const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', reposit
 
 const reviewMount = '/local-review';
 
-export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo } = {}) {
+export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo, runnerSnapshotPath } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   let writing = false;
   return http.createServer(async (req, res) => {
@@ -48,7 +49,25 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
         return await reviewHandler(req, res, target);
       }
       const url = new URL(req.url, `http://${host}`);
+      if (['/management', '/management.mjs', '/api/local/runner-management'].includes(url.pathname)) {
+        if (req.url !== url.pathname) return reply(404, '{"error":"見つかりません"}');
+        if (!['GET', 'HEAD'].includes(req.method)) {
+          res.setHeader('Allow', 'GET, HEAD');
+          return reply(405, '{"error":"不正なmethod"}');
+        }
+        if ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
+          || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))) {
+          return reply(403, '{"error":"別originからのアクセスはできません"}');
+        }
+        if (url.pathname === '/api/local/runner-management') {
+          return reply(200, req.method === 'HEAD' ? '' : JSON.stringify(await readRunnerSnapshot(runnerSnapshotPath)));
+        }
+        const [filename, type] = url.pathname === '/management'
+          ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];
+        return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, filename)), `${type}; charset=utf-8`);
+      }
       if (url.pathname === '/api/tasks' && req.method === 'GET') {
+        res.setHeader('X-Hub-Local-Management', 'available');
         const data = await loadData(dataPath);
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
         return reply(200, JSON.stringify(data));
@@ -83,7 +102,9 @@ export async function startServer() {
   const port = Number(process.env.PORT || 4317);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
   await loadData(defaultDataPath);
-  const server = createServer(defaultDataPath, await loadLocalReviewOptions());
+  const server = createServer(defaultDataPath, {
+    ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+  });
   server.listen(port, '127.0.0.1', () => console.log(`Task desk: http://localhost:${port} (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });
 }

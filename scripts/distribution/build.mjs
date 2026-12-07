@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 const assets = [
   'apps/local-hub/server.mjs',
+  'apps/local-hub/runner-management.mjs',
+  'apps/local-runner/protocol.mjs',
   'apps/local-hub/storage/store.mjs',
   'apps/local-hub/domain/workflow.mjs',
   'apps/local-hub/mcp/stdio-readonly.mjs',
@@ -14,6 +16,8 @@ const assets = [
   'apps/local-hub/mcp/events.mjs',
   'apps/local-hub/mcp/delegation-contract.mjs',
   'public/index.html',
+  'public/management.html',
+  'public/management.mjs',
   'public/app.mjs',
   'public/model.mjs',
   'public/style.css',

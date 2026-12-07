@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>端末・作業管理 | Xpotato-Hub</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/management.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">本文へ移動</a>
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="/#focus">Xpotato-Hub</a>
+      <span class="access">localhost・閲覧専用</span>
+    </div>
+  </header>
+  <div class="shell management-layout">
+    <nav class="management-nav" aria-label="管理メニュー">
+      <a href="/management" aria-current="page">端末・作業管理</a>
+      <a href="/#focus">タスク画面へ戻る</a>
+    </nav>
+    <main id="main-content" tabindex="-1">
+      <h1>端末・作業管理</h1>
+      <p class="muted">Runner 実証（パイロット）の保存記録です。記録が古い場合があります。オンライン状態、最終接触、IP、機器構成、エージェントのモデルは未確認です。</p>
+      <button id="management-reload" class="dads-button" data-type="outline" data-size="md" type="button">再読込</button>
+      <p id="management-status" role="status">実証台帳を読み込んでいます…</p>
+      <div id="management-endpoints"></div>
+    </main>
+  </div>
+</body>
+</html>

@@ -15,6 +15,7 @@ ADR は判断の背景、採用した方法、代替案や制約を残す文書�
 | [ADR-0109](ADR-0109-ci-evidence.md) | リビジョン別 CI 証跡と対応着手 | 合成データで採用。実接続は検討段階 |
 | [ADR-0110](ADR-0110-local-hub-layout.md) | ローカル Hub のソース配置 | 提案。この PR でのローカル Hub のソース配置（未マージ） |
 | [ADR-0111](ADR-0111-windows-user-installation.md) | Windows のユーザー単位インストールと配布ライセンス | 提案。Hub 本体の MIT とプログラム／データの分離 |
+| [ADR-0112](ADR-0112-local-runner-management.md) | ローカル Hub の端末・作業管理 | 提案。Runner 実証台帳の読み取り専用表示 |
 
 ## 採番と状態
 

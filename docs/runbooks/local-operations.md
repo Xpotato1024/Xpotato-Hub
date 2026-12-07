@@ -27,6 +27,8 @@ powershell -NoProfile -File scripts/run.ps1 start
 
 ## 稼働確認と停止
 
+localhost のヘッダーにある「端末・作業管理」では、明示的に設定した Runner 実証台帳のコピーを閲覧できます。[端末・作業管理](runner-management.md)
+
 ```powershell
 powershell -NoProfile -File scripts/run.ps1 status
 ```

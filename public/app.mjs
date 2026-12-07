@@ -180,7 +180,16 @@ function updateDataInfo() {
 }
 async function load() {
   $('#reload').disabled=true;
-  try { const response=await fetch('/api/tasks');if(!response.ok)throw Error((await response.json()).error);rememberPosition();state.readOnly=response.headers.get('x-task-desk-access')==='read-only';state.data=await response.json();state.reviewRepo=response.headers.get('X-Hub-Local-Review-Repo');state.loadedAt=new Date().toISOString();state.failed=false;$('#notice').hidden=true;updateDataInfo();renderScreen(!!state.route); }
+  try {
+    const response=await fetch('/api/tasks');
+    const managementLink = $('#management-link');
+    if (managementLink) {
+      managementLink.hidden = response.headers.get('X-Hub-Local-Management') !== 'available'
+        || response.headers.get('X-Task-Desk-Access') === 'read-only';
+    }
+    if(!response.ok)throw Error((await response.json()).error);
+    rememberPosition();state.readOnly=response.headers.get('x-task-desk-access')==='read-only';state.data=await response.json();state.reviewRepo=response.headers.get('X-Hub-Local-Review-Repo');state.loadedAt=new Date().toISOString();state.failed=false;$('#notice').hidden=true;updateDataInfo();renderScreen(!!state.route);
+  }
   catch(error){state.failed=true;$('#notice').textContent=`読込失敗：${error.message}。${state.data?'前回の表示を残しています。最新情報として扱わず、再読込してください。':'再読込してください。'}`;$('#notice').hidden=false;}
   finally{$('#reload').disabled=false;}
 }

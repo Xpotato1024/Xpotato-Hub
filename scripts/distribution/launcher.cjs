@@ -101,7 +101,9 @@ async function main(args) {
     if (shutdown.signal.aborted) return;
 
     error = 'Could not serve the application on the requested loopback port.';
-    const server = createServer(dataPath, reviewOptions);
+    const server = createServer(dataPath, {
+      ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+    });
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.once('close', resolve);
