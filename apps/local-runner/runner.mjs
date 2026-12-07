@@ -51,6 +51,10 @@ export async function launchCodex(config, task, signal, allocation) {
     return { status: 'launch-failed' };
   }
   const invocation = codexInvocation(config, cwd, task);
+  return runCodex(invocation, signal, output => parseOutput(output, task.brief));
+}
+
+export function runCodex(invocation, signal, parse) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ status: 'worker-failed' });
@@ -91,7 +95,13 @@ export async function launchCodex(config, task, signal, allocation) {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', stop);
       if (failure || code !== 0) resolve({ status: failure ?? 'worker-failed' });
-      else resolve(parseOutput(Buffer.concat(chunks).toString('utf8'), task.brief));
+      else {
+        try {
+          resolve(parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          resolve({ status: 'invalid-output' });
+        }
+      }
     });
     child.stdin.end(invocation.input, 'utf8');
   });

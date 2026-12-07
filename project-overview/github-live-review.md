@@ -92,7 +92,7 @@ CI と変更ファイルの取得では、PR の読み取り前と取得後に�
 
 `running`、`pending-verification`、`needs-reconciliation` が残っている間は新しい開始を止めます。開始応答を失った場合は `observe-correction` で照合します。プロセスの停止と checkout を運用者が確認した後、同じ識別子の `abandon-correction` で試行を終了できます。Hub は checkout の復元を行いません。旧プロファイルの開始中の記録がある場合は、切り替え前に旧版で照合を済ませます。
 
-Hub が実行するのは固定引数の読み取り専用 Git と組み込みのバイト検査です。送出本文からコマンドや検査結果を受け付けません。デーモン、自動起動、Runner の自動配布や結果回収、GitHub への書き込みは対象外です。次に Runner へ統合する場合は、実効隔離を確認した起動と、ワーカーから独立した検証器による測定結果の回収を Runner の claim/start/result に接続します。
+Hub が実行するのは固定引数の読み取り専用 Git と組み込みのバイト検査です。送出本文からコマンドや検査結果を受け付けません。デーモン、自動起動、Runner の自動配布や結果回収、GitHub への書き込みは対象外です。[登録済み Runner の opt-in 試験](../apps/local-runner/README.md#登録済み-runner-に修正を引き渡す契約の試験)では、開始直前の公開 PR 再照合、MXC 上の実編集、独立測定と結果再送を確認できます。レビュー受付台帳から試験用キューへの送出と完了の連携は後続です。
 
 実ファイルと Git diff の回帰試験は `HUB_GIT_TEST_EXE` に対応する Git の絶対パスを設定し、`node --test apps/local-hub/correction-revision.test.mjs apps/local-hub/review-intake.test.mjs` で実行します。
 

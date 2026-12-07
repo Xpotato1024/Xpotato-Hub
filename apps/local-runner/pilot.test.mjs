@@ -19,6 +19,7 @@ import { PROFILE, sumBrief } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE, gitScope } from './git-contract.mjs';
 import { createSupervisedCorrection } from '../local-hub/supervised-correction.mjs';
+import { createPublicCorrectionCheck, createRegisteredCorrection } from './registered-correction.mjs';
 
 const briefA = sumBrief('17, 25');
 const briefB = sumBrief('101, -9, 8');
@@ -29,6 +30,9 @@ const gitOpenSsl = 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe';
 const openssl = process.env.HUB_PILOT_OPENSSL || (existsSync(gitOpenSsl) ? gitOpenSsl : 'openssl');
 const opensslAvailable = spawnSync(openssl, ['version'], { stdio: 'ignore' }).status === 0;
 const fixtureGit = process.env.HUB_GIT_TEST_EXE;
+const nativeCodex = process.env.HUB_REGISTERED_CORRECTION_CODEX;
+const publicFixture = 'Xpotato1024/hub-github-fixture';
+const publicHead = '0e8c0a9c01d22e3c69f501977006fd81e2fe2e15';
 
 function certificate() {
   const proc = spawnSync(openssl, ['req', '-x509', '-newkey', 'ec',
@@ -61,14 +65,18 @@ function memoryAgent(server) {
 }
 
 test('registered correction release and receipt survive restart over loopback mTLS', {
-  skip: (!opensslAvailable || !durableRoot || !fixtureGit) && 'requires OpenSSL, native Git and a registered disposable root',
+  skip: (!nativeCodex && (!opensslAvailable || !durableRoot || !fixtureGit)) &&
+    'requires OpenSSL, native Git and a registered disposable root',
 }, async (t) => {
+  assert.ok(opensslAvailable && durableRoot && fixtureGit);
   assert.ok(isAbsolute(durableRoot));
   const dir = await mkdtemp(join(await realpath(durableRoot), 'correction-pilot-'));
   const path = join(dir, 'hub.sqlite');
   const outboxPath = join(dir, 'runner.sqlite');
   let now = Date.now();
-  let hub = openHub(path, () => now);
+  let advance = false;
+  const clock = () => nativeCodex && !advance ? Date.now() : now;
+  let hub = openHub(path, clock);
   let outbox = openOutbox(outboxPath);
   let server;
   t.after(async () => {
@@ -83,28 +91,40 @@ test('registered correction release and receipt survive restart over loopback mT
   const git = async (...args) => (await promisify(execFile)(fixtureGit, ['-c', 'core.hooksPath=/dev/null', ...args], {
     cwd: checkout, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:systemroot|windir|temp|tmp)$/iu.test(key))),
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' },
+      GIT_ALLOW_PROTOCOL: nativeCodex ? 'https' : '', GIT_TERMINAL_PROMPT: '0' },
   })).stdout.trim();
   await git('init', '--template=');
   await git('config', '--local', 'core.autocrlf', 'false');
-  const file = 'marker.txt';
+  const file = nativeCodex ? 'integration-marker.txt' : 'marker.txt';
   const marker = join(checkout, file);
   const expected = Buffer.from('review-ready\noperator-supervised\n');
   const expectedSha256 = createHash('sha256').update(expected).digest('hex');
-  await writeFile(marker, 'review-ready\n');
-  await git('add', '--', file);
-  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
-    'commit', '-m', 'Synthetic reviewed HEAD');
+  if (nativeCodex) {
+    await git('fetch', '--depth=1', '--no-tags', `https://github.com/${publicFixture}.git`, 'refs/pull/1/head');
+    await git('checkout', '--detach', publicHead);
+    assert.equal(await readFile(marker, 'utf8'), 'review-ready\n');
+  } else {
+    await writeFile(marker, 'review-ready\n');
+    await git('add', '--', file);
+    await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+      'commit', '-m', 'Synthetic reviewed HEAD');
+  }
   const headSha = await git('rev-parse', '--verify', 'HEAD');
-  const repositoryId = '123';
+  const repositoryId = nativeCodex ? '1486670186' : '123';
   const inspection = createSupervisedCorrection({ checkout, executable: fixtureGit, repositoryId, file, expectedSha256 });
   const tls = certificate();
   const runner = certificate();
   const another = certificate();
   let currentHead = null;
+  let afterCheck;
+  const observePublic = nativeCodex && createPublicCorrectionCheck(publicFixture);
   now = Date.now();
   const listen = async (enabled) => {
-    server = createRunnerServer(hub, tls, { checkCorrection: enabled ? async (release) => release.headSha === currentHead : undefined });
+    server = createRunnerServer(hub, tls, { checkCorrection: enabled ? async (release) => {
+      const matches = release.headSha === currentHead && (!observePublic || await observePublic(release));
+      afterCheck?.();
+      return matches;
+    } : undefined });
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
@@ -120,8 +140,8 @@ test('registered correction release and receipt survive restart over loopback mT
   hub.approve('another-runner', new X509Certificate(another.cert).fingerprint256);
 
   const release = { runner: 'correction-runner', fingerprint, repoId: 'fixture', taskId: 'review-1',
-    attemptId: `correction:${'a'.repeat(64)}`, repositoryId, prId: '456', number: 1, headSha,
-    file, expectedBytes: expected.length, expectedSha256, releasedAt: now, expiresAt: now + 10000 };
+    attemptId: `correction:${'a'.repeat(64)}`, repositoryId, prId: nativeCodex ? '5686533516' : '456', number: 1, headSha,
+    file, expectedBytes: expected.length, expectedSha256, releasedAt: now, expiresAt: now + (nativeCodex ? 240000 : 10000) };
   const claim = { correctionProfile: CORRECTION_PROFILE };
   assert.equal(await send('claim', claim), null);
   assert.throws(() => hub.releaseCorrection('correction-work', release), { status: 403 });
@@ -144,7 +164,7 @@ test('registered correction release and receipt survive restart over loopback mT
 
   await new Promise((resolve) => server.close(resolve));
   hub.close();
-  hub = openHub(path, () => now);
+  hub = openHub(path, clock);
   send = await listen(false);
   await assert.rejects(send('claim', claim), { status: 403 });
   await assert.rejects(send('start', pair), { status: 403 });
@@ -157,12 +177,24 @@ test('registered correction release and receipt survive restart over loopback mT
   assert.equal(await inspection.prepare({ headSha: '0'.repeat(40) }), null);
   let result;
   let completions = 0;
+  const workerTemp = join(dir, 'worker-temp');
+  if (nativeCodex) await mkdir(workerTemp);
+  const native = nativeCodex && createRegisteredCorrection({
+    workId: pair.workId, release, checkout, git: fixtureGit, codex: nativeCodex,
+    codexHome: process.env.HUB_REGISTERED_CORRECTION_CODEX_HOME, temp: workerTemp,
+    mxcConfirmed: process.env.HUB_REGISTERED_CORRECTION_MXC_CONFIRMED === '1',
+    before: 'review-ready\n', after: expected.toString('utf8'),
+  });
   const correction = {
-    workId: pair.workId, release, prepare: inspection.prepare,
-    async complete(binding, preEdit) {
+    workId: pair.workId, release, prepare: native ? native.prepare : inspection.prepare,
+    async complete(binding, preEdit, signal) {
       completions++;
       assert.equal(preEdit.preEditHeadSha, headSha);
       await assert.rejects(send('start', pair), { status: 409 });
+      if (native) {
+        result = await native.complete(binding, preEdit, signal);
+        return result;
+      }
       // Stand-in editor. Git and byte measurements run independently of the editor.
       await writeFile(marker, 'wrong bytes\n');
       assert.equal(await inspection.verify(binding, preEdit), null);
@@ -180,13 +212,17 @@ test('registered correction release and receipt survive restart over loopback mT
     },
   };
   const noPilot = () => assert.fail('correction must not fall back to the arithmetic launcher');
-  const clock = () => now;
   await assert.rejects(runOnce(send, outbox, noPilot, { clock, correction: { ...correction,
     release: { ...release, headSha: '0'.repeat(40) } } }), { status: 403 });
   assert.equal(hub.inspect().tasks[0].startedAt, null);
   await assert.rejects(runOnce(async (action, body) => {
     if (action !== 'result') return send(action, body);
-    assert.ok(result);
+    assert.equal(body.result.status, 'verified', 'edit must independently verify before accepting its result');
+    assert.deepEqual(body.result, result);
+    if (native) {
+      await git('diff', '--check');
+      t.diagnostic(`native checkout verified: HEAD ${result.headSha}; file SHA-256 ${result.fileSha256}; diff SHA-256 ${result.diffSha256}`);
+    }
     await assert.rejects(send('result', body, another), { status: 404 });
     for (const bad of [{ headSha: '4'.repeat(40) }, { fileBytes: 1 }, { fileSha256: '4'.repeat(64) },
       { changedPaths: [release.file, 'other.txt'] }, { diffSha256: 'bad' }]) {
@@ -204,12 +240,51 @@ test('registered correction release and receipt survive restart over loopback mT
   const expiring = { ...release, attemptId: `correction:${'b'.repeat(64)}` };
   hub.releaseCorrection('expiring-work', expiring);
   const expired = await send('claim', claim);
-  now = expiring.expiresAt;
+  afterCheck = () => { advance = true; now = expiring.expiresAt; };
   await assert.rejects(send('start', { workId: expired.workId, attemptId: expired.attemptId }), (error) => {
     assert.equal(error.receipt?.status, 'expired-unstarted');
     return true;
   });
   assert.equal(await send('claim', claim), null);
+
+  const newAssignment = async (workId, digit) => {
+    const releasedAt = clock();
+    hub.releaseCorrection(workId, { ...release, attemptId: `correction:${digit.repeat(64)}`,
+      releasedAt, expiresAt: releasedAt + 10000 });
+    const task = await send('claim', claim);
+    return { workId: task.workId, attemptId: task.attemptId };
+  };
+  const cancelled = await newAssignment('cancelled-work', 'c');
+  afterCheck = () => hub.reconcile(release.runner, cancelled.workId, cancelled.attemptId,
+    'not-started-confirmed', 'Operator cancelled before start');
+  await assert.rejects(send('start', cancelled), { status: 409, message: 'Assignment reconciled' });
+  assert.equal(hub.inspect().tasks.find(task => task.workId === cancelled.workId).startedAt, null);
+
+  const uncertain = await newAssignment('uncertain-work', 'e');
+  afterCheck = undefined;
+  const uncertainClaim = await send('claim', claim);
+  const neverLaunch = { workId: uncertain.workId, release: uncertainClaim.release,
+    prepare: async () => ({}), complete: () => assert.fail('Lost start acknowledgement must never launch') };
+  let starts = 0;
+  const loseStart = async (action, body) => {
+    const response = await send(action, body);
+    if (action !== 'start') return response;
+    starts++;
+    throw new Error('Lost start acknowledgement');
+  };
+  await assert.rejects(runOnce(loseStart, outbox, noPilot, { clock, correction: neverLaunch }),
+    { startUncertain: uncertain.workId });
+  outbox.close();
+  outbox = openOutbox(outboxPath);
+  assert.deepEqual(await runOnce(loseStart, outbox, noPilot, { clock, correction: neverLaunch }),
+    { state: 'start-uncertain', workId: uncertain.workId });
+  assert.equal(starts, 1);
+  hub.reconcile(release.runner, uncertain.workId, uncertain.attemptId, 'stopped-confirmed', 'No worker launched');
+
+  const revoked = await newAssignment('revoked-work', 'd');
+  afterCheck = () => hub.revoke(release.runner);
+  await assert.rejects(send('start', revoked), { status: 403 });
+  assert.equal(hub.inspect().tasks.find(task => task.workId === revoked.workId).startedAt, null);
 });
 
 test('Git profile crosses the certificate-authenticated transport with scoped metadata', {

@@ -232,7 +232,17 @@ $Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
 
 登録済みの試験用一時ルートを `HUB_PILOT_TEST_ROOT` に、ネイティブ Git の絶対パスを `HUB_GIT_TEST_EXE` に指定し、`node --test --test-name-pattern 'registered correction' apps/local-runner/pilot.test.mjs` を実行します。架空の専用 checkout を試験コードで編集し、[#98 の独立測定](../../project-overview/github-live-review.md#運用者が立ち会うローカル修正)を使って、対象 HEAD、変更パス、完成ファイルと差分の SHA-256 を確認します。mTLS の結果受理と、再起動後の受領確認の再送も検証します。
 
-現段階で試せるのはこの契約までです。レビュー受付台帳からのリリース、開始直前の PR 再照合、既存 Codex ランチャーへの接続と MXC 上の実編集は後続の統合に含みます。
+公開フィクスチャで実編集を試す場合は、同じ試験を次の設定で実行します。対象は [公開 PR #1](https://github.com/Xpotato1024/hub-github-fixture/pull/1) の固定 HEAD とルート直下の `integration-marker.txt` 一件です。運用者が承認済みの変更前後の文字列を試験に固定しています。
+
+1. 登録済みの一時ルート内に、試験専用の Codex ホームを用意し、公式 CLI の認証を済ませます。試験用ホームと checkout は別々のディレクトリに置きます。
+2. 同じ Windows アカウントで、公式 CLI による [MXC 互換性の確認](https://learn.chatgpt.com/docs/windows/windows-sandbox#mxc-compatibility)を実行し、`MXC_OK` と終了コード 0 を確認します。
+3. 既存の試験設定に加え、公式のネイティブ `codex.exe` の絶対パスを `HUB_REGISTERED_CORRECTION_CODEX`、試験専用ホームの絶対パスを `HUB_REGISTERED_CORRECTION_CODEX_HOME`、手順 2 の確認後に `HUB_REGISTERED_CORRECTION_MXC_CONFIRMED=1` を設定します。同じ `node --test --test-name-pattern 'registered correction' apps/local-runner/pilot.test.mjs` を実行します。
+
+試験は HTTPS で公開フィクスチャを読み取り、専用 checkout を作成します。mTLS の開始要求を受けた Hub は、公開 GitHub API で PR が開いていること、リポジトリ ID、PR 番号と ID、完全な HEAD を照合します。照合後に有効期限、証明書、grant、試行の状態を SQLite 上で再確認して開始を一度だけ記録します。応答を失った場合は開始を再要求せず、運用者が状態を照合します。
+
+Runner は MXC の `workspace-write` で公式 Codex を起動します。承認昇格、ツールのネットワーク、シェルを無効にし、Hub と GitHub の資格情報を子プロセスの環境に渡しません。Codex の完了イベントに加え、独立測定で HEAD、許可パス、バイト数、完成ファイルと差分の SHA-256 が確認できた場合にだけ検証済みの結果を返します。実編集に失敗すると試験は失敗します。
+
+この試験での人の許可は明示的な opt-in と固定のローカル承認で与えます。レビュー受付台帳の明示送出を `releaseCorrection` に接続し、同じレビュー試行の取消と独立した完了レシートを両方の台帳で照合する統合は残っています。通常の Hub と Runner CLI では、この試験モードは無効です。
 
 ## 自動試験と配布候補
 
