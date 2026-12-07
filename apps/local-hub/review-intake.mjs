@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
 import { applyCorrection } from '../review-acceptance-fixture/correction-queue.mjs';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
@@ -20,6 +21,7 @@ const text = (value, limit) => typeof value === 'string' && value.length <= limi
 const hasKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const fail = (status, code) => Object.assign(new Error(code), { status });
+const reviewUnavailable = retryable => Object.assign(fail(503, 'review-unavailable'), { retryable });
 
 export function initReviewIntake(path) {
   if (!isAbsolute(path)) throw new Error('absolute database path required');
@@ -60,10 +62,11 @@ const operatorOperations = {
   'observe-correction': ['scopeId', 'attemptId'], 'abandon-correction': ['scopeId', 'attemptId'],
 };
 const storedOperations = new Set(['finish-correction', 'observe-correction', 'abandon-correction']);
+const canFinish = status => status === 'running' || status === 'pending-verification';
 
 function correctionEpoch(db) {
   const { started, busy } = db.prepare(`SELECT count(json_extract(attempt, '$.startedAt')) AS started,
-    count(CASE WHEN json_extract(attempt, '$.status') IN ('running', 'needs-reconciliation') THEN 1 END) AS busy
+    count(CASE WHEN json_extract(attempt, '$.status') IN ('running', 'pending-verification', 'needs-reconciliation') THEN 1 END) AS busy
     FROM intake`).get();
   if (busy) throw fail(409, 'correction-reconciliation-required');
   return started;
@@ -208,23 +211,28 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
       attempt = { ...attempt, start: measurement, status: 'running',
         startedAt: now, claimReceipt: claim.record.receipt };
       saveAttempt();
-    } else if (operation === 'finish-correction' && attempt.status === 'running') {
-      const { evidence, fresh } = result;
-      if (evidence && (evidence.profile !== attempt.profile || !sameCorrectionBinding(binding, evidence.binding))) {
-        throw fail(409, 'stale-attempt');
-      }
-      if (evidence && fresh?.(now)) {
+    } else if (operation === 'finish-correction' && canFinish(attempt.status)) {
+      const { evidence, fresh, expiresAt, retryable } = result;
+      const { unpromotedEvidence, ...assigned } = attempt;
+      const verified = evidence?.profile === attempt.profile && sameCorrectionBinding(binding, evidence.binding) &&
+        (attempt.status === 'running' || isDeepStrictEqual(evidence, unpromotedEvidence));
+      if (verified && fresh?.(now)) {
         acknowledge();
-        attempt = { ...attempt, status: 'completed', receipt: { ...evidence, completedAt: now,
+        delete assigned.reason;
+        attempt = { ...assigned, status: 'completed', receipt: { ...evidence, completedAt: now,
           acknowledgement: entry.acknowledgementReceipt } };
+      } else if (verified && (retryable || now >= expiresAt)) {
+        attempt = { ...assigned, status: 'pending-verification',
+          reason: 'post-edit-review-unavailable', unpromotedEvidence: evidence };
       } else {
-        attempt = { ...attempt, status: 'needs-reconciliation',
-          reason: evidence ? 'post-edit-review-unavailable' : 'post-edit-verification',
-          ...(evidence ? { unpromotedEvidence: evidence } : {}) };
+        const historical = unpromotedEvidence ?? (verified ? evidence : null);
+        attempt = { ...assigned, status: 'needs-reconciliation',
+          reason: verified ? 'post-edit-review-rejected' : 'post-edit-verification',
+          ...(historical ? { unpromotedEvidence: historical } : {}) };
       }
       saveAttempt();
     } else if (operation === 'abandon-correction' &&
-        ['running', 'needs-reconciliation'].includes(attempt.status)) {
+        (canFinish(attempt.status) || attempt.status === 'needs-reconciliation')) {
       attempt = { ...attempt, status: 'abandoned', abandonedAt: now };
       saveAttempt();
     }
@@ -279,23 +287,32 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       const supplement = body.operation === 'supplement' ? supplementOf(body.supplement) : undefined;
       if (body.taskId !== taskId) throw fail(404, 'task-unavailable');
       const findTask = async () => (await readTasks()).tasks.find(task => task.id === taskId);
-      const observe = async () => {
+      const observe = async expected => {
         const task = await findTask();
         const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
         if (number === null) throw fail(404, 'task-unavailable');
-        const observed = await readReview(number);
-        if (!['observed', 'no-checks'].includes(observed?.status)) throw fail(503, 'review-unavailable');
+        if (expected && (number !== expected.number || `project:${digest(task.project)}` !== expected.projectId)) {
+          throw fail(409, 'stale-review');
+        }
+        const observed = await readReview(number, undefined, expected);
         const latest = await findTask();
+        if (latest?.sourceUrl !== task.sourceUrl || latest.project !== task.project) throw fail(409, 'stale-review');
+        if (!['observed', 'no-checks'].includes(observed?.status)) {
+          throw reviewUnavailable(observed?.status === 'unavailable' && observed.retryable === true);
+        }
         if (observed.pullState !== 'open' || observed.repository !== reviewRepo || observed.number !== number ||
             ![observed.repositoryId, observed.installationId, observed.ownerId, observed.pullId].every(id =>
               (typeof id === 'number' || typeof id === 'string') && /^[1-9][0-9]{0,19}$/.test(String(id))) ||
-            observed.baseSha !== body.baseSha || observed.headSha !== body.headSha ||
-            latest?.sourceUrl !== task.sourceUrl || latest.project !== task.project) throw fail(409, 'stale-review');
+            observed.baseSha !== body.baseSha || observed.headSha !== body.headSha) throw fail(409, 'stale-review');
         const scope = targetFor(latest, observed);
         if (body.operation !== 'inspect' && body.scopeId !== scope.scopeId) throw fail(409, 'stale-review');
-        const fresh = now => observed.observedAt <= now && now < observed.expiresAt;
-        if (!fresh(clock())) throw fail(503, 'review-unavailable');
-        return { scope, fresh, expiresAt: observed.expiresAt };
+        const { observedAt, expiresAt } = observed;
+        const now = clock();
+        if (!Number.isSafeInteger(observedAt) || !Number.isSafeInteger(expiresAt) ||
+            observedAt > now || expiresAt <= observedAt) throw reviewUnavailable(false);
+        const fresh = at => observedAt <= at && at < expiresAt;
+        if (!fresh(now)) throw reviewUnavailable(true);
+        return { scope, fresh, expiresAt };
       };
       if (storedOperations.has(body.operation)) {
         const stored = withLedger(path, db => {
@@ -307,17 +324,31 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           return transact(db, scope, { ...body, operation: 'observe-correction' }, undefined, true, correction, clock());
         });
         let result;
-        if (body.operation === 'finish-correction' && stored.attempt.status === 'running') {
-          const evidence = await correction.verify(stored.attempt.binding, stored.attempt.start);
-          let fresh;
+        if (body.operation === 'finish-correction' && canFinish(stored.attempt.status)) {
+          const measure = () => correction.verify(stored.attempt.binding, stored.attempt.start);
+          let evidence;
+          let observed;
+          let retryable;
+          try {
+            evidence = await measure();
+          } catch {
+            // A failed local verification cannot be retried as an App outage.
+          }
           if (evidence) {
             try {
-              ({ fresh } = await observe());
-            } catch {
-              // Keep historical evidence without acknowledging a stale revision.
+              observed = await observe(stored.scope);
+            } catch (error) {
+              retryable = error.retryable === true;
+            }
+            if (observed) {
+              try {
+                if (!isDeepStrictEqual(evidence, await measure())) evidence = null;
+              } catch {
+                evidence = null;
+              }
             }
           }
-          result = { evidence, fresh };
+          result = { evidence, fresh: observed?.fresh, expiresAt: observed?.expiresAt, retryable };
         }
         const view = body.operation === 'observe-correction' || (body.operation === 'finish-correction' && !result)
           ? stored

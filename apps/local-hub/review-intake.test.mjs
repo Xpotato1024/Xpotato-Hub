@@ -343,7 +343,8 @@ test('explicit finish retries an unavailable App on the same attempt and only ac
     f.onObserve(undefined);
     const peer = await f.startPeer();
     assert.equal((await f.call('run', {}, peer)).body.error, 'supervised-correction-required');
-    assert.equal((await f.call('start-correction', { attemptId })).body.handoff, undefined);
+    assert.deepEqual(await f.call('start-correction', { attemptId }),
+      { status: 409, body: { error: 'correction-reconciliation-required' } });
     let reads = 0;
     f.onObserve(() => { reads++; });
     assert.deepEqual((await f.call('observe-correction', { attemptId })).body, pending.body);
@@ -364,7 +365,8 @@ test('explicit finish retries an unavailable App on the same attempt and only ac
     assert.equal(reads, 1);
   });
 
-for (const variant of ['moved PR', 'closed PR', 'different PR ID', 'permission', 'invalid App evidence', 'changed checkout']) {
+for (const variant of ['moved PR', 'closed PR', 'different PR ID', 'moved base', 'permission', 'invalid App evidence',
+  'changed checkout', 'edit during lookup']) {
   test(`pending correction becomes permanently non-promotable after ${variant}`, gitRequired, async t => {
     const f = await correctionFixture(t, { app: true });
     const { body: { attempt: { attemptId } } } = await f.release();
@@ -378,14 +380,20 @@ for (const variant of ['moved PR', 'closed PR', 'different PR ID', 'permission',
     if (variant === 'moved PR') f.observation.headSha = 'd'.repeat(40);
     if (variant === 'closed PR') f.observation.pullState = 'closed';
     if (variant === 'different PR ID') f.observation.pullId++;
+    if (variant === 'moved base') f.observation.baseSha = 'e'.repeat(40);
     if (variant === 'permission') f.failApp(() => 403);
     if (variant === 'invalid App evidence') f.observation.baseSha = 'invalid';
     if (variant === 'changed checkout') await writeFile(f.path, 'Different bytes\n');
+    if (variant === 'edit during lookup') {
+      f.failApp(undefined);
+      f.onObserve(async () => { await writeFile(f.path, 'Different bytes\n'); });
+    }
     const historical = await finish();
     assert.equal(historical.body.attempt.status, 'needs-reconciliation');
     assert.equal(historical.body.attempt.receipt, undefined);
     Object.assign(f.observation, original);
     f.failApp(undefined);
+    f.onObserve(undefined);
     await writeFile(f.path, correctedText);
     assert.deepEqual(await finish(), historical);
   });

@@ -201,15 +201,21 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
     const url = new URL(path, ORIGIN);
     if (query) url.search = new URLSearchParams(query);
     requireEvidence(url.origin === ORIGIN && !url.username && !url.password, "provider-error");
-    const response = await fetchImpl(url, {method: "GET", redirect: "error", cache: "no-store", signal,
-      headers: {Accept: "application/vnd.github+json", Authorization: "Bearer " + token,
-        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Xpotato-Hub-CI-Canary"}});
-    if (response.status !== 200 || response.redirected) {
-      await response.body?.cancel();
-      throw new ProbeError("provider-error", response.status, operation);
+    try {
+      const response = await fetchImpl(url, {method: "GET", redirect: "error", cache: "no-store", signal,
+        headers: {Accept: "application/vnd.github+json", Authorization: "Bearer " + token,
+          "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Xpotato-Hub-CI-Canary"}});
+      if (response.status !== 200 || response.redirected) {
+        await response.body?.cancel().catch(() => {});
+        throw new ProbeError(response.redirected ? "unexpected-redirect" : "provider-error", response.status, operation);
+      }
+      const body = bounded ? await readBoundedJSON(response) : await response.json();
+      return {body, headers: response.headers};
+    } catch (error) {
+      if (error instanceof DOMException && (error.name === "TimeoutError" ||
+        (error.name === "AbortError" && signal.aborted))) throw new ProbeError("provider-timeout");
+      throw error;
     }
-    const body = bounded ? await readBoundedJSON(response) : await response.json();
-    return {body, headers: response.headers};
   };
 
   // Keep resource requests on the immutable repo ID even if a slug is renamed or reused.
@@ -238,7 +244,8 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
   const validUntil = Math.min(startedAt + FRESHNESS_MS, expiresAt);
   const verifyFreshness = () => {
     const finishedAt = now();
-    requireEvidence(finishedAt >= startedAt && finishedAt < validUntil, "observation-stale");
+    requireEvidence(finishedAt >= startedAt, "invalid-observation-time");
+    requireEvidence(finishedAt < validUntil, "observation-stale");
   };
   return {approved, token, startedAt, validUntil, get, repoPath, pullPath, verifyBinding, verifyPull, verifyFreshness};
 }
@@ -321,17 +328,30 @@ function summarizeRequiredPolicy(policy, current, checks, statuses) {
 
 export async function probeGitHubCI(options) {
   const smoke = options.expectedVisibility !== undefined;
+  const expected = options.expectedReview;
   const result = {source: "github-app", status: "uncertain", reason: null, repositoryId: null,
     pull: null, observedAt: null, expiresAt: null, checkRuns: [], commitStatuses: [],
     requiredChecks: "unknown", testMerge: "not-collected", mergeQueue: "not-collected",
     progress: null, etaMinutes: null, mergeAuthorized: false};
 
   try {
+    if (expected) {
+      const {binding, pr, expectedRepositorySlug} = options;
+      requireEvidence(expected.number === pr && expected.repository === expectedRepositorySlug &&
+        expected.repositoryId === String(binding.repositoryId) && expected.installationId === String(binding.installationId) &&
+        expected.ownerId === String(binding.ownerId), "bounds-mismatch");
+    }
     const {approved: {repositoryId}, token, startedAt, validUntil, get, repoPath,
       verifyBinding, verifyPull, verifyFreshness} = await openGitHubRead(options,
       {bounded: smoke});
+    const readCurrentPull = async () => {
+      const {pull} = await verifyPull();
+      if (expected) requireEvidence(pull.title && pull.state === "open" && String(pull.pullId) === expected.prId &&
+        pull.baseSha === expected.baseSha && pull.headSha === expected.headSha, "stale-revision");
+      return pull;
+    };
     const repositorySlug = await verifyBinding();
-    const {pull} = await verifyPull();
+    const pull = await readCurrentPull();
     const policy = smoke ? await readRequiredPolicy(get, repositorySlug, pull) : null;
     const commitPath = repoPath + "/commits/" + pull.headSha;
     const {body: suites} = await get(commitPath + "/check-suites", {per_page: "1"}, "check-suites");
@@ -342,13 +362,6 @@ export async function probeGitHubCI(options) {
     "incomplete-pagination");
     const checks = await readPages(get, commitPath + "/check-runs",
       {key: "check_runs", filter: "all", operation: "check-runs"});
-    const statuses = await readPages(get, commitPath + "/statuses", {operation: "commit-statuses"});
-    const currentPolicy = policy && await readRequiredPolicy(get, repositorySlug, pull);
-    const {pull: current} = await verifyPull();
-    requireEvidence(pull.title === current.title && Object.keys(pull).every(key => pull[key] === current[key]),
-      "pull-changed");
-    requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
-    verifyFreshness();
     const checkRuns = checks.map(row => {
       if (policy) requireEvidence(row.head_sha === pull.headSha, "stale-ci");
       requireEvidence(row.head_sha === pull.headSha && id(row.app?.id) &&
@@ -357,10 +370,17 @@ export async function probeGitHubCI(options) {
       return {id: row.id, appId: row.app.id, name: publicName(row.name, token),
         state: row.status, conclusion: row.conclusion};
     });
+    const statuses = await readPages(get, commitPath + "/statuses", {operation: "commit-statuses"});
     const commitStatuses = statuses.map(row => {
       requireEvidence(id(row.creator?.id) && STATUS_STATES.includes(row.state), "invalid-inventory");
       return {id: row.id, creatorId: row.creator.id, context: publicName(row.context, token), state: row.state};
     });
+    const currentPolicy = policy && await readRequiredPolicy(get, repositorySlug, pull);
+    const current = await readCurrentPull();
+    requireEvidence(pull.title === current.title && Object.keys(pull).every(key => pull[key] === current[key]),
+      "pull-changed");
+    requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
+    verifyFreshness();
     return {...result, repositoryId,
       ...(repositorySlug && !repositorySlug.includes(token) ? {repositorySlug} : {}),
       pull: {...pull, headRef: publicName(pull.headRef, token), baseRef: publicName(pull.baseRef, token),
@@ -371,6 +391,9 @@ export async function probeGitHubCI(options) {
   } catch (error) {
     const reason = error instanceof ProbeError ? error.message : "provider-error";
     return {...result, reason, status: reason === "observation-stale" ? "stale" : "uncertain",
+      ...(expected && (reason === "observation-stale" || reason === "provider-timeout" ||
+        (error instanceof ProbeError && reason === "provider-error" && error.httpStatus === 503)) ?
+        {retryable: true} : {}),
       ...(smoke && error instanceof ProbeError && error.httpStatus ?
         {httpStatus: error.httpStatus, operation: error.operation} : {})};
   }
