@@ -33,8 +33,11 @@ function localSourceCatalog(tasks) {
   };
 }
 
-export function createServer(dataPath = defaultDataPath, { reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath } = {}) {
+export function createServer(dataPath = defaultDataPath, {
+  reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, readOnlyData,
+} = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
+  const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
   let writing = false;
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
@@ -43,6 +46,10 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
+    if (readOnlyData !== undefined && !((req.method === 'GET' && req.url === '/api/tasks') ||
+      (['GET', 'HEAD'].includes(req.method) && req.url.startsWith(`${reviewMount}/`)))) {
+      return reply(404, '{"error":"見つかりません"}');
+    }
     try {
       if (req.url === '/project/ui-source.json') {
         if (!['GET', 'HEAD'].includes(req.method)) {
@@ -90,7 +97,7 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
             if (params.size !== 3 || params.get('source') !== 'github' || !/^[a-z0-9][a-z0-9-]{1,79}$/.test(id)) {
               return reply(400, '{"error":"レビューURLが不正です"}');
             }
-            const { tasks } = await loadData(dataPath);
+            const { tasks } = await readTasks();
             const task = tasks.find(task => task.id === id);
             const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
             if (number === null || params.get('pr') !== String(number)) {
@@ -129,7 +136,7 @@ export function createServer(dataPath = defaultDataPath, { reviewHandler, review
       }
       if (url.pathname === '/api/tasks' && req.method === 'GET') {
         res.setHeader('X-Hub-Local-Management', 'available');
-        const data = await loadData(dataPath);
+        const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
         return reply(200, JSON.stringify(data));
       }
