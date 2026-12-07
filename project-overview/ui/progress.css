@@ -282,6 +282,10 @@
   }
   .task-progress { max-inline-size: 46rem; }
   .task-progress-item {
+    --task-title-size: 1.2rem;
+    --task-title-leading: 1.35;
+    --task-title-line: calc(var(--task-title-size) * var(--task-title-leading));
+    --task-first-row: max(var(--spacing-target), var(--task-title-line));
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     border-block-start: 1px solid var(--color-rule);
@@ -294,7 +298,7 @@
     display: grid;
     place-items: center;
     inline-size: var(--spacing-target);
-    min-block-size: var(--spacing-target);
+    min-block-size: var(--task-first-row);
     border-radius: var(--radius-control);
     color: var(--color-accent);
   }
@@ -317,7 +321,7 @@
     padding-inline: .35rem;
   }
   .task-progress-summary > .icon {
-    margin-block-start: calc((var(--spacing-target) - 1.25rem) / 2);
+    margin-block-start: calc((var(--task-first-row) - 1.25rem) / 2);
   }
   .task-progress :is(.agent-task-focus, .task-progress-summary, .agent-disclosure) > .icon {
     inline-size: 1.25rem;
@@ -335,11 +339,11 @@
     gap: .2rem;
   }
   .task-progress-summary .hub-task-title {
-    align-content: center;
-    min-block-size: var(--spacing-target);
-    font-size: 1.2rem;
+    /* Give the first line the same center as the controls, even when more lines follow. */
+    padding-block: calc((var(--task-first-row) - var(--task-title-line)) / 2);
+    font-size: var(--task-title-size);
     font-weight: 750;
-    line-height: 1.35;
+    line-height: var(--task-title-leading);
   }
   .trial-markers {
     display: flex; flex-wrap: wrap; align-items: center; gap: .2rem;
@@ -552,4 +556,11 @@
     .full-path .stage { padding-inline-start: .75rem; }
     .full-path .selected-node, .agent-row, .run-detail { padding: .4rem; }
   }
+}
+
+.task-progress-summary .hub-task-title .hub-task-id {
+  /* Align the badge's first baseline, lifting its smaller glyphs toward the title's center. */
+  display: inline-grid;
+  max-inline-size: calc(100% - .15em);
+  vertical-align: .22em;
 }
