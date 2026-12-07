@@ -123,14 +123,16 @@
     <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
   </main>
   <footer><span class="footer-line"><span class="footer-mark" aria-hidden="true">X</span> Xpotato Hub</span><span>合成データのみ · 閲覧専用</span></footer>
-  <dialog id="project-filter" class="hub-dialog" aria-labelledby="filter-title">
+  <dialog id="project-filter" class="hub-dialog hub-filter" aria-labelledby="filter-title">
     <div class="hub-dialog-heading">
       <h2 id="filter-title">絞り込み</h2>
       <button id="filter-close" class="hub-control" type="button" autofocus>閉じる</button>
     </div>
     <div id="filter-fields"></div>
-    <button id="filter-reset" class="hub-control" type="button">リセット</button>
-    <button id="filter-apply" class="hub-control" type="button">適用</button>
+    <div class="hub-filter-actions">
+      <button id="filter-reset" class="hub-control" type="button">リセット</button>
+      <button id="filter-apply" class="hub-control" type="button">適用</button>
+    </div>
   </dialog>
   <dialog id="settings-drawer" class="hub-dialog hub-drawer" aria-labelledby="settings-title">
     <div class="hub-dialog-heading">

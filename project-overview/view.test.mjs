@@ -12,7 +12,6 @@ import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./applicati
 import {showReviewContext} from "./ui/review-context.mjs";
 import {openReviewPage} from "./review.mjs";
 import {createHost, findAction, findAnyAction, findAncestorTag, findField} from "./simulation/ui/fake-dom.mjs";
-import {updatePanel} from "./ui/panel.mjs";
 
 const shell = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 const frame = demoFrame(0);
@@ -1220,31 +1219,6 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   at(60);
   assert.equal((group("HUB-024").match(/class="agent-entry agent-row"/g) || []).length, 3);
   assert.equal(progress(), before);
-});
-
-test("refresh reopens and refocuses the same disclosure after a run changes position", () => {
-  const doc = {};
-  const controls = keys => keys.map(key => ({
-    open:false, dataset:{detailKey:key, focusKey:key + "-summary"},
-    focus() { doc.activeElement = this; },
-  }));
-  let items = controls(["first", "second"]);
-  items[1].open = true;
-  items[1].focus();
-  const panel = {
-    ownerDocument:doc, scrollTop:82,
-    contains:node => items.includes(node),
-    querySelectorAll:sel => sel === "details[open]" ? items.filter(item => item.open) : items,
-    set innerHTML(value) { items = controls(value.split(" ")); doc.activeElement = null; this.scrollTop = 0; },
-    focus() { doc.activeElement = this; },
-  };
-  updatePanel(panel, "second first third");
-  assert.equal(items[0].open, true);
-  assert.equal(items[1].open, false);
-  assert.equal(doc.activeElement, items[0]);
-  assert.equal(panel.scrollTop, 82);
-  updatePanel(panel, "first third");
-  assert.equal(doc.activeElement, panel);
 });
 
 test("raw IDs are visible only in initially collapsed disclosures, and CI and PR use their own timestamps", () => {

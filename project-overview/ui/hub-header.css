@@ -113,7 +113,47 @@ html:has(.hub-dialog[open]) { overflow: hidden; }
 .hub-dialog li > span { color: var(--hub-muted); }
 .hub-dialog label { cursor: pointer; }
 .hub-dialog input[type="checkbox"] { flex: none; inline-size: 1em; block-size: 1em; accent-color: var(--hub-accent); }
-.hub-dialog #filter-apply { margin-block-start: 12px; }
+.hub-filter[open] {
+  --filter-top: max(12px, env(safe-area-inset-top));
+  --filter-right: max(12px, env(safe-area-inset-right));
+  --filter-bottom: max(12px, env(safe-area-inset-bottom));
+  --filter-left: max(12px, env(safe-area-inset-left));
+  position: fixed;
+  inset: var(--filter-top) var(--filter-right) var(--filter-bottom) var(--filter-left);
+  inline-size: min(24rem, calc(100% - var(--filter-left) - var(--filter-right)));
+  max-block-size: calc(100dvh - var(--filter-top) - var(--filter-bottom));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 0;
+  overflow: hidden;
+}
+.hub-filter .hub-dialog-heading {
+  margin: 0;
+  padding: 8px var(--hub-inset);
+  border-block-end: 1px solid var(--hub-line);
+}
+#filter-fields {
+  min-block-size: 0;
+  padding: 4px var(--hub-inset);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.hub-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px var(--hub-inset);
+  border-block-start: 1px solid var(--hub-line);
+}
+.hub-filter-actions .hub-control { padding-inline: 12px; }
+#filter-apply {
+  border-color: var(--hub-accent);
+  background: var(--hub-accent);
+  color: var(--hub-paper);
+  font-weight: 700;
+}
+#filter-apply:hover { filter: brightness(.9); }
 
 #filter-fields fieldset {
   min-inline-size: 0;
@@ -123,6 +163,7 @@ html:has(.hub-dialog[open]) { overflow: hidden; }
 }
 
 #filter-fields h3 { margin: .8rem 0 .2rem; }
+#filter-fields label { box-sizing: border-box; padding-block: 3px; }
 .filter-selection { margin: .25rem 0 0; color: var(--hub-muted); }
 .filter-results, #management-filter-limit { overflow-wrap: anywhere; }
 .filter-results p { margin: .25em 0; }

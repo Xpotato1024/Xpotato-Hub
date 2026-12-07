@@ -22,6 +22,7 @@ export function mountHubHeader(doc, {apply}) {
 
   function buildFields() {
     fields.replaceChildren();
+    fields.scrollTop = 0;
     const summary = doc.createElement("p");
     summary.textContent = "適用中の条件　" + filterSummary(config.groups, config.filters);
     fields.append(summary);

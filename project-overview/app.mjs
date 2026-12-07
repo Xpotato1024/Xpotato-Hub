@@ -112,7 +112,12 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     if (candidates.length !== scoped.length || candidates.some((task, index) => scoped[index] !== task)) scoped = candidates;
   }
 
-  function update(clockTick = false) {
+  function replacePanel(element, markup) {
+    element.lastMarkup = undefined;
+    htmlIfChanged(element, markup);
+  }
+
+  function update(clockTick = false, panel = updatePanel) {
     const elapsedSeconds = seconds();
     const bucket = Math.floor(elapsedSeconds / 5) * 5;
     const frameChanged = bucket !== displayedBucket;
@@ -145,17 +150,17 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       }
       diagram.update(frame, route.task);
       htmlIfChanged(el("branch-selection"), selected ? taskLabelHTML(selected, catalog) : "選択中のタスク");
-      updatePanel(el("branch-detail"), focusedTaskHTML(selected, frame,
+      panel(el("branch-detail"), focusedTaskHTML(selected, frame,
         {...catalog, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (isDetail()) {
       const identity = taskIdentity(selected, catalog);
       htmlIfChanged(el("task-context"), "リポジトリ　" + esc(identity.repoName) +
         " · プロジェクト　" + esc(identity.projectName) + " · 内部タスク ID　" + esc(identity.id));
       updateReviewLink(el("task-review"), selected);
-      updatePanel(el("full-path"), taskDetailHTML(selected, frame,
+      panel(el("full-path"), taskDetailHTML(selected, frame,
         {...catalog, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (route.view === "progress") {
-      updatePanel(el("agent-map"), scoped.length ? taskProgressHTML(scoped, {
+      panel(el("agent-map"), scoped.length ? taskProgressHTML(scoped, {
         now:frame.now,
         taskIdentity:task => taskIdentity(task, catalog).id,
         renderTaskLabel:task => taskLabelHTML(task, catalog),
@@ -168,7 +173,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       const history = historyHTML(scoped, frame, catalog, filters, task => href(taskDestination(task.id)));
       el("history-count").textContent = "PR・評価対象版 " + history.count + " 件";
       if (count) count.textContent = el("history-count").textContent + (history.unbound ? " · 評価対象 PR 未確認 " + history.unbound + " 件" : "");
-      updatePanel(el("review-list"), history.html);
+      panel(el("review-list"), history.html);
     }
   }
 
@@ -257,7 +262,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       }
       if (task !== previous?.task) el("full-path").scrollTop = 0;
     }
-    update();
+    update(false, replacePanel);
   }
 
   const disclosurePanel = () => isDetail() ? el("full-path")
