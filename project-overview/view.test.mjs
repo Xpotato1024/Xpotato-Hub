@@ -1311,7 +1311,7 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   const sync = group("HUB-026");
   assert.match(sync, /最終観測は実行中/);
   assert.match(sync, /data-trial-shape="stale"/);
-  assert.equal((sync.split("</summary>")[1].match(/接続途絶/g) || []).length, 1);
+  assert.equal((sync.match(/<dl class="agent-facts">([^]*?)<\/dl>/)[1].match(/接続途絶/g) || []).length, 1);
   assert.doesNotMatch(sync, /段階|更新途絶/);
   assert.equal(progress(), before);
   assert.equal((group("HUB-027").match(/レビュー待ち/g) || []).length, 1);

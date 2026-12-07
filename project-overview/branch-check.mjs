@@ -90,7 +90,7 @@ async function selectFromVisibleList(doc, win, id, localFailures, label) {
   }
   const group = doc.querySelector(`#agent-map .agent-task-group[data-task-id="${CSS.escape(id)}"]`);
   if (group) group.open = true;
-  const row = group?.querySelector(".agent-task-focus");
+  const row = group?.parentElement.querySelector(".agent-task-focus");
   reportCheck(localFailures, Boolean(row && visible(row)), `${label}: visible task-list row ${id} is missing`);
   if (!row) return false;
   row.click();

@@ -21,7 +21,8 @@ export function taskProgressHTML(tasks, {
     const key = "task-progress:" + taskId;
     const href = taskDetailHref?.(task);
     const link = href ? '<a class="agent-task-focus" href="' + esc(href) +
-      '" data-focus-key="' + esc(key + ":link") + '" data-focus-task="' + esc(taskId) + '">タスク詳細</a>' : '';
+      '" data-focus-key="' + esc(key + ":link") + '" data-focus-task="' + esc(taskId) +
+      '" aria-label="タスク詳細を開く: ' + esc(task.title) + '">' + icon("taskDetail") + '</a>' : '';
     const cards = entries.length
       ? '<div class="agent-run-list">' + entries.map(({run, evidence}) =>
         agentTrialCardHTML(run, taskId, now, evidence)).join("") + '</div>'
@@ -30,15 +31,15 @@ export function taskProgressHTML(tasks, {
     const ci = capabilities.ci === false ? '<p class="agent-empty">PR・CI の評価記録は未接続です。</p>' :
       (ciForTask?.(task) ?? []).map(record => evidenceHTML(record, now, key)).join("");
 
-    groups.push('<details class="agent-task-group" data-task-id="' + esc(taskId) +
+    groups.push('<div class="task-progress-item">' + link + '<details class="agent-task-group" data-task-id="' + esc(taskId) +
       '" data-detail-key="' + esc(key) + '"><summary class="task-progress-summary" data-focus-key="' +
       esc(key + ":summary") + '"><span class="agent-task-heading">' +
       renderTaskLabel(task) + (task.ledgerStatus ? '<span class="ledger-status">台帳上の状態　' +
         esc(task.ledgerStatus) + '</span>' : '') +
       (capabilities.runs === false ? '<span class="trial-markers" role="img" aria-label="実行状況は未確認">' +
         '<span class="trial-marker trial-marker-empty">' + icon("unknown") + '</span></span>' :
-        trialMarkersHTML(entries)) + '</span></summary>' +
-      '<div class="task-progress-body">' + link + cards + ci + '</div></details>');
+        trialMarkersHTML(entries)) + '</span>' + icon("chevron") + '</summary>' +
+      '<div class="task-progress-body">' + cards + ci + '</div></details></div>');
   }
   return '<section class="agent-map task-progress" aria-label="進捗">' +
     (groups.join("") || '<p class="agent-empty">この範囲にタスクはありません。</p>') + '</section>';

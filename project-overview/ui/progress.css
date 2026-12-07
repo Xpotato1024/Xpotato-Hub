@@ -280,19 +280,63 @@
   .agent-map, .agent-task-group, .detail-section, .run-detail {
     min-width: 0; overflow-wrap: anywhere;
   }
-  .agent-task-group { border-block-start: 1px solid var(--color-rule); padding-block: .6rem 1rem; }
   .task-progress { max-inline-size: 46rem; }
-  .task-progress summary.task-progress-summary {
-    display: list-item;
-    padding-inline: .25rem;
+  .task-progress-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-block-start: 1px solid var(--color-rule);
+    padding-block: .6rem 1rem;
+  }
+  .task-progress-item > * { grid-area: 1 / 1; }
+  .task-progress-item > .agent-task-focus {
+    z-index: 1;
+    place-self: start;
+    display: grid;
+    place-items: center;
+    inline-size: var(--spacing-target);
+    min-block-size: var(--spacing-target);
+    border-radius: var(--radius-control);
+    color: var(--color-accent);
+  }
+  .task-progress-item > .agent-task-focus:hover { background: var(--color-accent-soft); }
+  .task-progress-item:has(> .agent-task-focus) .task-progress-summary {
+    margin-inline-start: var(--spacing-target);
+  }
+  .task-progress .task-progress-summary,
+  .task-progress .agent-disclosure {
+    display: grid;
+    align-items: start;
+    padding-block: 0;
+    border-radius: var(--radius-control);
+  }
+  .task-progress-summary::-webkit-details-marker,
+  .agent-disclosure::-webkit-details-marker { display: none; }
+  .task-progress .task-progress-summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .25rem;
+    padding-inline: .35rem;
+  }
+  .task-progress-summary > .icon {
+    margin-block-start: calc((var(--spacing-target) - 1.25rem) / 2);
+  }
+  .task-progress :is(.agent-task-focus, .task-progress-summary, .agent-disclosure) > .icon {
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+  }
+  .task-progress details[open] > :is(.task-progress-summary, .agent-disclosure) > .icon {
+    rotate: 90deg;
+  }
+  .task-progress :is(.agent-task-focus, .task-progress-summary, .agent-disclosure):focus-visible {
+    outline-offset: -2px;
   }
   .task-progress-summary .agent-task-heading {
-    display: inline-grid;
-    inline-size: calc(100% - 2rem);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: .2rem;
-    vertical-align: middle;
   }
   .task-progress-summary .hub-task-title {
+    align-content: center;
+    min-block-size: var(--spacing-target);
     font-size: 1.2rem;
     font-weight: 750;
     line-height: 1.35;
@@ -311,21 +355,12 @@
   .trial-marker-empty { color: var(--color-muted); }
   .trial-marker-empty { border-style: dashed; }
   .task-progress-body { padding-block-start: .35rem; }
-  .task-progress-body .agent-task-focus {
-    display: inline-flex;
-    align-items: center;
-    min-block-size: var(--spacing-target);
-    min-inline-size: var(--spacing-target);
-    padding-inline: .25rem;
-    font-size: .85rem;
-    text-underline-offset: .15em;
-  }
   .task-summary-count { color: var(--color-muted); font-size: .78rem; }
-  .agent-task-focus, .neighbor button, button.neighbor {
+  .neighbor button, button.neighbor {
     color: var(--color-accent); font-weight: 650; text-align: start;
     min-height: var(--spacing-target); max-width: 100%;
   }
-  .agent-task-focus:hover, .neighbor button:hover { text-decoration: underline; }
+  .neighbor button:hover { text-decoration: underline; }
   .agent-run-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; margin-block-start: .4rem; }
   .agent-row, .run-detail {
     background: var(--color-paper); border: 1px solid var(--color-rule);
@@ -336,7 +371,14 @@
     gap: .55rem;
     padding: var(--spacing-inset);
   }
-  .agent-identity { line-height: 1.35; }
+  .task-progress .agent-disclosure {
+    grid-template-columns: var(--spacing-target) minmax(0, 1fr);
+    align-items: center;
+    font-size: 1rem;
+  }
+  .agent-disclosure:hover > .icon { background: var(--color-accent-soft); }
+  .agent-disclosure > .icon { justify-self: center; }
+  .agent-identity { color: var(--color-ink); line-height: 1.35; }
   .agent-facts { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
   /* Agent checkpoint track */
   .agent-progress {

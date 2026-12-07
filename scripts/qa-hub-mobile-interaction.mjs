@@ -74,7 +74,7 @@ try {
     window.qaGroup = el.closest(".agent-task-group");
     return {y:scrollY, top:el.getBoundingClientRect().top, key:el.dataset.focusKey};
   });
-  assert.ok(before.y > 600, "実行カードの奥までスクロールしてから更新する");
+  assert.ok(before.y > 0 && Math.abs(before.top - 160) <= 2, JSON.stringify(before));
   await page.clock.runFor(35_000);
   const after = await page.evaluate(key => {
     const el = document.querySelector('[data-focus-key="' + CSS.escape(key) + '"]');
@@ -82,7 +82,7 @@ try {
       focused:document.activeElement === el, open:el.parentElement.open && window.qaGroup.open,
       runs:el.closest(".agent-task-group").querySelectorAll(".agent-entry").length};
   }, before.key);
-  assert.ok(after.y > 600 && Math.abs(after.top - before.top) <= 2, JSON.stringify({before, after}));
+  assert.ok(after.y > 0 && Math.abs(after.top - before.top) <= 2, JSON.stringify({before, after}));
   assert.ok(after.same && after.focused && after.open, JSON.stringify(after));
 
   const during = await page.evaluate(() => scrollY);
@@ -107,10 +107,12 @@ try {
   await openFilter();
   assert.equal(await checkbox.isChecked(), false, "Esc は下書きを破棄する");
   await page.keyboard.press("Escape");
-  await group.locator(".agent-task-focus").evaluate(link => link.click());
+  const progressScroll = await page.evaluate(() => scrollY);
+  assert.ok(progressScroll > 0);
+  await group.locator("..").locator(".agent-task-focus").evaluate(link => link.click());
   assert.equal(await page.evaluate(() => scrollY), 0, "明示的な遷移は先頭を表示する");
   await page.goBack();
-  assert.ok(await page.evaluate(() => scrollY > 600), "履歴から一覧に戻ると閲覧位置が復元される");
+  assert.ok(Math.abs(await page.evaluate(() => scrollY) - progressScroll) <= 2, "履歴から一覧に戻ると閲覧位置が復元される");
   assert.ok(await group.evaluate(el => el.open));
   await openFilter();
   await checkbox.focus();
@@ -283,6 +285,22 @@ try {
     assert.doesNotMatch(await page.locator("#main").innerText(), /HUB-024|storage-secret-sentinel|private-ledger-link/);
     assert.equal(await page.locator(".agent-entry, .history-row, .work-action").count(), 0);
   }
+  for (const width of [320, 390]) {
+    await page.setViewportSize({width, height:568});
+    await page.goto(localOrigin + "/project/?view=progress");
+    const group = page.locator(`details[data-task-id="${task.id}"]`);
+    const link = group.locator("..").getByRole("link", {name:/タスク詳細を開く/});
+    await link.waitFor();
+    assert.equal(await group.locator(".hub-task-id").textContent(), task.id);
+    assert.equal(await group.evaluate(el => el.open), false);
+    await link.locator("svg").tap();
+    await page.locator("#task-detail").waitFor();
+    assert.equal(await page.locator("#page-name .hub-task-id").textContent(), task.id);
+    await page.locator("#task-back").tap();
+    assert.equal(await group.evaluate(el => el.open), false);
+    assert.equal(await link.evaluate(el => el === document.activeElement), true);
+  }
+  await page.setViewportSize({width:320, height:568});
   assert.deepEqual(await readFile(taskPath), original);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])),
     /storage-secret-sentinel|private-ledger-link|作業中のサンプル/);

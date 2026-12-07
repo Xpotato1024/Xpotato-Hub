@@ -24,6 +24,7 @@ const paths = {
   runner: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   phase: '<path d="m4 12 8-8 8 8-8 8z"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  taskDetail: '<path d="M10 5H5v14h5m4-14h5v14h-5M8 12h8m-3-3 3 3-3 3"/>',
   pause: '<path d="M9 5v14m6-14v14" stroke-width="3"/>',
   play: '<path d="m8 5 11 7-11 7z" fill="currentColor" stroke="none"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -479,12 +480,14 @@ export function agentTrialCardHTML(run, taskId, now, evidence) {
     datum("実行キー", esc(run.runKey || run.runId)),
   ];
   if (run.parentAlias) detail.push(datum("親エージェント", esc(run.parentAlias)));
-  return '<div class="agent-entry agent-row"><strong class="agent-identity">' + esc(identity) + '</strong>' +
+  return '<div class="agent-entry agent-row"><details data-detail-key="' + esc(key) +
+    '"><summary class="agent-disclosure" data-focus-key="' + esc(key + ":summary") +
+    '" aria-label="実行の詳細: ' + esc(identity) + '">' + icon("chevron") +
+    '<strong class="agent-identity">' + esc(identity) + '</strong></summary>' +
+    '<dl class="agent-expanded">' + detail.join("") + '</dl></details>' +
     '<dl class="agent-facts">' + datum("実行状態", runStatus(run)) + datum("接続状況", linkState) +
     datum("役割", esc(evidence?.role?.trim() || "未記録")) + '</dl>' +
-    agentCheckpointsHTML(evidence?.checkpoints, run) +
-    '<details data-detail-key="' + esc(key) + '"><summary data-focus-key="' + esc(key + ":summary") +
-    '">実行の詳細</summary><dl class="agent-expanded">' + detail.join("") + '</dl></details></div>';
+    agentCheckpointsHTML(evidence?.checkpoints, run) + '</div>';
 }
 
 function historyCILine(record, now) {
