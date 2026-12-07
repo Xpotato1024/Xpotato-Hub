@@ -7,6 +7,7 @@ import { httpsEndpoint, runnerRequest } from './transport.mjs';
 import { openOutbox } from './sqlite.mjs';
 import { fields } from './protocol.mjs';
 import { watchRunner } from './watch.mjs';
+import { createGitPreflight } from './git-preflight.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
   join reads the invitation token from stdin. run handles one assignment.
@@ -25,7 +26,7 @@ function nested(parent, path) {
 function loadConfig(path) {
   const data = JSON.parse(readFileSync(absolute(path), 'utf8').replace(/^\uFEFF/u, ''));
   const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'codexHome', 'workspaceRoot', 'stateDir'];
-  fields(data, ['url', ...paths]);
+  fields(data, ['url', ...paths, ...(Object.hasOwn(data ?? {}, 'gitPreflight') ? ['gitPreflight'] : [])]);
   for (const name of paths) absolute(data[name]);
   const url = httpsEndpoint(data.url).origin;
   const ca = readFileSync(data.caFile);
@@ -93,13 +94,14 @@ async function main([configPath, command, ...extra]) {
     return;
   }
   if (command === 'run' || command === 'watch') {
+    const launchGit = config.gitPreflight === undefined ? undefined : createGitPreflight(config.gitPreflight);
     const outbox = prepareOutbox(config, configPath);
     const controller = new AbortController();
     const stop = () => controller.abort();
     if (command === 'watch') process.on('SIGINT', stop);
     try {
       const { signal } = controller;
-      const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal), { signal });
+      const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal), { launchGit, signal });
       const report = (outcome) => console.log(JSON.stringify(outcome));
       const outcome = command === 'watch' ? await watchRunner(step, { signal, report }) : await step();
       report(outcome);

@@ -17,6 +17,7 @@ import { openOutbox } from './sqlite.mjs';
 import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
 import { PROFILE, sumBrief } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
+import { GIT_PROFILE, gitScope } from './git-contract.mjs';
 
 const briefA = sumBrief('17, 25');
 const briefB = sumBrief('101, -9, 8');
@@ -56,6 +57,40 @@ function memoryAgent(server) {
   };
   return agent;
 }
+
+test('Git profile crosses the certificate-authenticated transport with scoped metadata', {
+  skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
+}, async (t) => {
+  const hub = openHub(':memory:');
+  const outbox = openOutbox(':memory:');
+  const tls = certificate();
+  const runner = certificate();
+  const server = createRunnerServer(hub, tls);
+  const agent = memoryAgent(server);
+  t.after(() => { agent.destroy(); outbox.close(); hub.close(); });
+  const config = { url: 'https://127.0.0.1:48443', ca: tls.cert };
+  const send = (action, body) => runnerRequest({ ...config, ...runner }, action, body, agent);
+  const fingerprint = new X509Certificate(runner.cert).fingerprint256;
+  await send('join', { token: hub.invite('git-runner').token });
+  hub.approve('git-runner', fingerprint);
+  hub.approveGit('git-runner', fingerprint, 'fixture');
+  const expectedSha = 'a'.repeat(40);
+  hub.dispatchGit('git-runner', 'git-work', 'fixture', expectedSha);
+  assert.equal(await send('claim'), null);
+  await assert.rejects(send('claim', { gitProfile: GIT_PROFILE, argv: [] }), { status: 400 });
+  await assert.rejects(send('claim', { gitProfile: GIT_PROFILE, reviewProfile: REVIEW_PROFILE }), { status: 400 });
+  await assert.rejects(runnerRequest({ ...config, ...certificate() }, 'claim', { gitProfile: GIT_PROFILE }, agent), { status: 403 });
+  const result = { status: 'error', code: 'local-grant-missing' };
+  const outcome = await runOnce(send, outbox, () => assert.fail('Codex invoked'), {
+    launchGit: async (task) => {
+      assert.deepEqual(task.scope, gitScope('fixture'));
+      assert.equal(task.expectedSha, expectedSha);
+      return result;
+    },
+  });
+  assert.deepEqual(outcome, { state: 'returned', workId: 'git-work', result });
+  assert.deepEqual(hub.inspect().tasks[0].result, result);
+});
 
 test('pilot profile passes only bounded synthetic data through stdin', () => {
   for (const input of ['1, 2\n', '1, 2; whoami', '秘密', '1, 2, '.repeat(1000), '001, 1']) {
@@ -97,7 +132,8 @@ test('separate pilot CLI entry points reject unsupported arguments', () => {
 test('pilot HTTPS flow pairs two independent workers and restricts both to their assignment', {
   skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
 }, async (t) => {
-  const hub = openHub(':memory:');
+  let scheduleClock;
+  const hub = openHub(':memory:', () => scheduleClock ?? Date.now());
   t.after(() => hub.close());
   const tls = certificate();
   const server = createRunnerServer(hub, tls);
@@ -200,6 +236,30 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
     return result(42);
   }), { state: 'returned', workId: 'fresh-work', result: result(42) });
   assert.deepEqual(aOutbox.pending(), []);
+  scheduleClock = Date.now();
+  const due = new Date(scheduleClock).toISOString();
+  hub.createSchedule('tls-sum', 'llm-01', due, '60');
+  const [scheduled] = hub.tickSchedules();
+  assert.equal(scheduled.dueMs, Date.parse(due));
+  assert.equal(await b('claim'), null);
+  assert.deepEqual(await runOnce(a, aOutbox, launch), {
+    state: 'returned', workId: scheduled.workId, result: result(42),
+  });
+  assert.deepEqual(hub.tickSchedules(), []);
+  scheduleClock += 60_000;
+  const [next] = hub.tickSchedules();
+  const nextTask = await a('claim');
+  const nextAddress = { workId: next.workId, attemptId: nextTask.attemptId };
+  const expired = await runOnce((action, body) => {
+    if (action === 'start') scheduleClock = next.latestStartMs + 1;
+    return a(action, body);
+  }, aOutbox, () => assert.fail('expired assignment must never launch'));
+  assert.deepEqual(expired, { state: 'expired-unstarted', workId: next.workId });
+  await assert.rejects(a('start', nextAddress), { status: 409, receipt: {
+    ...nextAddress, status: 'expired-unstarted', expiredAtMs: scheduleClock,
+  } });
+  await assert.rejects(b('start', nextAddress), { status: 404 });
+  await assert.rejects(a('schedule-list'), { status: 404 });
   hub.revoke('llm-01');
   await assert.rejects(a('status'), { status: 403 });
   await assert.rejects(a('result', { ...addressA, result: result(42) }), { status: 403 });

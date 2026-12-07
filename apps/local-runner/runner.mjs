@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectedAnswer, fail, fields, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
+import { encodeGitResult, GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
@@ -115,7 +116,7 @@ async function postResult(request, outbox, envelope) {
   outbox.ack(envelope.attemptId);
 }
 
-export async function runOnce(request, outbox, launch, { reviewEnabled = false, signal } = {}) {
+export async function runOnce(request, outbox, launch, { reviewEnabled = false, launchGit, signal } = {}) {
   const stopped = { state: 'stopped' };
   let replayed = 0;
   for (const envelope of outbox.pending()) {
@@ -124,19 +125,26 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
     replayed++;
   }
   if (signal?.aborted) return stopped;
-  const task = await request('claim', reviewEnabled ? { reviewProfile: REVIEW_PROFILE } : undefined);
+  const task = await request('claim', reviewEnabled ? { reviewProfile: REVIEW_PROFILE }
+    : launchGit ? { gitProfile: GIT_PROFILE } : undefined);
   if (signal?.aborted) return stopped;
   if (task === null) return { state: 'idle', replayed };
   const review = reviewEnabled && task?.profile === REVIEW_PROFILE;
-  const scope = review ? REVIEW_SCOPE : SCOPE;
-  fields(task, ['workId', 'attemptId', 'profile', 'scope', 'receipt', 'startedAt', review ? 'snapshot' : 'brief']);
+  const git = launchGit && !reviewEnabled && task?.profile === GIT_PROFILE;
+  const scope = git ? gitScope(task.scope?.repoId) : review ? REVIEW_SCOPE : SCOPE;
+  fields(task, ['workId', 'attemptId', 'profile', 'scope', 'receipt', 'startedAt',
+    git ? 'expectedSha' : review ? 'snapshot' : 'brief']);
   fields(task.scope, Object.keys(scope));
-  if (!validId(task.workId) || !validId(task.attemptId) || task.profile !== (review ? REVIEW_PROFILE : PROFILE)
+  if (!validId(task.workId) || !validId(task.attemptId) || task.profile !== (git ? GIT_PROFILE : review ? REVIEW_PROFILE : PROFILE)
     || Object.keys(scope).some((key) => task.scope[key] !== scope[key])
     || task.receipt?.status !== 'claimed' || task.receipt.requestId !== task.attemptId
     || task.receipt.expectedRevision !== 0 || task.receipt.revision !== 1
     || (task.startedAt !== null && !Number.isSafeInteger(task.startedAt))) fail(400, 'Invalid Hub assignment');
-  if (review) validateSnapshot(task.snapshot);
+  if (git) {
+    fields(task.receipt, ['status', 'requestId', 'expectedRevision', 'revision']);
+    gitInput(task.scope.repoId, task.expectedSha);
+  }
+  else if (review) validateSnapshot(task.snapshot);
   else expectedAnswer(task.brief);
   const { workId, attemptId } = task;
   if (task.startedAt !== null || !outbox.reserveStart(attemptId)) return { state: 'start-uncertain', workId };
@@ -146,10 +154,26 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
     fields(start, ['startedAt']);
     if (!Number.isSafeInteger(start.startedAt)) fail(409, 'Start acknowledgement missing');
   } catch (error) {
+    const terminal = error.receipt;
+    if (error.status === 409 && terminal?.status === 'expired-unstarted' && terminal.workId === workId
+      && terminal.attemptId === attemptId && Number.isSafeInteger(terminal.expiredAtMs)) {
+      outbox.ack(attemptId);
+      return { state: 'expired-unstarted', workId };
+    }
     // Keep the local intent even if the request was lost before reaching the Hub.
     throw Object.assign(new Error(error.message, { cause: error }), { startUncertain: workId });
   }
-  let result = signal?.aborted ? { status: 'worker-failed' } : await launch(task);
+  let result;
+  if (git) {
+    try {
+      result = signal?.aborted ? { status: 'error', code: 'aborted' } : await launchGit(task, signal);
+      result = JSON.parse(encodeGitResult(result, task.expectedSha));
+    } catch {
+      result = { status: 'error', code: 'invalid-output' };
+    }
+  } else {
+    result = signal?.aborted ? { status: 'worker-failed' } : await launch(task);
+  }
   if (review) {
     try {
       result = JSON.parse(encodeReviewResult(result, task.snapshot));

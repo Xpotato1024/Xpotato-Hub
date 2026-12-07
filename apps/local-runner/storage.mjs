@@ -1,12 +1,18 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
-import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
+import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, sumBrief, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
+import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
+import { encodeGitResult, GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
 
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
-const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL';
+const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL AND expired_at_ms IS NULL';
+const SCHEDULE_BRIEF = sumBrief('17, 25');
+const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS firstDueMs,
+  interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
+const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
 
 export function openHub(path, clock = Date.now) {
   const db = openDatabase(path, `
@@ -29,12 +35,34 @@ export function openHub(path, clock = Date.now) {
     CREATE TABLE IF NOT EXISTS document_review_inputs (
       work_id TEXT PRIMARY KEY REFERENCES tasks(work_id), snapshot TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS git_preflight_grants (
+      runner TEXT NOT NULL REFERENCES runners(runner), repo_id TEXT NOT NULL,
+      PRIMARY KEY (runner, repo_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS git_preflight_inputs (
+      work_id TEXT PRIMARY KEY REFERENCES tasks(work_id), repo_id TEXT NOT NULL, expected_sha TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS runner_schedules (
+      schedule_id TEXT PRIMARY KEY, runner TEXT NOT NULL REFERENCES runners(runner),
+      first_due_ms INTEGER NOT NULL, interval_ms INTEGER NOT NULL, next_due_ms INTEGER NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS runner_schedules_due ON runner_schedules(next_due_ms, schedule_id) WHERE enabled = 1;
+    CREATE TABLE IF NOT EXISTS runner_schedule_occurrences (
+      schedule_id TEXT NOT NULL REFERENCES runner_schedules(schedule_id), due_ms INTEGER NOT NULL,
+      first_due_ms INTEGER NOT NULL, earlier_skipped INTEGER NOT NULL, decided_at_ms INTEGER NOT NULL,
+      latest_start_ms INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('assigned', 'skipped-busy', 'skipped-late', 'skipped-runner-unavailable')),
+      work_id TEXT UNIQUE REFERENCES tasks(work_id),
+      CHECK ((status = 'assigned') = (work_id IS NOT NULL)),
+      PRIMARY KEY (schedule_id, due_ms)
+    ) STRICT;
   `);
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
-  const all = (sql) => db.prepare(sql).all();
-  const tx = (operation) => {
-    db.exec('BEGIN IMMEDIATE');
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  const tx = (operation, readOnly = false) => {
+    db.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const result = operation(clock());
       db.exec('COMMIT');
@@ -44,22 +72,54 @@ export function openHub(path, clock = Date.now) {
       throw error;
     }
   };
-  const hasReconciliation = () => get("SELECT name FROM pragma_table_info('tasks') WHERE name = 'reconciliation'");
+  const hasTaskColumn = (name) => get("SELECT name FROM pragma_table_info('tasks') WHERE name = ?", name);
+  const hasDeadline = () => get("SELECT name FROM pragma_table_info('runner_schedule_occurrences') WHERE name = 'latest_start_ms'");
   try {
-    if (!hasReconciliation()) tx(() => {
-      if (hasReconciliation()) return;
-      db.exec(`
-        ALTER TABLE tasks ADD COLUMN reconciliation TEXT;
-        DROP INDEX IF EXISTS one_open_task_per_runner;
-        CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE ${OPEN_TASK};
-      `);
+    if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline()) tx(() => {
+      const needsReconciliation = !hasTaskColumn('reconciliation');
+      const needsExpiry = !hasTaskColumn('expired_at_ms');
+      if (needsReconciliation) db.exec('ALTER TABLE tasks ADD COLUMN reconciliation TEXT');
+      if (needsExpiry) db.exec('ALTER TABLE tasks ADD COLUMN expired_at_ms INTEGER');
+      if (needsReconciliation || needsExpiry) {
+        db.exec(`
+          DROP INDEX IF EXISTS one_open_task_per_runner;
+          CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE ${OPEN_TASK};
+        `);
+      }
+      if (!hasDeadline()) {
+        db.exec('ALTER TABLE runner_schedule_occurrences ADD COLUMN latest_start_ms INTEGER');
+        run('UPDATE runner_schedule_occurrences SET latest_start_ms = due_ms + ?', SCHEDULE_GRACE_MS);
+      }
     });
   } catch (error) {
     db.close();
     throw error;
   }
   const byRunner = (runner) => get('SELECT * FROM runners JOIN invitations USING (runner) WHERE runner = ?', runner);
+  const runnerAvailable = (runner, now) => {
+    const row = byRunner(runner);
+    return row?.state === 'active' && now < row.cert_until;
+  };
+  const openTask = (runner) => get(`SELECT * FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, runner);
+  const expireUnstarted = (now, scope = '1', ...args) => run(`
+    UPDATE tasks SET expired_at_ms = ?
+    WHERE ${OPEN_TASK} AND started_at IS NULL AND ${scope}
+      AND (SELECT latest_start_ms FROM runner_schedule_occurrences WHERE work_id = tasks.work_id) < ?
+  `, now, ...args, now).changes;
+  const insertAssignment = (runner, workId, brief) => {
+    run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
+  };
+  const findSchedule = (scheduleId) => get(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules WHERE schedule_id = ?`, scheduleId);
+  const requireSchedule = (scheduleId) => {
+    if (!validId(scheduleId)) fail(400, 'Invalid schedule ID');
+    const row = findSchedule(scheduleId);
+    if (!row) fail(404, 'Schedule not found');
+    return row;
+  };
   const reviewApproved = (runner) => Boolean(get('SELECT runner FROM document_review_grants WHERE runner = ?', runner));
+  const gitApproved = (runner, repoId) => Boolean(get(
+    'SELECT 1 FROM git_preflight_grants WHERE runner = ? AND repo_id = ?', runner, repoId,
+  ));
   const view = ({ runner, fingerprint, state }) => ({
     runner, fingerprint, state, profile: PROFILE, scope: SCOPE,
     ...(state === 'active' && reviewApproved(runner) ? { review: { profile: REVIEW_PROFILE, scope: REVIEW_SCOPE } } : {}),
@@ -83,31 +143,44 @@ export function openHub(path, clock = Date.now) {
     if (!row) fail(500, 'Review snapshot missing');
     return validateSnapshot(JSON.parse(row.snapshot));
   };
-  const assignment = (task, snapshot, includeText = true) => ({
+  const gitFor = (task) => {
+    if (task.brief !== GIT_PROFILE) return null;
+    const row = get('SELECT repo_id, expected_sha FROM git_preflight_inputs WHERE work_id = ?', task.work_id);
+    if (!row) fail(500, 'Git preflight input missing');
+    return gitInput(row.repo_id, row.expected_sha);
+  };
+  const assignment = (task, snapshot, git, includeText = true) => ({
     workId: task.work_id, attemptId: task.attempt_id,
-    profile: snapshot ? REVIEW_PROFILE : PROFILE, scope: snapshot ? REVIEW_SCOPE : SCOPE,
-    ...(snapshot ? { snapshot: includeText ? snapshot : {
+    profile: git ? GIT_PROFILE : snapshot ? REVIEW_PROFILE : PROFILE,
+    scope: git ? gitScope(git.repoId) : snapshot ? REVIEW_SCOPE : SCOPE,
+    ...(git ? { expectedSha: git.expectedSha } : snapshot ? { snapshot: includeText ? snapshot : {
       version: snapshot.version, bytes: snapshot.bytes, sha256: snapshot.sha256,
     } } : { brief: task.brief }),
     receipt: JSON.parse(task.claim_receipt), startedAt: task.started_at,
   });
 
-  function dispatch(runner, workId, brief, snapshot = null) {
+  function dispatch(runner, workId, brief, { snapshot, git } = {}) {
     if (!validId(workId)) fail(400, 'Invalid work ID');
     return tx((now) => {
-      const row = byRunner(runner);
-      if (row?.state !== 'active' || now >= row.cert_until) fail(403, 'Runner is not active');
+      if (!runnerAvailable(runner, now)) fail(403, 'Runner is not active');
       if (snapshot && !reviewApproved(runner)) fail(403, 'Runner is not approved for document review');
+      if (git && !gitApproved(runner, git.repoId)) fail(403, 'Runner is not approved for this repository');
       const prior = get('SELECT * FROM tasks WHERE work_id = ?', workId);
       if (prior) {
         if (prior.runner !== runner || prior.brief !== brief || (snapshot && snapshotFor(prior).text !== snapshot.text)) {
           fail(409, 'Work ID already used');
         }
+        if (git) {
+          const input = gitFor(prior);
+          if (input.repoId !== git.repoId || input.expectedSha !== git.expectedSha) fail(409, 'Work ID already used');
+        }
         return { workId, runner };
       }
-      if (get(`SELECT work_id FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, runner)) fail(409, 'Runner already has an open assignment');
-      run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
+      expireUnstarted(now, 'runner = ?', runner);
+      if (openTask(runner)) fail(409, 'Runner already has an open assignment');
+      insertAssignment(runner, workId, brief);
       if (snapshot) run('INSERT INTO document_review_inputs VALUES (?, ?)', workId, JSON.stringify(snapshot));
+      if (git) run('INSERT INTO git_preflight_inputs VALUES (?, ?, ?)', workId, git.repoId, git.expectedSha);
       return { workId, runner };
     });
   }
@@ -160,6 +233,15 @@ export function openHub(path, clock = Date.now) {
         return view(row);
       });
     },
+    approveGit(runner, fingerprint, repoId) {
+      if (!validId(runner) || !validId(repoId)) fail(400, 'Invalid Runner or repository ID');
+      return tx((now) => {
+        const row = byRunner(runner);
+        if (!runnerAvailable(runner, now) || row.fingerprint !== fingerprint) fail(409, 'Git preflight approval rejected');
+        run('INSERT OR IGNORE INTO git_preflight_grants VALUES (?, ?)', runner, repoId);
+        return { runner, profile: GIT_PROFILE, scope: gitScope(repoId) };
+      });
+    },
     revoke(runner) {
       return tx(() => {
         if (!byRunner(runner)) fail(404, 'Runner not found');
@@ -175,7 +257,70 @@ export function openHub(path, clock = Date.now) {
       return dispatch(runner, workId, brief);
     },
     dispatchReview(runner, workId, snapshot) {
-      return dispatch(runner, workId, REVIEW_PROFILE, validateSnapshot(snapshot));
+      return dispatch(runner, workId, REVIEW_PROFILE, { snapshot: validateSnapshot(snapshot) });
+    },
+    dispatchGit(runner, workId, repoId, expectedSha) {
+      return dispatch(runner, workId, GIT_PROFILE, { git: gitInput(repoId, expectedSha) });
+    },
+    createSchedule(scheduleId, runner, firstUtc, intervalSeconds) {
+      if (![scheduleId, runner].every(validId)) fail(400, 'Invalid schedule or Runner ID');
+      const { firstDueMs, intervalMs } = parseScheduleTiming(firstUtc, intervalSeconds);
+      return tx((now) => {
+        const prior = findSchedule(scheduleId);
+        if (prior && (prior.runner !== runner || prior.firstDueMs !== firstDueMs || prior.intervalMs !== intervalMs)) {
+          fail(409, 'Schedule ID already used');
+        }
+        if (!runnerAvailable(runner, now)) fail(403, 'Runner is not active');
+        if (prior) return scheduleView(prior);
+        run(`INSERT INTO runner_schedules (schedule_id, runner, first_due_ms, interval_ms, next_due_ms)
+          VALUES (?, ?, ?, ?, ?)`, scheduleId, runner, firstDueMs, intervalMs, firstDueMs);
+        return scheduleView(findSchedule(scheduleId));
+      });
+    },
+    listSchedules(scheduleId) {
+      if (scheduleId === undefined) {
+        return all(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules ORDER BY schedule_id`).map(scheduleView);
+      }
+      return tx(() => ({
+        schedule: scheduleView(requireSchedule(scheduleId)),
+        occurrences: all(`SELECT schedule_id AS scheduleId, due_ms AS dueMs, first_due_ms AS firstDueMs,
+          earlier_skipped AS earlierSkipped, decided_at_ms AS decidedAtMs, latest_start_ms AS latestStartMs,
+          CASE WHEN expired_at_ms IS NULL THEN status ELSE 'expired-unstarted' END AS status,
+          o.work_id AS workId, expired_at_ms AS expiredAtMs
+          FROM runner_schedule_occurrences o LEFT JOIN tasks ON tasks.work_id = o.work_id
+          WHERE schedule_id = ? ORDER BY due_ms DESC LIMIT 50`, scheduleId).map((row) => ({ ...row })),
+      }), true);
+    },
+    disableSchedule(scheduleId) {
+      return tx(() => {
+        const row = requireSchedule(scheduleId);
+        if (row.enabled) run('UPDATE runner_schedules SET enabled = 0 WHERE schedule_id = ?', scheduleId);
+        return scheduleView({ ...row, enabled: 0 });
+      });
+    },
+    tickSchedules() {
+      return tx((now) => {
+        expireUnstarted(now);
+        const due = all(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules
+          WHERE enabled = 1 AND next_due_ms <= ? ORDER BY next_due_ms, schedule_id LIMIT ?`, now, SCHEDULE_BATCH_SIZE);
+        return due.map(({ scheduleId, runner, nextDueMs: firstDueMs, intervalMs }) => {
+          const { dueMs, earlierSkipped, nextDueMs, latestStartMs, late } = planScheduleOccurrence(firstDueMs, intervalMs, now);
+          let status = 'assigned';
+          let workId = null;
+          if (!runnerAvailable(runner, now)) status = 'skipped-runner-unavailable';
+          else if (late) status = 'skipped-late';
+          else if (openTask(runner)) status = 'skipped-busy';
+          else {
+            workId = randomUUID();
+            insertAssignment(runner, workId, SCHEDULE_BRIEF);
+          }
+          run(`INSERT INTO runner_schedule_occurrences
+            (schedule_id, due_ms, first_due_ms, earlier_skipped, decided_at_ms, latest_start_ms, status, work_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, scheduleId, dueMs, firstDueMs, earlierSkipped, now, latestStartMs, status, workId);
+          run('UPDATE runner_schedules SET next_due_ms = ? WHERE schedule_id = ?', nextDueMs, scheduleId);
+          return { scheduleId, dueMs, firstDueMs, earlierSkipped, decidedAtMs: now, latestStartMs, status, workId, expiredAtMs: null };
+        });
+      });
     },
     reconcile(runner, workId, attemptId, disposition, reason) {
       if (![runner, workId, attemptId].every(validId)) fail(400, 'Invalid reconciliation identifiers');
@@ -185,6 +330,7 @@ export function openHub(path, clock = Date.now) {
       }
       return tx((now) => {
         const task = owned(workId, attemptId, runner);
+        if (task.expired_at_ms !== null) fail(409, 'Assignment expired before start');
         if (task.result !== null) fail(409, 'Result already recorded');
         const prior = JSON.parse(task.reconciliation);
         if (prior && prior.disposition !== disposition) fail(409, 'Conflicting reconciliation disposition');
@@ -193,17 +339,21 @@ export function openHub(path, clock = Date.now) {
         return { runner, workId, attemptId, ...reconciliation };
       });
     },
-    claim(identity, reviewProfile) {
+    claim(identity, reviewProfile, gitProfile) {
       if (reviewProfile !== undefined && reviewProfile !== REVIEW_PROFILE) fail(400, 'Unknown review profile');
+      if (gitProfile !== undefined && gitProfile !== GIT_PROFILE) fail(400, 'Unknown Git preflight profile');
       return tx((now) => {
         const row = authorized(identity, now);
-        const task = get(`SELECT * FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, row.runner);
+        expireUnstarted(now, 'runner = ?', row.runner);
+        const task = openTask(row.runner);
         if (!task) return null;
         const review = task.brief === REVIEW_PROFILE;
         if (review && (!reviewApproved(row.runner) || reviewProfile !== REVIEW_PROFILE)) return null;
         const snapshot = snapshotFor(task);
-        const scope = review ? REVIEW_SCOPE : SCOPE;
-        if (task.claim_receipt) return assignment(task, snapshot);
+        const git = gitFor(task);
+        if (git && (gitProfile !== GIT_PROFILE || !gitApproved(row.runner, git.repoId))) return null;
+        const scope = git ? gitScope(git.repoId) : review ? REVIEW_SCOPE : SCOPE;
+        if (task.claim_receipt) return assignment(task, snapshot, git);
         const request = { requestId: task.attempt_id, workId: task.work_id, scope, expectedRevision: 0 };
         const decision = decideWorkClaim({ runnerId: row.runner, request }, {
           nowMs: now, grant: { runnerId: row.runner, scope, expiresAtMs: row.cert_until },
@@ -212,23 +362,36 @@ export function openHub(path, clock = Date.now) {
         if (decision.kind !== 'claim') fail(409, 'Claim rejected');
         const receipt = JSON.stringify(decision.record.receipt);
         run('UPDATE tasks SET claim_receipt = ? WHERE work_id = ?', receipt, task.work_id);
-        return assignment({ ...task, claim_receipt: receipt }, snapshot);
+        return assignment({ ...task, claim_receipt: receipt }, snapshot, git);
       });
     },
     start(identity, workId, attemptId) {
-      return tx((now) => {
+      const outcome = tx((now) => {
         const task = owned(workId, attemptId, authorized(identity, now).runner);
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
+        const git = gitFor(task);
+        if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
+        if (task.expired_at_ms !== null) return { expiredAtMs: task.expired_at_ms };
+        if (expireUnstarted(now, 'work_id = ?', workId)) return { expiredAtMs: now };
         if (task.reconciliation !== null) fail(409, 'Assignment reconciled');
         if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
         run('UPDATE tasks SET started_at = ? WHERE work_id = ?', now, workId);
         return { startedAt: now };
       });
+      // Commit the expiry before returning the refusal, including for retries of the same attempt.
+      if (outcome.expiredAtMs !== undefined) {
+        throw Object.assign(new Error('Assignment expired before start'), { status: 409, receipt: {
+          workId, attemptId, status: 'expired-unstarted', expiredAtMs: outcome.expiredAtMs,
+        } });
+      }
+      return outcome;
     },
     result(identity, workId, attemptId, result) {
       return tx((now) => {
         const task = owned(workId, attemptId, authorized(identity, now).runner);
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
+        const git = gitFor(task);
+        if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
         if (task.reconciliation !== null) {
           const { disposition, reconciledAt } = JSON.parse(task.reconciliation);
           throw Object.assign(new Error('Assignment reconciled'), { status: 409, receipt: {
@@ -237,7 +400,8 @@ export function openHub(path, clock = Date.now) {
         }
         if (task.started_at === null) fail(409, 'Start was not recorded');
         const snapshot = snapshotFor(task);
-        const payload = snapshot ? encodeReviewResult(result, snapshot) : encodeResult(result, task.brief);
+        const payload = git ? encodeGitResult(result, git.expectedSha)
+          : snapshot ? encodeReviewResult(result, snapshot) : encodeResult(result, task.brief);
         if (task.result !== null && task.result !== payload) fail(409, 'Conflicting result');
         if (task.result === null) {
           run('UPDATE tasks SET result = ?, completed_at = ? WHERE work_id = ?', payload, now, workId);
@@ -249,9 +413,13 @@ export function openHub(path, clock = Date.now) {
       return {
         runners: all('SELECT runner, fingerprint, state FROM runners ORDER BY runner').map(view),
         tasks: all('SELECT * FROM tasks ORDER BY work_id').map((task) => ({
-          ...assignment(task, snapshotFor(task), false), runner: task.runner, result: JSON.parse(task.result), completedAt: task.completed_at,
+          ...assignment(task, snapshotFor(task), gitFor(task), false), runner: task.runner,
+          result: JSON.parse(task.result), completedAt: task.completed_at,
+          ...(task.expired_at_ms !== null ? { expiredAtMs: task.expired_at_ms } : {}),
           ...(task.reconciliation !== null ? { reconciliation: JSON.parse(task.reconciliation) } : {}),
         })),
+        gitGrants: all('SELECT runner, repo_id AS repoId FROM git_preflight_grants ORDER BY runner, repo_id')
+          .map(({ runner, repoId }) => ({ runner, profile: GIT_PROFILE, scope: gitScope(repoId) })),
       };
     },
   };

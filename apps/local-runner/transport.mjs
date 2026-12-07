@@ -2,6 +2,7 @@ import { constants } from 'node:crypto';
 import { createServer, request } from 'node:https';
 import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
+import { GIT_PROFILE } from './git-contract.mjs';
 
 async function readJson(stream, limit) {
   const chunks = [];
@@ -42,6 +43,11 @@ async function handle(hub, req) {
   if (action === 'claim' && body?.reviewProfile !== undefined) {
     fields(body, ['reviewProfile']);
     return hub.claim(identity, body.reviewProfile);
+  }
+  if (action === 'claim' && body?.gitProfile !== undefined) {
+    fields(body, ['gitProfile']);
+    if (body.gitProfile !== GIT_PROFILE) fail(400, 'Unknown Git preflight profile');
+    return hub.claim(identity, undefined, body.gitProfile);
   }
   if (action === 'status' || action === 'claim') {
     fields(body, []);
@@ -101,7 +107,7 @@ export function runnerRequest(config, action, body = {}, agent = false) {
       try {
         const limit = action === 'claim' && body.reviewProfile === REVIEW_PROFILE ? MAX_TEXT_BYTES * 2 + 4096 : 4096;
         const data = await readJson(res, limit);
-        if (action === 'result' && res.statusCode === 409 && data?.receipt) {
+        if ((action === 'start' || action === 'result') && res.statusCode === 409 && data?.receipt) {
           throw Object.assign(new Error(data.error || 'Runner request rejected'), { status: 409, receipt: data.receipt });
         }
         if (res.statusCode !== 200) fail(res.statusCode, data.error || 'Runner request rejected');
