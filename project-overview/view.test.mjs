@@ -5,9 +5,11 @@ import {mount} from "./app.mjs";
 import {demoCatalog} from "./application/demo-catalog.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {pathHTML, historyHTML, agentTrialCardHTML} from "./views.mjs";
-import {readTask} from "./application/progress.mjs";
+import {prepareFrame, readTask} from "./application/progress.mjs";
+import {readDemoHistory} from "./adapters/history-demo.mjs";
 import {agentProviderLabel, esc, evidenceHTML} from "./ui/views.mjs";
 import {taskLabelHTML} from "./ui/task-label.mjs";
+import {taskCatalog} from "./application/task-scope.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
 import {showReviewContext} from "./ui/review-context.mjs";
 import {openReviewPage} from "./review.mjs";
@@ -124,6 +126,7 @@ class Element extends EventTarget {
 }
 
 function openView(mobile = false, target = "", {state = null, localStorage = new Map(), sessionStorage = new Map(), readHistory,
+  deferSource = false,
   fetch = async () => ({ok:false})} = {}) {
   const doc = new EventTarget();
   const elements = new Map(Array.from(shell.matchAll(/ id="([^"]+)"/g), ([,id]) => {
@@ -164,7 +167,7 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
   attach("task-breadcrumb", "task-overview");
   attach("branch-view", "open-task", "branch-plot", "branch-selection", "branch-detail");
   attach("branch-view", "project-changes");
-  attach("task-detail", "task-context", "task-back", "task-review", "full-path");
+  attach("task-detail", "task-context", "task-back", "full-path");
   attach("task-detail", "task-events");
   attach("progress", "agent-map");
   attach("history", "review-list");
@@ -270,8 +273,19 @@ function openView(mobile = false, target = "", {state = null, localStorage = new
     setInterval:fn => { interval = fn; return 1; }, clearInterval:() => { interval = undefined; },
   };
   doc.defaultView = win;
-  const stop = mount(doc, win, {readHistory});
-  return {doc, get, stop, win, entries, scrollCalls, localStorage, sessionStorage, at(s) { now = s * 1000; interval?.(); }};
+  let refresh;
+  const fixtureSnapshot = () => ({status:"ready", catalog, projects, tasks,
+    frame:prepareFrame(demoFrame(Math.floor(now / 5000) * 5), tasks),
+    capabilities:{decisions:true, ci:true, history:true, runs:true},
+    readHistory:readHistory ?? readDemoHistory});
+  const stop = mount(doc, win, {watch(_doc, _win, _source, callback) {
+    refresh = callback;
+    if (!deferSource) callback(fixtureSnapshot());
+    return () => { refresh = undefined; };
+  }});
+  return {doc, get, stop, win, entries, scrollCalls, localStorage, sessionStorage,
+    source(next) { refresh?.(next); },
+    at(s) { now = s * 1000; refresh?.(fixtureSnapshot()); }};
 }
 
 function descendants(element) {
@@ -530,10 +544,10 @@ test("desktop and mobile task rows open detail and restore their source list pos
   }
 });
 
-test("mock review round trips duplicate PR #122 tasks to their source graph and restores its zoom", () => {
-  for (const [taskId, repositoryId, repositoryName] of [
-    ["task:viewer:sim:pr:122", "repo:viewer:sim", "Sim"],
-    ["task:viewer:device:pr:122", "repo:viewer:device", "Device"],
+test("duplicate PR #122 tasks restore the latest source graph and exercise bookmarks return to the same detail", () => {
+  for (const [taskId, repositoryId] of [
+    ["task:viewer:sim:pr:122", "repo:viewer:sim"],
+    ["task:viewer:device:pr:122", "repo:viewer:device"],
   ]) {
     const map = openView(true,
       `?project=viewer&view=overview&mode=branch&task=${encodeURIComponent(taskId)}`);
@@ -557,37 +571,31 @@ test("mock review round trips duplicate PR #122 tasks to their source graph and 
     };
     map.win.history.forward();
     assert.equal(map.get("task-detail").hidden, false);
-    const link = map.get("task-review");
-    assert.equal(link.hidden, false);
-    const destination = new URL(link.href, "http://localhost/");
-    assert.equal(destination.searchParams.get("repo"), repositoryId);
-    assert.equal(destination.searchParams.get("pr"), "122");
-    assert.equal(destination.searchParams.get("task"), taskId);
-    assert.match(link.textContent, new RegExp(repositoryName));
-
-    link.fire("click");
-    const backHref = reviewBackHref(link.href);
+    const review = reviewRoute(task(taskId), readTask(frame, task(taskId)).review);
+    assert.equal(review.repositoryId, repositoryId);
+    assert.equal(review.prNumber, 122);
+    const backHref = reviewBackHref(reviewLocation(review, taskId, "viewer"));
     const back = new URL(backHref, "http://localhost/");
     assert.equal(back.searchParams.get("project"), "viewer");
     assert.equal(back.searchParams.get("view"), "overview");
     assert.equal(back.searchParams.get("mode"), "task");
     assert.equal(back.searchParams.get("task"), taskId);
-    assert.equal(back.hash, "#task-review");
+    assert.equal(back.hash, "#page-name");
     const returned = openView(true, backHref, {sessionStorage:map.sessionStorage});
     assert.equal(returned.get("task-detail").hidden, false);
     assert.equal(new URLSearchParams(returned.win.location.search).get("task"), taskId);
-    assert.equal(returned.doc.activeElement, returned.get("task-review"));
-    assert.equal(returned.get("task-back").hidden, false);
-    const source = new URL(returned.get("task-back").href, "http://localhost/");
+    assert.equal(returned.doc.activeElement, returned.get("page-name"));
+    assert.equal(map.get("task-back").hidden, false);
+    const source = new URL(map.get("task-back").href, "http://localhost/");
     assert.equal(source.searchParams.get("view"), "overview");
     assert.equal(source.searchParams.get("mode"), "branch");
     assert.equal(source.searchParams.get("task"), taskId);
-    returned.get("task-back").fire("click");
-    assert.equal(returned.get("task-detail").hidden, true);
-    assert.equal(returned.get("branch-view").hidden, false);
-    assert.equal(zoomButton(returned.get, "reset").textContent, "156%");
-    assert.equal(returned.get("branch-plot").scrollLeft, latestSourcePosition.left);
-    assert.equal(returned.get("branch-plot").scrollTop, latestSourcePosition.top);
+    map.get("task-back").fire("click");
+    assert.equal(map.get("task-detail").hidden, true);
+    assert.equal(map.get("branch-view").hidden, false);
+    assert.equal(zoomButton(map.get, "reset").textContent, "156%");
+    assert.equal(map.get("branch-plot").scrollLeft, latestSourcePosition.left);
+    assert.equal(map.get("branch-plot").scrollTop, latestSourcePosition.top);
     returned.stop();
     map.stop();
   }
@@ -612,7 +620,7 @@ test("unsupported and mismatched bookmarks require an explicit independent examp
   const sample = new URL(controls.get("sample-link").href, "http://localhost/");
   assert.equal(showReviewContext(doc, sample.search).repositoryId, "repo:viewer:sim");
   assert.match(controls.get("review-context").textContent, /独立した公開サンプル/);
-  assert.equal(controls.get("back-to-map").href, fallback.back + "#task-review");
+  assert.equal(controls.get("back-to-map").href, fallback.back + "#page-name");
   query.set("repo", "repo:viewer:sim");
   assert.equal(resolve(query).target, null);
   assert.equal(resolve(query).route, null);
@@ -643,7 +651,9 @@ test("the selected map PR completes a revision through the mounted review page a
   const map = openView(true, "?project=viewer&view=progress");
   const taskId = "task:viewer:sim:pr:122";
   followProgress(map, progressLink(map, taskId));
-  const href = map.get("task-review").attributes.get("href");
+  assert.doesNotMatch(shell, /id="task-review"/);
+  const review = reviewRoute(task(taskId), readTask(frame, task(taskId)).review);
+  const href = reviewLocation(review, taskId, "viewer");
   const {doc, host} = createHost();
   const controls = new Map(["review-context", "review-fallback", "sample-link", "back-to-map"]
     .map(id => [id, doc.createElement("div")]));
@@ -709,14 +719,14 @@ test("the selected map PR completes a revision through the mounted review page a
   const returned = openView(true, returnUrl, {sessionStorage:map.sessionStorage});
   assert.equal(new URLSearchParams(returned.win.location.search).get("task"), taskId);
   assert.equal(returned.get("task-detail").hidden, false);
-  assert.equal(returned.doc.activeElement, returned.get("task-review"));
+  assert.equal(returned.doc.activeElement, returned.get("page-name"));
   returned.stop();
   map.stop();
 });
 
 test("the document opens on the graph and exposes three peer destinations", () => {
   assert.match(shell, /<html lang="ja">/);
-  assert.match(shell, /class="demo-label">合成デモ/);
+  assert.doesNotMatch(shell, /class="demo-label"|id="clock-toggle"|id="map-interval"/);
   assert.doesNotMatch(shell, /<(?:script|link)[^>]+(?:src|href)="https?:/);
   const {get, stop} = openView();
   const links = get("nav").children;
@@ -1005,7 +1015,8 @@ test("a newer unknown target attempt stays primary over a successful older PR", 
   assert.equal(currentCI.pr, 211);
   assert.equal(currentCI.attempt, 2);
 
-  const rendered = historyHTML([selected], rerun, new Map(repositories.map(repo => [repo.id, repo]))).html;
+  const rendered = historyHTML([selected], rerun,
+    {...demoCatalog, repos:new Map(repositories.map(repo => [repo.id, repo]))}).html;
   const row = historyArticleMarkup(rendered, selected.id);
   const primary = historyCurrentMarkup(row);
   const older = rendered.split("</article>").find(article => article.includes("評価対象 PR 未確認"));
@@ -1030,7 +1041,8 @@ test("stale CI history has no progress denominator or ETA", () => {
   assert.equal(currentCI.progress, null);
   assert.equal(currentCI.etaMinutes, null);
 
-  const rendered = historyHTML([selected], stale, new Map(repositories.map(repo => [repo.id, repo]))).html;
+  const rendered = historyHTML([selected], stale,
+    {...demoCatalog, repos:new Map(repositories.map(repo => [repo.id, repo]))}).html;
   const primary = historyCurrentMarkup(historyArticleMarkup(rendered, selected.id));
   assert.equal(primaryCIStatus(primary), "stale");
   assert.doesNotMatch(primary, /ci-completion|ci-track|ci-estimate/);
@@ -1096,24 +1108,82 @@ test("related task links stay in detail and clock updates retain detail focus", 
   stop();
 });
 
-test("pause freezes demo time, resume advances from there, a hidden tab catches up on return", () => {
-  const {get, doc, at, stop} = openView();
+test("ready snapshot replaces the loading status without a demo clock", () => {
+  const {get, at, stop} = openView();
+  assert.equal(get("source-status").hidden, true);
+  assert.equal(get("clock-time"), undefined);
   at(5);
-  const before = get("clock-time").textContent;
-  get("clock-toggle").fire("click");
-  at(10);
-  assert.equal(get("clock-time").textContent, before);
-  get("clock-toggle").fire("click");
-  at(11);
-  assert.equal(get("clock-time").textContent, "09:00:06");
-  doc.hidden = true;
-  doc.dispatchEvent(new Event("visibilitychange"));
-  at(21);
-  assert.equal(get("clock-time").textContent, "09:00:06");
-  doc.hidden = false;
-  doc.dispatchEvent(new Event("visibilitychange"));
-  assert.equal(get("clock-time").textContent, "09:00:16");
+  assert.equal(get("source-status").hidden, true);
   stop();
+});
+
+test("loading, unavailable and error never claim a known empty result or rewrite the route", () => {
+  const view = openView(false, "?view=progress", {deferSource:true});
+  const empty = status => ({status, catalog:taskCatalog({}), projects:[], tasks:[],
+    frame:prepareFrame({now:frame.now, state:{now:frame.now}}, []),
+    capabilities:{decisions:false, ci:false, history:false, runs:false}});
+  const original = view.win.location.search;
+  assert.match(view.get("source-status").textContent, /確認しています/);
+  assert.equal(view.get("result-count").textContent, "");
+  view.source(empty("unavailable"));
+  assert.match(view.get("source-status").textContent, /接続できません/);
+  assert.equal(view.get("result-count").textContent, "");
+  view.win.dispatchEvent(new Event("popstate"));
+  assert.equal(view.get("result-count").textContent, "");
+  view.source(empty("ready"));
+  assert.equal(view.get("source-status").hidden, true);
+  assert.equal(view.get("result-count").textContent, "タスク 0 件");
+  view.source(empty("error"));
+  assert.match(view.get("source-status").textContent, /読み込めません/);
+  assert.equal(view.get("result-count").textContent, "");
+  assert.equal(view.win.location.search, original);
+  view.stop();
+});
+
+test("Back during a source outage preserves the recovered task's return link", t => {
+  const map = openView(false, "?project=hub&view=progress&task=HUB-024");
+  t.after(map.stop);
+  const {doc, get, win} = map;
+  get("nav").children.find(link => link.dataset.page === "overview").fire("click");
+  const overview = win.location.href;
+  get("open-task").fire("click");
+  const firstTask = win.location.href;
+  const related = doc.createElement("button");
+  related.dataset.focusTask = "HUB-025";
+  const click = new Event("click", {cancelable:true});
+  Object.defineProperty(click, "target", {value:related});
+  get("full-path").dispatchEvent(click);
+  assert.equal(new URL(win.location.href).searchParams.get("task"), "HUB-025");
+
+  map.source({status:"error"});
+  win.history.back();
+  assert.equal(win.location.href, firstTask);
+  assert.equal(get("task-detail").hidden, true);
+  assert.equal(get("filter-toggle").disabled, true);
+  map.at(5);
+  assert.equal(get("task-detail").hidden, false);
+  get("task-back").fire("click");
+  assert.equal(win.location.href, overview);
+});
+
+test("local task shows stored status while run and CI projections remain unconnected", () => {
+  const view = openView(false, "?view=overview", {deferSource:true});
+  const project = {id:"hub-project-" + "a".repeat(64), name:"現場の案件", origin:{kind:"hub"}};
+  const task = {id:"local-1", hubTaskId:"local-1", code:"local-1", title:"記録済みタスク",
+    projectId:project.id, edgesKnown:false, ledgerStatus:"作業中"};
+  const now = frame.now;
+  view.source({status:"ready", catalog:taskCatalog({projects:[project], tasks:[task]}),
+    projects:[project], tasks:[task], frame:prepareFrame({now, state:{now}}, [task]),
+    capabilities:{decisions:false, ci:false, history:false, runs:false}});
+  assert.equal(view.get("source-status").hidden, true);
+  assert.equal(view.get("branch-view").hidden, false);
+  assert.match(view.get("branch-detail").innerHTML, /台帳上の状態　作業中/);
+  assert.match(view.get("branch-detail").innerHTML, /PR・CI の評価記録はこの接続では利用できません/);
+  const progress = view.get("nav").children.find(link => link.dataset.page === "progress");
+  progress.fire("click");
+  assert.match(view.get("agent-map").innerHTML, /実行の記録は未接続/);
+  assert.match(view.get("agent-map").innerHTML, /PR・CI の評価記録は未接続/);
+  view.stop();
 });
 
 test("renders literal text safely and keeps historical CI outside activity rows", () => {
@@ -1121,7 +1191,7 @@ test("renders literal text safely and keeps historical CI outside activity rows"
   const row = taskLabelHTML(literal, catalog);
   assert.match(row, /&lt;task &amp; repo&gt;/);
   assert.doesNotMatch(row, /CI 成功/);
-  const history = historyHTML([literal], frame, new Map());
+  const history = historyHTML([literal], frame, {...demoCatalog, repos:new Map()});
   assert.equal(history.count, 1);
   assert.match(history.html, /CI 成功/);
   assert.match(pathHTML(task("HUB-025"), frame, catalog), /予定|計画/);

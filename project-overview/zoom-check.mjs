@@ -1,3 +1,4 @@
+import {reviewCheckLink} from "./review-check-link.mjs";
 import {tasks} from "./demo.mjs";
 
 const output = document.getElementById("result");
@@ -301,9 +302,7 @@ async function followAndReturnReview(iframe, target, measurement) {
   const original = {left:before.scrollLeft, top:before.scrollTop, scale:scaleOf(before.querySelector(".branch-canvas"), win)};
   app.querySelector("#open-task").click();
   await paint(win);
-  const link = app.querySelector("#task-review");
-  record(target, Boolean(link && visible(link) && link.href), "selected task has no review link");
-  if (!link?.getAttribute("href")) return;
+  const link = reviewCheckLink(app);
   const loadedReview = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
   link.click();
   await loadedReview;
@@ -312,14 +311,16 @@ async function followAndReturnReview(iframe, target, measurement) {
   const backLink = reviewDoc.querySelector("#back-to-map");
   record(target, Boolean(backLink), "review page has no explicit map return link");
   if (!backLink) return;
-  const loadedMap = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
-  backLink.click();
-  await loadedMap;
-  await paint(iframe.contentWindow);
-  const returned = iframe.contentDocument, returnedWin = iframe.contentWindow;
   const taskId = "task:viewer:sim:pr:122";
+  const detailURL = new URL(backLink.href);
+  record(target, detailURL.searchParams.get("task") === taskId && detailURL.hash === "#page-name",
+    "exercise return does not target the selected task");
+  iframe.contentWindow.history.back();
+  await waitFor(() => visible(iframe.contentDocument?.querySelector("#task-detail")), "browser back to task detail", window);
+  const returned = iframe.contentDocument, returnedWin = iframe.contentWindow;
+  await paint(returnedWin);
   record(target, routeTask(returnedWin) === taskId && visible(returned.querySelector("#task-detail")) &&
-    returned.activeElement === returned.querySelector("#task-review"), "review return did not restore the focused task detail");
+    returned.activeElement === returned.querySelector("#page-name"), "review return did not restore the focused task detail");
   record(target, normalizedText(returned.querySelector("#page-name")).includes(taskById.get(taskId).title),
     "review return did not restore selected task details");
   measurement.reviewReturn = new URL(returnedWin.location.href).search;

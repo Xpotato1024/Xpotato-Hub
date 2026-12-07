@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 
-const paths = new Set(['/', '/api/tasks']);
+const paths = new Set(['/', '/api/tasks', '/project/ui-source.json']);
 const securityHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", 'X-Task-Desk-Access': 'read-only' };
 export function tailnetIPv4(ip) {
   if (typeof ip !== 'string' || !/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return false;

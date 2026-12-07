@@ -1,5 +1,5 @@
 import {esc} from "./project-label.mjs";
-import {agentTrialCardHTML, evidenceHTML, trialMarkersHTML} from "./views.mjs";
+import {agentTrialCardHTML, evidenceHTML, icon, trialMarkersHTML} from "./views.mjs";
 
 /**
  * 絞り込み済みのタスクを渡す。taskIdentity は表示や並び順に依存しない一意なキーを返す。
@@ -9,6 +9,7 @@ import {agentTrialCardHTML, evidenceHTML, trialMarkersHTML} from "./views.mjs";
  */
 export function taskProgressHTML(tasks, {
   now, taskIdentity = task => task.id, renderTaskLabel, runsForTask, ciForTask, taskDetailHref,
+  capabilities = {},
 }) {
   const groups = [];
   const seen = new Set();
@@ -24,13 +25,19 @@ export function taskProgressHTML(tasks, {
     const cards = entries.length
       ? '<div class="agent-run-list">' + entries.map(({run, evidence}) =>
         agentTrialCardHTML(run, taskId, now, evidence)).join("") + '</div>'
-      : '<p class="agent-empty">実行の記録はありません。</p>';
-    const ci = (ciForTask?.(task) ?? []).map(record => evidenceHTML(record, now, key)).join("");
+      : '<p class="agent-empty">' + (capabilities.runs === false ? "実行の記録は未接続。実行状況は未確認です。" :
+        "実行の記録はありません。") + '</p>';
+    const ci = capabilities.ci === false ? '<p class="agent-empty">PR・CI の評価記録は未接続です。</p>' :
+      (ciForTask?.(task) ?? []).map(record => evidenceHTML(record, now, key)).join("");
 
     groups.push('<details class="agent-task-group" data-task-id="' + esc(taskId) +
       '" data-detail-key="' + esc(key) + '"><summary class="task-progress-summary" data-focus-key="' +
       esc(key + ":summary") + '"><span class="agent-task-heading">' +
-      renderTaskLabel(task) + trialMarkersHTML(entries) + '</span></summary>' +
+      renderTaskLabel(task) + (task.ledgerStatus ? '<span class="ledger-status">台帳上の状態　' +
+        esc(task.ledgerStatus) + '</span>' : '') +
+      (capabilities.runs === false ? '<span class="trial-markers" role="img" aria-label="実行状況は未確認">' +
+        '<span class="trial-marker trial-marker-empty">' + icon("unknown") + '</span></span>' :
+        trialMarkersHTML(entries)) + '</span></summary>' +
       '<div class="task-progress-body">' + link + cards + ci + '</div></details>');
   }
   return '<section class="agent-map task-progress" aria-label="進捗">' +

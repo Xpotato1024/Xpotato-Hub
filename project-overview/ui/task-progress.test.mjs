@@ -67,3 +67,15 @@ test("an empty task scope has its own empty state", () => {
   assert.equal(taskProgressHTML([], {renderTaskLabel: unexpected, runsForTask: unexpected}),
     '<section class="agent-map task-progress" aria-label="進捗"><p class="agent-empty">この範囲にタスクはありません。</p></section>');
 });
+
+test("unconnected run and CI capabilities do not claim measured zero records", () => {
+  const html = taskProgressHTML([{id:"local-1", ledgerStatus:"作業中"}], {
+    now:Date.now(), capabilities:{runs:false, ci:false},
+    renderTaskLabel:() => "<strong>タスク</strong>", runsForTask:() => [], ciForTask:() => [],
+  });
+  assert.match(html, /台帳上の状態　作業中/);
+  assert.match(html, /aria-label="実行状況は未確認"/);
+  assert.match(html, /実行の記録は未接続/);
+  assert.match(html, /PR・CI の評価記録は未接続/);
+  assert.doesNotMatch(html, /実行の記録はありません|完了 0\//);
+});

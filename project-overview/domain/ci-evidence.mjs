@@ -76,6 +76,7 @@ export function ciEvidence(input, task, now) {
   }
   Object.assign(result, {pr:target.pr, workflow:target.workflow, revision:target.revision, sha:target.sha,
     attempt:positive(target.attempt) ? target.attempt : null});
+  if (key(target.originLabel)) result.originLabel = target.originLabel;
   const policy = target.policy?.source === "synthetic-policy" ? target.policy : null;
   const required = validKeys(policy?.requiredJobs) ? policy.requiredJobs : [];
   if (!Array.isArray(input.snapshots)) return result;
