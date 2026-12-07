@@ -20,18 +20,24 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の実行ファイル検証に失敗' }
 
 実行端末では Node.js は不要です。前景で `& $Runner --help`、または `& $Runner $Config status` のように、`$Runner` に exe、`$Config` に Runner 設定 JSON の絶対パスを指定します。接続先 HTTPS オリジン、CA、端末証明書と秘密鍵は既存の [Runner パイロット手順](../../../apps/local-runner/README.md) に従います。`run` と `watch` には既存設定で指定した別途用意済みの `codex.exe`、専用の Codex ホーム、ジョブ用ワークスペース、Runner 状態ディレクトリが必要です。招待は `join` の標準入力に渡します。
 
-通常の `node --test` でも、SEA の固定アセット一覧が Runner CLI の静的 import と再エクスポートの推移的な依存関係に過不足なく一致することを確認します。exe を指定した場合は、子プロセスの PATH を空にして `--help` の終了コード `0` と相対パスの設定を拒否する終了コード `1` を確認します。
+通常の `node --test` でも、SEA の固定アセット一覧が Runner CLI の静的 import と再エクスポートの推移的な依存関係に過不足なく一致することを確認します。exe を指定した場合は、子プロセスの PATH を空にして `--help` に `workspace-inventory` が表示されることと、相対パスの設定や不正な試行 ID を終了コード `1` で拒否することを確認します。
 
-同じ exe で Git 事前確認と算術タスクを検証するには、ビルドした後に次を実行します。Git と OpenSSL は既存の実行ファイルの絶対パスを指定します。
+Runner を停止し、状態 DB の更新が止まったことを確認してから、Hub の台帳にある試行 ID を `& $Runner $Config workspace-inventory $AttemptId` に渡します。Windows のパス属性の確認にはシステムの PowerShell が必要です。出力の読み方と診断できる範囲は [試行の作業フォルダーを確認する](../../../apps/local-runner/README.md#試行の作業フォルダーを確認する) を参照してください。
+
+同じ exe で Git 事前確認、算術タスク、作業フォルダーの点検を検証するには、ビルドした後に次を実行します。Git と OpenSSL は既存の実行ファイルの絶対パスを指定します。
 
 ```powershell
 $Git = 'C:\Program Files\Git\mingw64\bin\git.exe'
 $OpenSSL = 'C:\Program Files\Git\mingw64\bin\openssl.exe'
 & $Node26 scripts/distribution/runner/sea-native-smoke.mjs $env:RUNNER_SEA_TEST_EXE $Git $OpenSSL $Scratch
-if ($LASTEXITCODE -ne 0) { throw 'Runner の Git・算術スモークに失敗' }
+if ($LASTEXITCODE -ne 0) { throw 'Runner の Git・算術・作業フォルダー点検のスモークに失敗' }
 ```
 
 スモークは `127.0.0.1` の空きポートで Hub の HTTPS サーバーを起動します。使い捨ての SQLite 台帳、当日限りのテスト用証明書、架空の linked worktree を用意し、PATH を空にした Runner exe で登録・実行・結果返却を確認します。Git 事前確認では固定パスの実 Git を起動し、Hub に記録された HEAD と、作業ツリー・Git 管理ファイルの検査前後の内容と更新時刻を照合します。算術では Codex の代わりに、標準入力の架空課題 `17, 25` を確認して JSONL で `42` を返すテスト専用 exe を使います。実行時に使うファイルはすべて `$Scratch` の下に生成し、Git と算術の検証用ディレクトリはヘルパーの終了時に削除します。
+
+算術の結果を Hub が受領し `run` が終了した後、同じ試行 ID で `workspace-inventory` を呼び出します。作業フォルダーが `residual-unverified`、ローカルの試行記録が `no-attempt-record` と報告され、ファイルの内容と更新時刻が変わらないことを確認します。状態 DB と同名の `-journal` 補助ファイルを置いた場合は終了コード `1` と固定のエラーを確認します。
+
+`watch` の前景停止を実機で確認する場合は、専用の Windows コンソールと使い捨て Hub を使います。合成算術を 1 件だけ割り当て、Hub の開始受領と結果 `42` を照合します。その後、専用コンソールで Ctrl+C を押して `{"state":"stopped"}` と終了コード `0` を確認します。
 
 既存 Runner の合成証明書によるインメモリ HTTPS テストは、既に利用できる OpenSSL の exe を `$env:HUB_PILOT_OPENSSL` に指定して実行できます。
 
@@ -84,7 +90,7 @@ Measure-RunnerIdle -RunnerPid $runnerPid -RunnerExecutablePath $runnerExe `
 
 - 標準出力に JSON を 1 件返します。`startedUtc` と `endedUtc` は計測処理の開始・終了時刻です。`measured.elapsedSeconds` は最初と最後の有効サンプル間の単調時計による経過時間です。CPU はその間のプロセス CPU 時間（ユーザー + カーネル）の増分を経過時間で割った値で、論理 1 コアの全使用を 100% とします。
 - Working Set の p95 はバイト単位で、値を昇順に並べたときの `ceil(0.95 × 件数)` 番目です。Private Bytes も取得できたサンプルから同じ方法で求め、利用できた件数を併記します。計測時間は 1–1800 秒、間隔は 1–60 秒です。遅延で過ぎた採取時刻は飛ばします。開始・終了を含め最大 1801 サンプルで、JSON には個別サンプルを含めません。
-- 正常待機の基準は **Working Set p95 50 MiB 以下、平均 CPU 0.5% 以下**です。`baselineTarget` が基準値、`measured` が観測値です。`baselineTarget.met` は正常待機として指定された 30 分が完了し、予定件数を取得できた場合のみ判定します。短時間スモーク、再接続、欠測・中断時は `null` です。
+- 正常待機の過去の比較目標は **Working Set p95 50 MiB 以下、平均 CPU 0.5% 以下**です。`baselineTarget` が比較目標、`measured` が観測値です。`baselineTarget.met` は正常待機として指定された 30 分が完了し、予定件数を取得できた場合のみ従来どおり判定します。短時間スモーク、再接続、欠測・中断時は `null` です。長時間検証とリリース判断の位置づけは [Windows Runner の長時間安定性検証](stability.md) を参照してください。
 - `completed` は指定時間の取得完了です。`process-missing` は初回の PID 不在、`process-exited` は対象の終了、`process-restarted` は PID の起動時刻が指定と異なる状態、`executable-mismatch` は実行ファイルのパス不一致です。別 PID での再起動は自動追跡しません。`query-failed` には Win32 エラー番号が付きます。`invalid-counters` と `sample-limit` は計測異常です。結果の利用前に `status` を確認してください。
 - 対話コンソールでは **Q** または **Ctrl+C** で `interrupted` と有効サンプル分の集計を返します。ホストによる強制終了やリダイレクト実行の強制中断では JSON が残らない場合があります。
 

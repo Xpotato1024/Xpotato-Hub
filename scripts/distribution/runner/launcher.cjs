@@ -9,6 +9,7 @@ function main(args) {
   if (!isSea()) throw new Error('Run the built Windows executable.');
   if (args.length === 0 || args[0] === '--help') {
     console.log('Usage: xpotato-runner.exe <absolute Runner config JSON> <fingerprint|join|status|run|watch>');
+    console.log('  xpotato-runner.exe <absolute Runner config JSON> workspace-inventory <attempt UUID>');
     console.log('  join reads the invitation from stdin. run handles one assignment. watch polls in the foreground.');
     return;
   }

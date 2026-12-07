@@ -147,6 +147,29 @@ Hub の配信プロセス、ローカル管理 CLI、対象 Runner をこの手�
 
 `inspect` の `reconciliation` に終了状態 `reconciled`、処置、理由、照合時刻が記録され、元の割り当てと開始時刻も残ります。同じ処置を繰り返すと最初の記録が返ります。作業を引き続き投入する場合は、新しい作業 ID を指定して手動で割り当てます。Runner に残った旧試行の結果は、同じ作業 ID・試行 ID の終了受領を Hub が返した時点で送信待ちから外れます。
 
+### 試行の作業フォルダーを確認する
+
+```powershell
+& $Node $Runner $Config workspace-inventory $AttemptId
+```
+
+試行を実行した端末で、当時と同じ信頼済み Runner 設定とローカルディスクを使います。Hub の台帳で確認した `attemptId`（小文字の UUID）を一件指定します。設定した Hub の HTTPS origin、端末証明書の指紋、CA から既存の状態 DB 名を求め、`workspaceRoot` 直下の同じ ID のフォルダーを確認します。`workspaceRoot`、`stateDir`、`codexHome` は互いに独立したディレクトリを指定してください。同じ場所や親子関係にある場所、パスの別名、リンク、Windows の再解析ポイントを拒否します。Windows では属性確認のために固定のローカル PowerShell コマンドを使います。
+
+Runner の状態 DB の更新が止まったことを確認してから実行してください。WAL 形式、状態 DB と同名の `-wal`、`-shm`、`-journal` 補助ファイル、確認中の変更を検出した場合はエラーで終了します。補助ファイルだけが残っている場合も確認できません。診断は SQLite の書き込みや復旧を伴わない読み取り専用の immutable モードを使います。SQLite のロックを取らないため、確認と読み取りの間に補助ファイルが一時的に作られて消えると検出できないことがあります。並行更新中の結果に一貫性の保証はありません。
+
+| 出力 | 読み方 |
+| --- | --- |
+| `journal: start-intent`、`execution: active-or-uncertain` | 開始要求を送れる段階に達しています。ワーカーが稼働中か、開始前に止まったかは分かりません。 |
+| `journal: result-pending` | ローカルに送信待ちの結果があります。受領後に開始記録と送信待ち結果は消えます。 |
+| `journal: missing`、`no-attempt-record` | それぞれ状態 DB が見つからない場合と、DB に指定の試行記録が見つからない場合です。 |
+| `attemptEvidence: arithmetic-result` | 算術ワーカーの実行経路を示す送信待ち結果があります。フォルダーの存在は `workspace` で確認できます。 |
+| `workspace: residual-unverified`、`present-unverified` | フォルダーは存在します。試行記録の欠落、または算術実行の根拠不足により、内容と由来は未確認です。 |
+| `workspace: missing` | 設定上の場所ではフォルダーを観測できませんでした。 |
+| `git.verification: unsupported` | Runner が作成した Git チェックアウトを示す所有記録がありません。無視・未追跡ファイル、detached HEAD、未公開のコミットやファイルは未確認です。`git-preflight` の `matched` は無視対象を含みません。 |
+| `handoff: unproven` | ローカル記録では成果物の引き継ぎを確認できません。Hub の受領記録が表すのは試行結果の受領で、未公開ファイルの内容は含まれません。 |
+
+既存の状態 DB にはフォルダーの識別子がないため、同名の通常フォルダーへの置き換えは判別できません。CLI が調べるのは候補フォルダー自体の属性までです。第三者が置き換えられるパスは診断の対象外です。作業の終了、引き継ぎ、保存状況は端末と Hub の証跡で別途照合してください。CLI はローカル標準出力に ID と状態だけを出し、Hub への通信、結果の再送、ファイルの変更は行いません。
+
 ## 5. 前景で割り当てを待つ
 
 LLM-01 と WS-01 の各端末で、承認済みの同じ設定ファイルと状態ディレクトリを使って手動で起動します。
@@ -189,8 +212,9 @@ $env:HUB_PILOT_OPENSSL = $OpenSSL
 # SQLite の再起動・照合を含めるには、登録済みの使い捨て一時ルートを指定
 $env:HUB_PILOT_TEST_ROOT = $RegisteredTempRoot
 & $Node --test (Join-Path $Repo 'apps/local-runner/pilot.test.mjs') (Join-Path $Repo 'apps/local-runner/practical.test.mjs') (Join-Path $Repo 'apps/local-runner/schedule.test.mjs')
+& $Node --test (Join-Path $Repo 'apps/local-runner/workspace-inventory.test.mjs')
 ```
 
 自動試験は架空の証明書と処理結果を使用します。上記の実機手順で、OS の HTTPS リスナー、端末間接続、両端末の Codex 実行を確認します。
 
-Runner の配布候補は `cli.mjs`、`runner.mjs`、`protocol.mjs`、`sqlite.mjs`、`transport.mjs`、`watch.mjs`、`document-review.mjs` とこの README です。Node と Codex CLI は端末で用意します。試験用 Hub の `hub.mjs` と `storage.mjs` は現行リポジトリの作業取得契約を参照します。
+Runner の配布候補は `cli.mjs`、`runner.mjs`、`protocol.mjs`、`sqlite.mjs`、`transport.mjs`、`watch.mjs`、`document-review.mjs`、`git-preflight.mjs`、`git-contract.mjs`、`workspace-inventory.mjs` とこの README です。Node と Codex CLI は端末で用意します。試験用 Hub の `hub.mjs` と `storage.mjs` は現行リポジトリの作業取得契約を参照します。

@@ -1,28 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
-import { once } from 'node:events';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { sumBrief } from '../../../apps/local-runner/protocol.mjs';
-import { openHub } from '../../../apps/local-runner/storage.mjs';
-import { createRunnerServer } from '../../../apps/local-runner/transport.mjs';
+import { arithmeticBrief, fixtureEnvironment, withRunnerFixture } from './runner-fixture.mjs';
 
 const runFile = promisify(execFile);
-const arithmeticBrief = sumBrief('17, 25');
-
-function certificate(openssl, env) {
-  const pem = execFileSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-    '-noenc', '-days', '1', '-subj', '/CN=runner-sea-fixture',
-    '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', '-', '-out', '-'],
-  { env, encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] });
-  return {
-    key: pem.match(/-----BEGIN PRIVATE KEY-----[\s\S]+?-----END PRIVATE KEY-----/u)[0],
-    cert: pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/u)[0],
-  };
-}
 
 function checkoutSnapshot(root) {
   return readdirSync(root, { recursive: true }).sort().map(name => {
@@ -34,26 +19,9 @@ function checkoutSnapshot(root) {
   });
 }
 
-function buildWorkerStub(dir, env) {
-  const stub = join(dir, 'codex-fixture.exe');
-  const main = join(dir, 'codex-fixture.cjs');
-  const config = join(dir, 'codex-fixture.json');
-  writeFileSync(main, `const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-assert.equal(process.env.PATH ?? '', '');
-assert.equal(process.argv[2], '-a');
-assert.deepEqual(process.argv.slice(-2), ['--json', '-']);
-assert.ok(readFileSync(0, 'utf8').endsWith(${JSON.stringify(`\n${arithmeticBrief}\n`)}));
-console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '42' } }));
-`);
-  writeFileSync(config, JSON.stringify({ main, output: stub, execArgvExtension: 'none' }));
-  execFileSync(process.execPath, ['--build-sea', config], { cwd: dir, env, timeout: 30000, stdio: 'inherit' });
-  return stub;
-}
-
 async function smoke(dir, runner, gitExe, openssl) {
   // Pass only the environment needed by the native fixtures and launcher.
-  const env = { SystemRoot: process.env.SystemRoot, PATH: '', TEMP: dir, TMP: dir };
+  const env = fixtureEnvironment(dir);
   const gitEnv = {
     ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_ATTR_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0',
@@ -73,34 +41,10 @@ async function smoke(dir, runner, gitExe, openssl) {
   const snapshot = () => [checkoutSnapshot(repo), checkoutSnapshot(linked)];
   const before = snapshot();
 
-  const tls = certificate(openssl, env);
-  const client = certificate(openssl, env);
-  const fixtureFile = (name, data) => {
-    const path = join(dir, name);
-    writeFileSync(path, data, { flag: 'wx' });
-    return path;
-  };
-  const caFile = fixtureFile('ca.pem', tls.cert);
-  const certFile = fixtureFile('runner.pem', client.cert);
-  const keyFile = fixtureFile('runner-key.pem', client.key);
-  const [codexHome, workspaceRoot, stateDir] = ['codex-home', 'workspace', 'runner-state'].map(name => {
-    const path = join(dir, name);
-    mkdirSync(path);
-    return path;
-  });
-  const executable = buildWorkerStub(dir, env);
-  const hub = openHub(join(dir, 'hub.sqlite'));
-  let server;
-  try {
-    server = createRunnerServer(hub, tls);
-    await once(server.listen(0, '127.0.0.1'), 'listening');
-    const configPath = fixtureFile('runner.json', JSON.stringify({
-      url: `https://127.0.0.1:${server.address().port}`,
-      caFile, certFile, keyFile, executable, codexHome, workspaceRoot, stateDir,
-      gitPreflight: { executable: gitExe, checkouts: {
-        fixture: { worktree: realpathSync.native(linked), commonGitDir: realpathSync.native(join(repo, '.git')) },
-      } },
-    }));
+  const gitPreflight = { executable: gitExe, checkouts: {
+    fixture: { worktree: realpathSync.native(linked), commonGitDir: realpathSync.native(join(repo, '.git')) },
+  } };
+  await withRunnerFixture(dir, openssl, { gitPreflight }, async ({ hub, configPath, runnerId, workspaceRoot, register }) => {
     const invoke = async (command, input) => {
       // Run asynchronously so the real loopback HTTPS server can serve the child.
       const child = runFile(runner, [configPath, command], { cwd: dir, env, timeout: 25000 });
@@ -108,17 +52,14 @@ async function smoke(dir, runner, gitExe, openssl) {
       const { stdout } = await child;
       return JSON.parse(stdout);
     };
-    const runnerId = 'sea-fixture';
-    const fingerprint = new X509Certificate(client.cert).fingerprint256;
-    assert.equal((await invoke('join', hub.invite(runnerId).token)).state, 'pending');
-    hub.approve(runnerId, fingerprint);
-    hub.approveGit(runnerId, fingerprint, 'fixture');
+    await register(invoke);
 
     const runAssignment = async (workId, result) => {
       assert.deepEqual(await invoke('run'), { state: 'returned', workId, result });
       const recorded = hub.inspect().tasks.find(task => task.workId === workId);
       assert.ok(Number.isSafeInteger(recorded.startedAt), `Missing start receipt for ${workId}`);
       assert.deepEqual(recorded.result, result);
+      return recorded.attemptId;
     };
     hub.dispatchGit(runnerId, 'linked-proof', 'fixture', headSha);
     await runAssignment('linked-proof', { status: 'matched', headSha, dirty: false });
@@ -127,18 +68,47 @@ async function smoke(dir, runner, gitExe, openssl) {
     console.log(`Linked worktree read-only result recorded by Hub at ${headSha}.`);
 
     hub.dispatch(runnerId, 'sum-proof', arithmeticBrief);
-    await runAssignment('sum-proof', { status: 'completed', answer: 42 });
-    assert.equal(readdirSync(workspaceRoot).length, 1, 'Expected one isolated arithmetic job');
+    const attemptId = await runAssignment('sum-proof', { status: 'completed', answer: 42 });
+    assert.deepEqual(readdirSync(workspaceRoot), [attemptId], 'Expected the workspace for the single recorded arithmetic attempt');
     console.log('Arithmetic result 42 recorded by Hub using the synthetic Codex executable.');
+
+    const { stateDir } = JSON.parse(readFileSync(configPath, 'utf8'));
+    const [journal, ...otherState] = readdirSync(stateDir);
+    assert.match(journal, /^outbox-[0-9a-f]{64}\.sqlite$/u);
+    assert.deepEqual(otherState, [], 'Expected a stopped Runner with one journal');
+    const stateBefore = checkoutSnapshot(stateDir);
+    const workspaceBefore = checkoutSnapshot(workspaceRoot);
+    const inventory = () => spawnSync(runner, [configPath, 'workspace-inventory', attemptId], {
+      cwd: dir, env, encoding: 'utf8', timeout: 25000,
+    });
+    const report = inventory();
+    assert.ifError(report.error);
+    assert.equal(report.status, 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), {
+      attemptId, journal: 'no-attempt-record', execution: 'not-verified', handoff: 'unproven',
+      workspace: 'residual-unverified', attemptEvidence: 'unknown',
+      git: { verification: 'unsupported', ignored: 'unknown', untracked: 'unknown', detached: 'unknown', unpublished: 'unknown' },
+    });
+    assert.deepEqual(checkoutSnapshot(stateDir), stateBefore);
+    assert.deepEqual(checkoutSnapshot(workspaceRoot), workspaceBefore);
+
+    writeFileSync(join(stateDir, `${journal}-journal`), 'synthetic busy marker\n', { flag: 'wx' });
+    const busyState = checkoutSnapshot(stateDir);
+    const rejected = inventory();
+    assert.ifError(rejected.error);
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(rejected.stdout, '');
+    // Node 26 SEA can prepend this warning and its trace hint to the application error.
+    const seaWarning = /^\(node:\d+\) ExperimentalWarning: Single executable application is an experimental feature and might change at any time\r?\n\(Use `(?:node|xpotato-runner(?:\.exe)?) --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/u;
+    assert.equal(rejected.stderr.replace(seaWarning, '').trimEnd(),
+      'Workspace inventory unavailable: check the local Runner config, journal, and canonical paths');
+    assert.deepEqual(checkoutSnapshot(stateDir), busyState);
+    assert.deepEqual(checkoutSnapshot(workspaceRoot), workspaceBefore);
+    console.log('Workspace inventory inspected the stopped Runner journal and refused a synthetic sidecar with PATH empty.');
+
     assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('runner-sea-run-')), [],
       'Runner left extracted SEA sources behind');
-  } finally {
-    try {
-      if (server?.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    } finally {
-      hub.close();
-    }
-  }
+  });
 }
 
 const [runner, gitExe, openssl, scratch, ...extra] = process.argv.slice(2);
