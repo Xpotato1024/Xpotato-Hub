@@ -3,6 +3,7 @@ import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { correctionRelease } from '../local-runner/git-contract.mjs';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
 import { applyCorrection } from '../review-acceptance-fixture/correction-queue.mjs';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
@@ -60,13 +61,15 @@ const operatorOperations = {
   inspect: [], supplement: ['scopeId', 'supplement'], run: ['scopeId'],
   'start-correction': ['scopeId', 'attemptId'], 'finish-correction': ['scopeId', 'attemptId'],
   'observe-correction': ['scopeId', 'attemptId'], 'abandon-correction': ['scopeId', 'attemptId'],
+  'dispatch-registered': ['scopeId', 'attemptId'], 'finish-registered': ['scopeId', 'attemptId'],
 };
 const storedOperations = new Set(['finish-correction', 'observe-correction', 'abandon-correction']);
+const registeredOperations = new Set(['dispatch-registered', 'finish-registered']);
 const canFinish = status => status === 'running' || status === 'pending-verification';
 
 function correctionEpoch(db) {
   const { started, busy } = db.prepare(`SELECT count(json_extract(attempt, '$.startedAt')) AS started,
-    count(CASE WHEN json_extract(attempt, '$.status') IN ('running', 'pending-verification', 'needs-reconciliation') THEN 1 END) AS busy
+    count(CASE WHEN json_extract(attempt, '$.status') IN ('running', 'pending-verification', 'needs-reconciliation', 'registered') THEN 1 END) AS busy
     FROM intake`).get();
   if (busy) throw fail(409, 'correction-reconciliation-required');
   return started;
@@ -121,14 +124,14 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
   let entry = row && JSON.parse(row.entry);
   let attempt = row?.attempt && JSON.parse(row.attempt);
   let proposed = row?.supplement && JSON.parse(row.supplement);
-  const acknowledge = () => {
-    const assignment = { ...locator, target: current, id: attempt.attemptId, recipientId: recipient,
-      releaseCommandId: entry.releaseReceipt.commandId, runnerId: recipient,
-      workerId: recipient, hostId: 'local', executionAllowed: true };
-    const activeRun = { ...locator, ...assignment, runId: attempt.attemptId, assignmentId: assignment.id,
+  const acknowledge = (runId = attempt.attemptId, runnerId = recipient) => {
+    const assignment = { ...locator, target: current, id: runId, recipientId: recipient,
+      releaseCommandId: entry.releaseReceipt.commandId, runnerId,
+      workerId: runnerId, hostId: 'local', executionAllowed: true };
+    const activeRun = { ...locator, ...assignment, runId, assignmentId: assignment.id,
       status: 'active', fence: attempt.fence };
     entry = apply([entry], {
-      ...context, assignment, activeRun, actor: { ...context.actor, id: recipient, role: 'runner' },
+      ...context, assignment, activeRun, actor: { ...context.actor, id: runnerId, role: 'runner' },
     }, {
       ...locator, operation: 'ack', commandId: `run:${scopeId}`, expectedVersion: 2,
       runId: activeRun.runId, fence: activeRun.fence,
@@ -185,9 +188,58 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
       } };
       saveAttempt();
     }
+  } else if (operation === 'reserve-registered' || operation === 'sync-registered') {
+    if (!entry || !attempt || attempt.attemptId !== body.attemptId || !isDeepStrictEqual(scope, storedScope) ||
+        !sameCorrectionBinding(attempt.binding, correctionBinding(scope, attempt)) ||
+        attempt.profile !== CORRECTION_PROFILE || proposed?.unresolved.length) throw fail(409, 'stale-attempt');
+    if (operation === 'reserve-registered' && !attempt.registered) {
+      if (attempt.status !== 'assigned' || entry.state !== 'released' || correctionEpoch(db) !== result.epoch ||
+          !result.measurement || !result.fresh(now)) throw fail(409, 'registered-preflight');
+      attempt = { ...attempt, start: result.measurement, startedAt: now, status: 'registered',
+        registered: { queueId: result.queueId, release: result.release, state: 'pending' } };
+      saveAttempt();
+    } else if (operation === 'sync-registered') {
+      const { assignment, queueId, release, evidence, fresh, rejected } = result;
+      const registered = attempt.registered;
+      if (!registered || registered.queueId !== queueId || !isDeepStrictEqual(registered.release, release) ||
+          (registered.assignmentId && registered.assignmentId !== assignment?.attemptId)) {
+        throw fail(409, 'registered-assignment-conflict');
+      }
+      if (attempt.status === 'registered') {
+        if (assignment) registered.assignmentId = assignment.attemptId;
+        if (assignment?.retired || (!assignment && now >= release.expiresAt)) {
+          registered.state = 'retired';
+          attempt = { ...attempt, status: 'abandoned', abandonedAt: now };
+        } else if (assignment?.result && (rejected || assignment.result.status !== 'verified' ||
+            (evidence && (assignment.result.diffSha256 !== evidence.diffSha256 ||
+             assignment.result.fileSha256 !== evidence.fileSha256)))) {
+          registered.state = 'rejected';
+          attempt = { ...attempt, status: 'abandoned', abandonedAt: now };
+        } else if (assignment && !assignment.approved) {
+          registered.state = 'not-approved';
+        } else if (assignment?.result && evidence && fresh?.(now) && assignment.startedAt !== null &&
+            assignment.completedAt >= assignment.startedAt && assignment.startedAt >= release.releasedAt &&
+            assignment.startedAt < release.expiresAt && assignment.result.status === 'verified' &&
+            assignment.result.headSha === evidence.preEditHeadSha &&
+            isDeepStrictEqual(assignment.result.changedPaths, evidence.changedPaths) &&
+            assignment.result.diffSha256 === evidence.diffSha256 && assignment.result.fileSha256 === evidence.fileSha256) {
+          acknowledge(assignment.attemptId, assignment.runner);
+          registered.state = 'completed';
+          attempt = { ...attempt, status: 'completed', receipt: { ...evidence, completedAt: now,
+            registered: { workId: assignment.workId, attemptId: assignment.attemptId, runnerId: assignment.runner,
+              startedAt: assignment.startedAt, completedAt: assignment.completedAt },
+            acknowledgement: entry.acknowledgementReceipt } };
+        } else if (assignment) {
+          registered.state = assignment.completedAt !== null ? 'pending-verification'
+            : assignment.startedAt !== null ? 'running' : 'queued';
+        }
+        saveAttempt();
+      }
+    }
   } else if (operation === 'start-correction' || storedOperations.has(operation)) {
     if (correction?.repositoryId !== repositoryId) throw fail(403, 'correction-not-allowlisted');
     if (!attempt || attempt.attemptId !== body.attemptId) throw fail(409, 'stale-attempt');
+    if (attempt.registered) throw fail(409, 'registered-correction-required');
     if (proposed?.unresolved.length) throw fail(409, 'unresolved-input');
     const binding = correctionBinding(scope, attempt);
     if (attempt.profile !== CORRECTION_PROFILE || !sameCorrectionBinding(attempt.binding, binding)) {
@@ -238,6 +290,9 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
     }
   }
 
+  if (!elevated && attempt?.registered) {
+    attempt = { ...attempt, registered: { state: attempt.registered.state } };
+  }
   return { scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
     attempt: attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}), ...(handoff ? { handoff } : {}) };
 }
@@ -257,12 +312,136 @@ async function readBody(req) {
   }
 }
 
-export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, clock = Date.now, correction }) {
+export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, clock = Date.now,
+  correction, registered }) {
   if (typeof path !== 'string' || !isAbsolute(path) || !/^[a-f0-9]{64}$/.test(operatorKey ?? '') ||
       !/^[a-z0-9][a-z0-9-]{1,79}$/.test(taskId ?? '') || typeof readReview !== 'function') {
     throw new Error('レビュー受付の DB・運用者キー・対象タスク・読み取り設定を確認してください');
   }
+  if (registered && (!correction || typeof registered.openQueue !== 'function' ||
+      !/^[a-z0-9][a-z0-9-]{0,63}$/.test(registered.runner ?? '') ||
+      !/^[a-z0-9][a-z0-9-]{0,63}$/.test(registered.repoId ?? '') ||
+      !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(registered.fingerprint ?? '') ||
+      !Number.isSafeInteger(registered.expectedBytes) || registered.expectedBytes < 0 ||
+      registered.expectedBytes > 16 * 1024 || !/^[a-f0-9]{64}$/.test(registered.expectedSha256 ?? ''))) {
+    throw new Error('登録 Runner の既存キュー、識別情報、リポジトリと完成ファイルの承認を確認してください');
+  }
   const expectedKey = Buffer.from(digest(`Bearer ${operatorKey}`));
+  function readStored(db, body) {
+    const row = db.prepare('SELECT scope, attempt FROM intake WHERE id = ?').get(body.scopeId);
+    const scope = row && JSON.parse(row.scope);
+    const attempt = row?.attempt && JSON.parse(row.attempt);
+    if (!scope || scope.taskId !== taskId || scope.baseSha !== body.baseSha || scope.headSha !== body.headSha) {
+      throw fail(409, 'stale-attempt');
+    }
+    return { scope, attempt };
+  }
+  async function observeReview(body, readTasks, expected) {
+    const findTask = async () => (await readTasks()).tasks.find(task => task.id === taskId);
+    const task = await findTask();
+    const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
+    if (number === null) throw fail(404, 'task-unavailable');
+    if (expected && (number !== expected.number || `project:${digest(task.project)}` !== expected.projectId)) {
+      throw fail(409, 'stale-review');
+    }
+    const observed = await readReview(number, undefined, expected);
+    const latest = await findTask();
+    if (latest?.sourceUrl !== task.sourceUrl || latest.project !== task.project) throw fail(409, 'stale-review');
+    if (!['observed', 'no-checks'].includes(observed?.status)) {
+      throw reviewUnavailable(observed?.status === 'unavailable' && observed.retryable === true);
+    }
+    if (observed.pullState !== 'open' || observed.repository !== reviewRepo || observed.number !== number ||
+        ![observed.repositoryId, observed.installationId, observed.ownerId, observed.pullId].every(id =>
+          (typeof id === 'number' || typeof id === 'string') && /^[1-9][0-9]{0,19}$/.test(String(id))) ||
+        observed.baseSha !== body.baseSha || observed.headSha !== body.headSha) throw fail(409, 'stale-review');
+    const scope = targetFor(latest, observed);
+    if (body.operation !== 'inspect' && body.scopeId !== scope.scopeId) throw fail(409, 'stale-review');
+    const { observedAt, expiresAt } = observed;
+    const now = clock();
+    if (!Number.isSafeInteger(observedAt) || !Number.isSafeInteger(expiresAt) ||
+        observedAt > now || expiresAt <= observedAt) throw reviewUnavailable(false);
+    const fresh = at => observedAt <= at && at < expiresAt;
+    if (!fresh(now)) throw reviewUnavailable(true);
+    return { scope, fresh, expiresAt };
+  }
+  const allowedRelease = release => release.runner === registered.runner && release.fingerprint === registered.fingerprint &&
+    release.repoId === registered.repoId && release.repositoryId === correction.repositoryId &&
+    release.expectedBytes === registered.expectedBytes && release.expectedSha256 === registered.expectedSha256;
+  async function checkReviewBridge(release, scopeId, assignmentId, queueId, readTasks) {
+    if (!registered || !allowedRelease(release)) return null;
+    try {
+      const body = { scopeId, baseSha: release.baseSha, headSha: release.headSha };
+      const { scope, attempt } = withLedger(path, db => readStored(db, body));
+      if (attempt?.status !== 'registered' || attempt.registered?.queueId !== queueId ||
+          attempt.registered.assignmentId !== assignmentId || !isDeepStrictEqual(attempt.registered.release, release)) {
+        return null;
+      }
+      return (await observeReview(body, readTasks, scope)).fresh;
+    } catch {
+      return null;
+    }
+  }
+  async function runRegistered(body, readTasks) {
+    if (!registered) throw fail(403, 'registered-correction-disabled');
+    if (body.attemptId !== `correction:${body.scopeId}`) throw fail(409, 'stale-attempt');
+    const { scope, attempt } = withLedger(path, db => readStored(db, body));
+    if (scope.repositoryId !== correction.repositoryId) throw fail(403, 'correction-not-allowlisted');
+    if (!attempt || attempt.attemptId !== body.attemptId || attempt.profile !== CORRECTION_PROFILE) {
+      throw fail(409, 'stale-attempt');
+    }
+    const transactRegistered = (operation, result) => withLedger(path, db =>
+      transact(db, scope, { ...body, operation }, undefined, true, correction, clock(), result));
+    const queue = registered.openQueue();
+    try {
+      const queueId = queue.correctionQueueId();
+      let view;
+      let outbox = attempt.registered;
+      if (!outbox) {
+        if (body.operation !== 'dispatch-registered' || attempt.status !== 'assigned') throw fail(409, 'intake-conflict');
+        const epoch = withLedger(path, correctionEpoch);
+        await observeReview(body, readTasks, scope);
+        const measurement = await correction.prepare(attempt.binding);
+        if (!measurement) throw fail(409, 'registered-preflight');
+        const { fresh } = await observeReview(body, readTasks, scope);
+        const releasedAt = clock();
+        const { runner, fingerprint, repoId, expectedBytes, expectedSha256 } = registered;
+        const release = correctionRelease({ ...attempt.binding, baseSha: scope.baseSha, runner, fingerprint, repoId,
+          file: measurement.file, expectedBytes, expectedSha256, releasedAt, expiresAt: releasedAt + 300_000 });
+        view = transactRegistered('reserve-registered', { queueId, release, measurement, epoch, fresh });
+        outbox = view.attempt.registered;
+      }
+      const { release } = outbox;
+      if (queueId !== outbox.queueId || !allowedRelease(release)) throw fail(409, 'registered-assignment-conflict');
+      const findAssignment = consume => queue.withCorrectionBridge(scope.scopeId, release, consume);
+      const assignment = findAssignment(row => row);
+      if (!assignment && !outbox.assignmentId && body.operation === 'dispatch-registered' &&
+          (view?.attempt ?? attempt).status === 'registered' && clock() < release.expiresAt) {
+        const { fresh } = await observeReview(body, readTasks, scope);
+        queue.releaseCorrection(scope.scopeId, release, fresh);
+      }
+      let evidence, fresh, rejected;
+      if (body.operation === 'finish-registered' && attempt.status === 'registered' &&
+          assignment?.approved && !assignment.retired && assignment.result?.status === 'verified') {
+        const measure = () => correction.verify(attempt.binding, attempt.start);
+        try {
+          evidence = await measure();
+          if (evidence) {
+            ({ fresh } = await observeReview(body, readTasks, scope));
+            if (!isDeepStrictEqual(evidence, await measure())) evidence = null;
+          }
+          rejected = !evidence;
+        } catch (error) {
+          evidence = null;
+          rejected = error.retryable !== true;
+        }
+      }
+      return findAssignment(current => transactRegistered('sync-registered', {
+        assignment: current, queueId, release, evidence, fresh, rejected,
+      }));
+    } finally {
+      queue.close();
+    }
+  }
   async function handle(req, { readTasks, reply, elevated, host }) {
     try {
       if (req.method !== 'POST') throw fail(405, 'method');
@@ -286,41 +465,11 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           (body.operation === 'submit' && !text(body.feedback, 2000))) throw fail(400, 'invalid-input');
       const supplement = body.operation === 'supplement' ? supplementOf(body.supplement) : undefined;
       if (body.taskId !== taskId) throw fail(404, 'task-unavailable');
-      const findTask = async () => (await readTasks()).tasks.find(task => task.id === taskId);
-      const observe = async expected => {
-        const task = await findTask();
-        const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
-        if (number === null) throw fail(404, 'task-unavailable');
-        if (expected && (number !== expected.number || `project:${digest(task.project)}` !== expected.projectId)) {
-          throw fail(409, 'stale-review');
-        }
-        const observed = await readReview(number, undefined, expected);
-        const latest = await findTask();
-        if (latest?.sourceUrl !== task.sourceUrl || latest.project !== task.project) throw fail(409, 'stale-review');
-        if (!['observed', 'no-checks'].includes(observed?.status)) {
-          throw reviewUnavailable(observed?.status === 'unavailable' && observed.retryable === true);
-        }
-        if (observed.pullState !== 'open' || observed.repository !== reviewRepo || observed.number !== number ||
-            ![observed.repositoryId, observed.installationId, observed.ownerId, observed.pullId].every(id =>
-              (typeof id === 'number' || typeof id === 'string') && /^[1-9][0-9]{0,19}$/.test(String(id))) ||
-            observed.baseSha !== body.baseSha || observed.headSha !== body.headSha) throw fail(409, 'stale-review');
-        const scope = targetFor(latest, observed);
-        if (body.operation !== 'inspect' && body.scopeId !== scope.scopeId) throw fail(409, 'stale-review');
-        const { observedAt, expiresAt } = observed;
-        const now = clock();
-        if (!Number.isSafeInteger(observedAt) || !Number.isSafeInteger(expiresAt) ||
-            observedAt > now || expiresAt <= observedAt) throw reviewUnavailable(false);
-        const fresh = at => observedAt <= at && at < expiresAt;
-        if (!fresh(now)) throw reviewUnavailable(true);
-        return { scope, fresh, expiresAt };
-      };
+      if (registeredOperations.has(body.operation)) return reply(200, JSON.stringify(await runRegistered(body, readTasks)));
+      const observe = expected => observeReview(body, readTasks, expected);
       if (storedOperations.has(body.operation)) {
         const stored = withLedger(path, db => {
-          const row = db.prepare('SELECT scope FROM intake WHERE id = ?').get(body.scopeId);
-          const scope = row && JSON.parse(row.scope);
-          if (!scope || scope.taskId !== taskId || scope.baseSha !== body.baseSha || scope.headSha !== body.headSha) {
-            throw fail(409, 'stale-attempt');
-          }
+          const { scope } = readStored(db, body);
           return transact(db, scope, { ...body, operation: 'observe-correction' }, undefined, true, correction, clock());
         });
         let result;
@@ -376,5 +525,5 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       return reply(error.status ?? 503, JSON.stringify({ error: error.status ? error.message : 'intake-unavailable' }));
     }
   }
-  return { taskId, handle };
+  return { taskId, handle, ...(registered ? { checkReviewBridge } : {}) };
 }

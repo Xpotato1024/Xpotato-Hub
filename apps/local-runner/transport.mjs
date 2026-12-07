@@ -47,7 +47,7 @@ async function handle(hub, req, checkCorrection, checkReviewBridge) {
     fields(body, ['correctionProfile']);
     if (body.correctionProfile !== CORRECTION_PROFILE) fail(400, 'Unknown correction profile');
     if (!correctionEnabled && !bridgeEnabled) fail(403, 'Local corrections are disabled');
-    return hub.claim(identity, undefined, undefined, CORRECTION_PROFILE, bridgeEnabled);
+    return hub.claim(identity, undefined, undefined, CORRECTION_PROFILE, bridgeEnabled, correctionEnabled);
   }
   if (action === 'claim' && body?.reviewProfile !== undefined) {
     fields(body, ['reviewProfile']);

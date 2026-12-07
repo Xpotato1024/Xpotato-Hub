@@ -1,4 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
+import { isAbsolute, normalize } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, sumBrief, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
@@ -14,6 +17,24 @@ const SCHEDULE_BRIEF = sumBrief('17, 25');
 const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS firstDueMs,
   interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
 const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
+
+export function openExistingCorrectionQueue(path) {
+  if (!isAbsolute(path) || !lstatSync(path).isFile() || normalize(path) !== normalize(realpathSync.native(path))) {
+    fail(503, 'Expected the canonical path of an existing Runner queue');
+  }
+  const probe = new DatabaseSync(path, { readOnly: true });
+  let id;
+  try {
+    id = probe.prepare('SELECT id FROM correction_queue_identity WHERE singleton = 1').get()?.id;
+  } finally {
+    probe.close();
+  }
+  if (!id) fail(503, 'Runner queue identity is unavailable');
+  const queue = openHub(path);
+  if (queue.correctionQueueId() === id) return queue;
+  queue.close();
+  fail(409, 'Runner queue changed');
+}
 
 export function openHub(path, clock = Date.now) {
   const db = openDatabase(path, `
@@ -300,7 +321,7 @@ export function openHub(path, clock = Date.now) {
     correctionQueueId() {
       return get('SELECT id FROM correction_queue_identity WHERE singleton = 1').id;
     },
-    releaseCorrection(workId, value) {
+    releaseCorrection(workId, value, fresh) {
       if (!validId(workId)) fail(400, 'Invalid work ID');
       const bridged = isReviewBridgeRelease(value);
       const release = bridged ? bridgeRelease(workId, value) : correctionRelease(value);
@@ -311,7 +332,9 @@ export function openHub(path, clock = Date.now) {
         if (!runnerAvailable(release.runner, now) || !correctionApproved(row, release)) {
           fail(403, 'Correction Runner or repository is not approved');
         }
-        if (!correctionIsFresh(release, now)) fail(409, 'Correction release is not fresh');
+        if (!correctionIsFresh(release, now) || (bridged && (typeof fresh !== 'function' || !fresh(now)))) {
+          fail(409, 'Correction release is not fresh');
+        }
         if (get('SELECT 1 FROM tasks WHERE work_id = ?', workId) ||
           get('SELECT 1 FROM correction_releases WHERE review_attempt_id = ?', release.attemptId)) {
           fail(409, 'Correction already released');
@@ -416,7 +439,7 @@ export function openHub(path, clock = Date.now) {
         return { runner, workId, attemptId, ...reconciliation };
       });
     },
-    claim(identity, reviewProfile, gitProfile, correctionProfile, bridgeEnabled = false) {
+    claim(identity, reviewProfile, gitProfile, correctionProfile, bridgeEnabled = false, legacyEnabled = true) {
       if (reviewProfile !== undefined && reviewProfile !== REVIEW_PROFILE) fail(400, 'Unknown review profile');
       if (gitProfile !== undefined && gitProfile !== GIT_PROFILE) fail(400, 'Unknown Git preflight profile');
       return tx((now) => {
@@ -427,7 +450,7 @@ export function openHub(path, clock = Date.now) {
         const release = correctionFor(task);
         if (correctionProfile === CORRECTION_PROFILE && !release) return null;
         if (release && (correctionProfile !== CORRECTION_PROFILE || !correctionApproved(row, release)
-          || (isReviewBridgeRelease(release) && !bridgeEnabled)
+          || !(isReviewBridgeRelease(release) ? bridgeEnabled : legacyEnabled)
           || (task.started_at === null && !correctionIsFresh(release, now)))) return null;
         const review = task.brief === REVIEW_PROFILE;
         if (review && (!reviewApproved(row.runner) || reviewProfile !== REVIEW_PROFILE)) return null;
