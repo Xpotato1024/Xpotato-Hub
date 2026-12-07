@@ -14,8 +14,8 @@ const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS fir
   interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
 const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
 
-export function openHub(path, clock = Date.now) {
-  const db = openDatabase(path, `
+export function openHub(path, clock = Date.now, { existing = false, readOnly = false } = {}) {
+  const db = openDatabase(path, existing ? 'PRAGMA trusted_schema = OFF;' : `
     CREATE TABLE IF NOT EXISTS invitations (
       runner TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL
     ) STRICT;
@@ -57,7 +57,7 @@ export function openHub(path, clock = Date.now) {
       CHECK ((status = 'assigned') = (work_id IS NOT NULL)),
       PRIMARY KEY (schedule_id, due_ms)
     ) STRICT;
-  `);
+  `, { readOnly, busyTimeout: existing ? 250 : 5000 });
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
@@ -75,22 +75,25 @@ export function openHub(path, clock = Date.now) {
   const hasTaskColumn = (name) => get("SELECT name FROM pragma_table_info('tasks') WHERE name = ?", name);
   const hasDeadline = () => get("SELECT name FROM pragma_table_info('runner_schedule_occurrences') WHERE name = 'latest_start_ms'");
   try {
-    if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline()) tx(() => {
-      const needsReconciliation = !hasTaskColumn('reconciliation');
-      const needsExpiry = !hasTaskColumn('expired_at_ms');
-      if (needsReconciliation) db.exec('ALTER TABLE tasks ADD COLUMN reconciliation TEXT');
-      if (needsExpiry) db.exec('ALTER TABLE tasks ADD COLUMN expired_at_ms INTEGER');
-      if (needsReconciliation || needsExpiry) {
-        db.exec(`
-          DROP INDEX IF EXISTS one_open_task_per_runner;
-          CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE ${OPEN_TASK};
-        `);
-      }
-      if (!hasDeadline()) {
-        db.exec('ALTER TABLE runner_schedule_occurrences ADD COLUMN latest_start_ms INTEGER');
-        run('UPDATE runner_schedule_occurrences SET latest_start_ms = due_ms + ?', SCHEDULE_GRACE_MS);
-      }
-    });
+    if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline()) {
+      if (existing) fail(503, 'Runner schedule schema is unavailable');
+      tx(() => {
+        const needsReconciliation = !hasTaskColumn('reconciliation');
+        const needsExpiry = !hasTaskColumn('expired_at_ms');
+        if (needsReconciliation) db.exec('ALTER TABLE tasks ADD COLUMN reconciliation TEXT');
+        if (needsExpiry) db.exec('ALTER TABLE tasks ADD COLUMN expired_at_ms INTEGER');
+        if (needsReconciliation || needsExpiry) {
+          db.exec(`
+            DROP INDEX IF EXISTS one_open_task_per_runner;
+            CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE ${OPEN_TASK};
+          `);
+        }
+        if (!hasDeadline()) {
+          db.exec('ALTER TABLE runner_schedule_occurrences ADD COLUMN latest_start_ms INTEGER');
+          run('UPDATE runner_schedule_occurrences SET latest_start_ms = due_ms + ?', SCHEDULE_GRACE_MS);
+        }
+      });
+    }
   } catch (error) {
     db.close();
     throw error;
@@ -290,6 +293,41 @@ export function openHub(path, clock = Date.now) {
           FROM runner_schedule_occurrences o LEFT JOIN tasks ON tasks.work_id = o.work_id
           WHERE schedule_id = ? ORDER BY due_ms DESC LIMIT 50`, scheduleId).map((row) => ({ ...row })),
       }), true);
+    },
+    scheduleOverview() {
+      return tx((now) => {
+        const runners = all("SELECT runner FROM runners WHERE state = 'active' AND cert_until > ? ORDER BY runner", now)
+          .map(({ runner }) => runner).filter(validId);
+        const schedules = all(`
+          SELECT s.schedule_id AS scheduleId, s.runner, s.interval_ms AS intervalMs,
+            s.next_due_ms AS nextDueMs, s.enabled, o.due_ms AS latestDueMs, o.work_id AS latestWorkId,
+            CASE WHEN t.completed_at IS NOT NULL THEN 'result-recorded'
+              WHEN t.reconciliation IS NOT NULL THEN 'reconciled'
+              WHEN t.expired_at_ms IS NOT NULL THEN 'expired-unstarted'
+              WHEN t.started_at IS NOT NULL THEN 'start-authorized'
+              ELSE o.status END AS latestStatus,
+            finished.due_ms AS resultDueMs, finished.work_id AS resultWorkId,
+            result.completed_at AS completedAt, result.result AS resultJson
+          FROM runner_schedules s
+          LEFT JOIN runner_schedule_occurrences o ON o.schedule_id = s.schedule_id
+            AND o.due_ms = (SELECT MAX(due_ms) FROM runner_schedule_occurrences WHERE schedule_id = s.schedule_id)
+          LEFT JOIN tasks t ON t.work_id = o.work_id
+          LEFT JOIN runner_schedule_occurrences finished ON finished.schedule_id = s.schedule_id AND finished.due_ms = (
+            SELECT MAX(occurrence.due_ms) FROM runner_schedule_occurrences occurrence
+            JOIN tasks returned ON returned.work_id = occurrence.work_id
+            WHERE occurrence.schedule_id = s.schedule_id AND returned.completed_at IS NOT NULL
+          )
+          LEFT JOIN tasks result ON result.work_id = finished.work_id
+          ORDER BY s.schedule_id
+        `).map(({ scheduleId, runner, intervalMs, nextDueMs, enabled, latestDueMs, latestWorkId, latestStatus,
+          resultDueMs, resultWorkId, completedAt, resultJson }) => ({
+          scheduleId, runner, intervalMs, enabled: Boolean(enabled), nextDueMs: enabled ? nextDueMs : null,
+          latestOccurrence: latestDueMs === null ? null : { dueMs: latestDueMs, workId: latestWorkId, status: latestStatus },
+          lastResult: completedAt === null ? null : { dueMs: resultDueMs, workId: resultWorkId, completedAt,
+            result: JSON.parse(encodeResult(JSON.parse(resultJson), SCHEDULE_BRIEF)) },
+        }));
+        return { profile: PROFILE, runners, schedules };
+      }, true);
     },
     disableSchedule(scheduleId) {
       return tx(() => {

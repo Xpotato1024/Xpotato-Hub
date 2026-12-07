@@ -7,7 +7,7 @@
 | Runner 実証の端末登録と作業履歴 | [端末・作業管理](runbooks/runner-management.md) |
 | タスクの状態・根拠の更新 | [明示更新の手順](runbooks/task-updates.md) |
 | 実行の登録、結果確認、回復 | [実行台帳の操作・回復](runbooks/execution-ledger.md) |
-| 試験用 Runner への定期割り当て | [ローカル定期実行の試験手順](runbooks/local-runner-schedule.md) |
+| Runner への固定プロファイルの定期割り当て | [ローカル定期実行の管理と試験](runbooks/local-runner-schedule.md) |
 | 承認済みチェックアウトの HEAD と変更状況の確認 | [Runner の Git 事前確認](runbooks/local-runner-git-preflight.md) |
 | GUI の表記・共通スコープ・画面別の条件 | [GUI 全体の情報設計](architecture/gui-information-design.md) |
 | 合成デモの起動・操作・検証 | [プロジェクト概要の README](../project-overview/README.md) |
