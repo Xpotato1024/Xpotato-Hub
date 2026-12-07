@@ -25,12 +25,12 @@ function getIdentity(socket) {
   return { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
 }
 
-async function handle(hub, req, enableCorrections) {
+async function handle(hub, req, checkCorrection) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
   if (!['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
   const identity = getIdentity(req.socket);
-  const correctionEnabled = enableCorrections && req.socket.localAddress === '127.0.0.1'
+  const correctionEnabled = typeof checkCorrection === 'function' && req.socket.localAddress === '127.0.0.1'
     && req.socket.remoteAddress === '127.0.0.1';
   if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
   if (action !== 'join') {
@@ -63,11 +63,17 @@ async function handle(hub, req, enableCorrections) {
   }
   fields(body, action === 'start' ? ['workId', 'attemptId'] : ['workId', 'attemptId', 'result']);
   if (!validId(body.workId) || !validId(body.attemptId)) fail(400, 'Invalid assignment identifiers');
-  if (action === 'start') return hub.start(identity, body.workId, body.attemptId, correctionEnabled);
+  if (action === 'start') {
+    const check = correctionEnabled ? async (release) => {
+      const matched = await checkCorrection(release);
+      return matched === true && !req.socket.destroyed;
+    } : undefined;
+    return hub.start(identity, body.workId, body.attemptId, check);
+  }
   return hub.result(identity, body.workId, body.attemptId, body.result, correctionEnabled);
 }
 
-export function createRunnerServer(hub, { key, cert }, { enableCorrections = false } = {}) {
+export function createRunnerServer(hub, { key, cert }, { checkCorrection } = {}) {
   return createServer({
     key, cert, minVersion: 'TLSv1.3', secureOptions: constants.SSL_OP_NO_TICKET,
     requestCert: true,
@@ -78,7 +84,7 @@ export function createRunnerServer(hub, { key, cert }, { enableCorrections = fal
     let status = 200;
     let payload;
     try {
-      payload = await handle(hub, req, enableCorrections === true);
+      payload = await handle(hub, req, checkCorrection);
     } catch (error) {
       status = error.status || 500;
       payload = { error: status === 500 ? 'Pilot Hub storage or server error' : error.message };

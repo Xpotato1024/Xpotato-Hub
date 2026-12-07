@@ -406,30 +406,43 @@ export function openHub(path, clock = Date.now) {
         return assignment({ ...task, claim_receipt: receipt }, snapshot, git, release);
       });
     },
-    start(identity, workId, attemptId, correctionEnabled = false) {
-      const outcome = tx((now) => {
-        const row = authorized(identity, now);
-        const task = owned(workId, attemptId, row.runner);
-        const release = correctionFor(task);
-        if (release && (!correctionEnabled || !correctionApproved(row, release))) fail(403, 'Correction is not approved');
-        if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
-        const git = gitFor(task);
-        if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
-        if (task.expired_at_ms !== null) return { expiredAtMs: task.expired_at_ms };
-        if (expireUnstarted(now, 'work_id = ?', workId)) return { expiredAtMs: now };
-        if (release && !correctionIsFresh(release, now)) fail(409, 'Correction release is not fresh');
-        if (task.reconciliation !== null) fail(409, 'Assignment reconciled');
-        if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
-        run('UPDATE tasks SET started_at = ? WHERE work_id = ?', now, workId);
-        return { startedAt: now };
-      });
-      // Commit the expiry before returning the refusal, including for retries of the same attempt.
-      if (outcome.expiredAtMs !== undefined) {
-        throw Object.assign(new Error('Assignment expired before start'), { status: 409, receipt: {
-          workId, attemptId, status: 'expired-unstarted', expiredAtMs: outcome.expiredAtMs,
-        } });
-      }
-      return outcome;
+    start(identity, workId, attemptId, checkCorrection) {
+      const commit = (checkedRelease) => {
+        const outcome = tx((now) => {
+          const row = authorized(identity, now);
+          const task = owned(workId, attemptId, row.runner);
+          const release = correctionFor(task);
+          if (release && (typeof checkCorrection !== 'function' || !correctionApproved(row, release))) fail(403, 'Correction is not approved');
+          if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
+          const git = gitFor(task);
+          if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
+          if (task.expired_at_ms !== null) return { expiredAtMs: task.expired_at_ms };
+          if (expireUnstarted(now, 'work_id = ?', workId)) return { expiredAtMs: now };
+          if (release && !correctionIsFresh(release, now)) fail(409, 'Correction release is not fresh');
+          if (task.reconciliation !== null) fail(409, 'Assignment reconciled');
+          if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
+          if (release && !checkedRelease) return { release };
+          if (release && JSON.stringify(release) !== JSON.stringify(checkedRelease)) fail(409, 'Correction release changed');
+          run('UPDATE tasks SET started_at = ? WHERE work_id = ?', now, workId);
+          return { startedAt: now };
+        });
+        // Commit the expiry before returning the refusal, including for retries of the same attempt.
+        if (outcome.expiredAtMs !== undefined) {
+          throw Object.assign(new Error('Assignment expired before start'), { status: 409, receipt: {
+            workId, attemptId, status: 'expired-unstarted', expiredAtMs: outcome.expiredAtMs,
+          } });
+        }
+        return outcome;
+      };
+      const candidate = commit();
+      if (!candidate.release) return candidate;
+      return (async () => {
+        const before = performance.now();
+        if (await checkCorrection(Object.freeze(candidate.release)) !== true || performance.now() - before > 5000) {
+          fail(409, 'Current pull request did not confirm the correction release');
+        }
+        return commit(candidate.release);
+      })();
     },
     result(identity, workId, attemptId, result, correctionEnabled = false) {
       return tx((now) => {

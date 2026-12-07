@@ -101,9 +101,10 @@ test('registered correction release and receipt survive restart over loopback mT
   const tls = certificate();
   const runner = certificate();
   const another = certificate();
+  let currentHead = null;
   now = Date.now();
   const listen = async (enabled) => {
-    server = createRunnerServer(hub, tls, { enableCorrections: enabled });
+    server = createRunnerServer(hub, tls, { checkCorrection: enabled ? async (release) => release.headSha === currentHead : undefined });
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
@@ -150,6 +151,9 @@ test('registered correction release and receipt survive restart over loopback mT
   await new Promise((resolve) => server.close(resolve));
   send = await listen(true);
   assert.deepEqual(await send('claim', claim), task);
+  await assert.rejects(send('start', pair), { status: 409 });
+  assert.equal(hub.inspect().tasks[0].startedAt, null);
+  currentHead = headSha;
   assert.equal(await inspection.prepare({ headSha: '0'.repeat(40) }), null);
   let result;
   let completions = 0;
