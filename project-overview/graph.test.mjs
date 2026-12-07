@@ -41,7 +41,7 @@ test("detail keeps candidates and unresolved references off the confirmed branch
   const [references] = mixed.match(/<ul class="dependency-references">[\s\S]*?<\/ul>/);
   assert.match(rank, /data-focus-task="task:viewer:sim:pr:122"/);
   assert.doesNotMatch(rank, /候補|device:pr:122/);
-  assert.match(references, /data-focus-task="task:viewer:device:pr:122"[\s\S]*候補[\s\S]*demo branch fixture/);
+  assert.match(references, /data-focus-task="task:viewer:device:pr:122"[\s\S]*候補[\s\S]*Device · PR #122 → Paper #126/);
   assert.doesNotMatch(mixed, /件が合流/);
   const unresolved = detailPath("HUB-028");
   assert.match(unresolved, /dependency-references[\s\S]*参照先不明[\s\S]*関係未確認[\s\S]*import/);

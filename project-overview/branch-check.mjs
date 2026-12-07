@@ -1,3 +1,4 @@
+import {reviewCheckLink} from "./review-check-link.mjs";
 import {demoFrame, edges, tasks} from "./demo.mjs";
 import {demoCatalog} from "./application/demo-catalog.mjs";
 import {taskIdentity} from "./application/task-scope.mjs";
@@ -353,6 +354,7 @@ async function openApp(iframe, width, scale) {
   const doc = iframe.contentDocument, win = iframe.contentWindow;
   doc.documentElement.style.scrollbarWidth = "none";
   doc.documentElement.style.fontSize = `${16 * scale / 100}px`;
+  await waitFor(() => doc.querySelector('.task-progress-summary'), "進捗の読み込み");
   await paint(win);
   return {doc, win};
 }
@@ -361,24 +363,23 @@ async function followAndReturnReview(iframe, expectedTask, method, failures) {
   const label = "review " + method;
   const app = iframe.contentDocument;
   app.querySelector("#open-task").click();
-  const review = app.querySelector("#task-review");
-  reportCheck(failures, visible(review), label + ": detail has no visible review link");
-  if (!visible(review)) return;
+  const review = reviewCheckLink(app);
   review.click();
   await waitFor(() => iframe.contentDocument?.querySelector("#back-to-map")?.getAttribute("href") &&
     iframe.contentDocument.readyState === "complete", label + " load");
   const back = iframe.contentDocument.querySelector("#back-to-map");
   const expected = new URL(back.href);
   reportCheck(failures, expected.searchParams.get("task") === expectedTask &&
-    expected.searchParams.get("mode") === "task" && expected.hash === "#task-review",
+    expected.searchParams.get("mode") === "task" && expected.hash === "#page-name",
     label + ": incorrect return address");
   if (method === "history.back") iframe.contentWindow.history.back();
   else back.click();
   await waitFor(() => visible(iframe.contentDocument?.querySelector("#task-detail")) &&
-    iframe.contentDocument.activeElement?.id === "task-review", label + " detail return");
+    iframe.contentDocument.activeElement?.id === "page-name", label + " detail return");
   const returned = iframe.contentDocument;
   reportCheck(failures, currentTask(returned) === expectedTask, label + ": incorrect review task");
-  returned.querySelector("#task-back").click();
+  const graphBack = returned.querySelector(method === "history.back" ? "#task-back" : "#task-overview");
+  graphBack.click();
   await waitFor(() => visible(iframe.contentDocument?.querySelector("#branch-view")) &&
     markedSelected(selectedNode(iframe.contentDocument, expectedTask)), label + " graph return");
 }

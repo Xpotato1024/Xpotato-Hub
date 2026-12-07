@@ -1,3 +1,5 @@
+import {reviewCheckLink} from "./review-check-link.mjs";
+
 const result = document.getElementById("result");
 const failures = [];
 const cases = [];
@@ -95,6 +97,7 @@ async function openMap(iframe, width, scale, messages) {
   });
   iframe.src = url.href;
   await loaded;
+  await waitFor(() => iframe.contentDocument?.querySelector('.task-progress-summary'), "進捗の読み込み");
   setTextScale(iframe, scale);
   await paint(iframe.contentWindow);
   checkNoExternalResources(iframe.contentWindow, `${width}/${scale} map`, messages);
@@ -128,9 +131,7 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   row.click();
   await paint(iframe.contentWindow);
   doc = iframe.contentDocument;
-  const reviewLink = doc.querySelector("#task-review");
-  record(visible(reviewLink), `${target.label}: selected task has no visible review route`, messages);
-  if (!visible(reviewLink)) return;
+  const reviewLink = reviewCheckLink(doc);
 
   const route = new URL(reviewLink.href, iframe.contentWindow.location.href);
   record(route.pathname.endsWith("/review.html"), `${target.label}: map did not use review.html`, messages);
@@ -197,7 +198,7 @@ async function checkMapRoute(iframe, width, scale, target, messages) {
   record(restored.searchParams.get("view") === route.searchParams.get("view"), `${target.label}: return lost map view`, messages);
   record(visible(doc.querySelector("#task-detail")) && doc.querySelector("#task-context").textContent.includes(target.label),
     `${target.label}: return did not restore the detail for this repository`, messages);
-  record(doc.activeElement?.id === "task-review", `${target.label}: return did not focus the review link`, messages);
+  record(doc.activeElement?.id === "page-name", `${target.label}: return did not focus the task heading`, messages);
 }
 
 async function checkFallback(iframe, width, scale, messages) {
@@ -208,9 +209,7 @@ async function checkFallback(iframe, width, scale, messages) {
   row.click();
   await paint(iframe.contentWindow);
   const current = iframe.contentDocument;
-  const reviewLink = current.querySelector("#task-review");
-  record(visible(reviewLink), "fallback: unmatched PR has no visible review route", messages);
-  if (!visible(reviewLink)) return;
+  const reviewLink = reviewCheckLink(current);
   const route = new URL(reviewLink.href, iframe.contentWindow.location.href);
   record(route.searchParams.get("repo") === "repo-viewer" && route.searchParams.get("pr") === "122",
     "fallback: unmatched PR identity is not scoped to record-viewer #122", messages);
@@ -417,9 +416,7 @@ async function exerciseReviewWorkflow(iframe, width, scale, messages) {
   row.click();
   await paint(iframe.contentWindow);
   doc = iframe.contentDocument;
-  const selectedLink = doc.querySelector("#task-review");
-  record(visible(selectedLink), "workflow: selected Sim #122 has no visible review link", messages);
-  if (!visible(selectedLink)) return;
+  const selectedLink = reviewCheckLink(doc);
   await navigateByClick(iframe, selectedLink, "workflow review navigation", messages);
   setTextScale(iframe, scale);
   await paint(iframe.contentWindow);

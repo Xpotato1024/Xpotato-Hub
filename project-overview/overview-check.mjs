@@ -1,3 +1,4 @@
+import {reviewCheckLink} from "./review-check-link.mjs";
 const result = document.getElementById("result");
 const failures = [];
 const cases = [];
@@ -137,7 +138,8 @@ async function loadDirect(iframe, target, scale, label, expectedTarget = target)
   await waitFor(() => {
     try {
       return iframe.contentDocument?.readyState === "complete" &&
-        iframe.contentDocument.querySelector('#nav a[data-page="overview"]');
+        iframe.contentDocument.querySelector('#nav a[data-page="overview"][aria-current], #nav a[aria-current="page"]') &&
+        iframe.contentDocument.querySelector("#source-status[hidden]");
     } catch { return false; }
   }, `${label} app mount`);
   setRootText(iframe, scale);
@@ -275,17 +277,14 @@ async function reloadFrame(iframe, scale, label) {
   iframe.contentWindow.location.reload();
   await loaded;
   await waitFor(() => iframe.contentDocument?.readyState === "complete" &&
-    iframe.contentDocument.querySelector("#main"), `${label} reload`);
+    iframe.contentDocument.querySelector("#source-status[hidden]"), `${label} reload`);
   setRootText(iframe, scale);
   await paint(iframe.contentWindow);
 }
 
 async function followTaskReview(iframe, task, repository, repositoryName, scale, label, messages) {
   const doc = iframe.contentDocument;
-  const reviewLink = doc.querySelector("#task-review");
-  record(Boolean(reviewLink?.localName === "a" && visible(reviewLink) && reviewLink.href),
-    `${label}: task review link is missing`, messages);
-  if (!reviewLink?.href) return null;
+  const reviewLink = reviewCheckLink(doc);
   const reviewURL = new URL(reviewLink.href, doc.URL);
   checkQuery(reviewURL, {project: "viewer", task, view: "overview", mode: "task", repo: repository, pr: "122"},
     `${label} review route`, messages);
@@ -298,7 +297,7 @@ async function followTaskReview(iframe, task, repository, repositoryName, scale,
   `${label}: review context lost the repository-specific #122 identity`, messages);
   const back = reviewDoc.querySelector("#back-to-map");
   const backURL = back?.href && new URL(back.href, reviewDoc.URL);
-  record(Boolean(back && visible(back) && backURL?.hash === "#task-review" &&
+  record(Boolean(back && visible(back) && backURL?.hash === "#page-name" &&
     backURL.pathname.endsWith("/index.html") && backURL.searchParams.get("project") === "viewer" &&
     backURL.searchParams.get("view") === "overview" && backURL.searchParams.get("mode") === "task" &&
     backURL.searchParams.get("task") === task),
@@ -322,7 +321,7 @@ async function followTaskReview(iframe, task, repository, repositoryName, scale,
     await paint(iframe.contentWindow);
     const actual = currentURL(iframe);
     record(Boolean(visible(restored.querySelector("#task-detail")) && actual?.href === expectedReturn?.href &&
-      restored.activeElement?.id === "task-review"),
+      restored.activeElement?.id === "page-name"),
     `${label}: review return did not restore and focus the selected task`, messages);
   }
   return {repository: reviewURL.searchParams.get("repo"), backURL};
@@ -454,8 +453,8 @@ async function runCase(width, scale) {
         `${width}/${scale}: selected task repository identity is missing`, messages);
       record(Boolean(visible(path) && normalizedText(path).length > 0),
         `${width}/${scale}: task dependency detail is missing`, messages);
-      record(Boolean(doc.querySelector("#task-review")?.localName === "a" && visible(doc.querySelector("#task-review"))),
-        `${width}/${scale}: task detail has no review link`, messages);
+      record(!doc.querySelector("#task-review"),
+        "Task detail exposes a fixture exercise action", messages);
       const graphLink = doc.querySelector("#task-overview");
       record(Boolean(graphLink?.localName === "a" && visible(graphLink)),
         `${width}/${scale}: task detail has no overview graph breadcrumb`, messages);

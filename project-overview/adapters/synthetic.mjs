@@ -40,7 +40,7 @@ export const decisions = new Map([
   ["HUB-027", {kind:"review", status:"pending", question:"レビュー結果を受け入れて次の作業へ進めるか",
     nextAction:"タスクの経緯を確認し、追加確認が必要か判断する。"}],
   ["task:viewer:sim:pr:122", {kind:"handoff", status:"pending", question:"Sim の検証結果を後続タスクへ引き継げるか",
-    nextAction:"模擬レビューで差分と CI を確認する。", review:{repositoryId:"repo:viewer:sim", pr:"#122"}}],
+    nextAction:"差分と CI を確認する。", review:{repositoryId:"repo:viewer:sim", pr:"#122"}}],
 ]);
 
 export const edges = [
@@ -51,7 +51,7 @@ export const edges = [
   { id: "edge-unmapped-hub-028", from: null, to: "HUB-028", kind: "prerequisite", certainty: "unknown", source: "import", reason: "参照元のタスクIDが特定されていない。", satisfied: null },
   { id: "edge:viewer:sim122:paper126", from: "task:viewer:sim:pr:122", to: "task:viewer:paper:pr:126", kind: "prerequisite", certainty: "confirmed", source: "Sim · PR #122 → Paper #126", reason: "Sim の検証結果が確定してから Paper の測定条件を更新する。", satisfied: false },
   { id: "edge:viewer:sim122:device122", from: "task:viewer:sim:pr:122", to: "task:viewer:device:pr:122", kind: "prerequisite", certainty: "confirmed", source: "Sim · PR #122 → Device #122", reason: "Sim の手順を別環境でも再現する。", satisfied: true },
-  { id: "edge:viewer:device122:paper126", from: "task:viewer:device:pr:122", to: "task:viewer:paper:pr:126", kind: "prerequisite", certainty: "candidate", source: "demo branch fixture", reason: "Device の再現結果も Paper の測定条件に必要か確認中。", satisfied: null },
+  { id: "edge:viewer:device122:paper126", from: "task:viewer:device:pr:122", to: "task:viewer:paper:pr:126", kind: "prerequisite", certainty: "candidate", source: "Device · PR #122 → Paper #126", reason: "Device の再現結果も Paper の測定条件に必要か確認中。", satisfied: null },
 ];
 
 const githubReviews = [
@@ -99,7 +99,7 @@ const PROVIDER_FOR_RUN = new Map([
   ["run-hub024-ws-01", { provider: "claude", tool: "Claude Code", alias: "Claude" }],
   ["run-hub024-cloud-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
   ["run-hub026-ws-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
-  ["run-view012-llm-01", { provider: "local", tool: "ローカル LLM（合成）", alias: "ローカル" }],
+  ["run-view012-llm-01", { provider: "local", tool: "ローカル LLM", alias: "ローカル" }],
   ["run-viewer-sim-llm-01", { provider: "codex", tool: "Codex CLI", alias: "Codex" }],
   ["run-viewer-device-cloud-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
   ["run-hub027-ws-last", { provider: "claude", tool: "Claude Code", alias: "Claude" }],

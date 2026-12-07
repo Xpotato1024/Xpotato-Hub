@@ -25,6 +25,14 @@ const noOverlap = (boxes, label) => boxes.forEach((a, i) => boxes.slice(i + 1).f
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 const longTitle = "A long task title retained in selected details and accessibility text. ".repeat(7);
 
+async function waitForProgress(doc) {
+  const end = performance.now() + 5_000;
+  while (!doc.querySelector('#agent-map [data-task-id="HUB-024"]')) {
+    if (performance.now() >= end) throw new Error("Progress source did not load");
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
 async function runCase(width, scale) {
   const iframe = document.createElement("iframe");
   iframe.title = `Project Overview ${width}px`;
@@ -42,10 +50,10 @@ async function runCase(width, scale) {
     const all = selector => [...doc.querySelectorAll(selector)];
     doc.documentElement.style.scrollbarWidth = "none";
     doc.documentElement.style.fontSize = `${16 * scale / 100}px`;
+    await waitForProgress(doc);
     await paint(win);
     const viewport = doc.documentElement.clientWidth;
     record(viewport === width, `${width}px viewport mismatch`);
-    one("#clock-toggle").click();
     const base = demoFrame(0), tick = demoFrame(60), liveTask = catalog.byId.get("HUB-024");
     const map = one("#agent-map");
     const nav = all("#nav a").map(rect);
@@ -144,6 +152,7 @@ async function checkDesktopDetail() {
     await loaded;
     await paint(iframe.contentWindow);
     const doc = iframe.contentDocument;
+    await waitForProgress(doc);
     const group = doc.querySelector('#agent-map [data-task-id="HUB-024"]');
     group.open = true;
     group.querySelector(".agent-task-focus").click();

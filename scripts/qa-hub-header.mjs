@@ -4,12 +4,9 @@ import { mkdtemp } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { createServer } from '../apps/local-hub/server.mjs';
-import { projectRunnerSnapshot } from '../apps/local-hub/runner-management.mjs';
-import { projectIds } from '../project-overview/application/project-selection.mjs';
-import { createOverviewServer } from '../project-overview/server.mjs';
+import { createOverviewRequestHandler, createOverviewServer } from '../project-overview/server.mjs';
 import { sumBrief } from '../apps/local-runner/protocol.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { launchBrowser } from './readability-browser.mjs';
 
 const [browser, tempRoot] = process.argv.slice(2);
@@ -37,33 +34,15 @@ try {
   hub.dispatchGit('fixture-b', 'fixture-git', 'fixture-repo', 'a'.repeat(40));
 } finally { hub.close(); }
 
-const synthetic = new DatabaseSync(snapshot, { readOnly: true });
-let preview;
-try {
-  preview = { ...projectRunnerSnapshot(synthetic), status: 'synthetic-preview' };
-  preview.endpoints[0].simulatedActive = true;
-  preview.endpoints[0].resources = { cpu: 42, memory: 63, gpu: 18 };
-} finally { synthetic.close(); }
-
-const app = createServer(join(temp, 'no-personal-data.json'), { runnerSnapshotPath: snapshot });
-const standalone = createOverviewServer({env:{}});
-const previewApp = createHttpServer((req, res) => {
-  const [path, query] = req.url.split('?');
-  if (path === '/api/local/runner-management') {
-    const ids = projectIds(new URLSearchParams(query).get('project') ?? '*', preview.projects);
-    const endpoints = preview.endpoints.map(endpoint => ({
-      ...endpoint, work: endpoint.work.filter(work => ids.includes(work.projectId)),
-    }));
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ...preview, endpoints }));
-  } else {
-    if (!path.startsWith('/project/') && !['/management', '/management.mjs', '/style.css'].includes(path)) {
-      req.url = '/project' + req.url;
-    }
-    app.emit('request', req, res);
-  }
+const hubApp = createServer(join(temp, 'no-personal-data.json'), { runnerSnapshotPath: snapshot });
+const fixtureRequest = createOverviewRequestHandler({env:{}});
+const app = createHttpServer((req, res) => {
+  if (['/project/ui-source.json', '/project/adapters/ui-fixture.mjs'].includes(req.url)) {
+    void fixtureRequest(req, res, req.url.slice('/project'.length));
+  } else hubApp.emit('request', req, res);
 });
-const servers = [app, previewApp, standalone];
+const standalone = createOverviewServer({env:{}});
+const servers = [app, standalone];
 const errors = [];
 const checks = [];
 let page;
@@ -184,13 +163,13 @@ async function checkTaskIdentity({title, scope, container}) {
 }
 
 try {
-  const [origin, previewOrigin, standaloneOrigin] = await Promise.all(servers.map(start));
+  const [origin, standaloneOrigin] = await Promise.all(servers.map(start));
   page = await launchBrowser(browser, temp, errors);
   const map = origin + '/project/?project=hub&view=overview&mode=branch&task=HUB-025';
   const management = origin + '/management';
   assert.equal((await fetch(standaloneOrigin + '/management', {method:'HEAD'})).status, 404);
   const topology = [
-    [origin, '/project/', true], [previewOrigin, '/', true], [standaloneOrigin, '/', false],
+    [origin, '/project/', true], [standaloneOrigin, '/', false],
   ];
   for (const width of [320, 390, 1200]) {
     await page.setViewportSize({width, height:400});
@@ -420,17 +399,6 @@ try {
   await page.click('#overview-link');
   await page.waitFor(() => location.pathname === '/project/' && document.querySelector('#branch-plot [data-branch-task]'));
   checks.push('管理への遷移・複数絞り込み・全解除・Back・端末の識別・概要への復帰');
-
-  await open(previewOrigin + '/management');
-  await waitSnapshot();
-  assert.match(await page.evaluate(() => document.querySelector('#management-status').textContent), /合成データのプレビュー/);
-  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('meter')].map(meter => meter.value)), [42, 63, 18]);
-  const animation = () => page.evaluate(() => getComputedStyle(document.querySelector('.management-running'), '::before').animationName);
-  assert.equal(await animation(), 'management-pulse');
-  await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  assert.equal(await animation(), 'none');
-  await page.screenshot({path:join(temp, 'synthetic-management-390.png')});
-  checks.push('合成専用の数値ゲージと動きの低減');
 
   await open(standaloneOrigin + '/navigation-check.html', '#result');
   await page.waitFor(() => !!document.querySelector('#result')?.dataset.outcome);

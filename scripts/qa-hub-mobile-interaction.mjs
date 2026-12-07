@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import {once} from "node:events";
 import {createServer as createHTTPServer} from "node:http";
-import {mkdtemp} from "node:fs/promises";
+import {mkdtemp, readFile, unlink} from "node:fs/promises";
 import {isAbsolute, join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {createServer} from "../apps/local-hub/server.mjs";
+import {writeData} from "../apps/local-hub/storage/store.mjs";
+import {createOverviewRequestHandler} from "../project-overview/server.mjs";
+import {seed} from "../test/fixture.mjs";
 
 const [playwright, executablePath, tempRoot] = process.argv.slice(2);
 assert.ok([playwright, executablePath, tempRoot].every(path => path && isAbsolute(path)),
@@ -15,27 +18,40 @@ const {chromium, devices} = await import(pathToFileURL(playwright));
 
 const projects = Array.from({length:24}, (_, i) => ({id:"fixture-" + i, name:"架空プロジェクト " + i}));
 const app = createServer(join(temp, "unused-data.json"));
+const fixtureRequest = createOverviewRequestHandler({env:{}});
 const server = createHTTPServer((req, res) => {
   if (req.url.startsWith("/api/local/runner-management")) {
     res.writeHead(200, {"Content-Type":"application/json"});
     res.end(JSON.stringify({status:"snapshot", projects, endpoints:[]}));
+  } else if (["/project/ui-source.json", "/project/adapters/ui-fixture.mjs"].includes(req.url)) {
+    void fixtureRequest(req, res, req.url.slice("/project".length));
   } else app.emit("request", req, res);
 });
+const taskPath = join(temp, "local-tasks.json");
+const local = createServer(taskPath);
+const ledger = structuredClone(seed);
+const task = ledger.tasks.find(item => item.status === "作業中");
+task.notes = "storage-secret-sentinel";
+task.sourceUrl = "https://example.invalid/private-ledger-link";
 const errors = [];
 let browser;
 try {
   server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  local.listen(0, "127.0.0.1");
+  await Promise.all([once(server, "listening"), once(local, "listening"), writeData(taskPath, ledger)]);
   const origin = "http://127.0.0.1:" + server.address().port;
+  const localOrigin = "http://127.0.0.1:" + local.address().port;
   browser = await chromium.launchPersistentContext(join(temp, "edge"), {
     ...devices["iPhone SE"], viewport:{width:320, height:568}, executablePath, headless:true,
     serviceWorkers:"block",
     args:["--disable-background-networking", "--disable-component-update", "--no-first-run",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
-  await browser.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await browser.route("**/*", route => [origin, localOrigin].includes(new URL(route.request().url()).origin)
+    ? route.continue() : route.abort());
   const page = browser.pages()[0];
   page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   const dialog = page.locator("#project-filter");
   const fields = page.locator("#filter-fields");
   const toggle = page.locator("#filter-toggle");
@@ -76,10 +92,10 @@ try {
   await fields.evaluate(el => { el.scrollTop = 100; });
   const modalBefore = await fields.evaluate(el => ({top:el.scrollTop, y:scrollY}));
   assert.ok(modalBefore.top > 0 && modalBefore.y === during);
-  const clockBefore = await page.locator("#clock-time").getAttribute("datetime");
   await page.locator("#agent-map").evaluate(el => { window.qaMarkup = el.lastMarkup; });
-  await page.clock.runFor(25_000);
-  assert.notEqual(await page.locator("#clock-time").getAttribute("datetime"), clockBefore);
+  await page.clock.runFor(26_000);
+  await page.waitForFunction(before => document.querySelector('[data-detail-key="task-progress:HUB-024"]')
+    .querySelectorAll(".agent-entry").length > before, beforeRuns);
   assert.ok(await page.locator("#agent-map").evaluate(el => el.lastMarkup !== window.qaMarkup));
   assert.ok(await group.locator(".agent-entry").count() > beforeRuns, "絞り込み中も架空の実行が追加される");
   assert.deepEqual(await fields.evaluate(el => ({top:el.scrollTop, y:scrollY})), modalBefore);
@@ -129,17 +145,19 @@ try {
   const ciUpdates = await page.evaluate(async () => {
     const {updatePanel} = await import("/project/ui/panel.mjs");
     const {historyHTML} = await import("/project/ui/views.mjs");
+    const {taskCatalog} = await import("/project/application/task-scope.mjs");
     const fixture = document.createElement("div");
     fixture.style.paddingBlock = "700px";
     const panel = fixture.appendChild(document.createElement("section"));
     document.body.append(fixture);
     const task = {id:"qa-ci-task", repositoryId:"qa-ci-repo", title:"架空の CI タスク"};
+    const catalog = taskCatalog({tasks:[task]});
     const render = workflows => historyHTML([task], {now:0, byTask:new Map([
       [task.id, {ciRecords:workflows.map(workflow => ({
         pr:85, revision:"pr-head", sha:"a".repeat(40), workflow, status:"unknown",
         attempt:null, observedAt:null, jobs:[],
       }))}],
-    ])}).html;
+    ])}, catalog).html;
     try {
       updatePanel(panel, render(["retained", "existing"]));
       const row = panel.firstElementChild;
@@ -211,9 +229,93 @@ try {
       assert.equal(await dialog.isVisible(), false);
     }
   }
+  const forbiddenChrome = ".demo-label, .work-demo, #clock-time, #clock-toggle, #map-interval";
+  const localRequests = [];
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.origin === localOrigin) localRequests.push([request.method(), url.pathname]);
+  });
+  const original = await readFile(taskPath);
+  const sourcePath = localOrigin + "/project/ui-source.json";
+  const status = page.locator("#source-status");
+  let releaseSource;
+  const heldSource = new Promise(resolve => { releaseSource = resolve; });
+  await page.route(sourcePath, async route => {
+    await heldSource;
+    await route.continue();
+  }, {times:1});
+  try {
+    await page.goto(localOrigin + "/project/?view=overview");
+    await status.waitFor({state:"visible"});
+    assert.match(await status.textContent(), /確認しています|読み込/);
+    assert.equal(await page.locator("#result-count").textContent(), "");
+    assert.equal(await page.locator(forbiddenChrome).count(), 0);
+  } finally { releaseSource(); }
+
+  const selected = page.locator(`[data-branch-task="${task.id}"]`);
+  await selected.waitFor();
+  assert.equal(await page.locator("#page-name").evaluate(heading => {
+    const text = document.createRange();
+    text.selectNodeContents(heading);
+    return text.getClientRects().length;
+  }), 1, "320px で概要の見出しを 1 行に表示する");
+  assert.equal(await page.locator("#branch-plot .branch-edge").count(), 0);
+  assert.equal(await page.locator('[data-branch-task="HUB-024"]').count(), 0);
+  await selected.evaluate(button => button.click());
+  await page.locator("#open-task").click();
+  await page.locator("#task-detail").waitFor();
+  assert.match(await page.locator("#main").innerText(), /作業中/);
+  assert.equal(await page.locator("#task-review").count(), 0);
+  assert.equal(await page.locator("#full-path .run-detail").count(), 0);
+
+  for (const [path, visible] of [
+    ["/project/?view=progress", `[data-task-id="${task.id}"]`],
+    ["/project/?view=history", "#history"],
+    ["/project/work.html?view=search&q=" + task.id, `[data-task="${task.id}"]`],
+    ["/project/work.html?view=projects", ".work-project-link"],
+  ]) {
+    await page.goto(localOrigin + path);
+    const target = page.locator(visible).first();
+    await target.waitFor();
+    assert.equal(await page.evaluate(() => innerWidth), 320);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    assert.equal(await page.locator(forbiddenChrome).count(), 0);
+    assert.doesNotMatch(await page.locator("#main").innerText(), /HUB-024|storage-secret-sentinel|private-ledger-link/);
+    assert.equal(await page.locator(".agent-entry, .history-row, .work-action").count(), 0);
+  }
+  assert.deepEqual(await readFile(taskPath), original);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])),
+    /storage-secret-sentinel|private-ledger-link|作業中のサンプル/);
+  assert.ok(localRequests.some(([, path]) => path === "/project/ui-source.json"));
+  const excluded = new Set(["/api/tasks", "/api/execution", "/project/adapters/ui-fixture.mjs", "/project/demo.mjs",
+    "/project/adapters/synthetic.mjs", "/project/adapters/synthetic-ci.mjs", "/project/adapters/history-demo.mjs",
+    "/project/application/demo-catalog.mjs", "/project/simulation/fixtures.mjs"]);
+  assert.deepEqual(localRequests.filter(([method, path]) => !["GET", "HEAD"].includes(method) || excluded.has(path)), []);
+
+  await page.goto(localOrigin + "/project/work.html?view=search");
+  await page.locator(`[data-task="${task.id}"]`).waitFor();
+  await writeData(taskPath, {...ledger, tasks:[]});
+  await page.clock.runFor(6_000);
+  await page.locator("#work-empty").waitFor();
+  assert.match(await page.locator("#work-count").innerText(), /0 件/);
+  assert.equal(await page.locator("#work-results .work-task").count(), 0);
+  await unlink(taskPath);
+  await page.clock.runFor(6_000);
+  await page.waitForFunction(() => document.querySelector("#work-source-status")?.textContent.includes("接続できません"));
+  assert.equal(await page.locator("#work-count").textContent(), "");
+  await page.route(sourcePath, route => route.fulfill({json:{version:999, source:"local"}}));
+  await page.goto(localOrigin + "/project/?view=overview");
+  await page.waitForFunction(() => document.querySelector("#source-status")?.textContent.includes("読み込めません"));
+  assert.equal(await page.locator("#branch-view").isVisible(), false);
+  assert.equal(await page.locator(forbiddenChrome).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの追加・並べ替え・削除、絞り込み中の更新、履歴、3 画面の操作列（100% / 200%）");
+  console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの更新、履歴、絞り込み（100% / 200%）、通常データの画面・空・未接続・エラー・保存境界");
 } finally {
   try { await browser?.close(); }
-  finally { if (server.listening) await new Promise(resolve => server.close(resolve)); }
+  finally {
+    for (const listener of [server, local]) {
+      listener.closeAllConnections();
+      if (listener.listening) await new Promise(resolve => listener.close(resolve));
+    }
+  }
 }

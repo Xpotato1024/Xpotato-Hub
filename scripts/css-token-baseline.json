@@ -2,7 +2,6 @@
   "tailwind.css": [
     ["@layer components > .skip", "background", "white"],
     ["@layer components > .brand-mark", "color", "white"],
-    ["@layer components > .demo-label", "border", "1px solid #dfd8ed"],
     ["@layer components > .stale .status-dot", "background", "#be914f"],
     ["@layer components > .editorial-row[aria-pressed=\"true\"]", "background", "#f8f6fc"],
     ["@layer components > .stage:not(:last-child)::before", "border-left", "1px solid #c3bacf"],

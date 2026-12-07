@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="合成データでプロジェクトの作業状況と依存関係をたどる、読み取り専用のデモ。">
+  <meta name="description" content="プロジェクトの記録と依存関係をたどる、読み取り専用の画面。">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./ui/progress.css">
@@ -37,23 +37,17 @@
     </nav>
   </header>
   <main id="main" tabindex="-1">
-    <div class="project-display">
+    <div class="project-display" hidden>
       <label id="project-label" for="project" hidden>表示プロジェクト</label>
       <select id="project" hidden></select>
-      <span class="demo-label">合成デモ</span>
     </div>
     <nav id="task-breadcrumb" class="task-breadcrumb" aria-label="概要への移動" hidden>
       <a id="task-overview" href="?view=overview">概要</a>
     </nav>
     <div class="page-title">
       <h1 id="page-name" tabindex="-1">概要</h1>
-      <div class="clock">
-        <div><span class="clock-label" id="clock-label">デモ時刻</span>
-          <span class="clock-value"><time id="clock-time">09:00:00</time> <abbr title="日本標準時">JST</abbr></span>
-        </div>
-        <button class="clock-toggle" id="clock-toggle" aria-label="デモ時計を一時停止" type="button"></button>
-      </div>
     </div>
+    <p id="source-status" class="source-status" role="status" aria-atomic="true">Hub データを確認しています…</p>
     <p id="task-scope" class="hub-task-scope" hidden></p>
     <div class="filter-results">
       <p id="filter-summary"></p>
@@ -62,7 +56,7 @@
     <p id="task-route-notice" role="status" hidden>指定のタスクは現在の範囲にないか、登録されていません。</p>
     <p id="no-project-selection" hidden>選択なしの条件があるため、結果は 0 件です。</p>
     <p id="no-filter-results" hidden>条件に一致する記録はありません。</p>
-      <section id="branch-view" aria-labelledby="branch-heading">
+      <section id="branch-view" aria-labelledby="branch-heading" hidden>
         <div id="project-changes" class="event-panel" role="group" aria-label="プロジェクトの変更">
           <div class="overview-history-entry">
             <p id="overview-context" class="overview-context"></p>
@@ -97,7 +91,6 @@
       <p id="task-context" class="task-context"></p>
       <div class="task-detail-actions">
         <a id="task-back" class="task-back" href="?view=overview">概要に戻る</a>
-        <a class="review-link" id="task-review" hidden></a>
       </div>
       <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの状態と関連タスク" tabindex="0"></div>
       <section id="task-events" class="event-panel" aria-label="タスクの履歴">
@@ -113,16 +106,15 @@
       </section>
     </section>
     <section id="progress" aria-labelledby="page-name" hidden>
-      <p class="map-interval" id="map-interval">5 秒ごとに更新</p>
       <div id="agent-map" tabindex="-1"></div>
     </section>
     <section id="history" aria-labelledby="page-name" hidden>
-      <div class="section-title"><h2>現在の CI（合成）</h2><span id="history-count" hidden></span></div>
+      <div class="section-title"><h2>現在の PR・CI</h2><span id="history-count" hidden></span></div>
       <div id="review-list" class="editorial-list" tabindex="-1"></div>
     </section>
-    <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
+    <noscript>記録を表示するには JavaScript を有効にしてください。</noscript>
   </main>
-  <footer><span class="footer-line"><span class="footer-mark" aria-hidden="true">X</span> Xpotato Hub</span><span>合成データのみ · 閲覧専用</span></footer>
+  <footer><span class="footer-line"><span class="footer-mark" aria-hidden="true">X</span> Xpotato Hub</span><span>閲覧専用</span></footer>
   <dialog id="project-filter" class="hub-dialog hub-filter" aria-labelledby="filter-title">
     <div class="hub-dialog-heading">
       <h2 id="filter-title">絞り込み</h2>

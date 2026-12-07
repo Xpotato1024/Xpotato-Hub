@@ -23,6 +23,9 @@ async function open(frame, url, percent) {
   const win = frame.contentWindow;
   const doc = win.document;
   doc.documentElement.style.fontSize = percent + "%";
+  if (!frame.hasAttribute("sandbox") && doc.querySelector("#branch-plot")) {
+    await waitFor(() => doc.querySelector('[data-branch-task]'), "分岐図の読み込み");
+  }
   await paint(win);
   check(parseFloat(win.getComputedStyle(doc.documentElement).fontSize) === 16 * percent / 100, "文字サイズ");
   return doc;
@@ -225,7 +228,7 @@ async function checkReview(frame, percent, measurements) {
   assertPinned(doc, "模擬レビュー", measurements);
   back.focus();
   assertFocused(doc, back, true);
-  check(new URL(back.href).hash === "#task-review", "レビューの復帰先");
+  check(new URL(back.href).hash === "#page-name", "レビューの復帰先");
 }
 
 for (const [width, height] of [[320,568], [390,664], [667,320], [768,480], [960,540]]) {

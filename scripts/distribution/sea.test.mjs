@@ -174,7 +174,8 @@ async function assertServed(work, env, dataPath, expectedTasks) {
       assert.equal((await request(path)).status, 404, path);
     }
     for (const path of ['/management', '/management.mjs', '/style.css', '/api/tasks',
-      '/project/', '/project/app.mjs', '/project/ui/branch-diagram.mjs', '/project/ui/branch.css']) {
+      '/project/', '/project/app.mjs', '/project/application/ui-source.mjs',
+      '/project/ui/branch-diagram.mjs', '/project/ui/branch.css']) {
       const response = await request(path);
       assert.equal(response.status, 200, path);
       if (path === '/api/tasks') {
@@ -184,10 +185,24 @@ async function assertServed(work, env, dataPath, expectedTasks) {
       } else {
         const body = await response.text();
         assert.ok(body.length > 0, path);
-        if (path === '/project/') assert.match(body, /合成データのみ/);
+        if (path === '/project/') assert.match(body, /<!doctype html>/i);
         if (path === '/project/' || path === '/management') assert.doesNotMatch(body, /desk-link|タスクデスクへ/);
       }
     }
+    const source = await request('/project/ui-source.json');
+    assert.equal(source.status, 200);
+    assert.equal(source.headers.get('cache-control'), 'no-store');
+    const projection = await source.json();
+    assert.equal(projection.version, 1);
+    assert.equal(projection.source, 'local');
+    assert.ok(Array.isArray(projection.catalog.projects));
+    if (expectedTasks !== undefined) {
+      assert.deepEqual(projection.catalog.tasks.map(task => task.id), expectedTasks.map(task => task.id));
+    }
+    for (const task of projection.catalog.tasks) {
+      assert.deepEqual(Object.keys(task), ['id', 'title', 'projectId', 'hubTaskId', 'ledgerStatus']);
+    }
+    assert.equal((await request('/project/adapters/ui-fixture.mjs')).status, 404);
   });
 }
 

@@ -2,37 +2,41 @@ import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
 import {mountHubHeader} from "./ui/project-filter.mjs";
-import {demoCatalog as catalog} from "./application/demo-catalog.mjs";
 import {esc, projectNameText} from "./ui/project-label.mjs";
-import {projects, tasks, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
+import {taskCatalog} from "./application/task-scope.mjs";
+import {createUiSource, watchUiSource} from "./application/ui-source.mjs";
 import {legacyProject, mapLink, readMapRoute, pageNames} from "./application/map-route.mjs";
 import {commonFilters, filteredTasks, filterGroups, filterSummary, hasEmptySelection, legacyFilters, matchingCI, matchingRuns} from "./application/filters.mjs";
 import {matchesScope, repositoryName, taskIdentity} from "./application/task-scope.mjs";
 import {taskLabelHTML, taskScopeHTML, taskTitleHTML} from "./ui/task-label.mjs";
 import {taskProgressHTML} from "./ui/task-progress.mjs";
 import {workLocation, workReturn} from "./application/work.mjs";
-import {reviewLocation, reviewRoute} from "./application/review-route.mjs";
-import {icon, time, taskDetailHTML, focusedTaskHTML, historyHTML} from "./views.mjs";
+import {icon, taskDetailHTML, focusedTaskHTML, historyHTML} from "./views.mjs";
 
 const rank = {active:0, approval:1, waiting:1, stale:2, unknown:3};
-const initial = prepareFrame(demoFrame(0), tasks);
-const initialRank = task => rank[readTask(initial, task).activity.kind];
-const displayOrder = [...tasks].sort((a,b) => initialRank(a) - initialRank(b));
-const {repos, projectsById} = catalog;
-
-async function readSyntheticHistory(request) {
-  const {readDemoHistory} = await import("./adapters/history-demo.mjs");
-  return readDemoHistory(request);
-}
-
-export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
+export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUiSource,
+  snapshot: initialSnapshot, readHistory: injectedHistory} = {}) {
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
-  let frame = initial;
+  let catalog = taskCatalog({});
+  let projects = [];
+  let tasks = [];
+  let displayOrder = [];
+  let frame = {now:Date.now(), byTask:new Map(), agentCardEvidence:new Map()};
+  let currentHistory = injectedHistory;
+  let capabilities = {decisions:false, ci:false, history:false};
+  let sourceStatus = "loading";
+  const repos = () => catalog.repos;
+  const projectsById = () => catalog.projectsById;
   const readLocation = () => {
     const query = new URLSearchParams(win.location.search);
+    if (!query.has("project") && !query.has("task") && !query.has("f") &&
+        !projects.some(project => project.id === "hub")) query.set("project", "*");
     const incoming = readMapRoute(query, displayOrder, projects, catalog);
+    if (query.get("mode") === "task" && query.has("task") && incoming.mode !== "task") {
+      incoming.unavailableTask = query.get("task");
+    }
     if (incoming.filters && incoming.mode === "branch" && !query.has("task")) {
       incoming.task = filteredTasks(displayOrder, catalog, frame, "overview", incoming.filters)[0]?.id;
     }
@@ -41,7 +45,8 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   let route = readLocation();
   const href = (destination = route) => mapLink(destination);
   const filtersOf = item => item.filters ?? legacyFilters(item.project, projects);
-  const isGraph = () => route.mode === "branch" && !hasEmptySelection(filterGroups(catalog, frame, route.view), filtersOf(route));
+  const isGraph = () => sourceStatus === "ready" && route.mode === "branch" &&
+    !hasEmptySelection(filterGroups(catalog, frame, route.view), filtersOf(route));
   const isDetail = () => route.mode === "task";
   const navLinks = new Map();
   let scoped = [];
@@ -54,14 +59,9 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   let lastEntryId = entryId;
   let source = win.history.state?.source;
   let workBack = win.history.state?.workBack ?? 0;
-  let leavingForReview;
-  let elapsed = 0;
-  let playingFrom = win.performance.now();
-  let timer;
-  let displayedBucket = 0;
   const historyOptions = {
-    read:readHistory, now:() => initial.now + seconds() * 1000, storage:() => win.localStorage,
-    repoLabel:id => repositoryName(repos.get(id), catalog),
+    read:request => currentHistory(request), now:() => frame.now, storage:() => win.localStorage,
+    repoLabel:id => repositoryName(repos().get(id), catalog),
     taskLabel:id => {
       const task = catalog.byId.get(id);
       return task ? taskIdentity(task, catalog).title : id;
@@ -69,10 +69,6 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   };
   const changes = historyPanel(doc, "project-changes", historyOptions);
   const taskEvents = historyPanel(doc, "task-events", historyOptions);
-  function seconds() {
-    const running = playingFrom === null ? 0 : (win.performance.now() - playingFrom) / 1000;
-    return Math.floor(elapsed + running);
-  }
 
   function setOptions(select, pairs) {
     select.replaceChildren(...pairs.map(([value, label]) => {
@@ -81,18 +77,6 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       option.textContent = label;
       return option;
     }));
-  }
-
-  function updateReviewLink(link, task) {
-    const review = task && reviewRoute(task, readTask(frame, task).review);
-    link.hidden = !review;
-    if (!review) {
-      link.removeAttribute("href");
-      return;
-    }
-    const pr = repositoryName(repos.get(review.repositoryId), catalog) + " · PR #" + review.prNumber;
-    link.setAttribute("href", reviewLocation(review, task.id, route.project, route.filters ? route : undefined));
-    link.textContent = review.fixture ? pr + " を模擬レビュー" : pr + " の模擬レビュー案内";
   }
 
   function refreshScope() {
@@ -105,30 +89,17 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     htmlIfChanged(element, markup);
   }
 
-  function update(clockTick = false, panel = updatePanel) {
-    const elapsedSeconds = seconds();
-    const bucket = Math.floor(elapsedSeconds / 5) * 5;
-    const frameChanged = bucket !== displayedBucket;
-    if (frameChanged) {
-      frame = prepareFrame(demoFrame(bucket), tasks);
-      displayedBucket = bucket;
-    }
-    const clockTime = initial.now + elapsedSeconds * 1000;
-    el("clock-time").textContent = time(clockTime);
-    el("clock-time").dateTime = new Date(clockTime).toISOString();
-    if (clockTick && !frameChanged) return;
+  function update(panel = updatePanel) {
     const filters = filtersOf(route);
-    if (frameChanged && route.view === "progress") {
-      const groups = filterGroups(catalog, frame, route.view);
-      header.setFilters(groups, filters);
-      if (el("filter-summary")) el("filter-summary").textContent = filterSummary(groups, filters);
-    }
+    const groups = filterGroups(catalog, frame, route.view);
+    header.setFilters(groups, filters);
+    if (el("filter-summary")) el("filter-summary").textContent = filterSummary(groups, filters);
     refreshScope();
     const selected = scoped.find(task => task.id === route.task);
     const count = el("result-count");
     if (count && !isDetail() && route.view !== "history") count.textContent = "タスク " + scoped.length + " 件";
     const empty = el("no-filter-results");
-    if (empty) empty.hidden = isDetail() || !!scoped.length || hasEmptySelection(filterGroups(catalog, frame, route.view), filters);
+    if (empty) empty.hidden = isDetail() || !!scoped.length || hasEmptySelection(groups, filters);
     openTask.hidden = !selected;
     if (isGraph()) {
       diagram ??= createBranchDiagram(el("branch-plot"), id => go({...route, task:id}, "node"));
@@ -139,17 +110,18 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       diagram.update(frame, route.task);
       htmlIfChanged(el("branch-selection"), selected ? taskLabelHTML(selected, catalog) : "選択中のタスク");
       panel(el("branch-detail"), focusedTaskHTML(selected, frame,
-        {...catalog, visibleIds:new Set(scoped.map(task => task.id))}));
+        {...catalog, capabilities, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (isDetail()) {
+      if (!selected) return;
       const identity = taskIdentity(selected, catalog);
       htmlIfChanged(el("task-context"), "リポジトリ　" + esc(identity.repoName) +
         " · プロジェクト　" + esc(identity.projectName) + " · 内部タスク ID　" + esc(identity.id));
-      updateReviewLink(el("task-review"), selected);
       panel(el("full-path"), taskDetailHTML(selected, frame,
-        {...catalog, visibleIds:new Set(scoped.map(task => task.id))}));
+        {...catalog, capabilities, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (route.view === "progress") {
       panel(el("agent-map"), scoped.length ? taskProgressHTML(scoped, {
         now:frame.now,
+        capabilities,
         taskIdentity:task => taskIdentity(task, catalog).id,
         renderTaskLabel:task => taskLabelHTML(task, catalog),
         runsForTask:task => matchingRuns(task, frame, filters)
@@ -158,6 +130,12 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
         taskDetailHref:task => href(taskDestination(task.id)),
       }) : "");
     } else if (route.view === "history") {
+      if (!capabilities.ci) {
+        el("history-count").textContent = "";
+        if (count) count.textContent = "PR・CI の評価記録を確認できません";
+        panel(el("review-list"), '<p class="empty">PR・CI の評価記録はこの接続では利用できません。</p>');
+        return;
+      }
       const history = historyHTML(scoped, frame, catalog, filters, task => href(taskDestination(task.id)));
       el("history-count").textContent = "PR・評価対象版 " + history.count + " 件";
       if (count) count.textContent = el("history-count").textContent + (history.unbound ? " · 評価対象 PR 未確認 " + history.unbound + " 件" : "");
@@ -177,6 +155,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
 
   function connect(link, activate) {
     link.addEventListener("click", event => {
+      if (sourceStatus !== "ready") return;
       if (event.defaultPrevented || (event.button != null && event.button !== 0) ||
           event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
@@ -184,7 +163,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     });
   }
 
-  function render(previous) {
+  function render(previous, preservePanels = false) {
     const {project, task, view} = route;
     const selected = catalog.byId.get(task);
     const filters = filtersOf(route);
@@ -211,8 +190,12 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
 
     const graph = isGraph();
     const detail = isDetail();
-    changes.select(graph && projectsById.has(project) ? project : null);
-    taskEvents.select(detail ? selected.projectId : null, detail ? selected.id : null);
+    changes.select(capabilities.history && currentHistory && graph && projectsById().has(project) ? project : null);
+    taskEvents.select(capabilities.history && currentHistory && detail && selected ? selected.projectId : null,
+      capabilities.history && currentHistory && detail ? selected?.id : null);
+    el("project-changes-hint").textContent = capabilities.history ?
+      "変更履歴はプロジェクトを選ぶと表示できます。" : "変更履歴はこの接続では利用できません。";
+    el("task-events").hidden = !capabilities.history || !detail;
     el("no-project-selection").hidden = !empty;
     el("progress").hidden = empty || view !== "progress";
     el("branch-view").hidden = !graph;
@@ -229,7 +212,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     if (selected) openTask.href = href(taskDestination());
     else openTask.removeAttribute("href");
     el("overview-context").textContent = "";
-    const heading = detail ? selected.title : pageNames[view];
+    const heading = detail && selected ? selected.title : pageNames[view];
     if (detail) htmlIfChanged(el("page-name"), taskTitleHTML(selected, catalog, "task-code"));
     else el("page-name").textContent = heading;
     const taskScope = el("task-scope");
@@ -240,7 +223,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     doc.title = heading + (detail ? " · 概要" : "") + " · Xpotato Hub";
     if (detail) {
       el("task-overview").href = href(destination("overview"));
-      const returnHref = workReturn(route.fromWork);
+      const returnHref = workReturn(route.fromWork, projects);
       el("task-back").hidden = !source && !returnHref;
       if (source) {
         el("task-back").textContent = (source.route.view === "overview" ? "分岐図" : pageNames[source.route.view]) + "へ戻る";
@@ -251,7 +234,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       }
       if (task !== previous?.task) el("full-path").scrollTop = 0;
     }
-    update(false, replacePanel);
+    update(preservePanels ? updatePanel : replacePanel);
   }
 
   const disclosurePanel = () => isDetail() ? el("full-path")
@@ -294,7 +277,6 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       target = el("branch-view").querySelector('[data-zoom="' + snapshot.zoomControl + '"]');
     }
     if (intent === "overview") target = null;
-    if (intent === "review") target = el("task-review");
     if (intent === "project") target = el("project");
     if (intent === "filter") target = el("filter-toggle");
     if (isGraph()) {
@@ -316,7 +298,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     if (snapshot) {
       if (isDetail()) el("full-path").scrollTop = snapshot.path || 0;
       win.scrollTo(0, snapshot.y);
-    } else if (intent === "review" || (intent === "deep" && route.view === "progress")) {
+    } else if (intent === "deep" && route.view === "progress") {
       target?.scrollIntoView?.({block:"nearest"});
     } else if (["heading", "overview", "project", "filter"].includes(intent)) {
       win.scrollTo(0, 0);
@@ -324,6 +306,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   }
 
   function go(next, intent, origin, restore) {
+    if (sourceStatus !== "ready") return;
     const address = href(next);
     if (address === href()) {
       if (!win.location.search) win.history.replaceState({hubEntry:entryId, source}, "", address);
@@ -376,6 +359,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     link.dataset.focusKey = "nav:" + page;
     const navLabel = page === "overview" ? label.replace("（", "<wbr>（") : label;
     link.innerHTML = icon(page === "overview" ? "relations" : page) + "<span>" + navLabel + "</span>";
+    link.href = page === "overview" ? "./index.html" : "./index.html?view=" + page;
     connect(link, () => go(destination(page), page === "overview" ? "overview" : "heading", link));
     el("nav").append(link);
     navLinks.set(page, link);
@@ -393,13 +377,15 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   const hasProjectDialog = typeof el("project-filter").showModal === "function";
   el("project-label").hidden = hasProjectDialog;
   el("project").hidden = hasProjectDialog;
+  const projectDisplay = el("project").parentElement;
+  if (projectDisplay?.classList.contains("project-display")) projectDisplay.hidden = hasProjectDialog;
   connect(openTask, () => {
     if (!openTask.hidden) go(taskDestination(), "heading", openTask);
   });
   connect(el("task-overview"), () => go(destination("overview"), "overview", el("task-overview")));
   connect(el("task-back"), () => {
     if (!source) {
-      const back = workReturn(route.fromWork);
+      const back = workReturn(route.fromWork, projects);
       if (!back) return;
       if (workBack) win.history.go(-workBack);
       else win.location.assign(new URL(back, win.location.href).href);
@@ -420,18 +406,6 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   }
   el("project").addEventListener("change", () => changeProject(el("project").value, "project", el("project")));
 
-  const reviewLink = el("task-review");
-  reviewLink.addEventListener("click", event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
-    leavingForReview = true;
-    const snapshot = saveEntry(reviewLink);
-    // An explicit cross-document return is a fresh history entry. The source
-    // remains a real link even when its old entry is no longer adjacent.
-    try {
-      win.sessionStorage.setItem("xpotato.review-origin", JSON.stringify({position:snapshot, source}));
-    } catch { /* The return link carries the task identity on its own. */ }
-  });
-
   function focusFragment() {
     const id = win.location.hash.slice(1);
     if (id !== "main" && !(id === "branch-selection" && isGraph())) return false;
@@ -440,7 +414,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
   }
   function restoreHistory() {
     header.dismiss();
-    rememberPosition(position());
+    if (sourceStatus === "ready") rememberPosition(position());
     const previous = route;
     route = readLocation();
     const state = win.history.state;
@@ -456,92 +430,134 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     if (latestSource && latestSource.route === href(source.route)) {
       source = {...source, position:latestSource};
     }
+    if (sourceStatus !== "ready") {
+      setSourceStatus(sourceStatus);
+      return;
+    }
     render(previous);
     const snapshot = entryPositions.get(entryId) ?? state?.position;
     if (snapshot || !focusFragment()) place("history", snapshot);
   }
   const pageHide = () => {
-    saveEntry(leavingForReview ? reviewLink : undefined);
+    if (sourceStatus === "ready") saveEntry();
     header.dismiss();
   };
-  function pageShow(event) {
-    if (event.persisted && leavingForReview) place("review", win.history.state?.position);
-    leavingForReview = false;
-  }
   win.addEventListener("pagehide", pageHide);
-  win.addEventListener("pageshow", pageShow);
   win.addEventListener("popstate", restoreHistory);
 
-  function schedule() {
-    win.clearInterval(timer);
-    if (!doc.hidden && playingFrom !== null) timer = win.setInterval(() => update(true), 1000);
-  }
-  function visibility() {
-    if (!doc.hidden) update();
-    schedule();
-  }
-  const clockButton = el("clock-toggle");
-  clockButton.innerHTML = icon("pause");
-  clockButton.addEventListener("click", () => {
-    if (playingFrom === null) {
-      playingFrom = win.performance.now();
-    } else {
-      elapsed += (win.performance.now() - playingFrom) / 1000;
-      playingFrom = null;
-    }
-    const paused = playingFrom === null;
-    const label = paused ? "デモ時計を再開" : "デモ時計を一時停止";
-    clockButton.setAttribute("aria-label", label);
-    clockButton.title = label;
-    clockButton.innerHTML = icon(paused ? "play" : "pause");
-    el("clock-label").textContent = paused ? "デモ時刻 · 一時停止" : "デモ時刻";
-    el("map-interval").textContent = paused ? "更新を一時停止中" : "5 秒ごとに更新";
-    update();
-    schedule();
-  });
-  clockButton.title = "デモ時計を一時停止";
-  doc.addEventListener("visibilitychange", visibility);
   win.history.scrollRestoration = "manual";
-  const query = new URLSearchParams(win.location.search);
-  const returning = isDetail() && ["#task-review", "#selected-review", "#preview-review"].includes(win.location.hash);
-  let snapshot = win.history.state?.position;
-  if (isDetail() && route.fromWork && !returning) {
-    try {
-      const pending = win.sessionStorage.getItem("xpotato.work-detail");
-      win.sessionStorage.removeItem("xpotato.work-detail");
-      if (pending === win.location.pathname + win.location.search) workBack = 1;
-    } catch { /* The validated return link is still available. */ }
+  let initialRender = true;
+  function setSourceStatus(status) {
+    sourceStatus = status;
+    const message = {loading:"Hub データを確認しています…",
+      unavailable:"この端末の Hub データに接続できません。",
+      error:"Hub データを読み込めませんでした。"}[status] ?? "";
+    el("source-status").textContent = message;
+    el("source-status").hidden = status === "ready";
+    if (status === "ready") return;
+    const title = el("page-name");
+    title.textContent = pageNames[route.view];
+    title.lastMarkup = undefined;
+    doc.title = title.textContent + " · Xpotato Hub";
+    el("task-breadcrumb").hidden = true;
+    el("task-scope").hidden = true;
+    el("result-count").textContent = "";
+    el("filter-summary").textContent = "";
+    el("branch-view").hidden = true;
+    el("task-detail").hidden = true;
+    el("progress").hidden = true;
+    el("history").hidden = true;
+    el("open-task").hidden = true;
+    el("no-filter-results").hidden = true;
+    el("no-project-selection").hidden = true;
+    el("task-route-notice").hidden = true;
+    header.setFilters({scope:[], local:[]}, {});
+    header.dismiss();
   }
-  if (returning) {
-    try {
-      const saved = JSON.parse(win.sessionStorage.getItem("xpotato.review-origin"));
-      if (saved?.position?.route === href()) {
-        snapshot = saved.position;
-        source = saved.source && {...saved.source, steps:0};
-        win.sessionStorage.removeItem("xpotato.review-origin");
+  function restoreInitialPosition() {
+    const query = new URLSearchParams(win.location.search);
+    const returning = isDetail() && ["#page-name", "#task-review", "#selected-review", "#preview-review"].includes(win.location.hash);
+    const snapshot = win.history.state?.position;
+    if (isDetail() && route.fromWork && !returning) {
+      try {
+        const pending = win.sessionStorage.getItem("xpotato.work-detail");
+        win.sessionStorage.removeItem("xpotato.work-detail");
+        if (pending === win.location.pathname + win.location.search) workBack = 1;
+      } catch { /* The validated return link is still available. */ }
+    }
+    const legacy = query.has("scope") || query.get("view") === "relations" ||
+      (query.get("view") === "progress" && query.get("mode") === "branch") ||
+      (query.get("mode") === "task" && !isDetail());
+    const address = returning ? href() : legacy ? href() + win.location.hash : undefined;
+    win.history.replaceState({hubEntry:entryId, position:snapshot, source, workBack}, "", address);
+    const initialIntent = isDetail() || query.has("task") ? "deep" : "initial";
+    if (!focusFragment()) place(snapshot ? "history" : initialIntent, snapshot);
+  }
+  function acceptSnapshot(next) {
+    const status = next?.status === "ready" ? "ready" : next?.status === "unavailable" ? "unavailable" : "error";
+    setSourceStatus(status);
+    if (status !== "ready") {
+      catalog = taskCatalog({});
+      projects = [];
+      tasks = [];
+      displayOrder = [];
+      frame = next?.frame ?? {now:Date.now(), byTask:new Map()};
+      capabilities = {decisions:false, ci:false, history:false};
+      currentHistory = undefined;
+      changes.select(null);
+      taskEvents.select(null);
+      diagram?.dispose();
+      diagram = undefined;
+      diagramScope = undefined;
+      setOptions(el("project"), [["*", "すべてのプロジェクト"]]);
+      for (const id of ["branch-detail", "full-path", "agent-map", "review-list"]) {
+        el(id).replaceChildren();
+        el(id).lastMarkup = undefined;
       }
-    } catch { /* A direct return link still works. */ }
+      el("branch-plot").replaceChildren();
+      return;
+    }
+    const previousCatalog = catalog;
+    catalog = next.catalog;
+    projects = next.projects;
+    tasks = next.tasks;
+    frame = next.frame?.byTask ? next.frame : prepareFrame(next.frame, tasks);
+    capabilities = next.capabilities ?? capabilities;
+    currentHistory = injectedHistory ?? next.readHistory;
+    const catalogChanged = catalog !== previousCatalog;
+    if (catalogChanged) {
+      displayOrder = [...tasks].sort((a,b) => (rank[readTask(frame, a).activity.kind] ?? 3) -
+        (rank[readTask(frame, b).activity.kind] ?? 3));
+      diagramScope = undefined;
+    }
+    const previous = route;
+    route = readLocation();
+    if (route.mode === "task" && !catalog.byId.has(route.task)) {
+      route = {...route, mode:"branch", unavailableTask:route.task || "未指定", fromWork:undefined};
+    }
+    const options = [...projects.map(p => [p.id, projectNameText(p)]), ["*", "すべてのプロジェクト"]];
+    projectOptions.splice(0, projectOptions.length, ...options);
+    if (catalogChanged || initialRender) setOptions(el("project"), projectOptions);
+    render(initialRender ? undefined : previous, !initialRender);
+    if (!initialRender && previous.mode === "task" && route.mode !== "task") {
+      el("page-name").focus({preventScroll:true});
+    }
+    if (initialRender) restoreInitialPosition();
+    initialRender = false;
   }
-  // Replace retired URLs in place so Back never lands on a redirect entry.
-  const legacy = query.has("scope") || query.get("view") === "relations" ||
-    (query.get("view") === "progress" && query.get("mode") === "branch") ||
-    (query.get("mode") === "task" && !isDetail());
-  const address = returning ? href() : legacy ? href() + win.location.hash : undefined;
-  win.history.replaceState({hubEntry:entryId, position:snapshot, source, workBack}, "", address);
-  render();
-  const initialIntent = isDetail() || query.has("task") ? "deep" : "initial";
-  if (!focusFragment()) place(returning ? "review" : snapshot ? "history" : initialIntent, snapshot);
-  schedule();
+  setSourceStatus("loading");
+  header.setDestinations("overview", key => key === "overview" ? "./index.html" : workLocation({view:key, project:"*"}));
+  let stopWatch;
+  if (initialSnapshot) acceptSnapshot(initialSnapshot);
+  else stopWatch = watch(doc, win, uiSource, acceptSnapshot);
   return () => {
+    stopWatch?.();
     header.dispose();
     win.removeEventListener("pagehide", pageHide);
-    win.removeEventListener("pageshow", pageShow);
     win.removeEventListener("popstate", restoreHistory);
     diagram?.dispose();
     changes.dispose();
     taskEvents.dispose();
-    win.clearInterval(timer);
-    doc.removeEventListener("visibilitychange", visibility);
   };
 }
 

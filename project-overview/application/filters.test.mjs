@@ -72,10 +72,11 @@ test("三軸は軸内 OR・軸間 AND。全解除、明示なし、既存関係�
 
 test("Project 一覧には空の登録済みプロジェクト、未所属・不明の検索導線が残る", () => {
   const route = readWorkRoute(new URLSearchParams("f=1&view=projects"));
-  const all = readWorkRows(route, catalog, sourceTasks);
+  const all = readWorkRows(route, catalog, sourceTasks, frame, [projectA, projectB, projectEmpty]);
   assert.deepEqual(all.map(row => [row.project?.id ?? row.label, row.count]),
     [["project-a", 3], ["project-b", 1], ["empty", 0], ["プロジェクト未所属", 2], ["プロジェクト不明", 1]]);
-  const filtered = readWorkRows({...route, filters:{owner:[ownerB.id]}}, catalog, sourceTasks);
+  const filtered = readWorkRows({...route, filters:{owner:[ownerB.id]}}, catalog, sourceTasks, frame,
+    [projectA, projectB, projectEmpty]);
   assert.deepEqual(filtered.map(row => [row.project.id, row.count]), [["project-a", 1]]);
 });
 
@@ -83,7 +84,7 @@ test("未知選択と他画面の条件が URL で広がらず、範囲外の詳
   const filters = {owner:["fixture-person", "removed"], repository:[], project:[projectFilterId(projects[1])], role:["テスト"], review:["changes"]};
   const params = writeFilters(new URLSearchParams({view:"progress"}), filters);
   assert.deepEqual(readFilters(params), filters);
-  assert.equal(params.get("source"), "demo");
+  assert.equal(params.has("source"), false);
   assert.deepEqual(commonFilters(filters), {owner:filters.owner, repository:[], project:filters.project});
   const summary = filterSummary(filterGroups(demoCatalog, frame, "progress"), filters);
   assert.match(summary, /利用できない選択 \(removed\)/);
