@@ -33,7 +33,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の実行ファイル検証に失敗' }
 
 `scope.attemptId` は `correction:<scopeId>` です。レビュー受付で対象の `scopeId` を確認してから設定します。リリース時刻と期限は Hub が決めます。専用設定では `gitPreflight` と `workspaceBudgetBytes` を省略します。通常作業の設定には `registeredCorrection` を指定しません。
 
-`& $Runner $Config watch` を前景で起動し、運用者がレビュー受付から対象を明示送出します。Runner は起動時に読み込んだ 1 試行だけを承認し、固定のアダプターで修正して結果を Hub に返します。Hub が受理した結果は `finish-registered` で独立検証し、レビュー台帳へ記録します。
+登録連携を有効にした Hub を起動し、`& $Runner $Config watch` を前景で起動してから、レビュー受付で直接送出するか、運用者が解決済みの補足を送出します。Runner は起動時に読み込んだ 1 試行だけを承認し、固定のアダプターで修正して結果を Hub に返します。Hub は受理した結果を独立検証し、同じ試行のレビュー台帳に記録します。
 
 通常の `node --test` でも、SEA の固定アセット一覧が Runner CLI の静的 import と再エクスポートの推移的な依存関係に過不足なく一致することを確認します。exe を指定した場合は、子プロセスの PATH を空にして `--help` に `workspace-inventory` が表示されることと、相対パスの設定や不正な試行 ID を終了コード `1` で拒否することを確認します。
 
@@ -60,7 +60,7 @@ $env:HUB_OPENSSL_TEST_EXE = $OpenSSL
 & $Node26 --test scripts/distribution/registered-review.test.mjs
 ```
 
-この試験は、GitHub の応答だけを合成するテスト用 Hub exe、ビルド済み Runner exe、模擬エディター exe、架空の Git checkout と mTLS 証明書を使います。明示送出からレビュー台帳の完了レシートまでと、認可・スコープ不一致の拒否を検証します。実 Codex と MXC の受入試験は別途行います。
+この試験は、GitHub の応答だけを合成するテスト用 Hub exe、ビルド済み Runner exe、模擬エディター exe、架空の Git checkout と mTLS 証明書を使います。Runner の監視開始後に直接送出と解決済み補足の送出をそれぞれ行い、手動操作なしで完了レシートが残ることを確認します。未解決の補足、認可・スコープ不一致、PR 観測の一時停止と復旧も検証します。実 Codex と MXC の受入試験は別途行います。
 
 算術の結果を Hub が受領し `run` が終了した後、同じ試行 ID で `workspace-inventory` を呼び出します。作業フォルダーが `residual-unverified`、ローカルの試行記録が `no-attempt-record` と報告され、ファイルの内容と更新時刻が変わらないことを確認します。取得可能な架空の登録修正を台帳に置いた場合は、配布 exe の `run` が `idle` を返し、試行が未開始のままで作業フォルダーも増えないことを確認します。状態 DB と同名の `-journal` 補助ファイルを置いた場合は終了コード `1` と固定のエラーを確認します。
 

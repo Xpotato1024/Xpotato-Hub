@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { clearInterval, setInterval } from 'node:timers';
 import { isDeepStrictEqual } from 'node:util';
 import { correctionRelease } from '../local-runner/git-contract.mjs';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
@@ -65,7 +66,16 @@ const operatorOperations = {
 };
 const storedOperations = new Set(['finish-correction', 'observe-correction', 'abandon-correction']);
 const registeredOperations = new Set(['dispatch-registered', 'finish-registered']);
+const registeredReconcileIntervalMs = 5_000;
 const canFinish = status => status === 'running' || status === 'pending-verification';
+
+function intakeView(view, elevated) {
+  if (elevated) return view;
+  const { scope, state, original, attempt, handoff } = view;
+  return { scope, state, original,
+    attempt: attempt?.registered ? { ...attempt, registered: { state: attempt.registered.state } } : attempt,
+    ...(handoff ? { handoff } : {}) };
+}
 
 function correctionEpoch(db) {
   const { started, busy } = db.prepare(`SELECT count(json_extract(attempt, '$.startedAt')) AS started,
@@ -206,6 +216,7 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
         throw fail(409, 'registered-assignment-conflict');
       }
       if (attempt.status === 'registered') {
+        const previous = { ...registered };
         if (assignment) registered.assignmentId = assignment.attemptId;
         if (assignment?.retired || (!assignment && now >= release.expiresAt)) {
           registered.state = 'retired';
@@ -234,7 +245,7 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
           registered.state = assignment.completedAt !== null ? 'pending-verification'
             : assignment.startedAt !== null ? 'running' : 'queued';
         }
-        saveAttempt();
+        if (attempt.status !== 'registered' || !isDeepStrictEqual(registered, previous)) saveAttempt();
       }
     }
   } else if (operation === 'start-correction' || storedOperations.has(operation)) {
@@ -291,11 +302,10 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
     }
   }
 
-  if (!elevated && attempt?.registered) {
-    attempt = { ...attempt, registered: { state: attempt.registered.state } };
-  }
-  return { scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
-    attempt: attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}), ...(handoff ? { handoff } : {}) };
+  return intakeView({
+    scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
+    attempt: attempt ?? null, supplement: proposed ?? null, ...(handoff ? { handoff } : {}),
+  }, elevated);
 }
 
 async function readBody(req) {
@@ -328,6 +338,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
     throw new Error('登録 Runner の既存キュー、識別情報、リポジトリと完成ファイルの承認を確認してください');
   }
   const expectedKey = Buffer.from(digest(`Bearer ${operatorKey}`));
+  let reconcileTimer;
   function readStored(db, body) {
     const row = db.prepare('SELECT scope, attempt FROM intake WHERE id = ?').get(body.scopeId);
     const scope = row && JSON.parse(row.scope);
@@ -394,11 +405,13 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       transact(db, scope, { ...body, operation }, undefined, true, correction, clock(), result));
     const queue = registered.openQueue();
     try {
+      const reconcile = body.operation === 'reconcile-registered';
+      const dispatch = body.operation === 'dispatch-registered';
       const queueId = queue.correctionQueueId();
       let view;
       let outbox = attempt.registered;
       if (!outbox) {
-        if (body.operation !== 'dispatch-registered' || attempt.status !== 'assigned') throw fail(409, 'intake-conflict');
+        if (!dispatch || attempt.status !== 'assigned') throw fail(409, 'intake-conflict');
         const epoch = withLedger(path, correctionEpoch);
         await observeReview(body, readTasks, scope);
         const measurement = await correction.prepare(attempt.binding);
@@ -415,13 +428,13 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       if (queueId !== outbox.queueId || !allowedRelease(release)) throw fail(409, 'registered-assignment-conflict');
       const findAssignment = consume => queue.withCorrectionBridge(scope.scopeId, release, consume);
       const assignment = findAssignment(row => row);
-      if (!assignment && !outbox.assignmentId && body.operation === 'dispatch-registered' &&
+      if (!assignment && !outbox.assignmentId && (dispatch || reconcile) &&
           (view?.attempt ?? attempt).status === 'registered' && clock() < release.expiresAt) {
         const { fresh } = await observeReview(body, readTasks, scope);
         queue.releaseCorrection(scope.scopeId, release, fresh);
       }
       let evidence, fresh, rejected;
-      if (body.operation === 'finish-registered' && attempt.status === 'registered' &&
+      if (!dispatch && attempt.status === 'registered' &&
           assignment?.approved && !assignment.retired && assignment.result?.status === 'verified') {
         const measure = () => correction.verify(attempt.binding, attempt.start);
         try {
@@ -440,13 +453,43 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         assignment: current, queueId, release, evidence, fresh, rejected,
       }));
       // The Runner may claim only after the review ledger durably records its exact assignment.
-      if (body.operation === 'dispatch-registered' && synced.attempt.registered.state === 'queued') {
+      if ((dispatch || reconcile) && synced.attempt.registered.state === 'queued') {
         queue.activateCorrectionBridge(scope.scopeId, release, synced.attempt.registered.assignmentId);
       }
       return synced;
     } finally {
       queue.close();
     }
+  }
+  function startRegisteredReconciliation(readTasks) {
+    if (reconcileTimer) throw new Error('Registered review reconciliation is already running');
+    async function reconcile() {
+      // The correction epoch permits at most one active trial. Assigned reviews
+      // without a reserved outbox never enter background dispatch.
+      const scope = withLedger(path, db => {
+        const row = db.prepare(`SELECT scope FROM intake
+          WHERE json_extract(scope, '$.taskId') = ? AND json_extract(attempt, '$.status') = 'registered'
+          LIMIT 1`).get(taskId);
+        return row && JSON.parse(row.scope);
+      });
+      if (scope) {
+        const { scopeId, baseSha, headSha } = scope;
+        await runRegistered({ operation: 'reconcile-registered', scopeId, baseSha, headSha,
+          attemptId: `correction:${scopeId}` }, readTasks);
+      }
+    }
+    let inFlight;
+    reconcileTimer = setInterval(() => {
+      if (inFlight) return;
+      inFlight = reconcile().catch(() => {
+        // Leave the exact outbox available for the next tick or operator recovery.
+      }).finally(() => { inFlight = undefined; });
+    }, registeredReconcileIntervalMs).unref();
+    return async () => {
+      clearInterval(reconcileTimer);
+      reconcileTimer = undefined;
+      await inFlight;
+    };
   }
   async function handle(req, { readTasks, reply, elevated, host }) {
     try {
@@ -526,10 +569,16 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         if (!fresh(now)) throw fail(503, 'review-unavailable');
         return transact(db, scope, { ...body, expiresAt }, supplement, elevated, correction, now, start);
       });
+      if (reconcileTimer && (body.operation === 'direct' || (supplement && !supplement.unresolved.length)) &&
+          view.attempt?.status === 'assigned' && view.attempt.profile === CORRECTION_PROFILE) {
+        const dispatched = await runRegistered({ ...body, operation: 'dispatch-registered',
+          attemptId: view.attempt.attemptId }, readTasks);
+        return reply(200, JSON.stringify(intakeView(dispatched, elevated)));
+      }
       return reply(view.handoff ? 202 : 200, JSON.stringify(view));
     } catch (error) {
       return reply(error.status ?? 503, JSON.stringify({ error: error.status ? error.message : 'intake-unavailable' }));
     }
   }
-  return { taskId, handle, ...(registered ? { checkReviewBridge } : {}) };
+  return { taskId, handle, ...(registered ? { checkReviewBridge, startRegisteredReconciliation } : {}) };
 }

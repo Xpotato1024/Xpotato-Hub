@@ -6,6 +6,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
@@ -69,7 +71,17 @@ function start(t, exe, args, dir, env) {
   return { stop, wait };
 }
 
-function createFixtureHub(dir, env, observationPath) {
+async function until(check, message) {
+  const timeout = AbortSignal.timeout(15_000);
+  while (!timeout.aborted) {
+    const value = check();
+    if (value) return value;
+    await delay(50);
+  }
+  assert.fail(message);
+}
+
+function createFixtureHub(dir, env, observationPath, queuePath) {
   const reader = 'project-overview/server.mjs';
   const paths = Object.fromEntries(hubAssets.map(path =>
     [path, fileURLToPath(new URL('../../' + path, import.meta.url))]));
@@ -79,12 +91,24 @@ function createFixtureHub(dir, env, observationPath) {
   writeFileSync(fixtureReader, `
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { createGitHubReviewReader as create } from './real-review-server.mjs';
 export * from './real-review-server.mjs';
 export function createGitHubReviewReader(env, unused, clock, slug, visibility, intake) {
   return create(env, async url => {
     assert.equal(url.origin, 'https://api.github.com');
-    const { baseSha, headSha } = JSON.parse(readFileSync(${JSON.stringify(observationPath)}, 'utf8'));
+    const { baseSha, headSha, unavailableAfterResult } =
+      JSON.parse(readFileSync(${JSON.stringify(observationPath)}, 'utf8'));
+    if (unavailableAfterResult) {
+      const db = new DatabaseSync(${JSON.stringify(queuePath)}, { readOnly: true });
+      try {
+        if (db.prepare('SELECT 1 FROM tasks WHERE result IS NOT NULL LIMIT 1').get()) {
+          return new Response(null, { status: 503 });
+        }
+      } finally {
+        db.close();
+      }
+    }
     const repo = { id: 20, owner: { id: 30, login: 'fixture-owner' }, name: 'fixture-repo' };
     switch (url.pathname.split('/').at(-1)) {
       case 'repositories': return Response.json({ total_count: 1, repositories: [repo] });
@@ -103,12 +127,7 @@ export function createGitHubReviewReader(env, unused, clock, slug, visibility, i
     { ...paths, 'project-overview/real-review-server.mjs': paths[reader], [reader]: fixtureReader });
 }
 
-test('Windows SEA Hub and Runner execute only the explicitly released local correction', {
-  skip: (process.platform !== 'win32' || process.versions.node.split('.')[0] !== '26' ||
-    ![runnerExe, gitExe, openssl].every(path => path && isAbsolute(path))) &&
-    'Requires Windows Node 26, the built Runner, native Git and OpenSSL',
-  timeout: 100_000,
-}, async t => {
+async function installedReview(t, mode) {
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), 'registered-sea-'));
   const env = { ...fixtureEnvironment(dir), LOCALAPPDATA: dir };
   const workerTemp = join(dir, 'worker-temp');
@@ -146,7 +165,8 @@ test('Windows SEA Hub and Runner execute only the explicitly released local corr
     git('-C', checkout, 'checkout', '--detach', '-q', headSha);
 
     const observationPath = file('observation.json', JSON.stringify({ baseSha, headSha }));
-    const hubExe = createFixtureHub(dir, env, observationPath);
+    const path = join(dir, 'queue.sqlite');
+    const hubExe = createFixtureHub(dir, env, observationPath, path);
     const executable = buildSea(dir, env, 'codex.exe', file('editor.cjs', `
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -173,7 +193,6 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     const caFile = file('server.pem', tls.cert);
     const keyFile = file('runner-key.pem', client.key);
     const certFile = file('runner.pem', client.cert);
-    const path = join(dir, 'queue.sqlite');
     const queue = openHub(path);
     cleanups.push(() => queue.close());
     const intake = join(dir, 'intake.sqlite');
@@ -241,12 +260,10 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     assert.equal(inspected.status, 200, JSON.stringify(inspected));
     const { scopeId } = inspected.body.scope;
     const attemptId = `correction:${scopeId}`;
-    const exact = { scopeId, attemptId };
     assert.equal((await intakeRequest('submit', { scopeId, feedback: 'Fix the fixture text' }, browser, false)).status, 200);
-    assert.equal((await intakeRequest('direct', { scopeId }, browser, false)).status, 200);
-    assert.equal((await intakeRequest('dispatch-registered', exact, {})).status, 403);
-    assert.equal((await intakeRequest('dispatch-registered', { ...exact, baseSha: 'e'.repeat(40) })).status, 409);
-    assert.equal((await intakeRequest('dispatch-registered', { ...exact, executable })).status, 400);
+    assert.equal((await intakeRequest('direct', { scopeId }, {}, false)).status, 403);
+    assert.equal((await intakeRequest('direct', { scopeId, baseSha: 'e'.repeat(40) }, browser, false)).status, 409);
+    assert.equal((await intakeRequest('direct', { scopeId, executable }, browser, false)).status, 400);
     assert.equal(await send('claim', claim), null);
     const scope = { runner, fingerprint, repoId, taskId, attemptId, repositoryId: '20', prId: '40', number: 7,
       baseSha, headSha, file: filename, expectedBytes: Buffer.byteLength(after), expectedSha256: hash(after) };
@@ -257,23 +274,49 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     await assert.rejects(invoke('run'), error => error.code === 1 && /loopback Runner/u.test(error.stderr));
     configure({ ...registeredCorrection, after: 'wrong bytes' });
     await assert.rejects(invoke('run'), error => error.code === 1 && /approved UTF-8 text/u.test(error.stderr));
-    configure(registeredCorrection);
-    assert.deepEqual(await invoke('run'), { state: 'idle', replayed: 0 });
+    configure(mode === 'scope-mismatch' ? { ...registeredCorrection, scope: { ...scope, taskId: 'other-task' } }
+      : registeredCorrection);
     assert.deepEqual(readdirSync(workerTemp), []);
-    const released = await intakeRequest('dispatch-registered', exact);
-    assert.equal(released.status, 200, JSON.stringify(released));
-    assert.equal(released.body.attempt.registered.state, 'queued');
-    configure({ ...registeredCorrection, scope: { ...scope, taskId: 'other-task' } });
-    await assert.rejects(invoke('run'), error => error.code === 1 && /does not match local approval/u.test(error.stderr));
-    const assignment = await send('claim', claim);
-    writeFileSync(observationPath, JSON.stringify({ baseSha: 'e'.repeat(40), headSha }));
-    await assert.rejects(send('start', { workId: assignment.workId, attemptId: assignment.attemptId }), { status: 409 });
-    writeFileSync(observationPath, JSON.stringify({ baseSha, headSha }));
-    assert.equal(queue.inspect().tasks.find(task => task.workId === scopeId).startedAt, null);
-    assert.deepEqual(readdirSync(workerTemp), []);
-    configure(registeredCorrection);
-    const watcher = start(t, runnerExe, [configPath, 'watch'], dir, env);
-    cleanups.push(watcher.stop);
+    let watcher;
+    if (mode !== 'scope-mismatch') {
+      watcher = start(t, runnerExe, [configPath, 'watch'], dir, env);
+      cleanups.push(watcher.stop);
+      await until(() => readdirSync(stateDir).some(name => name.startsWith('correction-')),
+        'The Runner watcher did not open its outbox before release');
+    }
+    let release;
+    if (mode === 'resident') {
+      const supplement = { source: { kind: 'human-clarification', reference: 'Fixture', evidence: 'Pending' },
+        interpretation: 'Check before release', unresolved: ['Which text?'] };
+      assert.equal((await intakeRequest('supplement', { scopeId, supplement })).body.attempt, null);
+      assert.equal((await intakeRequest('direct', { scopeId }, browser, false)).body.error, 'unresolved-input');
+      assert.equal(await send('claim', claim), null);
+      assert.deepEqual(readdirSync(workerTemp), []);
+      writeFileSync(observationPath, JSON.stringify({ baseSha, headSha, unavailableAfterResult: true }));
+      release = () => intakeRequest('supplement', { scopeId, supplement: { ...supplement, unresolved: [] } });
+      const released = await release();
+      assert.equal(released.status, 200, JSON.stringify(released));
+      assert.equal(released.body.attempt.registered.state, 'queued');
+    } else {
+      release = () => intakeRequest('direct', { scopeId }, browser, false);
+      const released = await release();
+      assert.equal(released.status, 200, JSON.stringify(released));
+      assert.deepEqual(released.body.attempt.registered, { state: 'queued' });
+      assert.equal(Object.hasOwn(released.body, 'supplement'), false);
+    }
+    if (mode === 'scope-mismatch') {
+      await assert.rejects(invoke('run'), error => error.code === 1 && /does not match local approval/u.test(error.stderr));
+      const assignment = await send('claim', claim);
+      assert.equal(assignment.workId, scopeId);
+      writeFileSync(observationPath, JSON.stringify({ baseSha: 'e'.repeat(40), headSha }));
+      await assert.rejects(send('start', { workId: assignment.workId, attemptId: assignment.attemptId }), { status: 409 });
+      const queued = queue.inspect().tasks.find(task => task.workId === scopeId);
+      assert.equal(queued.startedAt, null);
+      assert.equal(queued.result, null);
+      assert.equal(readFileSync(target, 'utf8'), before);
+      assert.deepEqual(readdirSync(workerTemp), []);
+      return;
+    }
     const [, resultLine] = await watcher.wait(/^(\{"state":"returned".+\})$/u);
     const outcome = JSON.parse(resultLine);
     assert.equal(outcome.workId, scopeId);
@@ -283,17 +326,39 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     assert.deepEqual(outcome.result.changedPaths, [filename]);
     assert.equal(outcome.result.fileBytes, Buffer.byteLength(after));
     assert.deepEqual((await invoke('run')), { state: 'idle', replayed: 0 });
-    const finished = await intakeRequest('finish-registered', exact);
+    const ledger = new DatabaseSync(intake, { readOnly: true });
+    const storedAttempt = () => JSON.parse(ledger.prepare('SELECT attempt FROM intake WHERE id = ?').get(scopeId).attempt);
+    let finished;
+    try {
+      if (mode === 'resident') {
+        const pending = await until(() => {
+          const attempt = storedAttempt();
+          return attempt.registered.state === 'pending-verification' && attempt;
+        }, 'The accepted Runner result did not enter pending verification');
+        assert.equal(pending.attemptId, attemptId);
+        assert.equal(pending.registered.assignmentId, queue.inspect().tasks.find(task => task.workId === scopeId).attemptId);
+        assert.equal(pending.receipt, undefined);
+        writeFileSync(observationPath, JSON.stringify({ baseSha, headSha }));
+      }
+      await until(() => storedAttempt().status === 'completed', 'The Hub did not record an automatic receipt');
+      finished = await intakeRequest('inspect');
+    } finally {
+      ledger.close();
+    }
     assert.equal(finished.status, 200, JSON.stringify(finished));
     assert.equal(finished.body.state, 'acknowledged');
     assert.equal(finished.body.attempt.receipt.diffSha256, outcome.result.diffSha256);
-    assert.deepEqual(await intakeRequest('finish-registered', exact), finished);
+    const replay = await release();
+    assert.equal(replay.status, 200, JSON.stringify(replay));
+    assert.equal(replay.body.attempt.attemptId, attemptId);
+    assert.deepEqual(replay.body.attempt.receipt, finished.body.attempt.receipt);
     assert.equal(git('-C', checkout, 'rev-parse', 'HEAD'), headSha);
     assert.equal(git('-C', checkout, 'status', '--porcelain'), 'M fixture.txt');
     assert.equal(readFileSync(target, 'utf8'), after);
     assert.deepEqual(readdirSync(workerTemp), ['launched']);
     assert.deepEqual(readdirSync(workspaceRoot), []);
     const recorded = queue.inspect().tasks.find(task => task.workId === scopeId);
+    assert.equal(queue.inspect().tasks.filter(task => task.release).length, 1);
     assert.deepEqual(recorded.result, outcome.result);
     queue.revoke(runner);
     await assert.rejects(send('result', { workId: scopeId, attemptId: recorded.attemptId, result: recorded.result }),
@@ -305,4 +370,17 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
       rmSync(dir, { recursive: true, maxRetries: 10, retryDelay: 100 });
     }
   }
-});
+}
+
+const requiresBinaries = {
+  skip: (process.platform !== 'win32' || process.versions.node.split('.')[0] !== '26' ||
+    ![runnerExe, gitExe, openssl].every(path => path && isAbsolute(path))) &&
+    'Requires Windows Node 26, the built Runner, native Git and OpenSSL',
+  timeout: 100_000,
+};
+for (const mode of ['direct', 'resident']) {
+  test(`Windows SEA Hub and Runner complete an explicit ${mode} release automatically`, requiresBinaries,
+    t => installedReview(t, mode));
+}
+test('Windows SEA rejects a mismatched local approval and a stale base before starting', requiresBinaries,
+  t => installedReview(t, 'scope-mismatch'));

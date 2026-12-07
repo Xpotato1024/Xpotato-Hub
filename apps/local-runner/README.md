@@ -246,7 +246,7 @@ Runner は MXC の `workspace-write` で公式 Codex を起動します。承認
 
 ### レビュー受付台帳との連携
 
-登録 Runner への送出は、レビュー受付の直接送出または解決済みの補足による送出の後、localhost の運用者経路で `dispatch-registered` を明示した場合に限ります。本文には既存の `taskId`、`scopeId`、`attemptId`、`baseSha`、`headSha` を指定します。ブラウザーの送出操作だけで Runner は起動しません。従来の手動修正を選ぶ場合は `start-correction` を使います。同一の試行で両方の開始はできません。
+Windows 配布版で登録連携を明示的に有効にし、登録済み Runner を `watch` で起動してから、レビュー受付で直接送出するか、運用者が解決済みの補足を送出します。Hub は対象の試行だけをキューに登録します。原文の保存や未解決の補足は確認待ちのままです。従来の手動修正には `start-correction` を使います。同一の試行で両方の開始はできません。
 
 連携を有効にするには、既存のレビュー受付と手動修正の検証設定に加え、以下を設定します。
 
@@ -257,9 +257,11 @@ Runner は MXC の `workspace-write` で公式 Codex を起動します。承認
 
 Windows 配布版では、[Hub の修正専用リスナー](../../scripts/distribution/README.md#windows-版で使えるレビュー機能)と [Runner のローカル承認](../../scripts/distribution/runner/README.md)を明示設定します。開始と初回結果受理の前に現在の PR を再観測し、対象リポジトリ、PR、base、head と両台帳の割当を照合します。Runner は起動時に読み込んだ承認と完全に一致する試行だけを扱います。
 
-応答が途切れた場合は、同じ本文で `dispatch-registered` を再送します。レビュー台帳に保留中の送出を残し、同じキューと割当を照合してから取得可能にします。送出から5分で開始と初回結果登録の期限を迎えます。開始済みの作業が不明な場合は既存の Runner 調停手順で正確な割当を扱います。
+Windows 配布版の Hub は、レビュー台帳に予約された同じ試行を5秒間隔で確認します。保留中の送出を同じキューと割当に照合してから取得可能にします。送出から5分で開始と初回結果登録の期限を迎えます。開始済みの作業が不明な場合は既存の Runner 調停手順で正確な割当を扱います。
 
-`finish-registered` は同じ試行を指定します。台帳に受理された Runner 結果を、専用 checkout で独立に測った差分とファイル SHA-256、およびその時点の PR 観測と照合します。Runner の登録・Git grant が有効な場合だけ同じレビュー試行に完了レシートを記録します。自動テストは架空 PR と登録情報を使い、ローカル Git のテキスト編集を模擬します。
+Hub は台帳に受理された Runner 結果を、専用 checkout で独立に測った差分とファイル SHA-256、およびその時点の PR 観測と照合します。PR を一時的に観測できない場合は検証保留にし、同じ試行を再確認します。Runner の登録・Git grant が有効な場合だけ同じレビュー試行に完了レシートを記録します。
+
+手動復旧には localhost の運用者経路で `dispatch-registered` または `finish-registered` を使えます。本文に同じ `taskId`、`scopeId`、`attemptId`、`baseSha`、`headSha` を指定します。
 
 ## 自動試験と配布候補
 

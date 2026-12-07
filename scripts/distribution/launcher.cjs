@@ -73,6 +73,7 @@ async function main(args) {
   for (const signal of signals) process.on(signal, stop);
   let work;
   let bridge;
+  let stopReconciliation;
   const servers = [];
   const listen = async (server, port) => {
     servers.push(server);
@@ -123,6 +124,7 @@ async function main(args) {
       deviceProfilesPath: options.deviceProfilesPath,
     });
     await listen(server, options.port);
+    if (!shutdown.signal.aborted) stopReconciliation = bridge?.startReconciliation();
     const lifetime = Promise.race(servers.map(server => once(server, 'close', { signal: shutdown.signal })));
     if (!shutdown.signal.aborted) {
       console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
@@ -133,8 +135,8 @@ async function main(args) {
     fail(error);
   } finally {
     try {
-      await Promise.all(servers.filter(server => server.listening).map(server =>
-        new Promise(resolve => server.close(resolve))));
+      await Promise.all([stopReconciliation?.(), ...servers.filter(server => server.listening).map(server =>
+        new Promise(resolve => server.close(resolve)))]);
       bridge?.closeQueue();
       if (work) rmSync(work, { recursive: true, force: true });
     } catch {
