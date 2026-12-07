@@ -142,7 +142,19 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
         throw new Error("対象版が変わりました。レビューを開き直してください。");
       }
       scopeId = scope.scopeId;
-      status.textContent = {
+      const correctionStatus = {
+        queued: "送出済み · ローカル修正の開始待ち",
+        running: "ローカル修正を確認中",
+        completed: "ローカル修正の差分を確認済み",
+        blocked: "ローカル修正を保留しました",
+        abandoned: "運用者がローカル修正を終了しました",
+        "pending-verification": "ローカル修正済み · 運用者による完了の再確認待ち",
+        "needs-reconciliation": "ローカル修正の状態を運用者が確認する必要があります",
+      };
+      const hasCorrectionStatus = ["local-verification-text-v1", "operator-text-correction-v1"]
+        .includes(result.attempt?.profile) &&
+        Object.hasOwn(correctionStatus, result.attempt.status);
+      status.textContent = hasCorrectionStatus ? correctionStatus[result.attempt.status] : {
         empty: "この版にメモを保存します。",
         awaiting_intake: "保存済み · 文脈確認待ち",
         released: "送出済み · 試行の実行待ち",

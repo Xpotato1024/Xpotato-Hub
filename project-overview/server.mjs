@@ -99,14 +99,15 @@ export function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expe
   const credentials = githubCanaryOptions(env);
   if (env.HUB_GITHUB_LIVE_REVIEW_ENABLED !== "1" || !credentials.binding.enabled) return null;
   let reading = false;
-  return async (pr, expectedFiles) => {
-    if (reading) return null;
+  return async (pr, expectedFiles, expectedReview) => {
+    if (reading) return expectedReview ? {status: "unavailable", retryable: true} : null;
     reading = true;
     try {
       const options = {...credentials, pr, fetchImpl, now: clock, expectedRepositorySlug: reviewRepo, expectedVisibility};
       if (expectedFiles) return await probeGitHubReviewFiles(options, expectedFiles);
-      const result = await probeGitHubCI(options);
+      const result = await probeGitHubCI({...options, expectedReview});
       if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) {
+        if (expectedReview) return {status: "unavailable", retryable: result.retryable === true};
         return expectedVisibility !== undefined ? {status: "unavailable", reason: result.reason ?? "invalid-pull",
           httpStatus: result.httpStatus, operation: result.operation} : null;
       }
