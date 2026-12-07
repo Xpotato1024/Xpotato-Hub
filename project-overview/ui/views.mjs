@@ -1,6 +1,8 @@
 import { readTask } from "../application/progress.mjs";
 import { buildPrerequisiteGraph } from "../domain/graph.mjs";
 import { detailPathHTML as renderDetailPath, pathHTML as renderPath } from "./graph.mjs";
+import {esc, isGitHubProject, projectNameHTML, projectNameText} from "./project-label.mjs";
+export {esc};
 
 export const kinds = {
   active: "作業中",
@@ -84,7 +86,6 @@ const clockFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", 
 const dayFormatter = new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo", month:"2-digit", day:"2-digit"});
 
 export const icon = name => '<svg class="icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (paths[name] || "") + "</svg>";
-export const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 export const time = ms => clockFormatter.format(ms);
 
 function observed(ms, now) {
@@ -222,6 +223,8 @@ function taskRuns(task, frame) {
 export function rowLabel(task, frame, catalog) {
   const {activity, ci} = readTask(frame, task);
   const label = [identity(task, catalog), task.title, kinds[activity.kind] || kinds.unknown];
+  const project = catalog.projectsById?.get(task.projectId);
+  if (isGitHubProject(project)) label.splice(1, 0, projectNameText(project));
   for (const run of activity.runs || []) {
     label.push([agentName(run), run.alias && "別名 " + run.alias, runStatus(run), "段階 " + phase(run),
       "実行先 " + location(run), freshness(run), connection(run), "最終確認 " +
@@ -232,9 +235,9 @@ export function rowLabel(task, frame, catalog) {
   return label.join("。 ");
 }
 
-export function rowHTML(task, frame, repository, projectName) {
+export function rowHTML(task, frame, repository, project) {
   const {activity, ci} = readTask(frame, task);
-  const context = [projectName, repository].filter(Boolean).join(" / ");
+  const context = [project && projectNameHTML(project), esc(repository)].filter(Boolean).join(" / ");
   const runs = activity.runs || [];
   const slots = runs.slice(0, 2).map((run, index) => runSummary(run, frame.now, index + 1));
   if (!slots.length) slots.push(activity.plan ? planSummary(activity.plan, frame.now) : '<span class="run-empty">' +
@@ -244,7 +247,7 @@ export function rowHTML(task, frame, repository, projectName) {
     (slots[index] ? '>' + slots[index] : ' aria-hidden="true">&nbsp;') + '</span>').join("");
   return '<span class="row-body"><span class="row-topline">' + status(activity.kind) +
     '<span class="row-id">' + esc(task.code || task.id) + '</span><span class="row-repo">' +
-    esc(context || "リポジトリ不明") + '</span></span><strong class="row-title">' + esc(task.title) +
+    (context || "リポジトリ不明") + '</span></span><strong class="row-title">' + esc(task.title) +
     '</strong><span class="row-facts">' + runSlots + '</span><span class="ci-slot ci-signal"' +
     ' data-ci="' + esc(ci.status) + '">' + (ci.status === "running" ? "CI 実行中" : evidenceLabel(ci)) +
     '</span></span><span class="row-open-icon">' + icon("chevron") + '</span>';
@@ -511,10 +514,10 @@ export function agentMapHTML(scoped, frame, catalog) {
     const {activity} = readTask(frame, task);
     const runs = activity.runs || [];
     if (!runs.length) continue;
-    const project = catalog?.projectNames?.get(task.projectId) || task.projectId || "プロジェクト不明";
+    const project = catalog?.projectsById?.get(task.projectId);
     const taskButtonKey = "agent-map-task:" + task.id;
     groups.push('<article class="agent-task-group" data-task-id="' + esc(task.id) + '"><header class="agent-task-head">' +
-      '<div class="agent-task-heading"><h3 class="node-code">' + esc(project + " / " + (task.code || task.id)) +
+      '<div class="agent-task-heading"><h3 class="node-code">' + projectNameHTML(project) + " / " + esc(task.code || task.id) +
       '</h3><p>' + esc(task.title) + '</p></div><button type="button" class="agent-task-focus" data-focus-task="' + esc(task.id) +
       '" data-focus-key="' + esc(taskButtonKey) + '">タスクを開く</button></header><div class="agent-run-list">' +
       runs.map(run => agentRow(run, task, frame.now, frame.agentCardEvidence?.get(run.runKey))).join("") +

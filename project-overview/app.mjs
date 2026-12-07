@@ -4,6 +4,8 @@ import {historyPanel} from "./ui/history.mjs";
 import {observeNavigation} from "./ui/navigation.mjs";
 import {mountHubHeader} from "./ui/project-filter.mjs";
 import {projectIds} from "./application/project-selection.mjs";
+import {indexProjects} from "./domain/project-origin.mjs";
+import {esc, isGitHubProject, projectNameHTML, projectNameText} from "./ui/project-label.mjs";
 import {projects, repositories, tasks, edges, demoFrame} from "./demo.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 import {mapLocation, readMapRoute, pageNames} from "./application/map-route.mjs";
@@ -15,8 +17,8 @@ const initial = prepareFrame(demoFrame(0), tasks);
 const initialRank = task => rank[readTask(initial, task).activity.kind];
 const displayOrder = [...tasks].sort((a,b) => initialRank(a) - initialRank(b));
 const repos = new Map(repositories.map(repo => [repo.id, repo]));
-const projectNames = new Map(projects.map(project => [project.id, project.name]));
-const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos, projectNames};
+const projectsById = indexProjects(projects);
+const catalog = {edges, byId:new Map(tasks.map(task => [task.id, task])), repos, projectsById};
 
 async function readSyntheticHistory(request) {
   const {readDemoHistory} = await import("./adapters/history-demo.mjs");
@@ -123,7 +125,8 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     } else if (isDetail()) {
       const repo = repos.get(selected.repositoryId)?.name || selected.repositoryId;
       const pr = readTask(frame, selected).review?.pr;
-      el("task-context").textContent = [projectNames.get(selected.projectId), repo, pr && "PR " + pr].filter(Boolean).join(" / ");
+      htmlIfChanged(el("task-context"), [projectNameHTML(projectsById.get(selected.projectId)), esc(repo),
+        pr && "PR " + esc(pr)].filter(Boolean).join(" / "));
       updateReviewLink(el("task-review"), selected);
       updatePanel(el("full-path"), taskDetailHTML(selected, frame, catalog));
     } else if (route.view === "progress") {
@@ -131,7 +134,9 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
       for (const [index, task] of scoped.entries()) {
         const row = rows[index];
         row.setAttribute("aria-label", rowLabel(task, frame, catalog));
-        htmlIfChanged(row, rowHTML(task, frame, repos.get(task.repositoryId)?.name, projectNames.has(route.project) ? "" : projectNames.get(task.projectId)));
+        const project = projectsById.get(task.projectId);
+        const showProject = !projectsById.has(route.project) || isGitHubProject(project);
+        htmlIfChanged(row, rowHTML(task, frame, repos.get(task.repositoryId)?.name, showProject ? project : null));
       }
     } else if (route.view === "agents") {
       updatePanel(el("agent-map"), agentMapHTML(scoped, frame, catalog));
@@ -193,7 +198,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
 
     const graph = isGraph();
     const detail = isDetail();
-    changes.select(graph && projectNames.has(project) ? project : null);
+    changes.select(graph && projectsById.has(project) ? project : null);
     taskEvents.select(detail ? selected.projectId : null, detail ? selected.id : null);
     const list = !empty && view === "progress";
     el("no-project-selection").hidden = !empty;
@@ -215,7 +220,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     if (selected) openTask.href = href(taskDestination());
     else openTask.removeAttribute("href");
     const scopeLabel = project === "*" ? "すべてのプロジェクト"
-      : projectIds(project, projects).map(id => projectNames.get(id)).join(" · ");
+      : projectIds(project, projects).map(id => projectsById.get(id)?.name).filter(Boolean).join(" · ");
     el("overview-context").textContent = scopeLabel + " · タスク " + scoped.length + " 件";
     const heading = detail ? selected.code + " " + selected.title : pageNames[view];
     el("page-name").textContent = heading;
@@ -351,7 +356,7 @@ export function mount(doc, win, {readHistory = readSyntheticHistory} = {}) {
     const page = navPage.value;
     go(destination(page), page === "overview" ? "overview" : "heading", event.currentTarget);
   });
-  const projectOptions = [...projects.map(p => [p.id, p.name]), ["*", "すべてのプロジェクト"]];
+  const projectOptions = [...projects.map(p => [p.id, projectNameText(p)]), ["*", "すべてのプロジェクト"]];
   const header = mountHubHeader(doc, {apply:project => changeProject(project, "filter", el("filter-toggle"))});
   const hasProjectDialog = typeof el("project-filter").showModal === "function";
   el("project-label").hidden = hasProjectDialog;

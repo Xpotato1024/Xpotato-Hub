@@ -133,6 +133,50 @@ try {
     }
   }
 
+  await page.setViewportSize({width:320, height:780});
+  for (const [path, container, count] of [
+    ['work.html?view=projects', '#work-results', 1],
+    ['work.html?view=search&q=HUB-026', '#work-results', 1],
+    ['?project=hub&view=overview&mode=task&task=HUB-026', '#task-context', 1],
+    ['?project=hub&view=progress', '#task-list', 6],
+    ['work.html?view=search&q=VIEW-012', '#work-results', 0],
+  ]) {
+    await open(origin + '/project/' + path, container);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    const measured = await page.evaluate(selector => {
+      const scope = document.querySelector(selector);
+      return {
+        count: scope.querySelectorAll('.github-project-mark').length,
+        labelled: [...scope.querySelectorAll('.github-project-mark')].every(mark =>
+          mark.getAttribute('aria-hidden') === 'true' && mark.nextElementSibling.textContent.trim() === 'GitHub Projects'),
+        fits: [...scope.querySelectorAll('.github-project-mark')].every(mark => {
+          const box = mark.getBoundingClientRect();
+          return box.width > 0 && box.right <= mark.parentElement.getBoundingClientRect().right;
+        }),
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    }, container);
+    assert.deepEqual(measured, {count, labelled:true, fits:true, overflow:0}, path);
+    if (path.startsWith('work.html?view=projects')) {
+      const {nodes} = await page.send('Accessibility.getFullAXTree');
+      assert.ok(nodes.some(node => node.role?.value === 'heading' && node.name?.value === 'Xpotato Hub GitHub Projects'));
+      assert.ok(nodes.some(node => node.role?.value === 'heading' && node.name?.value === '実験レポート'));
+    }
+  }
+  await open(origin + '/project/work.html?view=projects');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await page.click('#filter-toggle');
+  const {nodes: filterAX} = await page.send('Accessibility.getFullAXTree');
+  assert.ok(filterAX.some(node => node.role?.value === 'checkbox' && node.name?.value === 'Xpotato Hub GitHub Projects'));
+  assert.ok(filterAX.some(node => node.role?.value === 'checkbox' && node.name?.value === '実験レポート'));
+  assert.equal(await page.evaluate(() => {
+    const filter = document.querySelector('#project-filter');
+    return filter.scrollWidth - filter.clientWidth;
+  }), 0);
+  await page.key('Escape');
+  checks.push('ProjectV2 一覧・検索・詳細・進捗・漏斗の 320px 200% 表示と出典');
+
+  await page.setViewportSize({width:390, height:780});
   await open(map);
   await page.click('#filter-toggle');
   assert.equal(await page.evaluate(() => document.querySelector('#filter-all').indeterminate), true);
@@ -171,11 +215,16 @@ try {
   for (const view of ['progress', 'agents', 'history']) {
     await open(origin + '/project/?project=viewer&view=' + view);
     assert.equal(await page.evaluate(() => document.querySelector('.hub-nav [aria-current=page]').dataset.page), view);
-    const body = await page.evaluate(view => document.querySelector({
-      progress: '#task-list', agents: '#agent-map', history: '#review-list',
-    }[view]).textContent, view);
-    assert.match(body, /Sim/);
-    assert.doesNotMatch(body, /HUB-0/);
+    const scoped = await page.evaluate(view => {
+      const container = document.querySelector({
+        progress: '#task-list', agents: '#agent-map', history: '#review-list',
+      }[view]);
+      return view === 'agents'
+        ? [...container.querySelectorAll('[data-task-id]')].map(row => row.dataset.taskId).join(' ')
+        : container.textContent;
+    }, view);
+    assert.match(scoped, view === 'agents' ? /task:viewer:sim:pr:122/ : /Sim/);
+    assert.doesNotMatch(scoped, /HUB-0/);
   }
   checks.push('進捗・エージェント・PR／CIで単一プロジェクトの絞り込みを維持');
 

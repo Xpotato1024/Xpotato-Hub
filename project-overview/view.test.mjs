@@ -21,7 +21,7 @@ test("local provider has a Japanese display label", () => {
 });
 const task = id => tasks.find(t => t.id === id);
 const catalog = {edges, byId:new Map(tasks.map(t => [t.id, t])), repos:new Map(repositories.map(repo => [repo.id, repo])),
-  projectNames:new Map(projects.map(project => [project.id, project.name]))};
+  projectsById:new Map(projects.map(project => [project.id, project]))};
 
 // A narrow adapter for the DOM calls made by mount. No layout or browser engine.
 class Element extends EventTarget {
@@ -491,7 +491,7 @@ test("desktop and mobile task rows open detail and restore their source list pos
     assert.equal(map.get("list-view").hidden, true);
     assert.match(map.get("page-name").textContent, /#122/);
     assert.match(map.get("page-name").textContent, new RegExp(task(id).title));
-    assert.match(map.get("task-context").textContent, /Device/);
+  assert.match(map.get("task-context").innerHTML, /Device/);
     assert.match(map.get("full-path").innerHTML, /task:viewer:device:pr:122/);
     const source = new URL(map.get("task-back").href, "http://localhost/");
     assert.equal(source.searchParams.get("project"), "viewer");
@@ -1203,7 +1203,7 @@ test("the map opens the exact repository task and follows both sides of the Hub 
   mapTab.fire("click");
   assert.doesNotMatch(get("agent-map").innerHTML, /HUB-024/);
   follow(get("agent-map"), "task:viewer:device:pr:122");
-  assert.match(get("task-context").textContent, /Device/);
+  assert.match(get("task-context").innerHTML, /Device/);
   stop();
 });
 
@@ -1220,7 +1220,7 @@ test("the mounted agent tab renders distinct runs and keeps progress tied to rec
   assert.match(initial, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
   assert.match(initial, /<dt>実行状態<\/dt><dd>承認待ち<\/dd>/);
   assert.match(initial, /<dt>役割<\/dt><dd>テスト<\/dd>/);
-  assert.match(group("HUB-026"), /Xpotato Hub \/ HUB-026/);
+  assert.match(group("HUB-026"), /Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span> \/ HUB-026/);
   assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
   assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
   assert.match(group("HUB-027"), /agent-track" aria-hidden="true"><span><\/span><\/div><p>進捗未記録/);

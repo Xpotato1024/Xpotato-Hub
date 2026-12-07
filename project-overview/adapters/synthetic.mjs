@@ -5,8 +5,8 @@ const DEMO_START = Date.parse("2026-12-05T09:00:00+09:00");
 const MAX_ELAPSED_SECONDS = 365 * 24 * 60 * 60;
 
 export const projects = [
-  { id: "hub", name: "Xpotato Hub" },
-  { id: "viewer", name: "実験レポート" },
+  { id: "hub", name: "Xpotato Hub", origin: {kind: "github-project-v2", nodeId: "fixture-project-v2-hub"} },
+  { id: "viewer", name: "実験レポート", origin: {kind: "hub"} },
 ];
 
 export const repositories = [

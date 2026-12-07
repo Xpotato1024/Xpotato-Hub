@@ -130,7 +130,9 @@ async function checkMap(frame, percent, measurements) {
   const win = doc.defaultView;
   const get = id => doc.getElementById(id);
   const nav = doc.querySelector(".hub-nav");
-  const selector = get("project");
+  const filter = get("filter-toggle");
+  const selector = filter.hidden ? get("project") : filter;
+  const choices = filter.hidden ? selector.options.length : get("filter-projects").children.length;
   const toggle = get("project-changes-toggle");
   const rows = get("project-changes-rows");
   const tabs = [...nav.querySelectorAll("#nav a, #secondary-nav a")];
@@ -156,7 +158,7 @@ async function checkMap(frame, percent, measurements) {
         label.left >= box.left && label.right <= box.right, "同じ行にラベル全体を表示 " + tab.textContent);
     }
   }
-  check(selector.options.length > 1 && rect(selector).height >= 44, "プロジェクト選択");
+  check(choices > 1 && rect(selector).height >= 44, "プロジェクト選択");
   await checkSettings(doc);
   check(nav.querySelectorAll('a[aria-current="page"]').length === 1 &&
     nav.querySelector('[aria-current="page"]').dataset.page === "overview", "現在地");

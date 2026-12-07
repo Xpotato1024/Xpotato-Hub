@@ -2,6 +2,7 @@ import {projects, repositories, tasks} from "../demo.mjs";
 import {mapLocation} from "./map-route.mjs";
 import {projectIds, projectValue} from "./project-selection.mjs";
 import {reviewLocation, reviewRoute} from "./review-route.mjs";
+import {indexProjects} from "../domain/project-origin.mjs";
 
 export const workViews = Object.freeze({
   attention: "あなたの対応", projects: "プロジェクト一覧", search: "全タスク検索",
@@ -20,7 +21,7 @@ const decisions = new Map([
   }],
 ]);
 
-const projectNames = new Map(projects.map(({id, name}) => [id, name]));
+const projectsById = indexProjects(projects);
 const repositoryNames = new Map(repositories.map(({id, name}) => [id, name]));
 const normalize = text => text.normalize("NFKC").toLowerCase();
 
@@ -41,10 +42,10 @@ export function workLocation({view, project, query}) {
 export function readWorkRows({view, project, query}) {
   const ids = projectIds(project, projects);
   if (view === "projects") {
-    return projects.filter(({id}) => ids.includes(id)).map(({id, name}) => ({
-      name,
-      count: tasks.filter(task => task.projectId === id).length,
-      href: mapLocation(null, id, "overview", "branch"),
+    return projects.filter(({id}) => ids.includes(id)).map(project => ({
+      project,
+      count: tasks.filter(task => task.projectId === project.id).length,
+      href: mapLocation(null, project.id, "overview", "branch"),
     }));
   }
 
@@ -52,13 +53,13 @@ export function readWorkRows({view, project, query}) {
   return tasks.filter(task => ids.includes(task.projectId)).flatMap(task => {
     const decision = decisions.get(task.id);
     if (view === "attention" && !decision) return [];
-    const projectName = projectNames.get(task.projectId);
+    const project = projectsById.get(task.projectId);
     const repositoryName = repositoryNames.get(task.repositoryId);
-    const searchable = [task.title, task.id, task.code, task.projectId, projectName, repositoryName, decision?.nextAction];
+    const searchable = [task.title, task.id, task.code, task.projectId, project?.name, repositoryName, decision?.nextAction];
     if (!terms.every(term => searchable.some(value => value && normalize(value).includes(term)))) return [];
 
     const review = reviewRoute(task, decision?.review);
-    return [{...task, projectName, repositoryName, decision,
+    return [{...task, project, repositoryName, decision,
       detailHref: mapLocation(task.id, task.projectId, "overview", "task"),
       reviewHref: review?.fixture ? reviewLocation(review, task.id, task.projectId) : null,
     }];

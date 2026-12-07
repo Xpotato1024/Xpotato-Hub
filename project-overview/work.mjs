@@ -2,6 +2,7 @@ import {projects} from "./demo.mjs";
 import {projectIds} from "./application/project-selection.mjs";
 import {readWorkRoute, readWorkRows, workLocation, workViews} from "./application/work.mjs";
 import {mountHubHeader} from "./ui/project-filter.mjs";
+import {esc, projectNameHTML} from "./ui/project-label.mjs";
 
 const doc = document;
 const el = id => doc.getElementById(id);
@@ -25,16 +26,18 @@ function link(label, href, className) {
   return anchor;
 }
 
-function projectRow({name, count, href}) {
+function projectRow({project, count, href}) {
   const row = element("li", "", "work-card");
   const anchor = link("", href, "work-project-link");
-  anchor.append(element("h2", name), element("span", `タスク ${count}件`, "work-meta"));
+  const title = element("h2", "");
+  title.innerHTML = projectNameHTML(project);
+  anchor.append(title, element("span", `タスク ${count}件`, "work-meta"));
   row.append(anchor);
   return row;
 }
 
 function taskRow(task) {
-  const {title, projectName, repositoryName, code, decision, detailHref, reviewHref} = task;
+  const {title, project, repositoryName, code, decision, detailHref, reviewHref} = task;
   const attention = route.view === "attention";
   const row = element("li", "", "work-card work-task");
   if (attention) row.append(element("p", "判断待ち", "work-decision-label"));
@@ -42,11 +45,13 @@ function taskRow(task) {
   if (!attention) titleNode.append(link(title, detailHref, "work-task-link"));
   row.append(titleNode);
   if (decision) row.append(element("p", decision.nextAction));
-  const identity = [projectName, repositoryName, code, attention ? title : null].filter(Boolean);
-  row.append(element("p", identity.join(" / "), "work-meta"));
+  const identity = [projectNameHTML(project), esc(repositoryName), esc(code), attention && esc(title)].filter(Boolean);
+  const meta = element("p", "", "work-meta");
+  meta.innerHTML = identity.join(" / ");
+  row.append(meta);
   if (attention) {
     const action = link(reviewHref ? "模擬レビューを開く" : "タスク詳細を開く", reviewHref ?? detailHref, "work-action");
-    action.setAttribute("aria-label", `${action.textContent}（${projectName} ${code} ${title}）`);
+    action.setAttribute("aria-label", `${action.textContent}（${project?.name ?? "プロジェクト不明"} ${code} ${title}）`);
     row.append(action);
   }
   return row;

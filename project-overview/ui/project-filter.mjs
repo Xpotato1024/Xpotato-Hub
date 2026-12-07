@@ -1,4 +1,5 @@
 import {projectIds, projectValue} from "../application/project-selection.mjs";
+import {projectNameHTML} from "./project-label.mjs";
 
 export function mountHubHeader(doc, {apply}) {
   const get = id => doc.getElementById(id);
@@ -24,13 +25,13 @@ export function mountHubHeader(doc, {apply}) {
       projects = next;
       const container = get("filter-projects");
       container.replaceChildren();
-      choices = projects.map(({id, name}) => {
+      choices = projects.map(project => {
         const input = doc.createElement("input");
         input.type = "checkbox";
-        input.value = id;
+        input.value = project.id;
         const label = doc.createElement("label");
         const text = doc.createElement("span");
-        text.textContent = name;
+        text.innerHTML = projectNameHTML(project);
         label.append(input, text);
         container.append(label);
         on(input, "change", syncAll);

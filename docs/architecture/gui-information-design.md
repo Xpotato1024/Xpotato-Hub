@@ -125,4 +125,49 @@ Xpotato1024/Xpotato-Hub · 移行 · HUB-026
 | 3. 各画面 | 八画面とタスク詳細で同じタスクの名前・識別行を照合する。図の中間点を隠しても近道の辺が生えない。切断と CI 成功、古い版の承認と現在版の CI 失敗を組み合わせても各軸は独立する。別台帳の同名端末を統合せず、作業の全解除でも端末は残る。記録なし・取得失敗から成功、所属、負荷、進捗率が生じない。 |
 | 画面の受入環境 | 320 CSS px・200% と通常幅で長い値、単一行ヘッダー、図内のパン、条件の適用・取消・履歴復帰を確認する。キーボードだけで詳細へ往復でき、色を外しても選択・確度・状態・件数を読める。 |
 
-本件の成果物はこの提案書まで。データ収集・台帳の統合や移行、API・画面の実装、製品プレビュー、実端末の計測、外部サービスへの接続、認可・運用の変更は別途扱う。
+## 第1段階の正本と共有 ID
+
+GitHub を開発作業の主軸とし、項目ごとに書き込み先となる正本を一つに決める。
+
+| 正本 | 保持する情報と接続キー |
+| --- | --- |
+| GitHub | リポジトリの所有者・名前、Issue・PR・CI、Projects の名称・項目・所属・フィールド。リポジトリは不変のリポジトリ ID で識別し、`owner/repo` は表示と遷移に使う。Issue と PR は種別・リポジトリ ID・番号、CI はさらに評価対象 SHA・workflow・run・attempt で照合する。ProjectV2 は組織または個人の ProjectV2 node ID、項目は ProjectV2Item node ID で識別する。Project の所属とリポジトリの所有は別の関係で、同じ Issue・PR が複数の Project に載ることがある。 |
+| Hub | 独自研究などの PR を伴わないタスク、Hub 独自プロジェクト、Hub で定義する関連・依存と実行の割当。Hub プロジェクト ID、Hub タスク ID、割当 ID を持ち、GitHub の項目を結ぶ場合は型付き参照を保持する。Hub が束ねたプロジェクトはリポジトリや Issue・PR と関連付けられる。 |
+| Runner | 個々の試行と接続の観測。台帳の出典、Runner ID、試行 ID、観測時刻を使い、明示された割当 ID がある場合に Hub と照合する。観測からタスクの業務状態、CI の結果、現在の接続を補完しない。 |
+
+```mermaid
+flowchart LR
+  subgraph GitHub
+    Owner["アカウント ID"] --> Repo["リポジトリ ID · 表示 owner/repo"]
+    Repo --> Work["Issue / PR · 種別 + リポジトリ ID + 番号"]
+    Work -->|PR の対象版| CI["CI · SHA + workflow/run/attempt"]
+    Project["ProjectV2 · node ID"] --> Item["ProjectV2Item · node ID"]
+    Item -->|明示的な参照| Work
+  end
+  subgraph Hub
+    Local["Hub プロジェクト ID"] --> Task["Hub タスク ID"]
+    Link["関連 · 型付き ID の組"] --> Task
+    Link --> Work
+    Link --> Project
+    Assign["実行割当 ID"] -->|型付き作業参照| Task
+    Assign -->|型付き作業参照| Work
+  end
+  subgraph Runner
+    Endpoint["台帳出典 + Runner ID"] --> Attempt["試行 ID · 実行観測時刻"]
+    Endpoint --> Connection["接続観測 · 時刻"]
+    Attempt -->|割当 ID| Assign
+  end
+  Project --> View["Hub GUI · 読み取り用投影"]
+  Local --> View
+  Task --> View
+  Work --> View
+  CI --> View
+  Attempt --> View
+  Connection --> View
+```
+
+共有コードでは出典を `{kind: "hub"}` または `{kind: "github-project-v2", nodeId}` で表す。未確認の出典は `null`。識別キーはそれぞれ `hub:<Hub ID>` と `github-project-v2:<URL エンコードした node ID>` とし、同名や改名で変えない。合成カタログでは既存の `hub` と `viewer` を画面内の参照・旧 URL 用に維持する。`hub` に設定した ProjectV2 node ID は架空の値。カタログには一つの ProjectV2 を一行だけ取り込み、同じ node ID を別の表示 ID や Hub 独自プロジェクトとして登録しない。タスクの所属は登録済み ID で解決し、未知の値を同名や別のプロジェクトへの一致として扱わない。[共有コード](../../project-overview/domain/project-origin.mjs)
+
+GUI は登録済みの出典に従い、ProjectV2 の名称末尾にだけ Octicons のマークを添える。読み上げは「GitHub Projects」。ネイティブの選択欄では同じ出典を文字で補う。初期のカード、タスクと漏斗は合成カタログの閲覧用投影であり、既存の研究管理・他リポジトリ・Runner 台帳とは結合しない。実データでキャッシュが必要になれば、同じ型付き ID に結び付く表示用の最小項目と取得時刻に限る。実接続が未設定、未確認または取得失敗のとき、現在状態は「不明」。保存済みの投影を出す場合は取得時刻を併記する。
+
+ProjectV2 の読み取りは既存の PR・CI 用 REST バインディングから独立させる。明示設定された node ID を GraphQL 変数として渡し、応答の型と ID が一致した場合だけ名称を受け取る。この段階では模擬応答で確認し、GUI からの呼び出しとキャッシュは後続とする。実接続では対象 Project と既存の認可が適合することを確認して設定する。Project 項目の取得、所有者・リポジトリ軸、画面ごとの追加条件や復帰は、上の受入条件を使って段階的に実装する。[読み取りアダプター](../../project-overview/adapters/github-readonly.mjs)・[GitHub GraphQL Projects](https://docs.github.com/en/graphql/reference/projects)・[Projects API の認証と読み取り](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)

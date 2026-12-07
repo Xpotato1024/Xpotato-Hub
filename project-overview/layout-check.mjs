@@ -44,7 +44,7 @@ function fixtureFrame(task, now, count, stale = false) {
       repositoryId: task.repositoryId, pr: "#4242", status: stale ? "queued" : "running", observedAt: now - 500 }] } };
 }
 const catalog = { edges, byId: new Map(tasks.map(task => [task.id, task])),
-  projectNames: new Map(projects.map(project => [project.id, project.name])) };
+  projectsById: new Map(projects.map(project => [project.id, project])) };
 const longTitle = "A long task title retained in selected details and accessibility text. ".repeat(7);
 
 async function runCase(width, scale) {
@@ -168,7 +168,7 @@ async function runCase(width, scale) {
       const activeOne = fixtureFrame(short, base.now, 1), activeTwo = fixtureFrame(short, base.now, 2);
       const staleOne = fixtureFrame(short, base.now, 1, true);
       const render = (button, task, frame) => {
-        button.innerHTML = rowHTML(task, frame, "project-overview", "Xpotato Hub");
+        button.innerHTML = rowHTML(task, frame, "project-overview", catalog.projectsById.get(task.projectId));
         button.setAttribute("aria-label", rowLabel(task, frame, catalog));
       };
       render(first, short, activeOne); render(second, long, fixtureFrame(long, base.now, 1)); first.focus(); await paint(win);

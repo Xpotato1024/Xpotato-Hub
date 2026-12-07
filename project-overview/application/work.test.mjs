@@ -5,6 +5,8 @@ import {readMapRoute} from "./map-route.mjs";
 import {reviewEntry} from "./review-route.mjs";
 import {readWorkRoute, readWorkRows, workLocation} from "./work.mjs";
 import {demoFrame, projects, tasks} from "../demo.mjs";
+import {indexProjects, projectKey} from "../domain/project-origin.mjs";
+import {projectNameHTML} from "../ui/project-label.mjs";
 
 const route = search => readWorkRoute(new URLSearchParams(search));
 const rows = search => readWorkRows(route(search));
@@ -30,12 +32,31 @@ test("判断待ちは明示された合成レビューのみ。詳細と Sim レ
 
 test("プロジェクト別のタスク件数と概要リンクを元のカタログから作る", () => {
   const catalog = rows("view=projects");
-  assert.deepEqual(catalog.map(row => [row.name, row.count]), [["Xpotato Hub", 6], ["実験レポート", 4]]);
+  assert.deepEqual(catalog.map(row => [row.project.name, row.count]), [["Xpotato Hub", 6], ["実験レポート", 4]]);
+  assert.deepEqual(catalog.map(row => row.project.origin.kind), ["github-project-v2", "hub"]);
   const [viewer] = rows("view=projects&project=viewer");
   assert.deepEqual(readMapRoute(params(viewer.href), tasks, projects), {
     project: "viewer", task: "VIEW-012", view: "overview", mode: "branch",
   });
   assert.deepEqual(rows("view=projects&project="), []);
+});
+
+test("同名、改名、出典不明を ID で区別し、同じ ProjectV2 の重複を拒否する", () => {
+  const [github, hub] = projects;
+  const renamed = {...github, name: hub.name};
+  assert.equal(projectKey(renamed), projectKey(github));
+  assert.notEqual(projectKey(renamed), projectKey(hub));
+  const distinct = {...renamed, id: "other", origin: {...github.origin, nodeId: "fixture-other"}};
+  assert.equal(indexProjects([renamed, hub, distinct]).size, 3);
+  assert.throws(() => indexProjects([github, {...renamed, id: "other"}]), /Duplicate project identity/);
+  assert.throws(() => indexProjects([github, {...hub, id: github.id}]), /Duplicate project identity/);
+
+  const unknown = {...github, origin: {kind: "github-project-v2"}};
+  assert.equal(projectKey(unknown), null);
+  assert.doesNotMatch(projectNameHTML(unknown), /<svg/);
+  assert.doesNotMatch(projectNameHTML({...hub, repository: "fixture/fixture"}), /<svg/);
+  assert.match(projectNameHTML({...github, name: "<img>"}), /^&lt;img&gt;<svg[^>]+aria-hidden="true".*GitHub Projects/);
+  assert.equal(rows("view=search&project=hub&q=HUB-026")[0].project, github);
 });
 
 test("題名・ID・プロジェクト・行動を検索し、複数語とプロジェクトの絞り込みを併用する", () => {

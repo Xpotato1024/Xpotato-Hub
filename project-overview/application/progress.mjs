@@ -1,5 +1,6 @@
 import {actions, activity, review} from "../domain/activity.mjs";
 import {ciEvidence} from "../domain/ci-evidence.mjs";
+import {projectOrigin} from "../domain/project-origin.mjs";
 
 const ACTIVITY_KINDS = new Set(["active", "approval", "waiting", "stale", "unknown"]);
 const PLAN_STATUSES = new Set(["planned", "waiting"]);
@@ -120,7 +121,7 @@ export function overviewSnapshot(frame, {projects, repositories, tasks, edges}) 
     demo: true,
     label: "合成データの読み取り専用デモ",
     now,
-    projects: projects.map(row => pickEntity(row, "project")),
+    projects: projects.map(row => ({...pickEntity(row, "project"), origin: projectOrigin(row)})),
     repositories: repositories.map(row => pickEntity(row, "repository")),
     tasks: tasks.map(task => ({...pickEntity(task, "task"), ...readTask(frame, task)})),
     edges: edges.map(edge => ({
