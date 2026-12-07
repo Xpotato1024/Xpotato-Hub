@@ -95,7 +95,7 @@ function pathFromTarget(target) {
   return pathname === "/" ? "/index.html" : pathname;
 }
 
-function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo) {
+function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility) {
   const credentials = githubCanaryOptions(env);
   if (env.HUB_GITHUB_LIVE_REVIEW_ENABLED !== "1" || !credentials.binding.enabled) return null;
   let reading = false;
@@ -103,10 +103,13 @@ function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo) {
     if (reading) return null;
     reading = true;
     try {
-      const options = {...credentials, pr, fetchImpl, now: clock, expectedRepositorySlug: reviewRepo};
+      const options = {...credentials, pr, fetchImpl, now: clock, expectedRepositorySlug: reviewRepo, expectedVisibility};
       if (expectedFiles) return await probeGitHubReviewFiles(options, expectedFiles);
       const result = await probeGitHubCI(options);
-      if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) return null;
+      if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) {
+        return expectedVisibility !== undefined ? {status: "unavailable", reason: result.reason ?? "invalid-pull",
+          httpStatus: result.httpStatus, operation: result.operation} : null;
+      }
       const {installationId, ownerId} = credentials.binding;
       const {pullId, number, title, baseRef, baseSha, headRef, headSha} = result.pull;
       const checks = result.checkRuns.map(row => ({name: row.name, status: row.conclusion ?? "pending"}));
@@ -115,7 +118,9 @@ function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo) {
       }
       return {status: result.status, number, title, repository: result.repositorySlug,
         installationId, repositoryId: result.repositoryId, ownerId, pullId,
-        baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks};
+        baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks,
+        ...(expectedVisibility !== undefined ? {ciTarget: result.pull.revision, testMerge: result.testMerge,
+          requiredChecks: result.requiredChecks, expiresAt: result.expiresAt} : {})};
     } finally {
       reading = false;
     }
@@ -148,7 +153,7 @@ async function serveGitHubReview(req, res, readReview, filesRequest, target) {
   const pr = target.startsWith(prefix) ? parseGitHubPullNumber(target.slice(prefix.length)) : null;
   if (pr === null) return reply(400);
   const observation = await readReview(pr);
-  return observation ? reply(200, observation) : reply(503);
+  return observation ? reply(observation.status === "unavailable" ? 503 : 200, observation) : reply(503);
 }
 
 async function handleRequest(req, res, target, startedAt, clock, readReview) {
@@ -233,10 +238,12 @@ async function handleRequest(req, res, target, startedAt, clock, readReview) {
   writeResponse(req, res, 200, body, asset[1], options);
 }
 
-export function createOverviewRequestHandler({ clock = Date.now, env = process.env, fetchImpl, reviewRepo } = {}) {
+export function createOverviewRequestHandler({
+  clock = Date.now, env = process.env, fetchImpl, reviewRepo, expectedVisibility,
+} = {}) {
   if (typeof clock !== "function") throw new TypeError("clock must be a function");
   const startedAt = clock();
-  const readReview = createGitHubReviewReader(env, fetchImpl, clock, reviewRepo);
+  const readReview = createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility);
   return (req, res, target = req.url) => handleRequest(req, res, target, startedAt, clock, readReview).catch(() => {
     if (res.headersSent || res.destroyed) {
       res.destroy();
