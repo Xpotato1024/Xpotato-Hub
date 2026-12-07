@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createServer } from '../apps/local-hub/server.mjs';
-import { viewRejection } from '../apps/local-hub/tailnet-view.mjs';
+import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { PROFILE, sumBrief } from '../apps/local-runner/protocol.mjs';
 import { runOnce } from '../apps/local-runner/runner.mjs';
 import { openOutbox } from '../apps/local-runner/sqlite.mjs';
@@ -160,11 +161,59 @@ test('schedule management is opt-in and refuses missing files, unrelated databas
   assert.equal((await fetch(alias + api, command(alias, 'PATCH', { scheduleId: 'any' }))).status, 503);
 });
 
-test('Tailnet read-only access blocks the localhost schedule API and page', () => {
-  const config = { listenIP: '100.64.0.1', listenPort: 4318, backendPort: 4317 };
+test('Tailnet and the read-only backend block schedule routes even with a live fixture ledger', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'hub-schedule-read-only-'));
+  const db = join(temp, 'fixture.db');
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  let hub;
+  t.after(async () => {
+    hub?.close();
+    await rm(temp, { recursive: true, force: true });
+  });
+  hub = openHub(db, () => now);
+  const identity = { fingerprint: 'fixture-approved', validFrom: now - 1000, validTo: now + 3600_000 };
+  hub.join(identity, hub.invite('approved').token);
+  hub.approve('approved', identity.fingerprint);
+  const firstUtc = new Date(now + 3600_000).toISOString();
+  const existing = hub.createSchedule('existing', 'approved', firstUtc, '60');
+  const local = await listen(t, { runnerScheduleDbPath: db });
+  const readOnly = await listen(t, { runnerScheduleDbPath: db, readOnlyData: { tasks: [] } });
+  const config = { listenIP: '100.64.0.1', listenPort: 4318, backendPort: Number(new URL(local).port) };
   const host = `${config.listenIP}:${config.listenPort}`;
-  const req = { socket: { localAddress: config.listenIP, remoteAddress: '100.64.0.2' }, headers: { host },
-    rawHeaders: ['Host', host] };
-  for (const method of ['POST', 'PATCH']) assert.equal(viewRejection({ ...req, method, url: api }, config)[0], 403);
-  for (const url of [api, page, page + '.mjs']) assert.equal(viewRejection({ ...req, method: 'GET', url }, config)[0], 404);
+  const view = createView(config);
+  view.prependListener('connection', socket => {
+    Object.defineProperties(socket, {
+      localAddress: { value: config.listenIP },
+      remoteAddress: { value: '100.64.0.2' },
+    });
+  });
+  view.listen(0, '127.0.0.1');
+  await once(view, 'listening');
+  t.after(() => new Promise(resolve => view.close(resolve)));
+
+  const tailnetStatus = (path, method = 'GET', body) => new Promise((resolve, reject) => {
+    const payload = body === undefined ? '' : JSON.stringify(body);
+    const headers = { Host: host, Origin: `http://${host}` };
+    if (payload) Object.assign(headers, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+    const req = http.request({ hostname: '127.0.0.1', port: view.address().port, path, method, headers }, res => {
+      res.resume();
+      res.once('end', () => resolve(res.statusCode));
+      res.once('error', reject);
+    });
+    req.once('error', reject);
+    req.end(payload);
+  });
+  assert.equal((await fetch(local + api)).status, 200);
+  for (const [method, body] of [
+    ['POST', { scheduleId: 'new', runner: 'approved', firstUtc, intervalSeconds: '60' }],
+    ['PATCH', { scheduleId: 'existing' }],
+  ]) {
+    assert.equal(await tailnetStatus(api, method, body), 403);
+    assert.equal((await fetch(readOnly + api, command(readOnly, method, body))).status, 404);
+  }
+  for (const url of [api, page, page + '.mjs']) {
+    assert.equal(await tailnetStatus(url), 404);
+    assert.equal((await fetch(readOnly + url)).status, 404);
+  }
+  assert.deepEqual(hub.listSchedules(), [existing]);
 });

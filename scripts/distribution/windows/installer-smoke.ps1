@@ -103,7 +103,7 @@ try {
     Assert-FileHash $nodeZip '3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c'
 
     $compilerLog = Join-Path $work 'inno-install.log'
-    Invoke-InstallerProcess $innoSetup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /PORTABLE=1 /DIR=`"$compilerDir`" /LOG=`"$compilerLog`"" $compilerLog
+    Invoke-InstallerProcess $innoSetup "/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /PORTABLE=1 /DIR=`"$compilerDir`" /LOG=`"$compilerLog`"" $compilerLog
     Expand-Archive -LiteralPath $nodeZip -DestinationPath $work
     New-Item -ItemType Directory -Path $output | Out-Null
 

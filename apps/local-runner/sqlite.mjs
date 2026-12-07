@@ -20,12 +20,14 @@ export function openOutbox(path) {
     attempt_id TEXT PRIMARY KEY
   ) STRICT;`);
   const reserve = db.prepare('INSERT OR IGNORE INTO start_intents VALUES (?)');
+  const findIntent = db.prepare('SELECT 1 FROM start_intents WHERE attempt_id = ?');
   const deleteResult = db.prepare('DELETE FROM outbox WHERE attempt_id = ?');
   const deleteIntent = db.prepare('DELETE FROM start_intents WHERE attempt_id = ?');
   return {
     close: () => db.close(),
     pending: () => db.prepare('SELECT envelope FROM outbox ORDER BY rowid').all().map(({ envelope }) => JSON.parse(envelope)),
     save: (envelope) => db.prepare('INSERT INTO outbox VALUES (?, ?)').run(envelope.attemptId, JSON.stringify(envelope)),
+    hasStart: (attemptId) => findIntent.get(attemptId) !== undefined,
     reserveStart: (attemptId) => reserve.run(attemptId).changes === 1,
     ack(attemptId) {
       db.exec('BEGIN IMMEDIATE');

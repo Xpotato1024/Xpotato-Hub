@@ -2,7 +2,7 @@ import { constants } from 'node:crypto';
 import { createServer, request } from 'node:https';
 import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
-import { GIT_PROFILE } from './git-contract.mjs';
+import { CORRECTION_PROFILE, GIT_PROFILE } from './git-contract.mjs';
 
 async function readJson(stream, limit) {
   const chunks = [];
@@ -25,11 +25,13 @@ function getIdentity(socket) {
   return { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
 }
 
-async function handle(hub, req) {
+async function handle(hub, req, enableCorrections) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
   if (!['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
   const identity = getIdentity(req.socket);
+  const correctionEnabled = enableCorrections && req.socket.localAddress === '127.0.0.1'
+    && req.socket.remoteAddress === '127.0.0.1';
   if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
   if (action !== 'join') {
     const enrollment = hub.status(identity);
@@ -39,6 +41,12 @@ async function handle(hub, req) {
   if (action === 'join') {
     fields(body, ['token']);
     return hub.join(identity, body.token);
+  }
+  if (action === 'claim' && body?.correctionProfile !== undefined) {
+    fields(body, ['correctionProfile']);
+    if (body.correctionProfile !== CORRECTION_PROFILE) fail(400, 'Unknown correction profile');
+    if (!correctionEnabled) fail(403, 'Local corrections are disabled');
+    return hub.claim(identity, undefined, undefined, CORRECTION_PROFILE);
   }
   if (action === 'claim' && body?.reviewProfile !== undefined) {
     fields(body, ['reviewProfile']);
@@ -55,11 +63,11 @@ async function handle(hub, req) {
   }
   fields(body, action === 'start' ? ['workId', 'attemptId'] : ['workId', 'attemptId', 'result']);
   if (!validId(body.workId) || !validId(body.attemptId)) fail(400, 'Invalid assignment identifiers');
-  if (action === 'start') return hub.start(identity, body.workId, body.attemptId);
-  return hub.result(identity, body.workId, body.attemptId, body.result);
+  if (action === 'start') return hub.start(identity, body.workId, body.attemptId, correctionEnabled);
+  return hub.result(identity, body.workId, body.attemptId, body.result, correctionEnabled);
 }
 
-export function createRunnerServer(hub, { key, cert }) {
+export function createRunnerServer(hub, { key, cert }, { enableCorrections = false } = {}) {
   return createServer({
     key, cert, minVersion: 'TLSv1.3', secureOptions: constants.SSL_OP_NO_TICKET,
     requestCert: true,
@@ -70,7 +78,7 @@ export function createRunnerServer(hub, { key, cert }) {
     let status = 200;
     let payload;
     try {
-      payload = await handle(hub, req);
+      payload = await handle(hub, req, enableCorrections === true);
     } catch (error) {
       status = error.status || 500;
       payload = { error: status === 500 ? 'Pilot Hub storage or server error' : error.message };

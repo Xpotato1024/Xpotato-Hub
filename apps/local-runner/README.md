@@ -81,6 +81,8 @@ $env:RUST_LOG = 'error'
 & $Node $Runner $Config fingerprint
 ```
 
+実行前に [作業領域と容量を確認する](#作業領域と容量を確認する) の手順で端末ごとの設定を検証します。
+
 両端末で専用の Codex ホームに対話ログインします。各端末で表示された指紋を、次の承認操作で照合します。
 
 LLM-01 の管理用ウィンドウで別々の招待を発行します。招待は 10 分で期限切れになります。変数の `.token` を対象者だけが読める経路で対象端末に渡します。
@@ -108,6 +110,25 @@ Remove-Variable Invite
 & $Node $Hub $Db approve ws-01 (Read-Host 'WS-01 の照合済み指紋')
 Remove-Variable InviteLlm, InviteWs
 ```
+
+### 作業領域と容量を確認する
+
+Runner 設定 JSON の `workspaceRoot` に、この端末で算術ジョブ専用に確保した既存フォルダーの絶対パスを指定します。Windows では固定ローカルドライブの実パスを使用してください。ドライブのルート、リンクや再解析ポイントを通るパス、Git チェックアウト内の場所は拒否されます。`stateDir` と `codexHome` は互いに独立させ、`workspaceRoot` とも親子関係を持たせないでください。設定、証明書、鍵、実行ファイル、許可済みの Git 作業ツリーと共通 Git ディレクトリも作業領域から分離します。親ディレクトリを含め、信頼済みのローカルユーザーだけが書き換えられる場所を選んでください。
+
+任意の `workspaceBudgetBytes` は、算術ジョブの開始を許可するために必要な空き容量です。0 以上の安全な整数をバイト単位で指定します。たとえば PowerShell の設定例の `$Settings` に渡すハッシュテーブルへ `workspaceBudgetBytes = 4GB` を加えると、開始時に 4 GiB 以上の空きが必要になります。省略した既存設定では空き容量の条件は適用されません。
+
+```powershell
+& $Node $Runner $Config workspace-config
+# 単体ビルドを使う場合は & $Runner $Config workspace-config
+```
+
+この端末内の診断では `workspaceRoot`、`configuredBudgetBytes`（未設定は `null`）、OS から取得したボリューム全体の `volumeCapacityBytes` と実行ユーザーが利用可能な `volumeAvailableBytes` を表示します。`effectiveBudgetBytes` は設定値と空き容量の小さい方、未設定時は空き容量です。設定値を満たしているかは `budgetSatisfied` で確認します。容量不足は診断 JSON と終了コード 1、設定やパスの不備と容量の取得失敗はエラーと終了コード 1 で示します。診断は読み取り専用で、書き込み権限は実際の試行フォルダーの作成時に OS が判定します。出力には端末内の実パスが含まれるため、Hub、通常画面、Tailnet には送られません。
+
+`run` と `watch` は算術の割り当てを検証した後、Hub に開始を要求する前と、開始許可を受けて試行フォルダーを作る直前に条件を確認します。開始要求前に空き容量が不足すると、Runner の標準出力に `state: "waiting-for-workspace-capacity"` と `workId` を含むローカル JSON を出力します。この時点では開始要求、開始意図の記録、試行フォルダーの作成は行いません。`run` は終了コード 1 で終了します。`watch` は次の照会までの `delayMs` も出力し、待機間隔を 1 秒から倍増して最大 10 秒にします。
+
+`watch` は待機のたびに Hub に割り当てを照会し、有効な割り当てについて空き容量を再判定します。期限切れや取り消しで Hub が返さなくなった割り当ては開始しません。設定やパスの不備、容量の取得失敗、Hub の認可拒否はエラーとして扱います。開始許可を受けた後に条件を満たさなくなった場合は `launch-failed` を返します。作業フォルダーは `workspaceRoot` 直下に試行ごとに新規作成し、既存フォルダーは保持します。Git 事前確認は別のローカル許可設定に従い、算術用のフォルダーを使いません。
+
+容量は共有ボリュームの観測値です。開始判定後も他のプロセスが空きを消費できます。この設定は容量を予約せず、実行中の書き込み量や OS のクォータを変更しません。Hub の `workspaceStorageLimitBytes` は [端末画面の表示用設定](../../docs/runbooks/runner-management.md) です。
 
 ## 4. 2 件を実行して返却する
 
@@ -205,6 +226,14 @@ $Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
 
 割り当てを照合で閉じた後も、文書スナップショットの原文は SQLite に残ります。実データを投入する前に、原文と DB のコピー・バックアップの保存期間、アクセス範囲、廃棄方法を別途確定し、検証する必要があります。
 
+## 登録済み Runner に修正を引き渡す契約の試験
+
+`registered-text-correction-v1` は、試験コードが明示的に有効化した IPv4 ループバックの mTLS リスナーを使います。管理側の `releaseCorrection` で、登録済み Runner の名前と証明書指紋、Git grant、リポジトリ、PR、レビュー試行と完全な HEAD、ルート直下の `.txt` 一件、承認済みバイト数と SHA-256 を紐付けます。開始期限はリリースから最大 5 分です。Runner 側でもローカル承認との完全一致と、専用 checkout の事前検査を開始条件にします。
+
+登録済みの試験用一時ルートを `HUB_PILOT_TEST_ROOT` に、ネイティブ Git の絶対パスを `HUB_GIT_TEST_EXE` に指定し、`node --test --test-name-pattern 'registered correction' apps/local-runner/pilot.test.mjs` を実行します。架空の専用 checkout を試験コードで編集し、[#98 の独立測定](../../project-overview/github-live-review.md#運用者が立ち会うローカル修正)を使って、対象 HEAD、変更パス、完成ファイルと差分の SHA-256 を確認します。mTLS の結果受理と、再起動後の受領確認の再送も検証します。
+
+現段階で試せるのはこの契約までです。レビュー受付台帳からのリリース、開始直前の PR 再照合、既存 Codex ランチャーへの接続と MXC 上の実編集は後続の統合に含みます。
+
 ## 自動試験と配布候補
 
 ```powershell
@@ -217,4 +246,4 @@ $env:HUB_PILOT_TEST_ROOT = $RegisteredTempRoot
 
 自動試験は架空の証明書と処理結果を使用します。上記の実機手順で、OS の HTTPS リスナー、端末間接続、両端末の Codex 実行を確認します。
 
-Runner の配布候補は `cli.mjs`、`runner.mjs`、`protocol.mjs`、`sqlite.mjs`、`transport.mjs`、`watch.mjs`、`document-review.mjs`、`git-preflight.mjs`、`git-contract.mjs`、`workspace-inventory.mjs` とこの README です。Node と Codex CLI は端末で用意します。試験用 Hub の `hub.mjs` と `storage.mjs` は現行リポジトリの作業取得契約を参照します。
+Runner の配布候補は [SEA のアセット一覧](../../scripts/distribution/runner/assets.mjs) にあるモジュールとこの README です。Node で実行する場合は同じディレクトリに配置します。Codex CLI は端末で用意します。試験用 Hub の `hub.mjs` と `storage.mjs` は現行リポジトリの作業取得契約を参照します。

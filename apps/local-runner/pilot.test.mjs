@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { X509Certificate } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Duplex } from 'node:stream';
@@ -17,7 +17,8 @@ import { openOutbox } from './sqlite.mjs';
 import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
 import { PROFILE, sumBrief } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
-import { GIT_PROFILE, gitScope } from './git-contract.mjs';
+import { CORRECTION_PROFILE, GIT_PROFILE, gitScope } from './git-contract.mjs';
+import { createSupervisedCorrection } from '../local-hub/supervised-correction.mjs';
 
 const briefA = sumBrief('17, 25');
 const briefB = sumBrief('101, -9, 8');
@@ -27,6 +28,7 @@ const durableRoot = process.env.HUB_PILOT_TEST_ROOT;
 const gitOpenSsl = 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe';
 const openssl = process.env.HUB_PILOT_OPENSSL || (existsSync(gitOpenSsl) ? gitOpenSsl : 'openssl');
 const opensslAvailable = spawnSync(openssl, ['version'], { stdio: 'ignore' }).status === 0;
+const fixtureGit = process.env.HUB_GIT_TEST_EXE;
 
 function certificate() {
   const proc = spawnSync(openssl, ['req', '-x509', '-newkey', 'ec',
@@ -57,6 +59,154 @@ function memoryAgent(server) {
   };
   return agent;
 }
+
+test('registered correction release and receipt survive restart over loopback mTLS', {
+  skip: (!opensslAvailable || !durableRoot || !fixtureGit) && 'requires OpenSSL, native Git and a registered disposable root',
+}, async (t) => {
+  assert.ok(isAbsolute(durableRoot));
+  const dir = await mkdtemp(join(await realpath(durableRoot), 'correction-pilot-'));
+  const path = join(dir, 'hub.sqlite');
+  const outboxPath = join(dir, 'runner.sqlite');
+  let now = Date.now();
+  let hub = openHub(path, () => now);
+  let outbox = openOutbox(outboxPath);
+  let server;
+  t.after(async () => {
+    if (server?.listening) await new Promise((resolve) => server.close(resolve));
+    hub.close();
+    outbox.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const checkout = join(dir, 'checkout');
+  await mkdir(checkout);
+  assert.ok(isAbsolute(fixtureGit));
+  const git = async (...args) => (await promisify(execFile)(fixtureGit, ['-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd: checkout, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:systemroot|windir|temp|tmp)$/iu.test(key))),
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' },
+  })).stdout.trim();
+  await git('init', '--template=');
+  await git('config', '--local', 'core.autocrlf', 'false');
+  const file = 'marker.txt';
+  const marker = join(checkout, file);
+  const expected = Buffer.from('review-ready\noperator-supervised\n');
+  const expectedSha256 = createHash('sha256').update(expected).digest('hex');
+  await writeFile(marker, 'review-ready\n');
+  await git('add', '--', file);
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '-m', 'Synthetic reviewed HEAD');
+  const headSha = await git('rev-parse', '--verify', 'HEAD');
+  const repositoryId = '123';
+  const inspection = createSupervisedCorrection({ checkout, executable: fixtureGit, repositoryId, file, expectedSha256 });
+  const tls = certificate();
+  const runner = certificate();
+  const another = certificate();
+  now = Date.now();
+  const listen = async (enabled) => {
+    server = createRunnerServer(hub, tls, { enableCorrections: enabled });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const endpoint = { url: `https://127.0.0.1:${server.address().port}`, ca: tls.cert };
+    return (action, body, client = runner) => runnerRequest({ ...endpoint, ...client }, action, body);
+  };
+  let send = await listen(true);
+  const fingerprint = new X509Certificate(runner.cert).fingerprint256;
+  await send('join', { token: hub.invite('correction-runner').token });
+  hub.approve('correction-runner', fingerprint);
+  await send('join', { token: hub.invite('another-runner').token }, another);
+  hub.approve('another-runner', new X509Certificate(another.cert).fingerprint256);
+
+  const release = { runner: 'correction-runner', fingerprint, repoId: 'fixture', taskId: 'review-1',
+    attemptId: `correction:${'a'.repeat(64)}`, repositoryId, prId: '456', number: 1, headSha,
+    file, expectedBytes: expected.length, expectedSha256, releasedAt: now, expiresAt: now + 10000 };
+  const claim = { correctionProfile: CORRECTION_PROFILE };
+  assert.equal(await send('claim', claim), null);
+  assert.throws(() => hub.releaseCorrection('correction-work', release), { status: 403 });
+  hub.approveGit(release.runner, fingerprint, release.repoId);
+  assert.throws(() => hub.releaseCorrection('correction-work', { ...release, argv: [] }), { status: 400 });
+  assert.throws(() => hub.releaseCorrection('correction-work', { ...release, file: '../marker.txt' }), { status: 400 });
+  assert.throws(() => hub.releaseCorrection('correction-work', { ...release, expiresAt: now, releasedAt: now - 1 }), { status: 409 });
+  assert.throws(() => hub.releaseCorrection('correction-work', { ...release,
+    fingerprint: new X509Certificate(another.cert).fingerprint256 }), { status: 403 });
+  hub.releaseCorrection('correction-work', release);
+  assert.throws(() => hub.releaseCorrection('duplicate-work', release), { status: 409 });
+  assert.equal(await send('claim'), null);
+  assert.equal(await send('claim', claim, another), null);
+  await assert.rejects(send('claim', { ...claim, path: 'marker.txt' }), { status: 400 });
+  const task = await send('claim', claim);
+  assert.deepEqual(task.release, release);
+  assert.deepEqual(task.scope, gitScope('fixture'));
+  const pair = { workId: task.workId, attemptId: task.attemptId };
+  await assert.rejects(send('start', pair, another), { status: 404 });
+
+  await new Promise((resolve) => server.close(resolve));
+  hub.close();
+  hub = openHub(path, () => now);
+  send = await listen(false);
+  await assert.rejects(send('claim', claim), { status: 403 });
+  await assert.rejects(send('start', pair), { status: 403 });
+  await new Promise((resolve) => server.close(resolve));
+  send = await listen(true);
+  assert.deepEqual(await send('claim', claim), task);
+  assert.equal(await inspection.prepare({ headSha: '0'.repeat(40) }), null);
+  let result;
+  let completions = 0;
+  const correction = {
+    workId: pair.workId, release, prepare: inspection.prepare,
+    async complete(binding, preEdit) {
+      completions++;
+      assert.equal(preEdit.preEditHeadSha, headSha);
+      await assert.rejects(send('start', pair), { status: 409 });
+      // Stand-in editor. Git and byte measurements run independently of the editor.
+      await writeFile(marker, 'wrong bytes\n');
+      assert.equal(await inspection.verify(binding, preEdit), null);
+      await writeFile(marker, expected);
+      const unexpected = join(checkout, 'extra.txt');
+      await writeFile(unexpected, 'unexpected\n');
+      assert.equal(await inspection.verify(binding, preEdit), null);
+      await rm(unexpected);
+      const measured = await inspection.verify(binding, preEdit);
+      assert.ok(measured);
+      await git('diff', '--check');
+      result = { status: 'verified', headSha: measured.preEditHeadSha, changedPaths: measured.changedPaths,
+        fileBytes: (await readFile(marker)).length, fileSha256: measured.fileSha256, diffSha256: measured.diffSha256 };
+      return result;
+    },
+  };
+  const noPilot = () => assert.fail('correction must not fall back to the arithmetic launcher');
+  const clock = () => now;
+  await assert.rejects(runOnce(send, outbox, noPilot, { clock, correction: { ...correction,
+    release: { ...release, headSha: '0'.repeat(40) } } }), { status: 403 });
+  assert.equal(hub.inspect().tasks[0].startedAt, null);
+  await assert.rejects(runOnce(async (action, body) => {
+    if (action !== 'result') return send(action, body);
+    assert.ok(result);
+    await assert.rejects(send('result', body, another), { status: 404 });
+    for (const bad of [{ headSha: '4'.repeat(40) }, { fileBytes: 1 }, { fileSha256: '4'.repeat(64) },
+      { changedPaths: [release.file, 'other.txt'] }, { diffSha256: 'bad' }]) {
+      await assert.rejects(send('result', { ...pair, result: { ...result, ...bad } }), { status: 409 });
+    }
+    await send(action, body);
+    throw new Error('fixture lost the result acknowledgement');
+  }, outbox, noPilot, { clock, correction }), /lost the result acknowledgement/);
+  outbox.close();
+  outbox = openOutbox(outboxPath);
+  assert.deepEqual(await runOnce(send, outbox, noPilot, { clock, correction }), { state: 'idle', replayed: 1 });
+  assert.equal(completions, 1);
+  assert.deepEqual(hub.inspect().tasks[0].result, result);
+
+  const expiring = { ...release, attemptId: `correction:${'b'.repeat(64)}` };
+  hub.releaseCorrection('expiring-work', expiring);
+  const expired = await send('claim', claim);
+  now = expiring.expiresAt;
+  await assert.rejects(send('start', { workId: expired.workId, attemptId: expired.attemptId }), (error) => {
+    assert.equal(error.receipt?.status, 'expired-unstarted');
+    return true;
+  });
+  assert.equal(await send('claim', claim), null);
+});
 
 test('Git profile crosses the certificate-authenticated transport with scoped metadata', {
   skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',

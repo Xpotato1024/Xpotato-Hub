@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
-import { isLocalReviewRepo, localReviewPullNumber } from '../../public/model.mjs';
+import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
 import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
@@ -36,8 +36,10 @@ function localSourceCatalog(tasks) {
 
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
+  readOnlyData, reviewIntake,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
+  const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
   let writing = false;
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
@@ -46,6 +48,10 @@ export function createServer(dataPath = defaultDataPath, {
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
+    if (readOnlyData !== undefined && !((req.method === 'GET' && req.url === '/api/tasks') ||
+      (['GET', 'HEAD'].includes(req.method) && req.url.startsWith(`${reviewMount}/`)))) {
+      return reply(404, '{"error":"見つかりません"}');
+    }
     try {
       if (req.url === '/project/ui-source.json') {
         if (!['GET', 'HEAD'].includes(req.method)) {
@@ -58,7 +64,11 @@ export function createServer(dataPath = defaultDataPath, {
         }
         let source;
         try {
-          source = { version: 1, source: 'local', catalog: localSourceCatalog((await loadData(dataPath)).tasks) };
+          const { tasks } = await loadData(dataPath);
+          source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
+          const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
+          const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
+          if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);
         } catch (error) {
           if (error.code !== 'ENOENT') return reply(503, '{"version":1,"source":"unavailable"}');
           source = { version: 1, source: 'unavailable' };
@@ -76,6 +86,10 @@ export function createServer(dataPath = defaultDataPath, {
         return reply(200, req.method === 'HEAD' ? '' : await readFile(new URL('project-overview/' + filename, repositoryRoot)), type);
       }
       if (req.url.startsWith(`${reviewMount}/`)) {
+        if (reviewEnabled && reviewIntake &&
+            ['/local-review/api/intake', '/local-review/api/intake-operator'].includes(req.url)) {
+          return await reviewIntake.handle(req, { readTasks, reply, host, elevated: req.url.endsWith('-operator') });
+        }
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');
           return reply(405, '{"error":"不正なmethod"}');
@@ -93,7 +107,7 @@ export function createServer(dataPath = defaultDataPath, {
             if (params.size !== 3 || params.get('source') !== 'github' || !/^[a-z0-9][a-z0-9-]{1,79}$/.test(id)) {
               return reply(400, '{"error":"レビューURLが不正です"}');
             }
-            const { tasks } = await loadData(dataPath);
+            const { tasks } = await readTasks();
             const task = tasks.find(task => task.id === id);
             const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
             if (number === null || params.get('pr') !== String(number)) {
@@ -148,7 +162,7 @@ export function createServer(dataPath = defaultDataPath, {
       }
       if (url.pathname === '/api/tasks' && req.method === 'GET') {
         res.setHeader('X-Hub-Local-Management', 'available');
-        const data = await loadData(dataPath);
+        const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
         return reply(200, JSON.stringify(data));
       }
@@ -178,8 +192,32 @@ export async function loadLocalReviewOptions() {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
   if (reviewRepo === undefined) return {};
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
-  const { createOverviewRequestHandler } = await import(new URL('project-overview/server.mjs', repositoryRoot).href);
-  return { reviewHandler: createOverviewRequestHandler({ reviewRepo }), reviewRepo };
+  const { createOverviewRequestHandler, createGitHubReviewReader } =
+    await import(new URL('project-overview/server.mjs', repositoryRoot).href);
+  const path = process.env.HUB_REVIEW_INTAKE_DB;
+  const operatorKey = process.env.HUB_REVIEW_INTAKE_OPERATOR_KEY;
+  const taskId = process.env.HUB_REVIEW_INTAKE_TASK_ID;
+  const intakeEnabled = path !== undefined || operatorKey !== undefined || taskId !== undefined;
+  const checkout = process.env.HUB_REVIEW_CORRECTION_CHECKOUT;
+  const executable = process.env.HUB_REVIEW_CORRECTION_GIT;
+  const file = process.env.HUB_REVIEW_CORRECTION_FILE;
+  const expectedSha256 = process.env.HUB_REVIEW_CORRECTION_EXPECTED_SHA256;
+  const correctionEnabled = [checkout, executable, file, expectedSha256].some(value => value !== undefined);
+  if (correctionEnabled && !intakeEnabled) {
+    throw new Error('修正確認にはローカルレビュー受付の設定が必要です');
+  }
+  const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
+  const reviewHandler = createOverviewRequestHandler({ reviewRepo, readReview });
+  if (!intakeEnabled) return { reviewHandler, reviewRepo };
+  const { createReviewIntake } = await import('./review-intake.mjs');
+  let correction;
+  if (correctionEnabled) {
+    const { createSupervisedCorrection } = await import('./supervised-correction.mjs');
+    correction = createSupervisedCorrection({ checkout, executable, file, expectedSha256,
+      repositoryId: process.env.HUB_GITHUB_REPOSITORY_ID });
+  }
+  return { reviewHandler, reviewRepo,
+    reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }) };
 }
 
 export async function startServer(deviceProfilesPath) {

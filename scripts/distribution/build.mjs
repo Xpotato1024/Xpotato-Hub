@@ -8,6 +8,8 @@ import { browserAssets } from '../../project-overview/browser-assets.mjs';
 
 const assets = [
   'apps/local-hub/server.mjs',
+  'apps/local-hub/review-intake.mjs',
+  'apps/review-acceptance-fixture/correction-queue.mjs',
   'apps/local-hub/runner-management.mjs',
   'apps/local-hub/schedule-management.mjs',
   'apps/local-hub/device-profiles.mjs',

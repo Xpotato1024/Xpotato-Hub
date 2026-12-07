@@ -1,88 +1,19 @@
-import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { identity, inspect, localPath, version, workspaceDirectories } from './workspace-paths.mjs';
 import { validId } from './protocol.mjs';
 import { httpsEndpoint } from './transport.mjs';
 
-const WINDOWS = process.platform === 'win32';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?:\.|$)/iu;
-const unsafePath = () => new Error('Workspace inventory refused an unsafe or changed path');
+const unsafePath = () => new Error('Unsafe or changed Runner path');
 
 export function runnerOutboxName({ url, fingerprint, ca }) {
   const identity = createHash('sha256').update(url + '\n' + fingerprint + '\n').update(ca).digest('hex');
   return 'outbox-' + identity + '.sqlite';
 }
-
-function localPath(value) {
-  if (typeof value !== 'string' || !isAbsolute(value) || /[\x00-\x1f\x7f]/u.test(value)) throw unsafePath();
-  const path = WINDOWS ? value.replaceAll('/', '\\') : value;
-  if (normalize(path) !== path || (WINDOWS && (!/^[a-z]:\\/iu.test(path)
-    || /[:<>"|?*]|[ .](?:\\|$)/u.test(path.slice(2))
-    || path.slice(3).split('\\').some((component) => DEVICE.test(component))))) throw unsafePath();
-  return path;
-}
-
-// Node reports symlinks and junctions but does not expose all Windows reparse
-// attributes. Probe with a fixed local command, passing the path only as data.
-const windowsProbe = Buffer.from([
-  "$ErrorActionPreference = 'Stop'",
-  'try {',
-  '  $target = $env:HUB_RUNNER_INVENTORY_PATH',
-  '  $root = [IO.Path]::GetPathRoot($target)',
-  "  if ([IO.DriveInfo]::new($root).DriveType -ne 'Fixed') { exit 1 }",
-  '  $path = $root',
-  "  foreach ($component in @('') + $target.Substring($root.Length).Split('\\')) {",
-  "    if ($component) { $path = [IO.Path]::Combine($path, $component) }",
-  '    try { $attrs = [IO.File]::GetAttributes($path) }',
-  '    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { break }',
-  '    if ($attrs -band [IO.FileAttributes]::ReparsePoint) { exit 1 }',
-  '  }',
-  '  exit 0',
-  '} catch { exit 1 }',
-].join('\n'), 'utf16le').toString('base64');
-
-function checkWindowsAttributes(path) {
-  if (!WINDOWS) return;
-  try {
-    const systemRoot = localPath(process.env.SystemRoot);
-    execFileSync(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', windowsProbe], {
-        env: { SystemRoot: systemRoot, HUB_RUNNER_INVENTORY_PATH: path },
-        stdio: 'ignore', windowsHide: true, timeout: 5000,
-      });
-  } catch {
-    throw unsafePath();
-  }
-}
-
-function inspect(path, type, { optional = false } = {}) {
-  checkWindowsAttributes(path);
-  const ancestors = [];
-  for (let parent = dirname(path); parent !== path; parent = dirname(parent)) {
-    ancestors.unshift(parent);
-    if (dirname(parent) === parent) break;
-  }
-  for (const parent of ancestors) {
-    if (!lstatSync(parent, { bigint: true }).isDirectory()) throw unsafePath();
-  }
-  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: !optional });
-  if (!stat) return null;
-  if (!stat[type]() || stat.ino === 0n || (type === 'isFile' && stat.nlink !== 1n)
-    || localPath(realpathSync.native(path)) !== path) throw unsafePath();
-  return stat;
-}
-
-const identity = (stat) => stat && [stat.dev, stat.ino].join(':');
-const version = (stat) => stat && [identity(stat), stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
-const inside = (root, path) => {
-  const child = relative(root, path);
-  return child !== '..' && !child.startsWith('..' + sep) && !isAbsolute(child);
-};
-const overlap = (a, b) => inside(a, b) || inside(b, a);
 
 function openChecked(path, stat) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -197,12 +128,7 @@ export function inventoryFromConfig(configPath, attemptId) {
   try {
     const path = localPath(configPath);
     const config = JSON.parse(readLocalFile(path).toString('utf8').replace(/^\uFEFF/u, ''));
-    const { workspaceRoot, stateDir, codexHome } = Object.fromEntries(['workspaceRoot', 'stateDir', 'codexHome']
-      .map((name) => [name, localPath(config[name])]));
-    if (parse(workspaceRoot).root === workspaceRoot || parse(stateDir).root === stateDir
-      || overlap(workspaceRoot, stateDir) || overlap(workspaceRoot, codexHome) || overlap(stateDir, codexHome)
-      || inside(workspaceRoot, path) || inside(codexHome, path)) throw unsafePath();
-    inspect(codexHome, 'isDirectory');
+    const { workspaceRoot, stateDir } = workspaceDirectories(config, path).paths;
     const url = httpsEndpoint(config.url).origin;
     const ca = readLocalFile(localPath(config.caFile));
     const fingerprint = new X509Certificate(readLocalFile(localPath(config.certFile))).fingerprint256;
