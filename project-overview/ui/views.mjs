@@ -482,8 +482,8 @@ export function agentTrialCardHTML(run, taskId, now, evidence) {
   if (run.parentAlias) detail.push(datum("親エージェント", esc(run.parentAlias)));
   return '<div class="agent-entry agent-row"><details data-detail-key="' + esc(key) +
     '"><summary class="agent-disclosure" data-focus-key="' + esc(key + ":summary") +
-    '" aria-label="実行の詳細: ' + esc(identity) + '">' + icon("chevron") +
-    '<strong class="agent-identity">' + esc(identity) + '</strong></summary>' +
+    '" aria-label="実行の詳細: ' + esc(identity) + '">' +
+    '<strong class="agent-identity">' + esc(identity) + '</strong>' + icon("chevron") + '</summary>' +
     '<dl class="agent-expanded">' + detail.join("") + '</dl></details>' +
     '<dl class="agent-facts">' + datum("実行状態", runStatus(run)) + datum("接続状況", linkState) +
     datum("役割", esc(evidence?.role?.trim() || "未記録")) + '</dl>' +

@@ -291,7 +291,24 @@ try {
     const group = page.locator(`details[data-task-id="${task.id}"]`);
     const link = group.locator("..").getByRole("link", {name:/タスク詳細を開く/});
     await link.waitFor();
+    const titlePosition = () => group.evaluate(el => {
+      const summary = el.querySelector("summary");
+      const title = summary.querySelector(".hub-task-title").getBoundingClientRect();
+      const chevron = summary.querySelector("svg").getBoundingClientRect();
+      const link = el.parentElement.querySelector(".agent-task-focus").getBoundingClientRect();
+      return {x:title.x, y:title.y + scrollY, width:title.width, detailAtRight:link.width >= 44 && link.height >= 44 &&
+        link.right === el.getBoundingClientRect().right && link.top === title.top &&
+        summary.getBoundingClientRect().right <= link.left && chevron.right <= title.left};
+    });
+    const closedTitle = await titlePosition();
+    assert.ok(closedTitle.detailAtRight, `${width}px: ${JSON.stringify(closedTitle)}`);
     assert.equal(await group.locator(".hub-task-id").textContent(), task.id);
+    assert.equal(await group.evaluate(el => el.open), false);
+    const disclosure = group.locator(":scope > summary > svg");
+    await disclosure.tap();
+    assert.equal(await group.evaluate(el => el.open), true);
+    assert.deepEqual(await titlePosition(), closedTitle);
+    await disclosure.tap();
     assert.equal(await group.evaluate(el => el.open), false);
     await link.locator("svg").tap();
     await page.locator("#task-detail").waitFor();
@@ -327,7 +344,7 @@ try {
   assert.equal(await page.locator("#branch-view").isVisible(), false);
   assert.equal(await page.locator(forbiddenChrome).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの更新、履歴、絞り込み（100% / 200%）、通常データの画面・空・未接続・エラー・保存境界");
+  console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの更新、履歴、絞り込み（100% / 200%）、通常データの画面・空・未接続・エラー・保存境界。320px・390px: タスク見出しの配置、展開、詳細への移動と復帰。");
 } finally {
   try { await browser?.close(); }
   finally {

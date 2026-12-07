@@ -22,6 +22,7 @@ test("progress links from the title row independently of native task and agent d
   const [, link, summary, body] = html.match(/<div class="task-progress-item">(<a[^]*?<\/a>)<details class="agent-task-group" data-task-id="HUB-024" data-detail-key="task-progress:HUB-024"><summary class="task-progress-summary" data-focus-key="task-progress:HUB-024:summary">([^]*?)<\/summary>([^]+)/);
   assert.match(link, /href="\.\/index\.html\?task=HUB-024&amp;view=overview&amp;mode=task" data-focus-key="task-progress:HUB-024:link"/);
   assert.match(link, /aria-label="タスク詳細を開く: 進行パネル"><svg class="icon" aria-hidden="true"/);
+  assert.match(summary, /^<svg[^]*?<\/svg><span class="agent-task-heading">/);
   assert.match(summary, /hub-task-title">進行パネル <span class="hub-task-id">HUB-024<\/span><\/strong><span class="hub-task-scope">[\s\S]+GitHub Projects<\/span>/);
   assert.equal(summary.split(task.title).length - 1, 1);
   assert.match(summary, /role="img" aria-label="実行 2件。試行順に 実行中、承認待ち"/);
@@ -35,7 +36,7 @@ test("progress links from the title row independently of native task and agent d
   assert.match(body, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
   assert.match(body, /<dt>役割<\/dt><dd>テスト<\/dd>/);
   assert.match(body, /class="agent-checkpoint-line"[^>]+data-interval="underway"/);
-  const disclosures = [...body.matchAll(/<details data-detail-key="([^"]+)"><summary class="agent-disclosure" data-focus-key="\1:summary" aria-label="実行の詳細: [^"]+"><svg[^]*?<\/svg><strong class="agent-identity">[^<]+<\/strong><\/summary><dl class="agent-expanded">[^]*?<\/dl><\/details>\s*<dl class="agent-facts">[^]*?<\/dl>(?=\s*<div class="agent-progress")/g)];
+  const disclosures = [...body.matchAll(/<details data-detail-key="([^"]+)"><summary class="agent-disclosure" data-focus-key="\1:summary" aria-label="実行の詳細: [^"]+"><strong class="agent-identity">[^<]+<\/strong><svg[^]*?<\/svg><\/summary><dl class="agent-expanded">[^]*?<\/dl><\/details>\s*<dl class="agent-facts">[^]*?<\/dl>(?=\s*<div class="agent-progress")/g)];
   const innerKeys = disclosures.map(match => match[1]);
   assert.equal(new Set(innerKeys).size, 2);
   assert.doesNotMatch(html, /HUB-026/);

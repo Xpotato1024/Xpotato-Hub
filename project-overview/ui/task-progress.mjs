@@ -33,12 +33,12 @@ export function taskProgressHTML(tasks, {
 
     groups.push('<div class="task-progress-item">' + link + '<details class="agent-task-group" data-task-id="' + esc(taskId) +
       '" data-detail-key="' + esc(key) + '"><summary class="task-progress-summary" data-focus-key="' +
-      esc(key + ":summary") + '"><span class="agent-task-heading">' +
+      esc(key + ":summary") + '">' + icon("chevron") + '<span class="agent-task-heading">' +
       renderTaskLabel(task) + (task.ledgerStatus ? '<span class="ledger-status">台帳上の状態　' +
         esc(task.ledgerStatus) + '</span>' : '') +
       (capabilities.runs === false ? '<span class="trial-markers" role="img" aria-label="実行状況は未確認">' +
         '<span class="trial-marker trial-marker-empty">' + icon("unknown") + '</span></span>' :
-        trialMarkersHTML(entries)) + '</span>' + icon("chevron") + '</summary>' +
+        trialMarkersHTML(entries)) + '</span></summary>' +
       '<div class="task-progress-body">' + cards + ci + '</div></details></div>');
   }
   return '<section class="agent-map task-progress" aria-label="進捗">' +

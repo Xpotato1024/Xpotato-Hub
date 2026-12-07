@@ -191,14 +191,21 @@ try {
     assert.doesNotMatch(await summary.textContent(), /実行 2件/);
     assert.equal(await progress.locator(".agent-entry").first().isVisible(), false);
     const titleLayout = () => detailLink.evaluate(link => {
-      const title = link.nextElementSibling.querySelector(".hub-task-title");
+      const summary = link.parentElement.querySelector(".task-progress-summary");
+      const title = summary.querySelector(".hub-task-title");
       const id = title.querySelector(".hub-task-id");
-      const a = link.getBoundingClientRect(), b = title.getBoundingClientRect(), c = id.getBoundingClientRect();
-      return {width:a.width, height:a.height, titleX:b.x, linkX:a.x, titleOffset:b.top - a.top,
-        fits:c.left >= b.left && c.right <= b.right + 1 && id.scrollWidth <= id.clientWidth + 1};
+      const target = link.getBoundingClientRect(), heading = title.getBoundingClientRect();
+      const badge = id.getBoundingClientRect(), disclosure = summary.getBoundingClientRect();
+      const chevron = summary.firstElementChild.getBoundingClientRect();
+      return {width:target.width, height:target.height, titleX:heading.x, titleOffset:heading.top - target.top,
+        disclosureWidth:disclosure.width, disclosureHeight:disclosure.height,
+        separated:disclosure.right <= target.left && chevron.right <= heading.left && heading.right <= target.left,
+        atEdge:target.right === link.parentElement.getBoundingClientRect().right,
+        fits:badge.left >= heading.left && badge.right <= heading.right + 1 && id.scrollWidth <= id.clientWidth + 1};
     });
     const closedTitle = await titleLayout();
-    assert.ok(closedTitle.width >= 44 && closedTitle.height >= 44 && closedTitle.linkX < closedTitle.titleX &&
+    assert.ok(closedTitle.width >= 44 && closedTitle.height >= 44 && closedTitle.disclosureWidth >= 44 &&
+      closedTitle.disclosureHeight >= 44 && closedTitle.separated && closedTitle.atEdge &&
       closedTitle.titleOffset === 0 && closedTitle.fits, JSON.stringify(closedTitle));
     await summary.press("Enter");
     assert.deepEqual(await titleLayout(), closedTitle);
@@ -209,6 +216,15 @@ try {
     const technical = progress.locator(".agent-entry details summary").first();
     const card = progress.locator(".agent-entry").first();
     const expanded = card.locator(".agent-expanded");
+    const agentLayout = await technical.evaluate(node => {
+      const identity = node.querySelector(".agent-identity").getBoundingClientRect();
+      const chevron = node.querySelector("svg").getBoundingClientRect();
+      const target = node.getBoundingClientRect();
+      return {width:target.width, height:target.height, gap:chevron.left - identity.right,
+        inset:target.right - chevron.right, rowOffset:Math.abs((chevron.top + chevron.bottom - identity.top - identity.bottom) / 2)};
+    });
+    assert.ok(agentLayout.width >= 44 && agentLayout.height >= 44 && agentLayout.gap >= 0 &&
+      Math.abs(agentLayout.inset) <= 1 && agentLayout.rowOffset <= 1, JSON.stringify(agentLayout));
     await technical.focus();
     assert.equal(await technical.evaluate(node => node.matches(":focus-visible") &&
       getComputedStyle(node).outlineStyle !== "none"), true);

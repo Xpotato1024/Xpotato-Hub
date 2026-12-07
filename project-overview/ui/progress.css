@@ -290,7 +290,7 @@
   .task-progress-item > * { grid-area: 1 / 1; }
   .task-progress-item > .agent-task-focus {
     z-index: 1;
-    place-self: start;
+    place-self: start end;
     display: grid;
     place-items: center;
     inline-size: var(--spacing-target);
@@ -300,7 +300,7 @@
   }
   .task-progress-item > .agent-task-focus:hover { background: var(--color-accent-soft); }
   .task-progress-item:has(> .agent-task-focus) .task-progress-summary {
-    margin-inline-start: var(--spacing-target);
+    margin-inline-end: var(--spacing-target);
   }
   .task-progress .task-progress-summary,
   .task-progress .agent-disclosure {
@@ -312,8 +312,8 @@
   .task-progress-summary::-webkit-details-marker,
   .agent-disclosure::-webkit-details-marker { display: none; }
   .task-progress .task-progress-summary {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: .25rem;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: .35rem;
     padding-inline: .35rem;
   }
   .task-progress-summary > .icon {
@@ -372,12 +372,12 @@
     padding: var(--spacing-inset);
   }
   .task-progress .agent-disclosure {
-    grid-template-columns: var(--spacing-target) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
+    gap: .35rem;
     font-size: 1rem;
   }
   .agent-disclosure:hover > .icon { background: var(--color-accent-soft); }
-  .agent-disclosure > .icon { justify-self: center; }
   .agent-identity { color: var(--color-ink); line-height: 1.35; }
   .agent-facts { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
   /* Agent checkpoint track */
