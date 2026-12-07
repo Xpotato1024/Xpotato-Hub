@@ -53,6 +53,9 @@ const ledger = structuredClone(seed);
 const task = ledger.tasks.find(item => item.status === "作業中");
 task.notes = "storage-secret-sentinel";
 task.sourceUrl = "https://example.invalid/private-ledger-link";
+const shortLabel = {...task, id:"t1", title:"進"};
+const longLabel = {...task, id:"q".repeat(80), title:"進捗見出しの折り返しを確認する架空のタスク"};
+ledger.tasks.push(shortLabel, longLabel);
 const errors = [];
 let browser;
 try {
@@ -318,23 +321,78 @@ try {
     const group = page.locator(`details[data-task-id="${task.id}"]`);
     const link = group.locator("..").getByRole("link", {name:/タスク詳細を開く/});
     await link.waitFor();
-    const titlePosition = () => group.evaluate(el => {
+    const titlePosition = card => card.evaluate(el => {
       const summary = el.querySelector("summary");
-      const title = summary.querySelector(".hub-task-title").getBoundingClientRect();
+      const heading = summary.querySelector(".hub-task-title");
+      const badge = heading.querySelector(".hub-task-id");
+      const title = heading.getBoundingClientRect();
+      const label = badge.getBoundingClientRect();
       const chevron = summary.querySelector("svg").getBoundingClientRect();
-      const link = el.parentElement.querySelector(".agent-task-focus").getBoundingClientRect();
-      return {x:title.x, y:title.y + scrollY, width:title.width, detailAtRight:link.width >= 44 && link.height >= 44 &&
-        link.right === el.getBoundingClientRect().right && link.top === title.top &&
-        summary.getBoundingClientRect().right <= link.left && chevron.right <= title.left};
+      const detail = el.parentElement.querySelector(".agent-task-focus");
+      const link = detail.getBoundingClientRect();
+      const linkIcon = detail.querySelector("svg").getBoundingClientRect();
+      const center = rect => rect.top + rect.height / 2;
+      const lines = node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()];
+      };
+      const titleLines = lines(heading.firstChild);
+      const badgeLines = lines(badge);
+      const style = getComputedStyle(heading);
+      const firstLine = title.top + parseFloat(style.paddingBlockStart) + parseFloat(style.lineHeight) / 2;
+      const ink = document.createElement("canvas").getContext("2d");
+      const inkCenter = (element, text, rect) => {
+        const font = getComputedStyle(element);
+        ink.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
+        const metrics = ink.measureText(text);
+        return rect.top + metrics.fontBoundingBoxAscent +
+          (metrics.actualBoundingBoxDescent - metrics.actualBoundingBoxAscent) / 2;
+      };
+      return {x:title.x, y:title.y + scrollY, width:title.width,
+        detailAtRight:link.width >= 44 && link.height >= 44 && summary.getBoundingClientRect().height >= 44 &&
+          link.right === el.getBoundingClientRect().right && summary.getBoundingClientRect().right <= link.left &&
+          chevron.right <= title.left,
+        chevronOffset:center(chevron) - firstLine, linkOffset:center(linkIcon) - firstLine,
+        titleLines:titleLines.length, badgeLines:badgeLines.length,
+        titleInkOffset:inkCenter(heading, heading.firstChild.textContent[0], titleLines[0]) - firstLine,
+        badgeCenterOffset:center(label) - firstLine,
+        badgeInkOffset:badgeLines.length === 1 ? inkCenter(badge, badge.textContent, badgeLines[0]) - firstLine : null,
+        badgeFits:label.right <= title.right + 0.1 && badgeLines.every(rect =>
+          rect.left >= label.left && rect.right <= label.right && rect.top >= label.top && rect.bottom <= label.bottom),
+      };
     });
-    const closedTitle = await titlePosition();
+    for (const scale of [100, 200]) {
+      await page.evaluate(scale => { document.documentElement.style.fontSize = scale + "%"; }, scale);
+      for (const label of [shortLabel, longLabel]) {
+        const card = page.locator(`details[data-task-id="${label.id}"]`);
+        assert.equal(await card.locator(".hub-task-id").textContent(), label.id);
+        const position = await titlePosition(card);
+        const context = `${width}px / ${scale}% / ${label === longLabel ? "長い見出し" : "短い見出し"}: ${JSON.stringify(position)}`;
+        assert.ok(position.detailAtRight && position.badgeFits, context);
+        assert.ok(Math.abs(position.chevronOffset) <= 0.1 && Math.abs(position.linkOffset) <= 0.1, context);
+        assert.ok(Math.abs(position.titleInkOffset) <= 1, context);
+        if (label === longLabel) assert.ok(position.titleLines > 1 && position.badgeLines > 1, context);
+        else {
+          assert.ok(position.titleLines === 1 && position.badgeLines === 1, context);
+          if (width === 320 && scale === 200) assert.ok(position.badgeCenterOffset > 44, context);
+          else {
+            assert.ok(Math.abs(position.badgeCenterOffset) <= 1.5, context);
+            assert.ok(Math.abs(position.badgeInkOffset - position.titleInkOffset) <= 2, context);
+          }
+        }
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    }
+    await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
+    const closedTitle = await titlePosition(group);
     assert.ok(closedTitle.detailAtRight, `${width}px: ${JSON.stringify(closedTitle)}`);
     assert.equal(await group.locator(".hub-task-id").textContent(), task.id);
     assert.equal(await group.evaluate(el => el.open), false);
     const disclosure = group.locator(":scope > summary > svg");
     await disclosure.tap();
     assert.equal(await group.evaluate(el => el.open), true);
-    assert.deepEqual(await titlePosition(), closedTitle);
+    assert.deepEqual(await titlePosition(group), closedTitle);
     await disclosure.tap();
     assert.equal(await group.evaluate(el => el.open), false);
     await link.locator("svg").tap();
@@ -371,7 +429,7 @@ try {
   assert.equal(await page.locator("#branch-view").isVisible(), false);
   assert.equal(await page.locator(forbiddenChrome).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの更新、履歴、絞り込み（100% / 200%）、通常データの画面・空・未接続・エラー・保存境界。320px・390px: タスク見出しの配置、展開、詳細への移動と復帰。");
+  console.log("Edge 320×568: 通常更新、実行の追加、CI ワークフローの更新、履歴、絞り込み（100% / 200%）、通常データの画面・空・未接続・エラー・保存境界。320px・390px: タスク見出しの先頭行と ID の配置（100% / 200%）、展開、詳細への移動と復帰。");
   await page.close();
   const manyTasks = Array.from({length:36}, (_, index) => ({...task,
     id:"demo-refresh-" + index, title:"更新確認用の架空タスク " + index}));
