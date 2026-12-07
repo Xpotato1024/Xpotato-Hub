@@ -1,0 +1,91 @@
+import { X509Certificate } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { validId } from './protocol.mjs';
+import { identity, inspect, localPath } from './workspace-paths.mjs';
+
+const fingerprint256 = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u;
+const sidecars = ['-wal', '-shm', '-journal'];
+
+function queueIdentity(path) {
+  return identity(inspect(path, 'isFile'));
+}
+
+function hasSidecar(path) {
+  return sidecars.some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }));
+}
+
+function readActiveRow(path, fileId, runner, fingerprint) {
+  if (queueIdentity(path) !== fileId || hasSidecar(path)) return null;
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (identity(stat) !== fileId || !stat.isFile() || stat.nlink !== 1n) return null;
+
+    // The Hub uses rollback journals. Reject WAL before opening SQLite so a
+    // read-only connection cannot create WAL shared-memory sidecars.
+    const header = Buffer.alloc(20);
+    if (readSync(fd, header, 0, header.length, 0) !== header.length ||
+        header.toString('latin1', 0, 16) !== 'SQLite format 3\0' || header[18] !== 1 || header[19] !== 1) return null;
+
+    // Keep SQLite locking enabled. An immutable snapshot can miss revocation
+    // and may read an inconsistent database while the Hub commits a change.
+    const db = new DatabaseSync(path, { readOnly: true, allowExtension: false });
+    let row;
+    try {
+      db.exec('PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;');
+      // Match storage.mjs's enrollment join, projecting only the fields used
+      // here. openHub.status also reads review grants and checks task schema.
+      row = db.prepare(`
+        SELECT runner, fingerprint, state, cert_until AS certUntil
+        FROM runners JOIN invitations USING (runner)
+        WHERE runner = ? AND fingerprint = ? AND state = 'active'
+      `).get(runner, fingerprint);
+    } finally {
+      db.close();
+    }
+    return queueIdentity(path) === fileId && !hasSidecar(path) ? row : null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Call from trusted launch code with the listener's canonical queue path and
+// the same certificate bytes used for startup mTLS. The queue directory must
+// be protected from untrusted writers. File identity checks detect observed
+// replacement and do not substitute for directory permissions.
+export function createProviderRegistrationReader({ dbPath, runner, fingerprint, certificate } = {}, { clock = Date.now } = {}) {
+  let path;
+  let fileId;
+  let validFrom;
+  let validTo;
+  try {
+    if (!validId(runner) || typeof fingerprint !== 'string' || !fingerprint256.test(fingerprint) ||
+        typeof clock !== 'function') return null;
+    const cert = new X509Certificate(certificate);
+    validFrom = Date.parse(cert.validFrom);
+    validTo = Date.parse(cert.validTo);
+    if (cert.fingerprint256 !== fingerprint || !Number.isSafeInteger(validFrom) ||
+        !Number.isSafeInteger(validTo) || validFrom >= validTo) return null;
+    path = localPath(dbPath);
+    fileId = queueIdentity(path);
+  } catch {
+    return null;
+  }
+
+  return function readRegistrationStatus(key) {
+    try {
+      if (key?.runner !== runner || key?.fingerprint !== fingerprint) return null;
+      const row = readActiveRow(path, fileId, runner, fingerprint);
+      const now = clock();
+      if (row?.runner === runner && row.fingerprint === fingerprint && row.state === 'active' &&
+          Number.isSafeInteger(now) && now >= 0 && now >= validFrom && now < validTo &&
+          Number.isSafeInteger(row.certUntil) && now < row.certUntil) {
+        return { runner, fingerprint, state: 'active' };
+      }
+    } catch {
+      // An unavailable authority cannot confirm active registration.
+    }
+    return null;
+  };
+}
