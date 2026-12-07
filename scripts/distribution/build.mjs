@@ -13,6 +13,7 @@ const assets = [
   'apps/local-hub/runner-management.mjs',
   'apps/local-hub/device-profiles.mjs',
   'apps/local-runner/protocol.mjs',
+  'apps/local-runner/source-correction.mjs',
   'apps/local-runner/document-review.mjs',
   'apps/local-runner/git-contract.mjs',
   'apps/local-hub/storage/store.mjs',

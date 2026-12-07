@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,12 +15,14 @@ import { createServer } from './server.mjs';
 import { viewRejection } from './tailnet-view.mjs';
 
 const taskId = 'review-task';
-const reviewRepo = 'fixture-owner/review';
+const reviewRepo = 'Xpotato1024/hub-github-fixture';
 const operatorKey = 'f'.repeat(64);
 const baseSha = 'b'.repeat(40);
 const headSha = 'a'.repeat(40);
 const scope = { taskId, baseSha, headSha };
 const feedback = '  スマホでここが見づらい\n';
+const sourceGit = process.env.HUB_INTAKE_TEST_GIT ??
+  (process.platform === 'linux' && existsSync('/usr/bin/git') ? '/usr/bin/git' : undefined);
 const supplement = {
   source: { kind: 'human-clarification', reference: 'レビュー会話 1', evidence: '幅 390px で保存ボタンが画面外' },
   interpretation: '修正メモ欄の保存ボタンの配置を確認する', unresolved: [],
@@ -50,10 +54,10 @@ async function fixture(t) {
     assert.equal(number, 7);
     return { ...observation, observedAt: Date.now(), expiresAt: Date.now() + 5000 };
   };
-  const start = async (options = {}) => {
+  const start = async ({ sourceCorrection, ...options } = {}) => {
     const server = createServer(dataPath, {
       reviewHandler: createOverviewRequestHandler({ readReview }), reviewRepo,
-      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo }), ...options,
+      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, sourceCorrection }), ...options,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -162,6 +166,98 @@ test('direct and mediated send compete for a single release across two servers o
     assert.equal((await routes[winner]()).body.attempt.attemptId, stored.attempt.attemptId);
     assert.equal((await worker.cli({ ...exact, scopeId, operation: 'run' })).attempt.receipt.answer, 42);
   }
+});
+
+test('source pilot runs one exact local edit after release and replays the saved artifact after restart', {
+  skip: !sourceGit,
+}, async t => {
+  const { start, temp, observation } = await fixture(t);
+  const scratch = await realpath(await mkdtemp(join(temp, 'source-')));
+  const sourceCorrection = { scratch, gitExecutable: sourceGit };
+  let server = await start({ sourceCorrection });
+  const { scopeId } = (await server.call('browser', { ...scope, operation: 'inspect' })).body.scope;
+  const command = { ...scope, scopeId };
+  const run = { ...command, operation: 'run' };
+  const instruction = 'README.md の Integration marker を pending から verified に変更する';
+  const original = '  README の marker、確認済みにして\n';
+  assert.equal((await server.call('operator', run)).status, 409);
+  assert.equal((await server.call('browser', { ...command, operation: 'submit', feedback: original })).body.original, original);
+  const handoff = { ...command, operation: 'supplement', supplement: {
+    source: { kind: 'human-clarification', reference: '合成フィクスチャの README.md', evidence: 'Integration marker: pending が 1 行ある' },
+    interpretation: instruction, unresolved: [],
+  } };
+  const waiting = { ...handoff, supplement: { ...handoff.supplement, unresolved: ['対象の行を確認中'] } };
+  assert.equal((await server.cli(waiting)).attempt, null);
+  assert.equal((await server.call('operator', run)).status, 409);
+  assert.deepEqual(await readdir(scratch), []);
+  const released = await server.cli(handoff);
+  assert.equal(released.attempt.status, 'assigned');
+  assert.deepEqual(await readdir(scratch), []);
+  assert.equal((await server.call('browser', run)).status, 400);
+  assert.equal((await server.call('operator', { ...run, files: ['README.md', 'server.mjs'] })).status, 400);
+  observation.headSha = 'e'.repeat(40);
+  assert.equal((await server.call('operator', run)).status, 409);
+  observation.headSha = headSha;
+  const moved = scratch + '-offline';
+  await rename(scratch, moved);
+  try {
+    assert.equal((await server.call('operator', run)).status, 503);
+    assert.deepEqual((await server.cli({ ...scope, operation: 'inspect' })).attempt, released.attempt);
+  } finally {
+    await rename(moved, scratch);
+  }
+  await server.close();
+  server = await start();
+  assert.equal((await server.call('operator', run)).status, 503);
+  await server.close();
+  server = await start({ sourceCorrection });
+  const [completed, duplicate] = await Promise.all([server.cli(run), server.cli(run)]);
+  assert.deepEqual(duplicate, completed);
+  assert.equal(completed.state, 'acknowledged');
+  assert.equal(completed.original, original);
+  assert.equal(completed.attempt.taskId, released.attempt.taskId);
+  assert.equal(completed.attempt.attemptId, released.attempt.attemptId);
+  const { receipt } = completed.attempt;
+  const sample = new URL('../review-acceptance-fixture/source-correction-receipt.json', import.meta.url);
+  assert.deepEqual(completed, JSON.parse(await readFile(sample, 'utf8')));
+  assert.equal(receipt.profile, 'fixture-source-v1');
+  assert.equal(receipt.checkout.expectedSha, receipt.checkout.headSha);
+  assert.equal(receipt.checkout.headSha, '630a58cb7ff28b05c1a6eabd20ac0aa110ebca4f');
+  assert.notEqual(receipt.checkout.headSha, headSha);
+  assert.deepEqual(receipt.validation.changedPaths, ['README.md']);
+  assert.equal(receipt.validation.status, 'passed');
+  assert.equal(receipt.artifact.text, '# Hub correction fixture\n\nIntegration marker: verified\n');
+  assert.match(receipt.artifact.diff, /-Integration marker: pending\n\+Integration marker: verified\n/);
+  for (const [value, hash] of [[receipt.artifact.text, receipt.artifact.sha256],
+    [receipt.artifact.diff, receipt.artifact.diffSha256]]) {
+    assert.equal(hash, createHash('sha256').update(value).digest('hex'));
+  }
+  assert.deepEqual(await readdir(scratch), []);
+  await server.close();
+  server = await start({ sourceCorrection });
+  assert.deepEqual(await server.cli(run), completed);
+  assert.deepEqual(await readdir(scratch), []);
+
+  observation.headSha = 'c'.repeat(40);
+  const next = { ...scope, headSha: observation.headSha };
+  const newScope = (await server.cli({ ...next, operation: 'inspect' })).scope.scopeId;
+  const direct = { ...next, scopeId: newScope };
+  await server.call('browser', { ...direct, operation: 'submit', feedback });
+  assert.deepEqual(await server.call('browser', { ...direct, operation: 'direct' }), {
+    status: 409, body: { error: 'fixture-edit-outside-scope' },
+  });
+  assert.equal((await server.cli({ ...next, operation: 'inspect' })).attempt, null);
+  assert.deepEqual(await readdir(scratch), []);
+
+  observation.headSha = 'd'.repeat(40);
+  const directScope = { ...scope, headSha: observation.headSha };
+  const directId = (await server.cli({ ...directScope, operation: 'inspect' })).scope.scopeId;
+  const directCommand = { ...directScope, scopeId: directId };
+  await server.call('browser', { ...directCommand, operation: 'submit', feedback: instruction });
+  assert.equal((await server.call('browser', { ...directCommand, operation: 'direct' })).body.state, 'released');
+  const directResult = await server.cli({ ...directCommand, operation: 'run' });
+  assert.equal(directResult.attempt.receipt.artifact.diffSha256, receipt.artifact.diffSha256);
+  assert.deepEqual(await readdir(scratch), []);
 });
 
 test('Tailnet rejects intake endpoints and the read-only Hub server cannot mutate review state', async t => {

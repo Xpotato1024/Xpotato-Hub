@@ -51,7 +51,7 @@ CI と変更ファイルの取得では、PR の読み取り前と取得後に�
 
 - `inspect` には `operation`、`taskId`、`baseSha`、`headSha` を指定します。返る `scope.scopeId` と原文を確認します。
 - `supplement` には同じ 4 項目と `scopeId`、`supplement` を指定します。元の文面は変更できません。重要な不明点がある場合は `unresolved` に列挙すると、補足を保持したまま確認待ちになります。解消した根拠を確認してから空配列を渡すと送出します。
-- `run` には同じ 4 項目と `scopeId` を指定します。固定の算術試験で受領し、返すレシートに原文・送出された補足・対象のハッシュと結果 `42` を記録します。同じ版と台帳を使うと再起動後も結果を再取得できます。
+- `run` には同じ 4 項目と `scopeId` を指定します。通常の設定では、返すレシートに原文・送出された補足・対象をまとめたハッシュと固定の算術結果 `42` を記録します。同じ版と台帳を使うと再起動後も結果を再取得できます。
 
 `supplement` の例です。出典、そこで確認した事実、修正箇所の解釈は運用者が判断して記入します。
 
@@ -67,6 +67,18 @@ CI と変更ファイルの取得では、PR の読み取り前と取得後に�
 }
 ```
 
-`source.kind` は `human-clarification` または `review-observation` です。Hub が照合するのは対象の PR と版です。補足本文の事実確認は運用者が行います。試行はローカル台帳内の固定フィクスチャで完結し、原文は算術処理の入力にしません。GitHub のレビュー判定や修正版の作成を行う経路とは独立しています。
+`source.kind` は `human-clarification` または `review-observation` です。Hub が照合するのは対象の PR と版です。補足本文の事実確認は運用者が行います。
 
-`node --test apps/local-hub/review-intake.test.mjs` で架空データを使った HTTP と台帳の通し検証を実行します。既存の Edge または Chromium の絶対パスを `HUB_INTAKE_TEST_BROWSER` に指定すると、概要からレビューを開いて送出するブラウザー試験も実行します。ブラウザーの一時プロファイルはテスト用一時保存先に作られます。
+### 隔離したソース編集を試す
+
+ソース版の Hub で `HUB_LOCAL_REVIEW_REPOSITORY=Xpotato1024/hub-github-fixture` を設定します。通常の受付設定に加え、`HUB_REVIEW_INTAKE_SOURCE_GIT` に端末にインストール済みの Git 実行ファイルの絶対パス（WSL では例として `/usr/bin/git`）、`HUB_REVIEW_INTAKE_SOURCE_SCRATCH` に運用者だけが書き込める既存の専用一時ディレクトリの実パスを指定します。
+
+1. レビュー画面で修正メモを保存します。直接送出を試す場合は、メモに「README.md の Integration marker を pending から verified に変更する」と記入します。普段の言葉で書いたメモを使う場合は、運用者が内容を確認し、この編集に該当すると判断したうえで同じ文を `supplement.interpretation` に指定します。
+2. 画面で直接送出するか、未解決事項の解消後に運用 CLI で補足を送出します。試行が割り当てられたら、運用 CLI の `run` を実行します。
+3. 画面で「状態を更新」を押し、「ローカル試験の README.md 差分」を開きます。CLI の `run` または `inspect` が返す `attempt.receipt` には、照合した基準コミット、差分、編集後の本文、各 SHA-256 と検証結果が含まれます。架空のレビューを使った実行結果は [試験レシート](../apps/review-acceptance-fixture/source-correction-receipt.json) で確認できます。
+
+試験は毎回専用ディレクトリにリモートを持たない合成 Git リポジトリを作ります。GitHub の PR head はレビューと送出の照合に使い、編集対象の基準コミットは合成リポジトリの固定 SHA で照合します。編集は `README.md` のマーカー 1 行です。Git が報告する変更パスと内容を確認し、差分検査と逆適用検査を通してから、元のタスクと同じ試行に結果を保存します。一時チェックアウトは処理終了時に削除します。異なる編集は送出前に範囲外として返します。既存の算術試行は割り当て時の動作を維持します。
+
+ソース試験のメモと補足原文は台帳に残ります。外部モデルへの送信、別端末の Runner への配信、GitHub への書き込みは発生しません。任意の修正を扱うには、実ユーザーと端末の権限に結び付いた割り当て、対象チェックアウトの管理、結果回収を行う Orchestrator と Runner の接続が必要です。
+
+`node --test apps/local-hub/review-intake.test.mjs` で架空データを使った HTTP と台帳の通し検証を実行します。ソース編集の試験には Linux の `/usr/bin/git` または `HUB_INTAKE_TEST_GIT` で指定した絶対パスを使います。既存の Edge または Chromium の絶対パスを `HUB_INTAKE_TEST_BROWSER` に指定すると、概要からレビューを開いて送出するブラウザー試験も実行します。ブラウザーの一時プロファイルはテスト用一時保存先に作られます。

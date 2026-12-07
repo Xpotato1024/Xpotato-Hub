@@ -115,6 +115,11 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
   const direct = suffix("direct");
   const save = form.querySelector("button");
   const original = suffix("original");
+  const artifact = suffix("artifact");
+  const diff = suffix("diff");
+  artifact.hidden = true;
+  artifact.open = false;
+  diff.textContent = "";
   const {baseSha, headSha} = data;
   let scopeId;
 
@@ -128,6 +133,11 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
       });
       if (!isCurrent() || (response.status === 404 && section.hidden)) return;
       if (!response.ok) {
+        if (response.status === 409 && operation === "direct" &&
+            (await response.json()).error === "fixture-edit-outside-scope") {
+          if (isCurrent()) status.textContent = "このメモは試験で許可された編集の範囲外です。運用者の確認をお待ちください。";
+          return;
+        }
         if (response.status === 409 && operation !== "inspect") return await request("inspect");
         throw new Error(response.status === 409 ? "対象版が変わりました。レビューを開き直してください。" :
           "受付の状態を取得できませんでした。もう一度お試しください。");
@@ -142,11 +152,15 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
         throw new Error("対象版が変わりました。レビューを開き直してください。");
       }
       scopeId = scope.scopeId;
+      const receipt = result.attempt?.receipt;
+      const patch = receipt?.profile === "fixture-source-v1" ? receipt.artifact.diff : "";
+      artifact.hidden = !patch;
+      diff.textContent = patch;
       status.textContent = {
         empty: "この版にメモを保存します。",
         awaiting_intake: "保存済み · 文脈確認待ち",
         released: "送出済み · 試行の実行待ち",
-        acknowledged: "送出済み · 試験実行完了",
+        acknowledged: patch ? "ローカル試験の修正差分を確認できます。" : "送出済み · 試験実行完了",
       }[result.state];
       form.hidden = result.state !== "empty";
       original.hidden = result.original === null;

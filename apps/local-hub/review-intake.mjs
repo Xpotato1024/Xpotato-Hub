@@ -3,6 +3,8 @@ import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
+import { createSourceCorrection, SOURCE_CORRECTION_INSTRUCTION, SOURCE_CORRECTION_PROFILE,
+  SOURCE_CORRECTION_REPO } from '../local-runner/source-correction.mjs';
 import { applyCorrection } from '../review-acceptance-fixture/correction-queue.mjs';
 import { localReviewPullNumber } from '../../public/model.mjs';
 
@@ -16,6 +18,11 @@ const text = (value, limit) => typeof value === 'string' && value.length <= limi
 const hasKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const fail = (status, code) => Object.assign(new Error(code), { status });
+const checkSourceInstruction = (original, supplement) => {
+  if ((supplement?.interpretation ?? original).trim() !== SOURCE_CORRECTION_INSTRUCTION) {
+    throw fail(409, 'fixture-edit-outside-scope');
+  }
+};
 
 export function initReviewIntake(path) {
   if (!isAbsolute(path)) throw new Error('absolute database path required');
@@ -87,7 +94,7 @@ function apply(queue, context, command) {
   }
 }
 
-function transact(db, scope, { operation, feedback }, supplement, elevated) {
+function transact(db, scope, { operation, feedback }, supplement, elevated, runSource) {
   const { scopeId, projectId, repositoryId, taskId, prId, baseSha, headSha } = scope;
   const locator = { projectId, repositoryId, taskId, requestId: scopeId };
   const current = { projectId, repositoryId, taskId, prId, baseSha, headSha, reviewId: scopeId, reviewedRevision: 1 };
@@ -115,6 +122,7 @@ function transact(db, scope, { operation, feedback }, supplement, elevated) {
       if (entry.state !== 'awaiting_intake') throw fail(409, 'intake-conflict');
       proposed = supplement;
     } else {
+      if (runSource && !attempt) checkSourceInstruction(entry.request.feedback, supplement);
       entry = apply([entry], context, {
         ...locator, operation: 'release', commandId: `${operation}:${scopeId}`, expectedVersion: 1,
         recipientId: recipient, mode: elevated ? 'resident' : 'human_direct',
@@ -122,7 +130,8 @@ function transact(db, scope, { operation, feedback }, supplement, elevated) {
       });
       proposed = supplement ?? proposed;
       attempt ??= { taskId, attemptId: `correction:${scopeId}`, previousAttemptId: review.runId,
-        fence: 2, status: 'assigned', release: entry.releaseReceipt };
+        fence: 2, status: 'assigned', release: entry.releaseReceipt,
+        ...(runSource ? { executionProfile: SOURCE_CORRECTION_PROFILE } : {}) };
     }
     db.prepare('UPDATE intake SET entry = ?, supplement = ?, attempt = ? WHERE id = ?')
       .run(JSON.stringify(entry), proposed ? JSON.stringify(proposed) : null, attempt ? JSON.stringify(attempt) : null, scopeId);
@@ -142,8 +151,18 @@ function transact(db, scope, { operation, feedback }, supplement, elevated) {
       });
       const payload = { scope: storedScope, original: entry.request.feedback,
         supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null };
+      let result;
+      if (attempt.executionProfile === SOURCE_CORRECTION_PROFILE) {
+        if (!runSource) throw fail(503, 'source-pilot-unavailable');
+        checkSourceInstruction(payload.original, payload.supplement);
+        result = runSource();
+      } else if (attempt.executionProfile === undefined) {
+        result = { profile: 'fixture-arithmetic', answer: expectedAnswer(sumBrief('17, 25')) };
+      } else {
+        throw fail(503, 'source-pilot-unavailable');
+      }
       attempt = { ...attempt, status: 'completed', receipt: {
-        profile: 'fixture-arithmetic', payloadSha256: digest(payload), answer: expectedAnswer(sumBrief('17, 25')),
+        ...result, payloadSha256: digest(payload),
         acknowledgement: entry.acknowledgementReceipt,
       } };
       db.prepare('UPDATE intake SET entry = ?, attempt = ? WHERE id = ?')
@@ -170,11 +189,13 @@ async function readBody(req) {
   }
 }
 
-export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, clock = Date.now }) {
+export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, sourceCorrection, clock = Date.now }) {
   if (typeof path !== 'string' || !isAbsolute(path) || !/^[a-f0-9]{64}$/.test(operatorKey ?? '') ||
       !/^[a-z0-9][a-z0-9-]{1,79}$/.test(taskId ?? '') || typeof readReview !== 'function') {
     throw new Error('レビュー受付の DB・運用者キー・対象タスク・読み取り設定を確認してください');
   }
+  if (sourceCorrection && reviewRepo !== SOURCE_CORRECTION_REPO) throw new Error('ソース試験は専用の GitHub フィクスチャに限定されます');
+  const runSource = sourceCorrection && createSourceCorrection(sourceCorrection);
   const expectedKey = Buffer.from(digest(`Bearer ${operatorKey}`));
   async function handle(req, { readTasks, reply, elevated, host }) {
     try {
@@ -215,7 +236,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       const result = withLedger(path, db => {
         const now = clock();
         if (!(observed.observedAt <= now && now < observed.expiresAt)) throw fail(503, 'review-unavailable');
-        return transact(db, scope, body, supplement, elevated);
+        return transact(db, scope, body, supplement, elevated, runSource);
       });
       return reply(200, JSON.stringify(result));
     } catch (error) {

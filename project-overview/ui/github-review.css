@@ -109,7 +109,8 @@
   display: none;
 }
 
-#github-review-files-list pre {
+#github-review-files-list pre,
+#github-review-intake-diff {
   box-sizing: border-box;
   max-inline-size: 100%;
   max-block-size: 24rem;

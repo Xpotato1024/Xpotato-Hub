@@ -1,0 +1,85 @@
+{
+  "scope": {
+    "scopeId": "5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+    "projectId": "project:ed7596c80c05bbe89e543a173fc5cdd15dc49559def5c2a704f7819af4e20a3f",
+    "taskId": "review-task",
+    "repository": "Xpotato1024/hub-github-fixture",
+    "repositoryId": "20",
+    "installationId": "10",
+    "ownerId": "30",
+    "prId": "40",
+    "number": 7,
+    "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "state": "acknowledged",
+  "original": "  README の marker、確認済みにして\n",
+  "attempt": {
+    "taskId": "review-task",
+    "attemptId": "correction:5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+    "previousAttemptId": "submission:5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+    "fence": 2,
+    "status": "completed",
+    "release": {
+      "projectId": "project:ed7596c80c05bbe89e543a173fc5cdd15dc49559def5c2a704f7819af4e20a3f",
+      "repositoryId": "20",
+      "taskId": "review-task",
+      "requestId": "5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+      "commandId": "supplement:5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+      "version": 2,
+      "mode": "resident",
+      "actorId": "local-context-operator",
+      "recipientId": "local-correction-fixture"
+    },
+    "executionProfile": "fixture-source-v1",
+    "receipt": {
+      "profile": "fixture-source-v1",
+      "checkout": {
+        "expectedSha": "630a58cb7ff28b05c1a6eabd20ac0aa110ebca4f",
+        "headSha": "630a58cb7ff28b05c1a6eabd20ac0aa110ebca4f"
+      },
+      "artifact": {
+        "path": "README.md",
+        "text": "# Hub correction fixture\n\nIntegration marker: verified\n",
+        "sha256": "39eaab6ea95f83534fd077e1eb109dd44a1da20dcc737311e48e02820ec6b969",
+        "diff": "diff --git a/README.md b/README.md\nindex 8286227497573ed8976021f47c9a4a2ddd171c8b..68e32d0ee9278e14c4efd3c0727034d590bddccc 100644\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n # Hub correction fixture\n \n-Integration marker: pending\n+Integration marker: verified\n",
+        "diffSha256": "6ecfa9af8f778226fb2d150f01c2fda1fe6de6ae50c57ba158907b489a95da72"
+      },
+      "validation": {
+        "status": "passed",
+        "changedPaths": [
+          "README.md"
+        ],
+        "checks": [
+          "exact-content",
+          "git-diff-check",
+          "reverse-apply-check"
+        ]
+      },
+      "payloadSha256": "13c9619570e8e6eab292a58c88f8227400702ac82eee75f836a0b032bb992fd4",
+      "acknowledgement": {
+        "projectId": "project:ed7596c80c05bbe89e543a173fc5cdd15dc49559def5c2a704f7819af4e20a3f",
+        "repositoryId": "20",
+        "taskId": "review-task",
+        "requestId": "5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+        "commandId": "run:5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+        "version": 3,
+        "actorId": "local-correction-fixture",
+        "assignmentId": "correction:5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+        "workerId": "local-correction-fixture",
+        "hostId": "local",
+        "runId": "correction:5c7f783f1cd01e773bb812a961824fa1d464cc3c14da894b4000d968be5f3a61",
+        "fence": 2
+      }
+    }
+  },
+  "supplement": {
+    "source": {
+      "kind": "human-clarification",
+      "reference": "合成フィクスチャの README.md",
+      "evidence": "Integration marker: pending が 1 行ある"
+    },
+    "interpretation": "README.md の Integration marker を pending から verified に変更する",
+    "unresolved": []
+  }
+}

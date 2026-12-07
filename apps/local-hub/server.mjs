@@ -171,7 +171,7 @@ export function createServer(dataPath = defaultDataPath, {
   });
 }
 
-export async function loadLocalReviewOptions() {
+export async function loadLocalReviewOptions({ enableSourcePilot = false } = {}) {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
   if (reviewRepo === undefined) return {};
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
@@ -180,12 +180,16 @@ export async function loadLocalReviewOptions() {
   const path = process.env.HUB_REVIEW_INTAKE_DB;
   const operatorKey = process.env.HUB_REVIEW_INTAKE_OPERATOR_KEY;
   const taskId = process.env.HUB_REVIEW_INTAKE_TASK_ID;
-  const intakeEnabled = path !== undefined || operatorKey !== undefined || taskId !== undefined;
+  const { HUB_REVIEW_INTAKE_SOURCE_SCRATCH: scratch, HUB_REVIEW_INTAKE_SOURCE_GIT: gitExecutable } = process.env;
+  const sourceCorrection = enableSourcePilot && (scratch !== undefined || gitExecutable !== undefined)
+    ? { scratch, gitExecutable } : undefined;
+  const intakeEnabled = path !== undefined || operatorKey !== undefined || taskId !== undefined || sourceCorrection !== undefined;
   const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
   const reviewHandler = createOverviewRequestHandler({ reviewRepo, readReview });
   if (!intakeEnabled) return { reviewHandler, reviewRepo };
   const { createReviewIntake } = await import('./review-intake.mjs');
-  return { reviewHandler, reviewRepo, reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo }) };
+  return { reviewHandler, reviewRepo,
+    reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, sourceCorrection }) };
 }
 
 export async function startServer(deviceProfilesPath) {
@@ -193,7 +197,8 @@ export async function startServer(deviceProfilesPath) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
   await loadData(defaultDataPath);
   const server = createServer(defaultDataPath, {
-    ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
+    ...await loadLocalReviewOptions({ enableSourcePilot: true }),
+    runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
   });
   server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });
