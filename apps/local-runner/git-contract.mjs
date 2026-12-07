@@ -37,17 +37,20 @@ const MAX_TEXT_BYTES = 16 * 1024;
 const hex = (value, length) => typeof value === 'string' && value.length === length && !/[^0-9a-f]/u.test(value);
 const numericId = (value) => typeof value === 'string' && /^[1-9][0-9]{0,19}$/u.test(value);
 const sized = (value) => Number.isSafeInteger(value) && value >= 0 && value <= MAX_TEXT_BYTES;
+export const isReviewBridgeRelease = (release) => release?.baseSha !== undefined;
 
 export function correctionRelease(value) {
   const keys = ['runner', 'fingerprint', 'repoId', 'taskId', 'attemptId', 'repositoryId', 'prId', 'number', 'headSha',
     'file', 'expectedBytes', 'expectedSha256', 'releasedAt', 'expiresAt'];
+  if (isReviewBridgeRelease(value)) keys.push('baseSha');
   fields(value, keys);
   if (![value.runner, value.repoId].every(validId) || typeof value.fingerprint !== 'string' ||
     !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u.test(value.fingerprint) ||
     typeof value.taskId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u.test(value.taskId) ||
     typeof value.attemptId !== 'string' || !/^correction:[a-f0-9]{64}$/u.test(value.attemptId) ||
     !numericId(value.repositoryId) || !numericId(value.prId) || !Number.isSafeInteger(value.number) || value.number < 1 ||
-    !hex(value.headSha, 40) || typeof value.file !== 'string' ||
+    !hex(value.headSha, 40) || (isReviewBridgeRelease(value) &&
+      (!hex(value.baseSha, 40) || value.baseSha === value.headSha)) || typeof value.file !== 'string' ||
     !/^[a-z0-9][a-z0-9_-]{0,59}\.txt$/u.test(value.file) ||
     /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.txt$/u.test(value.file) ||
     !sized(value.expectedBytes) || !hex(value.expectedSha256, 64) ||

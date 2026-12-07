@@ -5,7 +5,7 @@ import { openDatabase } from './sqlite.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
 import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrectionResult, encodeGitResult,
-  GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
+  GIT_PROFILE, gitInput, gitScope, isReviewBridgeRelease } from './git-contract.mjs';
 
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
@@ -49,6 +49,9 @@ export function openHub(path, clock = Date.now) {
       expires_at_ms INTEGER NOT NULL,
       release TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS correction_queue_identity (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS runner_schedules (
       schedule_id TEXT PRIMARY KEY, runner TEXT NOT NULL REFERENCES runners(runner),
       first_due_ms INTEGER NOT NULL, interval_ms INTEGER NOT NULL, next_due_ms INTEGER NOT NULL,
@@ -82,6 +85,7 @@ export function openHub(path, clock = Date.now) {
   const hasTaskColumn = (name) => get("SELECT name FROM pragma_table_info('tasks') WHERE name = ?", name);
   const hasDeadline = () => get("SELECT name FROM pragma_table_info('runner_schedule_occurrences') WHERE name = 'latest_start_ms'");
   try {
+    run('INSERT OR IGNORE INTO correction_queue_identity VALUES (1, ?)', randomUUID());
     if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline()) tx(() => {
       const needsReconciliation = !hasTaskColumn('reconciliation');
       const needsExpiry = !hasTaskColumn('expired_at_ms');
@@ -165,6 +169,21 @@ export function openHub(path, clock = Date.now) {
   };
   const correctionApproved = (row, release) => row.runner === release.runner && row.fingerprint === release.fingerprint
     && gitApproved(row.runner, release.repoId);
+  const findBridgeAssignment = (workId, release) => {
+    const task = get('SELECT * FROM tasks WHERE work_id = ?', workId);
+    if (!task) return null;
+    if (task.runner !== release.runner || JSON.stringify(correctionFor(task)) !== JSON.stringify(release)) {
+      fail(409, 'Correction assignment conflicts with the review bridge');
+    }
+    return task;
+  };
+  const bridgeRelease = (workId, value) => {
+    const release = correctionRelease(value);
+    if (!isReviewBridgeRelease(release) || workId !== release.attemptId.slice('correction:'.length)) {
+      fail(400, 'Invalid review bridge assignment');
+    }
+    return release;
+  };
   const assignment = (task, snapshot, git, release, includeText = true) => ({
     workId: task.work_id, attemptId: task.attempt_id,
     profile: release ? CORRECTION_PROFILE : git ? GIT_PROFILE : snapshot ? REVIEW_PROFILE : PROFILE,
@@ -278,10 +297,16 @@ export function openHub(path, clock = Date.now) {
     dispatchGit(runner, workId, repoId, expectedSha) {
       return dispatch(runner, workId, GIT_PROFILE, { git: gitInput(repoId, expectedSha) });
     },
+    correctionQueueId() {
+      return get('SELECT id FROM correction_queue_identity WHERE singleton = 1').id;
+    },
     releaseCorrection(workId, value) {
       if (!validId(workId)) fail(400, 'Invalid work ID');
-      const release = correctionRelease(value);
+      const bridged = isReviewBridgeRelease(value);
+      const release = bridged ? bridgeRelease(workId, value) : correctionRelease(value);
       return tx((now) => {
+        const original = bridged && findBridgeAssignment(workId, release);
+        if (original) return { workId, attemptId: original.attempt_id, runner: release.runner };
         const row = byRunner(release.runner);
         if (!runnerAvailable(release.runner, now) || !correctionApproved(row, release)) {
           fail(403, 'Correction Runner or repository is not approved');
@@ -296,7 +321,22 @@ export function openHub(path, clock = Date.now) {
         insertAssignment(release.runner, workId, CORRECTION_PROFILE);
         run('INSERT INTO correction_releases VALUES (?, ?, ?, ?)', workId, release.attemptId, release.expiresAt,
           JSON.stringify(release));
-        return { workId, runner: release.runner };
+        return { workId, runner: release.runner,
+          ...(bridged ? { attemptId: findBridgeAssignment(workId, release).attempt_id } : {}) };
+      });
+    },
+    withCorrectionBridge(workId, value, consume) {
+      const release = bridgeRelease(workId, value);
+      // Hold the Runner write lock through receipt promotion in the review ledger.
+      return tx((now) => {
+        const task = findBridgeAssignment(workId, release);
+        if (!task) return consume(null);
+        const row = byRunner(release.runner);
+        return consume({ workId, attemptId: task.attempt_id, runner: task.runner,
+          approved: runnerAvailable(release.runner, now) && correctionApproved(row, release),
+          startedAt: task.started_at, completedAt: task.completed_at, result: JSON.parse(task.result),
+          retired: task.reconciliation !== null || task.expired_at_ms !== null ||
+            (task.started_at === null && !correctionIsFresh(release, now)) });
       });
     },
     createSchedule(scheduleId, runner, firstUtc, intervalSeconds) {
@@ -376,7 +416,7 @@ export function openHub(path, clock = Date.now) {
         return { runner, workId, attemptId, ...reconciliation };
       });
     },
-    claim(identity, reviewProfile, gitProfile, correctionProfile) {
+    claim(identity, reviewProfile, gitProfile, correctionProfile, bridgeEnabled = false) {
       if (reviewProfile !== undefined && reviewProfile !== REVIEW_PROFILE) fail(400, 'Unknown review profile');
       if (gitProfile !== undefined && gitProfile !== GIT_PROFILE) fail(400, 'Unknown Git preflight profile');
       return tx((now) => {
@@ -387,6 +427,7 @@ export function openHub(path, clock = Date.now) {
         const release = correctionFor(task);
         if (correctionProfile === CORRECTION_PROFILE && !release) return null;
         if (release && (correctionProfile !== CORRECTION_PROFILE || !correctionApproved(row, release)
+          || (isReviewBridgeRelease(release) && !bridgeEnabled)
           || (task.started_at === null && !correctionIsFresh(release, now)))) return null;
         const review = task.brief === REVIEW_PROFILE;
         if (review && (!reviewApproved(row.runner) || reviewProfile !== REVIEW_PROFILE)) return null;
@@ -406,13 +447,14 @@ export function openHub(path, clock = Date.now) {
         return assignment({ ...task, claim_receipt: receipt }, snapshot, git, release);
       });
     },
-    start(identity, workId, attemptId, checkCorrection) {
-      const commit = (checkedRelease, observationDeadline) => {
+    start(identity, workId, attemptId, checkCorrection, checkBridgeCorrection) {
+      const commit = (checkedRelease, observationDeadline, fresh) => {
         const outcome = tx((now) => {
           const row = authorized(identity, now);
           const task = owned(workId, attemptId, row.runner);
           const release = correctionFor(task);
-          if (release && (typeof checkCorrection !== 'function' || !correctionApproved(row, release))) fail(403, 'Correction is not approved');
+          if (release && (typeof (isReviewBridgeRelease(release) ? checkBridgeCorrection : checkCorrection) !== 'function' ||
+            !correctionApproved(row, release))) fail(403, 'Correction is not approved');
           if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
           const git = gitFor(task);
           if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
@@ -423,7 +465,9 @@ export function openHub(path, clock = Date.now) {
           if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
           if (release && !checkedRelease) return { release };
           if (release && JSON.stringify(release) !== JSON.stringify(checkedRelease)) fail(409, 'Correction release changed');
-          if (release && performance.now() >= observationDeadline) fail(409, 'Pull request observation expired before start');
+          if (release && (performance.now() >= observationDeadline || (isReviewBridgeRelease(release) && !fresh(now)))) {
+            fail(409, 'Pull request observation expired before start');
+          }
           run('UPDATE tasks SET started_at = ? WHERE work_id = ?', now, workId);
           return { startedAt: now };
         });
@@ -439,18 +483,22 @@ export function openHub(path, clock = Date.now) {
       if (!candidate.release) return candidate;
       return (async () => {
         const observationDeadline = performance.now() + 5000;
-        if (await checkCorrection(Object.freeze(candidate.release)) !== true) {
+        const bridged = isReviewBridgeRelease(candidate.release);
+        const check = bridged ? checkBridgeCorrection : checkCorrection;
+        const confirmed = await check(Object.freeze(candidate.release));
+        if (bridged ? typeof confirmed !== 'function' : confirmed !== true) {
           fail(409, 'Current pull request did not confirm the correction release');
         }
-        return commit(candidate.release, observationDeadline);
+        return commit(candidate.release, observationDeadline, confirmed);
       })();
     },
-    result(identity, workId, attemptId, result, correctionEnabled = false) {
+    result(identity, workId, attemptId, result, correctionEnabled = false, bridgeEnabled = false) {
       return tx((now) => {
         const row = authorized(identity, now);
         const task = owned(workId, attemptId, row.runner);
         const release = correctionFor(task);
-        if (release && (!correctionEnabled || !correctionApproved(row, release))) fail(403, 'Correction is not approved');
+        if (release && (!(isReviewBridgeRelease(release) ? bridgeEnabled : correctionEnabled) ||
+          !correctionApproved(row, release))) fail(403, 'Correction is not approved');
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
         const git = gitFor(task);
         if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');

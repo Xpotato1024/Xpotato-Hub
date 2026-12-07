@@ -25,13 +25,14 @@ function getIdentity(socket) {
   return { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
 }
 
-async function handle(hub, req, checkCorrection) {
+async function handle(hub, req, checkCorrection, checkReviewBridge) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
   if (!['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
   const identity = getIdentity(req.socket);
-  const correctionEnabled = typeof checkCorrection === 'function' && req.socket.localAddress === '127.0.0.1'
-    && req.socket.remoteAddress === '127.0.0.1';
+  const loopback = req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
+  const correctionEnabled = loopback && typeof checkCorrection === 'function';
+  const bridgeEnabled = loopback && typeof checkReviewBridge === 'function';
   if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
   if (action !== 'join') {
     const enrollment = hub.status(identity);
@@ -45,8 +46,8 @@ async function handle(hub, req, checkCorrection) {
   if (action === 'claim' && body?.correctionProfile !== undefined) {
     fields(body, ['correctionProfile']);
     if (body.correctionProfile !== CORRECTION_PROFILE) fail(400, 'Unknown correction profile');
-    if (!correctionEnabled) fail(403, 'Local corrections are disabled');
-    return hub.claim(identity, undefined, undefined, CORRECTION_PROFILE);
+    if (!correctionEnabled && !bridgeEnabled) fail(403, 'Local corrections are disabled');
+    return hub.claim(identity, undefined, undefined, CORRECTION_PROFILE, bridgeEnabled);
   }
   if (action === 'claim' && body?.reviewProfile !== undefined) {
     fields(body, ['reviewProfile']);
@@ -68,12 +69,16 @@ async function handle(hub, req, checkCorrection) {
       const matched = await checkCorrection(release);
       return matched === true && !req.socket.destroyed;
     } : undefined;
-    return hub.start(identity, body.workId, body.attemptId, check);
+    const checkBridge = bridgeEnabled ? async release => {
+      const fresh = await checkReviewBridge(release, body.workId, body.attemptId, hub.correctionQueueId());
+      return typeof fresh === 'function' && !req.socket.destroyed ? now => !req.socket.destroyed && fresh(now) : null;
+    } : undefined;
+    return hub.start(identity, body.workId, body.attemptId, check, checkBridge);
   }
-  return hub.result(identity, body.workId, body.attemptId, body.result, correctionEnabled);
+  return hub.result(identity, body.workId, body.attemptId, body.result, correctionEnabled, bridgeEnabled);
 }
 
-export function createRunnerServer(hub, { key, cert }, { checkCorrection } = {}) {
+export function createRunnerServer(hub, { key, cert }, { checkCorrection, checkReviewBridge } = {}) {
   return createServer({
     key, cert, minVersion: 'TLSv1.3', secureOptions: constants.SSL_OP_NO_TICKET,
     requestCert: true,
@@ -84,7 +89,7 @@ export function createRunnerServer(hub, { key, cert }, { checkCorrection } = {})
     let status = 200;
     let payload;
     try {
-      payload = await handle(hub, req, checkCorrection);
+      payload = await handle(hub, req, checkCorrection, checkReviewBridge);
     } catch (error) {
       status = error.status || 500;
       payload = { error: status === 500 ? 'Pilot Hub storage or server error' : error.message };
