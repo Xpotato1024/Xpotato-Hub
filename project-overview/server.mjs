@@ -119,7 +119,8 @@ function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVis
       return {status: result.status, number, title, repository: result.repositorySlug,
         installationId, repositoryId: result.repositoryId, ownerId, pullId,
         baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks,
-        ...(expectedVisibility !== undefined ? {ciTarget: result.pull.revision, testMerge: result.testMerge,
+        ...(expectedVisibility !== undefined ? {pullState: result.pull.state,
+          ciTarget: result.pull.revision, testMerge: result.testMerge,
           requiredChecks: result.requiredChecks, expiresAt: result.expiresAt} : {})};
     } finally {
       reading = false;

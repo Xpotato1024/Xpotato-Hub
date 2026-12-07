@@ -52,3 +52,22 @@ npm test
 自動テストはローカル HTTP 経路を実際に呼び、GitHub の応答だけを差し替えます。実接続では supervisor が正しい SHA での成功、古い SHA での拒否、必須チェックなしを許可したときの結果を比較します。保護された試験 base では、必要に応じて発行時に Administration Read を省いたトークンでも実行し、権限エラーが `unknown-policy` のままになることを確認できます。
 
 ローカルタスクの正式な PR URL からレビューを開く経路は既存です。全体をつなぐには、許可された実行から作成した PR をタスク・実行試行へ結び付ける永続記録、base/head と実際にテストしたマージ候補への CI 証跡の紐付け、現行版に対する認可済みレビュー判断、そして元のタスクへのレビュー結果の記録と確認が必要です。[承認ゲート](../packages/hub-review-permit/README.md) はシャドー判定で、検証済み CI 種別、テスト対象、承認者、依存関係を別途要求します。smoke の成功出力でも `mergeAuthorized` は `false` です。
+
+## 公開フィクスチャ PR #1 のローカル差し戻し
+
+[Xpotato1024/hub-github-fixture PR #1](https://github.com/Xpotato1024/hub-github-fixture/pull/1) 専用の CLI です。Node.js 22.13 以降で、上記の読み取り専用 App 設定を使用します。固定したリポジトリと所有者の ID、開いている PR の ID、完全な base/head SHA、`integration-marker.txt` 1 件のパッチ、現在の head の必須チェックを、既存のローカル Hub レビュー経路で照合します。
+
+登録済みの試験用一時保存先に新しい SQLite の絶対パスを指定します。1 回の試験では同じ DB を使用します。`FEEDBACK` には架空の修正依頼だけを入力します。
+
+```text
+node scripts/github-fixture-handoff.mjs read BASE_SHA HEAD_SHA
+node scripts/github-fixture-handoff.mjs init ABSOLUTE_FIXTURE_DB
+node scripts/github-fixture-handoff.mjs request-changes ABSOLUTE_FIXTURE_DB BASE_SHA HEAD_SHA COMMAND_ID "検証用のマーカーを更新してください"
+node scripts/github-fixture-handoff.mjs inspect ABSOLUTE_FIXTURE_DB
+```
+
+`read` は台帳を変更しません。必須ポリシーが未確認の場合、現在の PR・CI・パッチが観測できても、`unknown-policy` と `handoffEligible:false` を返します。差し戻し操作はその場で証拠を再取得し、同じ条件で書き込みを拒否します。試験用 App の権限を変更せず、観測できた証拠と手続きの可否を記録してください。
+
+`request-changes` は操作端末の本人が明示実行します。[#55](https://github.com/Xpotato1024/Xpotato-Hub/pull/55) の直接引き渡しを使い、[#58](https://github.com/Xpotato1024/Xpotato-Hub/pull/58) と同じく、元の提出参照から同じタスク `github-fixture-pr-1` の別の試行へ引き渡します。元の提出は架空の記録です。割当先は固定の試験用キューです。引き渡しと次の試行を 1 トランザクションで保存します。同じレビュー対象には 1 件だけ確定し、現在の版とポリシーを再確認できる同一コマンドの再送には同じレシートを返します。`inspect` で PR ID・base/head・元と次の試行 ID を確認できます。
+
+この入口で実行する範囲はローカル台帳への割当までです。Runner の受領・起動、修正版の再提出、GitHub 上のレビュー送信・承認・マージは未接続です。テストマージの CI も検証範囲外です。GitHub 応答を差し替えた HTTP と SQLite の通し検証は `node --test scripts/github-fixture-handoff.test.mjs` で実行できます。

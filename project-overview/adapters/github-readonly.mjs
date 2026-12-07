@@ -415,20 +415,21 @@ export async function probeGitHubReviewFiles(options, expected) {
       const selection = {...approved, number, pullId, baseSha, headSha};
       requireEvidence(githubReviewFilesQuery(selection) === expectedQuery, "bounds-mismatch");
       requireEvidence(Number.isSafeInteger(changedFiles) && changedFiles >= 0, "invalid-file-count");
-      return {selection, changedFiles};
+      return {selection, changedFiles, pullState: pull.state};
     };
 
-    const {selection, changedFiles} = await sample();
+    const {selection, changedFiles, pullState} = await sample();
     const {body, headers} = await get(pullPath + "/files", {per_page: String(FILE_PAGE_SIZE), page: "1"});
     phase = "after";
     // The REST files endpoint is mutable. These samples detect a change in the observed bounds.
     const current = await sample();
-    requireEvidence(current.changedFiles === changedFiles, "bounds-mismatch");
+    requireEvidence(current.changedFiles === changedFiles && current.pullState === pullState, "bounds-mismatch");
     requireEvidence(Array.isArray(body) && body.length <= FILE_PAGE_SIZE && body.length <= changedFiles,
       "invalid-files");
     const files = readFilePreviews(body, token);
     verifyFreshness();
     return {status: "observed", ...selection, changedFiles, files,
+      ...(options.expectedVisibility === undefined ? {} : {pullState}),
       partial: files.length !== changedFiles || headers.get("link") !== null};
   } catch (error) {
     return error instanceof ProbeError && BOUNDS_ERRORS.has(error.message) ?

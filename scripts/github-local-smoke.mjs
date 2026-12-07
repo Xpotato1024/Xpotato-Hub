@@ -31,7 +31,9 @@ function parseSmokeOptions(args) {
   }
 }
 
-export async function smokeLocalGitHub(args, { env = process.env, fetchImpl, clock = Date.now } = {}) {
+export async function smokeLocalGitHub(args, {
+  env = process.env, fetchImpl, clock = Date.now, taskId = 'github-smoke', expectedOpenPullId, requireSinglePatch = false,
+} = {}) {
   const [reviewRepo, pr, baseSha, headSha, expectedFile, ...flags] = args;
   const options = parseSmokeOptions(flags);
   const number = parseGitHubPullNumber(pr);
@@ -47,7 +49,7 @@ export async function smokeLocalGitHub(args, { env = process.env, fetchImpl, clo
   }
 
   const { expectedVisibility, allowNoRequiredChecks } = options;
-  const task = { id: 'github-smoke', sourceUrl: `https://github.com/${reviewRepo}/pull/${number}` };
+  const task = { id: taskId, sourceUrl: `https://github.com/${reviewRepo}/pull/${number}` };
   const server = createServer(undefined, {
     reviewRepo,
     readOnlyData: { tasks: [task] },
@@ -83,6 +85,9 @@ export async function smokeLocalGitHub(args, { env = process.env, fetchImpl, clo
       !Array.isArray(ci.checks)) return failure('invalid-ci');
     if (ci.baseSha !== baseSha || ci.headSha !== headSha) return failure('stale-revision');
     if (!Object.keys(expected).every(key => ci[key] === expected[key])) return failure('ci-outside-binding');
+    if (expectedOpenPullId !== undefined && (ci.pullId !== expectedOpenPullId || ci.pullState !== 'open')) {
+      return failure('unexpected-pull');
+    }
 
     const filesQuery = githubReviewFilesQuery({ ...expected, pullId: ci.pullId });
     if (!filesQuery) return failure('invalid-ci');
@@ -92,16 +97,25 @@ export async function smokeLocalGitHub(args, { env = process.env, fetchImpl, clo
       return failure(filesResponse.status === 409 ? 'stale-revision' : 'files-unavailable',
         { httpStatus: filesResponse.status });
     }
+    if (expectedOpenPullId !== undefined && files.pullState !== 'open') return failure('unexpected-pull');
     if (files.status !== 'observed' || githubReviewFilesQuery(files) !== filesQuery ||
       files.partial !== false || !Array.isArray(files.files) || files.files.length !== files.changedFiles ||
-      !files.files.some(file => file.filename === expectedFile)) return failure('unexpected-files');
+      !files.files.some(file => file.filename === expectedFile)) {
+      return failure('unexpected-files');
+    }
+    if (requireSinglePatch && (files.files.length !== 1 || files.files[0].patchStatus !== 'preview' ||
+      typeof files.files[0].patch !== 'string' || !files.files[0].patch)) return failure('unexpected-patch');
     const finishedAt = clock();
     if (!Number.isSafeInteger(ci.observedAt) || !Number.isSafeInteger(ci.expiresAt) ||
       finishedAt < ci.observedAt || finishedAt >= ci.expiresAt) return failure('stale-ci');
 
     const requiredChecks = ci.requiredChecks;
     const summary = { ci: ci.status, ciTarget: ci.ciTarget, ciSha: ci.headSha, testMerge: ci.testMerge,
-      checks: ci.checks.length, changedFiles: files.changedFiles, requiredChecks };
+      checks: ci.checks.length, changedFiles: files.changedFiles, requiredChecks,
+      ...(expectedOpenPullId === undefined ? {} : {
+        pull: { id: ci.pullId, number, state: ci.pullState, baseSha, headSha }, expiresAt: ci.expiresAt,
+      }),
+      ...(requireSinglePatch ? { patch: 'observed' } : {}) };
     if (requiredChecks?.kind === 'verified-none') {
       if (!allowNoRequiredChecks) return failure('no-required-checks-not-allowed', summary);
     } else if (requiredChecks?.kind === 'verified-required') {
