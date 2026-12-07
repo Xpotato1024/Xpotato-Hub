@@ -1,15 +1,15 @@
 # 登録済み Windows Runner のプロバイダー準備
 
-[Draft #103](https://github.com/Xpotato1024/Xpotato-Hub/pull/103) の `b53f0999ebd778636479a7a5ef064d315edeab46` を調査した次段の設計案。初回対象は Hub と同居する Windows x64 のユーザー単位 Runner。差し戻し連携の登録を再利用し、プロバイダー準備は既定で無効にする。
+[Draft #103](https://github.com/Xpotato1024/Xpotato-Hub/pull/103) の引き継ぎ。初回対象は Hub と同居する Windows x64 のユーザー単位 Runner。差し戻し連携の登録を再利用し、プロバイダー準備は既定で無効にする。
 
 ## 現行実装と不足
 
 | 境界 | 現行ソースで確認できる事実 | 次段で埋める差分 |
 | --- | --- | --- |
 | 登録と mTLS | Runner CLI は固定設定から CA・クライアント証明書・鍵を読み、招待は標準入力で受ける。Hub の SQLite は招待と TLS で提示された証明書の SHA-256 指紋を結び付けて `pending` を作り、管理側の指紋照合後に `active` にする。TLS 1.3 で Runner は設定済み CA で Hub を検証し、Hub は TLS で鍵の保有を確認してアプリ側で指紋・期限・登録状態を判定する。[`cli.mjs`](../../apps/local-runner/cli.mjs) · [`hub.mjs`](../../apps/local-runner/hub.mjs) · [`transport.mjs`](../../apps/local-runner/transport.mjs) · [`storage.mjs`](../../apps/local-runner/storage.mjs) | 登録状態の原本は既存のキュー DB とし、同じ起動設定で mTLS の `status` を照合する。登録応答は Windows の実行ユーザーやプロバイダーの承認を含まないため、端末側の照合を追加する。 |
-| Windows の起動 | Hub の SEA ランチャーは明示設定時だけ差し戻し用 mTLS リスナーを `127.0.0.1` で起動する。Runner の SEA は固定の CLI を起動し、`watch` は前景で待機する。Inno Setup の対象はユーザー単位の Hub で、通常版はスタートメニューから起動する。[`loadLocalReviewOptions`](../../apps/local-hub/server.mjs) · [登録リスナー](../../apps/local-hub/registered-review-listener.mjs) · [Hub SEA](../../scripts/distribution/launcher.cjs) · [Runner SEA](../../scripts/distribution/runner/launcher.cjs) · [Hub インストーラー](../../scripts/distribution/windows/hub.iss) | プレビューは別の `provider-setup-cli.mjs` がローカルの `--runner-context` モジュールを読み込む。正規起動からそのアダプターを組み立てる配線、配布版への組み込み、自動起動は未実装。最初は所有者が明示起動し、停止時に子プロセスと待受まで終了させる。[`provider-setup-cli.mjs`](../../apps/codex-auth-preview/provider-setup-cli.mjs) |
+| Windows の起動 | Hub の SEA ランチャーは明示設定時だけ差し戻し用 mTLS リスナーを `127.0.0.1` で起動する。Runner の SEA は固定の CLI を起動し、`watch` は前景で待機する。Inno Setup の対象はユーザー単位の Hub で、通常版はスタートメニューから起動する。[`loadLocalReviewOptions`](../../apps/local-hub/server.mjs) · [登録リスナー](../../apps/local-hub/registered-review-listener.mjs) · [Hub SEA](../../scripts/distribution/launcher.cjs) · [Runner SEA](../../scripts/distribution/runner/launcher.cjs) · [Hub インストーラー](../../scripts/distribution/windows/hub.iss) | 従来のプレビュー CLI はローカルの `--runner-context` を読み込む。登録済みプレビューには同一プロセス向けの起動関数がある。正規起動からそのアダプターを組み立てる配線、配布版への組み込み、自動起動は未実装。最初は所有者が明示起動し、停止時に子プロセスと待受まで終了させる。[`provider-setup-cli.mjs`](../../apps/codex-auth-preview/provider-setup-cli.mjs) |
 | 所有者認可 | Hub 本体の編集は localhost の Host・接続元・操作別 Origin 条件で制限され、別の Tailnet IPv4 入口は GET/HEAD のみ。プレビューは正確な HTTPS `.ts.net` ホスト、Serve の所有者ヘッダー、Funnel 拒否、起動ごとの単回解除と短命 Cookie、同一 Origin の JSON POST を要求する。[`server.mjs`](../../apps/local-hub/server.mjs) · [閲覧専用入口](../../apps/local-hub/tailnet-view.mjs) · [プレビュー認可](../../apps/codex-auth-preview/server.mjs) | スマホ用には承認済みの専用 Serve 経路だけを使い、既存の閲覧入口は引き続き GET/HEAD に限る。Serve ヘッダーの信頼は管理下のローカルプロセス境界が前提。同居する未信頼ユーザーやプロセスが待受に到達できる構成では有効化しない。別途、現在のプロバイダー承認を照合する。 [Tailscale Serve の識別ヘッダー](https://tailscale.com/docs/features/tailscale-serve#identity-headers) |
-| 導入と認証 | `plan → confirm → status` は版・取得元・サイズ・ダイジェストを提示し、端末内の検証済み CLI を再利用または配置する。`account` は別同意で公式手順を返す。セットアップ起動ではログイン子プロセスが無効で、`status` は直前結果の表示。アカウント照会の実装は別モジュールにある。[`provider-setup.mjs`](../../apps/codex-auth-preview/provider-setup.mjs) · [コーディネーター](../../apps/codex-auth-preview/provider-setup-coordinator.mjs) · [Runner ランタイム](../../apps/local-runner/provider-setup-runtime.mjs) · [公式 CLI 照会](../../apps/local-runner/provider-native-account-probes.mjs) | 登録・実行環境・承認の供給元、同じ CLI での再確認、失効後の結果表示、更新と削除が未接続。旧 Codex 試用画面の App Server ログインや任意 API 照会をセットアップから利用できないようにし、認証開始は別の本人操作として扱う。 |
+| 導入と認証 | `plan → confirm → status` は版・取得元・サイズ・ダイジェストを提示し、端末内の検証済み CLI を再利用または配置する。`account` は別同意で公式手順を返す。セットアップ起動ではログイン子プロセスが無効で、`status` は直前結果の表示。アカウント照会の実装は別モジュールにある。[`provider-setup.mjs`](../../apps/codex-auth-preview/provider-setup.mjs) · [コーディネーター](../../apps/codex-auth-preview/provider-setup-coordinator.mjs) · [Runner ランタイム](../../apps/local-runner/provider-setup-runtime.mjs) · [公式 CLI 照会](../../apps/local-runner/provider-native-account-probes.mjs) | 登録済みプレビューでは同じ CLI の再照会と失効時の観測無効化を実装済み。配布版の起動配線、更新と削除が未接続。旧 Codex 試用画面の App Server ログインや任意 API 照会をセットアップから利用できないようにし、認証開始は別の本人操作として扱う。 |
 
 ## 接続する契約
 
@@ -36,17 +36,21 @@
 
 | ID | 手順 | 合格条件 | この版の足場 |
 | --- | --- | --- | --- |
-| R1 | 正規起動で招待→`join`→指紋照合→`approve`→mTLS `status`。未承認、別証明書・CA、期限切れ、別 SID・プロファイル・データルートで繰り返す。 | 一致する `active` と現行の完全な承認がある時だけ待受と計画が有効。各負例の取得・CLI 起動は 0。 | 登録・TLS とコーディネーターは個別 fixture あり。正規起動を通す結合は未実装。 [登録試験](../../apps/local-runner/pilot.test.mjs) · [コーディネーター試験](../../apps/codex-auth-preview/provider-setup-coordinator.test.mjs) |
+| R1 | 正規起動で招待→`join`→指紋照合→`approve`→mTLS `status`。未承認、別証明書・CA、期限切れ、別 SID・プロファイル・データルートで繰り返す。 | 一致する `active` と現行の完全な承認がある時だけ待受と計画が有効。各負例の取得・CLI 起動は 0。 | 登録済みプレビューの合成 Runner・mTLS 結合試験あり。配布版の起動配線は未実装。 [登録試験](../../apps/local-runner/pilot.test.mjs) · [コーディネーター試験](../../apps/codex-auth-preview/provider-setup-coordinator.test.mjs) |
 | R2 | スマホで専用 Serve を開き、所有者で `plan`。別ユーザー、セッションなし・期限切れ、別 Origin、同意の再送・別プロバイダーを fixture で確認する。既存 Tailnet IPv4 入口には更新を試す。 | 所有者の一致する初回同意だけ進む。他の要求は拒否され、既存入口は閲覧専用。 | ループバックと所有者セッションの fixture あり。実 Serve・スマホは未検証。 |
 | R3 | 未導入の承認済み版を選び、スマホで拒否→再計画→確認→状態確認。同版の再確認、壊れた配布物、取得中断、許可外の配布先、並行確認を試す。 | 拒否と失敗は公開 0。正規の初回だけ取得・配置 1 回、同版再利用で追加取得 0。スマホの導入状態が実体と一致する。 | 模擬取得と再利用は fixture あり。 [ランタイム試験](../../apps/local-runner/provider-setup-runtime.test.mjs) · [取得試験](../../apps/local-runner/provider-release-fetch.test.mjs) |
-| R4 | 同一ユーザー・プロファイルの認証済み、未認証、API 方式、応答異常と、別プロファイルを模擬する。別承認を付与して公式手順を表示し、認証前後に再確認する。 | 正規応答だけが確認済み。未認証・不明・拒否を区別し、別プロファイルは起動 0。手順表示だけでは成功せず、再照会結果だけを表示。 | 固定 CLI 照会の fixture あり。再確認の結合は未実装。 [照会試験](../../apps/local-runner/provider-native-account-probes.test.mjs) |
+| R4 | 同一ユーザー・プロファイルの認証済み、未認証、API 方式、応答異常と、別プロファイルを模擬する。別承認を付与して公式手順を表示し、認証前後に再確認する。 | 正規応答だけが確認済み。未認証・不明・拒否を区別し、別プロファイルは起動 0。手順表示だけでは成功せず、再照会結果だけを表示。 | 固定 CLI 照会の単体試験と、登録済みプレビューから通常設定までの Codex 合成ステータス試験あり。 [照会試験](../../apps/local-runner/provider-native-account-probes.test.mjs) |
 | R5 | 承認済み実機で Codex の公式デバイスコードを本人が開始し、スマホで完了→Runner 側で再確認。Gemini と Claude は許可された端末手順を各々完了→スマホで状態確認。中断・期限切れも確認する。 | 対象 Runner の照会でのみ認証済みに遷移する。中断・期限切れは未確認。Hub を経由する資格情報や CLI 生出力は 0。 | 実機未検証。Claude は適用条件確認後に実施。 |
-| R6 | 計画後・公開直前・照会中・切断中それぞれで、別々に承認取消し・登録失効・セッション終了を行い、再接続・再送する。 | 新規受付を拒否。公開前は配置 0。既存表示は無効。停止未確認は未確認のまま表示し、新たな承認なしに再開しない。 | 取得中取消しと結果破棄の fixture あり。実登録連携・セッション終了・状態の無効化は未検証。 |
+| R6 | 計画後・公開直前・照会中・切断中それぞれで、別々に承認取消し・登録失効・セッション終了を行い、再接続・再送する。 | 新規受付を拒否。公開前は配置 0。既存表示は無効。停止未確認は未確認のまま表示し、新たな承認なしに再開しない。 | 取得中取消しと結果破棄の fixture あり。合成登録・承認の失効後に通常設定で結果を隠すことと、プレビュー停止時の照会中止を確認。実機の一連の操作は未検証。 |
 | R7 | 管理版 A から B へ更新する。途中で中断し、復旧後に B を再承認。許可済み A へ復帰し、最後に停止して管理版を削除、再起動する。 | 中断で A を保持。成功時だけ検証済み B へ切替。削除後は対象の管理版・待受・子プロセスがなく、外部導入 CLI、公式認証ストア、他ユーザーのデータを保持する。 | 更新・復帰・削除の統合は未実装。Hub インストーラーの削除試験では代替できない。 |
 
 ## 通常の所有者設定で導入完了と表示する条件
 
-`f8607b9` の通常設定から開く `/management` は、登録・端末設定・作業履歴のスナップショットを読み取る。承認済みのプロバイダー再照会は、別に起動するプレビューの所有者セッション内で完結する。再照会の応答は状態のみで、通常起動した Hub に渡る結果はない。通常設定に必要な未接続箇所は、**登録 Runner・実行ユーザー・プロファイル・プロバイダーに結び付き、表示時にも承認が有効な観測結果を、Hub 本体が読み取れる供給元**である。登録済みという情報だけからは CLI の実体も認証状態も判定できない。[通常設定のルート](../../apps/local-hub/server.mjs) · [Runner スナップショット](../../apps/local-hub/runner-management.mjs) · [登録済みプレビューの起動](../../apps/codex-auth-preview/provider-registered-launch.mjs) · [再照会の応答](../../apps/codex-auth-preview/provider-setup.mjs)
+**実装済み。** 登録済みプレビューの所有者セッションで `recheck` を行うと、対象にひも付く導入・認証状態がメモリ内に記録され、再照会の応答には状態だけを返す。起動側が同じプロセスの `createServer` に `providerStateTargets` とプレビューの `readProviderObservation` を渡すと、通常の localhost `GET /management` が一致する対象の状態を HTML に表示する。ページの取得にプレビューの解除キー・Cookie は不要で、通常 Hub に再照会用の API は追加していない。表示時に照会を起動せず、現行の登録・実行環境・承認・観測期限を同期で確認する。未観測の対象、導入承認の失効、登録解除では両欄が「未確認」になり、認証照会の承認だけを取り消した場合は導入状態を維持して公式ログイン欄を「未確認」にする。反映は次の GET からで、表示済みページの自動更新はない。[通常設定のルート](../../apps/local-hub/server.mjs) · [登録済みプレビューの起動](../../apps/codex-auth-preview/provider-registered-launch.mjs) · [観測の照合](../../apps/local-runner/provider-observations.mjs)
+
+**結合試験。** 同じテストプロセスで、合成証明書で登録・承認した Runner、ループバックの登録済みプレビュー、通常の `createServer` を使う。Codex の模擬ステータスを再照会し、対象別の HTML、承認・登録失効直後の HTML、表示時の CLI 起動なしを確認する。ローカル TCP 接続が拒否される環境では、実際にループバックで待ち受けた両 HTTP サーバーにメモリ内ソケットで要求する。ディスク試験は `HUB_PILOT_TEST_ROOT` がある場合に限り、実 SQLite・承認ファイルで起動、再照会 1 回、観測読取、登録失効後の読取を確認する。Windows のディスク読み取りは、登録 DB の検査や承認ディレクトリ・ファイルの前後確認ごとに、再解析ポイントを検査する PowerShell 子プロセスを起動する。繰り返しのシナリオはメモリ内で実行し、実運用向けの照合は省略しない。[結合試験とディスク試験](../../apps/codex-auth-preview/provider-registered-launch.test.mjs) · [パス検査](../../apps/local-runner/workspace-paths.mjs)
+
+**未配線と次の 1 ステップ。** 通常起動、SEA、インストーラーには設定供給、起動、管理画面への注入、終了連動の配線がなく、別プロセスで起動したプレビューの観測は通常 Hub に渡らない。次は、所有者が明示的に有効化した場合に限り、配布版 Hub の起動処理で信頼済みの Windows 実行環境・登録・承認設定からプレビューを同一プロセスに組み立てる。その起動処理で照合済みの対象と reader を `createServer` に渡し、Hub の終了時にプレビューも停止する。[配布版 Hub の起動処理](../../scripts/distribution/launcher.cjs)
 
 | 確認対象 | 完了判定に使う証跡 |
 | --- | --- |
@@ -54,4 +58,4 @@
 | 公式ログインの要否 | 別途承認された同一 CLI・同一実行環境の照会で、公式アカウントが確認済みなら「不要」、公式ログインが必要だと判定できれば「必要」とする。照会失敗や判定不能は「未確認」とし、導入の証跡が有効なら導入状態は表示する。共有する記録には状態だけを残し、アカウント識別子、資格情報、確認コード、CLI 生出力は含めない。 |
 | 通常設定からの受入 | 架空の登録・承認・照会結果を使い、通常の localhost 入口から設定を開く。有効な証跡がある対象の表示と、証跡のない別対象の「未確認」が同時に成立することを確認する。同じプロバイダーでも別対象の結果や失効済みの結果では確定しない。表示による CLI 起動・取得・ログイン開始は各 0 回とし、Tailnet 閲覧専用入口から結果に到達できないことを確認する。 |
 
-三社の固定版導入試験では、隔離 fixture で一致する承認と検証済みバイト列の配置を各 1 回確認する。無承認、版・ダイジェストの不一致、配布物の破損、配置直前の承認失効では配置されないことを確認する。この試験の証跡は導入処理まで。通常設定への結果供給、実機導入、同じ対象の公式アカウント認証は未確認。[三社の固定版導入試験](../../apps/codex-auth-preview/provider-install-acceptance.test.mjs) · [公式 CLI 照会の試験](../../apps/local-runner/provider-native-account-probes.test.mjs)
+三社の固定版導入試験では、隔離 fixture で一致する承認と検証済みバイト列の配置を各 1 回確認する。無承認、版・ダイジェストの不一致、配布物の破損、配置直前の承認失効では配置されないことを確認する。実機導入と同じ対象での公式アカウント認証は未確認。[三社の固定版導入試験](../../apps/codex-auth-preview/provider-install-acceptance.test.mjs) · [公式 CLI 照会の試験](../../apps/local-runner/provider-native-account-probes.test.mjs)

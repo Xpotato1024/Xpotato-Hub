@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { Agent } from 'node:https';
@@ -10,6 +10,7 @@ import { isAbsolute, join, parse } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 import test from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
+import { createServer } from '../local-hub/server.mjs';
 import { PROVIDER_OBSERVATION_MAX_AGE_MS } from '../local-runner/provider-observations.mjs';
 import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
 import { openHub } from '../local-runner/storage.mjs';
@@ -59,6 +60,7 @@ function memoryConnection(server) {
     socket.setNoDelay = () => socket;
     socket.destroySoon = () => socket.end();
     socket.remoteAddress = '127.0.0.1';
+    socket.localPort = server.address()?.port;
     return socket;
   }
   const client = endpoint();
@@ -130,7 +132,8 @@ async function fixture(t, disk = false) {
   };
   const approval = operation => ({
     scope: { ...identity, provider: release.provider, version: release.version, digest: release.digest, operation },
-    state: 'active', grantedBy: state.grantedBy, expiresAtMs: clock() + 60_000,
+    state: state.revokedGrant === operation ? 'revoked' : 'active',
+    grantedBy: state.grantedBy, expiresAtMs: clock() + 60_000,
   });
   if (disk) writeFileSync(grantPath, JSON.stringify({
     schemaVersion: 1, grants: [approval('provider-setup'), approval('provider-account-consent')],
@@ -188,21 +191,18 @@ async function fixture(t, disk = false) {
   };
 }
 
-function post(server, config, path, body, cookie, headers = {}) {
-  const payload = body === undefined ? '' : JSON.stringify(body);
+function httpResponse(port, socketServer, path, { method = 'GET', payload = '', headers = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', path, method: 'POST', createConnection: () => memoryConnection(server),
+    const req = request({ host: '127.0.0.1', port, path, method,
+      ...(socketServer && { createConnection: () => memoryConnection(socketServer) }),
       signal: AbortSignal.timeout(5000),
-      headers: { Host: new URL(config.origin).host, Origin: config.origin, 'X-Forwarded-Proto': 'https',
-        'Tailscale-User-Login': config.owner, 'Content-Type': 'application/json', Connection: 'close',
-        'Content-Length': Buffer.byteLength(payload), ...(cookie && { Cookie: cookie }), ...headers },
+      headers: { Connection: 'close', ...headers },
     }, async res => {
       try {
         res.setEncoding('utf8');
         let text = '';
         for await (const chunk of res) text += chunk;
-        resolve({ status: res.statusCode, body: text ? JSON.parse(text) : undefined,
-          cookie: res.headers['set-cookie']?.[0].split(';')[0] });
+        resolve({ status: res.statusCode, headers: res.headers, text });
       } catch (error) {
         reject(error);
       }
@@ -210,6 +210,18 @@ function post(server, config, path, body, cookie, headers = {}) {
     req.on('error', reject);
     req.end(payload);
   });
+}
+
+async function post(port, socketServer, config, path, body, cookie, headers) {
+  const payload = body === undefined ? '' : JSON.stringify(body);
+  const response = await httpResponse(port, socketServer, path, {
+    method: 'POST', payload,
+    headers: { Host: new URL(config.origin).host, Origin: config.origin, 'X-Forwarded-Proto': 'https',
+      'Tailscale-User-Login': config.owner, 'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload), ...(cookie && { Cookie: cookie }), ...headers },
+  });
+  return { status: response.status, body: response.text ? JSON.parse(response.text) : undefined,
+    cookie: response.headers['set-cookie']?.[0].split(';')[0] };
 }
 
 async function start(t, config, options) {
@@ -223,7 +235,8 @@ async function start(t, config, options) {
     const preview = await startRegisteredProviderPreview(config, options);
     t.after(() => preview.stop());
     assert.equal(preview.address.address, '127.0.0.1');
-    return { preview, send: (path, body, cookie, headers) => post(server, config, path, body, cookie, headers) };
+    const send = (socketServer, ...args) => post(preview.address.port, socketServer, config, ...args);
+    return { preview, send: send.bind(null, server), sendOnLoopback: send.bind(null, null) };
   } finally {
     observed.mock.restore();
   }
@@ -234,86 +247,180 @@ test('registered startup is disabled by default and requires real trust inputs',
   await assert.rejects(startRegisteredProviderPreview({ enabled: true, port: 0 }), launchError);
 });
 
-for (const disk of [false, true]) {
-  test(`exact active Runner starts on loopback with ${disk ? 'real disk readers' : 'explicit in-memory fixtures'}`, {
-    skip: !fixtureSupported || (disk && !root),
-  }, async t => {
-    const { config, options, approve, state, sideEffects, hub } = await fixture(t, disk);
-    approve();
-    if (disk) {
-      const expired = Date.parse(new X509Certificate(config.runnerTls.cert).validTo);
-      await assert.rejects(startRegisteredProviderPreview(config, { ...options, clock: () => expired }), launchError);
-    }
-    const { preview, send } = await start(t, config, options);
-    const { readProviderObservation } = preview;
-    const target = { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile',
-      provider: release.provider };
-    assert.deepEqual((await send(setupPath + 'plan')).body, { error: 'owner-session-required' });
-    assert.equal((await send('/api/session', { key: config.key }, undefined,
-      { 'Tailscale-User-Login': 'other@example.invalid' })).status, 403);
-    const session = await send('/api/session', { key: config.key });
-    assert.equal(session.status, 200);
-    assert.match(session.cookie, /^__Host-hub-codex-trial=[A-Za-z0-9_-]{43}$/u);
-    const { cookie } = session;
-    const plan = await send(setupPath + 'plan', undefined, cookie);
-    const { version, provider, platform, arch, origin, size, algorithm, digest } = release;
-    assert.equal(plan.status, 200);
-    assert.match(plan.body.token, /^[A-Za-z0-9_-]{43}$/u);
-    assert.deepEqual(plan.body, {
-      state: 'setup-plan', token: plan.body.token,
-      plan: { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile',
-        version, provider, platform, arch, origin, size, algorithm, digest, installMode: 'user', cli: 'installed' },
-    });
-
-    assert.equal((await send(setupPath + 'recheck', {
-      executable: 'C:\\injected.exe', key: 'injected', url: 'https://other.invalid',
-    }, cookie)).status, 400);
-    for (const route of ['/api/start', '/api/providers/gemini/api', setupPath + 'confirm', setupPath + 'account']) {
-      assert.equal((await send(route, undefined, cookie)).status, 404);
-    }
-    assert.equal(sideEffects.probes, 0);
-    assert.equal(readProviderObservation(target), null);
-    state.time = options.clock();
-    const checkedAt = state.time;
-    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
-    const expectedObservation = {
-      ...target, version, installation: 'installed', installationObservedAtMs: checkedAt,
-      account: 'account-verified', accountObservedAtMs: checkedAt,
-    };
-    assert.deepEqual(readProviderObservation(target), expectedObservation);
-    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
-    assert.deepEqual(readProviderObservation(target), expectedObservation);
-    state.sid = 'S-1-5-21-2000';
-    assert.equal(readProviderObservation(target), null);
-    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
-    state.sid = config.expectedExecution.executionIdentity;
-    state.trusted = false;
-    assert.equal(readProviderObservation(target), null);
-    assert.equal((await send(setupPath + 'recheck', undefined, cookie)).status, 403);
-    state.trusted = true;
-    state.grantTrusted = false;
-    assert.equal(readProviderObservation(target), null);
-    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
-    state.grantTrusted = true;
-    assert.deepEqual(readProviderObservation(target), expectedObservation);
-    state.cliUnverified = true;
-    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
-    assert.equal(readProviderObservation(target), null);
-    state.cliUnverified = false;
-    assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
-    assert.deepEqual(readProviderObservation(target), expectedObservation);
-    if (!disk) {
-      state.time += PROVIDER_OBSERVATION_MAX_AGE_MS;
-      assert.equal(readProviderObservation(target), null);
-      assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
-      assert.equal(readProviderObservation(target).account, 'account-verified');
-    }
-    hub.revoke(config.expectedIdentity.runnerId);
-    assert.equal(readProviderObservation(target), null);
-    assert.deepEqual((await send(setupPath + 'plan', undefined, cookie)).body, { state: 'setup-unavailable' });
-    assert.equal(sideEffects.probes, disk ? 3 : 4);
+test('exact active Runner starts on loopback with explicit in-memory fixtures', {
+  skip: !fixtureSupported,
+}, async t => {
+  const { config, options, approve, state, sideEffects, hub } = await fixture(t);
+  approve();
+  const { preview, send } = await start(t, config, options);
+  const { readProviderObservation } = preview;
+  const target = { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile',
+    provider: release.provider };
+  assert.deepEqual((await send(setupPath + 'plan')).body, { error: 'owner-session-required' });
+  assert.equal((await send('/api/session', { key: config.key }, undefined,
+    { 'Tailscale-User-Login': 'other@example.invalid' })).status, 403);
+  const session = await send('/api/session', { key: config.key });
+  assert.equal(session.status, 200);
+  assert.match(session.cookie, /^__Host-hub-codex-trial=[A-Za-z0-9_-]{43}$/u);
+  const { cookie } = session;
+  const plan = await send(setupPath + 'plan', undefined, cookie);
+  const { version, provider, platform, arch, origin, size, algorithm, digest } = release;
+  assert.equal(plan.status, 200);
+  assert.match(plan.body.token, /^[A-Za-z0-9_-]{43}$/u);
+  assert.deepEqual(plan.body, {
+    state: 'setup-plan', token: plan.body.token,
+    plan: { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile',
+      version, provider, platform, arch, origin, size, algorithm, digest, installMode: 'user', cli: 'installed' },
   });
-}
+
+  assert.equal((await send(setupPath + 'recheck', {
+    executable: 'C:\\injected.exe', key: 'injected', url: 'https://other.invalid',
+  }, cookie)).status, 400);
+  for (const route of ['/api/start', '/api/providers/gemini/api', setupPath + 'confirm', setupPath + 'account']) {
+    assert.equal((await send(route, undefined, cookie)).status, 404);
+  }
+  assert.equal(sideEffects.probes, 0);
+  assert.equal(readProviderObservation(target), null);
+  state.time = options.clock();
+  const checkedAt = state.time;
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+  const expectedObservation = {
+    ...target, version, installation: 'installed', installationObservedAtMs: checkedAt,
+    account: 'account-verified', accountObservedAtMs: checkedAt,
+  };
+  assert.deepEqual(readProviderObservation(target), expectedObservation);
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+  assert.deepEqual(readProviderObservation(target), expectedObservation);
+  state.sid = 'S-1-5-21-2000';
+  assert.equal(readProviderObservation(target), null);
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
+  state.sid = config.expectedExecution.executionIdentity;
+  state.trusted = false;
+  assert.equal(readProviderObservation(target), null);
+  assert.equal((await send(setupPath + 'recheck', undefined, cookie)).status, 403);
+  state.trusted = true;
+  state.grantTrusted = false;
+  assert.equal(readProviderObservation(target), null);
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
+  state.grantTrusted = true;
+  assert.deepEqual(readProviderObservation(target), expectedObservation);
+  state.cliUnverified = true;
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
+  assert.equal(readProviderObservation(target), null);
+  state.cliUnverified = false;
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+  assert.deepEqual(readProviderObservation(target), expectedObservation);
+  state.time += PROVIDER_OBSERVATION_MAX_AGE_MS;
+  assert.equal(readProviderObservation(target), null);
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
+  assert.equal(readProviderObservation(target).account, 'account-verified');
+  hub.revoke(config.expectedIdentity.runnerId);
+  assert.equal(readProviderObservation(target), null);
+  assert.deepEqual((await send(setupPath + 'plan', undefined, cookie)).body, { state: 'setup-unavailable' });
+  assert.equal(sideEffects.probes, 4);
+});
+
+test('registered recheck appears in normal localhost HTML and live revocation hides it', {
+  skip: !fixtureSupported, timeout: 15_000,
+}, async t => {
+  const { config, options, approve, state, sideEffects, hub } = await fixture(t);
+  approve();
+  const { preview, send, sendOnLoopback } = await start(t, config, options);
+  const { runnerId, endpointId, profileId } = config.expectedIdentity;
+  const target = { runnerId, endpointId, profileId };
+  const management = createServer(undefined, {
+    providerStateTargets: [target, { ...target, profileId: 'other-profile' }],
+    readProviderObservation: preview.readProviderObservation,
+  });
+  t.after(() => new Promise(resolve => management.close(resolve)));
+  management.listen({ host: '127.0.0.1', port: 0 });
+  await once(management, 'listening');
+  assert.equal(management.address().address, '127.0.0.1');
+  const port = management.address().port;
+
+  let socketServer;
+  let sendPreview = sendOnLoopback;
+  const requestManagement = (path, options) => httpResponse(port, socketServer, path, options);
+
+  const unknown = ['未確認', '未確認'];
+  async function assertManagement(expected, probes) {
+    const executableReads = sideEffects.executableReads;
+    const { status, headers, text } = await requestManagement('/management');
+    assert.equal(status, 200);
+    assert.match(headers['content-type'], /^text\/html\b/u);
+    assert.equal(headers['cache-control'], 'no-store');
+    assert.equal(headers['set-cookie'], undefined);
+    const section = text.match(/<section\b[^>]*id="management-providers"[\s\S]*?<\/section>/u)?.[0];
+    assert.ok(section);
+    const groups = [...section.matchAll(/<h3>(.*?)<\/h3><table>[\s\S]*?<tbody>(.*?)<\/tbody>/gu)];
+    const row = (name, [installation, login]) =>
+      `<tr><th scope="row">${name}</th><td>${installation}</td><td>${login}</td></tr>`;
+    const otherProviders = row('Google Antigravity CLI', unknown) + row('Claude Code', unknown);
+    assert.deepEqual(groups.map(([, heading, rows]) => [heading, rows]), [
+      [`端末 ${endpointId} / プロファイル ${profileId} / Runner ${runnerId}`, row('Codex', expected) + otherProviders],
+      [`端末 ${endpointId} / プロファイル other-profile / Runner ${runnerId}`, row('Codex', unknown) + otherProviders],
+    ]);
+    assert.deepEqual(sideEffects, { probes, executableReads });
+    return text;
+  }
+
+  try {
+    await assertManagement(unknown, 0);
+  } catch (error) {
+    if (error.code !== 'EACCES' && error.code !== 'EPERM') throw error;
+    // The listeners are real. Hosts that deny local TCP can still exercise
+    // both HTTP servers and their authorization with the existing duplex fixture.
+    t.diagnostic(`Loopback TCP denied (${error.code}). Using in-memory HTTP sockets.`);
+    socketServer = management;
+    sendPreview = send;
+    await assertManagement(unknown, 0);
+  }
+  const session = await sendPreview('/api/session', { key: config.key });
+  assert.equal(session.status, 200);
+  assert.ok(session.cookie);
+  const recheck = () => sendPreview(setupPath + 'recheck', undefined, session.cookie);
+  assert.deepEqual(await recheck(), { status: 200, body: { state: 'account-verified' }, cookie: undefined });
+  const html = await assertManagement(['導入済み', '不要'], 1);
+  for (const privateValue of [config.key, session.cookie.split('=')[1], config.expectedIdentity.certificateFingerprint,
+    config.expectedExecution.executionIdentity, release.digest, 'Logged in using ChatGPT', '/api/provider-setup/']) {
+    assert.equal(html.includes(privateValue), false);
+  }
+  for (const path of ['/api/session', setupPath + 'recheck']) {
+    assert.equal((await requestManagement(path)).status, 404);
+    assert.equal((await requestManagement(path, { method: 'POST' })).status, 405);
+  }
+  const snapshot = await requestManagement('/api/local/runner-management');
+  assert.deepEqual(JSON.parse(snapshot.text), { status: 'not-configured' });
+
+  state.revokedGrant = 'provider-account-consent';
+  await assertManagement(['導入済み', '未確認'], 1);
+  state.revokedGrant = 'provider-setup';
+  await assertManagement(unknown, 1);
+
+  state.revokedGrant = undefined;
+  assert.equal((await recheck()).body.state, 'account-verified');
+  await assertManagement(['導入済み', '不要'], 2);
+  hub.revoke(runnerId);
+  await assertManagement(unknown, 2);
+});
+
+test('registered preview smoke-checks real disk readers', {
+  skip: !fixtureSupported || !root, timeout: 90_000,
+}, async t => {
+  const { config, options, approve, sideEffects, hub } = await fixture(t, true);
+  approve();
+  const { preview, send } = await start(t, config, options);
+  const { runnerId, endpointId, profileId } = config.expectedIdentity;
+  const target = { runnerId, endpointId, profileId, provider: release.provider };
+  const session = await send('/api/session', { key: config.key });
+  assert.equal(session.status, 200);
+  assert.deepEqual((await send(setupPath + 'recheck', undefined, session.cookie)).body, { state: 'account-verified' });
+  const { installation, account } = preview.readProviderObservation(target);
+  assert.deepEqual({ installation, account }, { installation: 'installed', account: 'account-verified' });
+  hub.revoke(runnerId);
+  assert.equal(preview.readProviderObservation(target), null);
+  assert.equal(sideEffects.probes, 1);
+});
 
 test('pending, mismatched, and untrusted fixtures never bind the preview or inspect a CLI', {
   skip: !fixtureSupported,
