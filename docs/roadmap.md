@@ -2,13 +2,21 @@
 
 通勤中に要確認の PR を選び、現在の差分を読んで、承認・修正依頼・保留を判断できるようにします。本人が対象の版と操作を確認して判断を記録します。現行手順と Hub で同じ課題を試し、PR の選択から判断までの時間、別の版を見て判断した件数、判断時点で配信待ちの通知件数を比較します。
 
-このロードマップは [PR #30](https://github.com/Xpotato1024/Xpotato-Hub/pull/30) で更新します。まず既存のローカル環境で、新しい委譲経路、実行証跡、人間のレビュー、差し戻しの引き渡しまでを検証します。現行の localhost 編集と Tailscale IPv4 の閲覧専用入口を維持します。Cloudflare、リモート MCP、Linux・macOS の単体配布（[#48](https://github.com/Xpotato1024/Xpotato-Hub/issues/48)）は後続です。デプロイ、認証・権限、ネットワーク、サービスの常駐設定を変更する場合は別途承認を得ます。
+このロードマップの初期更新は [PR #30](https://github.com/Xpotato1024/Xpotato-Hub/pull/30) で取り込まれました。まず既存のローカル環境で、新しい委譲経路、実行証跡、人間のレビュー、差し戻しの引き渡しまでを検証します。現行の localhost 編集と Tailscale IPv4 の閲覧専用入口を維持します。Cloudflare、リモート MCP、Linux・macOS の単体配布（[#48](https://github.com/Xpotato1024/Xpotato-Hub/issues/48)）は後続です。デプロイ、認証・権限、ネットワーク、サービスの常駐設定を変更する場合は別途承認を得ます。
 
 授業・会議からの起票と本人発案を同じタスクの準備・実行・レビューにつなぐ提案は、[要件と受入条件](requirements/task-intake.md)および[詳細設計・導入順](architecture/task-intake.md)を参照。
 
-## main と作業中の PR（2026-12-06）
+## Draft #103 のソース確認（2026-12-08、`f59e6c4`）
 
-main の記述はこの checkout に保存された `origin/main`（`6713fe20f2ee28e00f0108ce7f531b423704e4e2`）の履歴に基づきます。PR の掲載は配備や正式配布の完了を示しません。
+- localhost と Tailnet の組み込み概要では原本のタスクを検索できます。実 PR の閲覧は明示設定した localhost のローカルレビューを使います。#18 の接続設計、#22 の読み取り CLI、#29 のローカルレビューはこの版の履歴に含まれます。GitHub への実レビュー送信・マージは未実装です。[現行の運用手順](runbooks/local-operations.md)
+- #56 の割当候補、#57 の実行証跡、#59 の名簿は個別部品としてこの版に含まれます。#66 の未開始期限、#90 の localhost の定期実行管理、linked worktree の Git 事前確認もソースにあります。汎用の委譲経路と恒常運用の通し受入は未確認です。[定期実行](runbooks/local-runner-schedule.md)・[Git 事前確認](runbooks/local-runner-git-preflight.md)
+- #98 では実 PR の一行修正を運用者が起動し、変更を独立測定しました。`2277c8e` の登録 Runner への直接送出・補足経由の送出は Windows 実行ファイルと合成応答・模擬エディターの試験です。実 App・配布版・実 Runner・実モデルを同じ試行で通す受入は未確認です。[運用者起動の記録](../project-overview/github-live-review.md)・[登録 Runner の試験](../scripts/distribution/runner/README.md)
+
+ここでの判定はこの版のコードと既存の検証記録に基づきます。Draft #103 の main への取り込み、対象 head の必須 CI、Windows 版の正式署名・配布は未確認です。[実装監査](architecture/implementation-audit-20261208.md)
+
+## 当時の main と PR の記録（2026-12-06）
+
+当時の main の判定には保存済みの `origin/main`（`6713fe20f2ee28e00f0108ce7f531b423704e4e2`）を使いました。表は当時の検証範囲と PR の位置付けを記録したものです。
 
 | 状態 | PR と確認できた範囲 |
 | --- | --- |
@@ -21,6 +29,7 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 
 ### 既存のローカル検証
 
+- 2026-12-05 の GitHub App の初期読み取り検証では PR #21 を取得しました。チェック実行とコミットステータスは各 0 件で、その試行の CI は未確認です。[初期検証の記録](README.md#実接続の検討)
 - [#29](https://github.com/Xpotato1024/Xpotato-Hub/pull/29) と [#42](https://github.com/Xpotato1024/Xpotato-Hub/pull/42) は main に反映済みです。LLM-01 では GitHub App で承認済みの 1 リポジトリの実 PR と CI を読み取りました。#42 の承認・差し戻しは合成データで検証しました。必須チェックのポリシー API が HTTP 403 を返したため、この権限では実レビューの送信を保留します。[ローカル実接続の範囲](../project-overview/github-live-review.md)
 - #52 では Windows の実行ファイルから実 PR の CI と差分を開き、同じタスクへ戻れることを検証しました。同 PR の編集試験はホスト QA がテストを実行しました。#53 の隔離試験では、Windows の検証端末 2 台で Codex 起動時に MXC を指定し、エージェント自身による編集とテストを確認しました。再接続試験では同じローカル ID で同じ run に結果を提出し、模擬の人間レビュアーが受理しました。WSL 上の Codex による自律実行は未確認です。[#53 の運用手順](https://github.com/Xpotato1024/Xpotato-Hub/pull/53)
 - #54 の隔離 Windows CI では、同意拒否時の無変更、同意後の導入、アンインストール後の台帳保持を確認しました。正式配布と実業務での承認は未確認です。[Windows GUI 同意試験](https://github.com/Xpotato1024/Xpotato-Hub/actions/runs/47524277159)
@@ -87,7 +96,13 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 
 ### Runner の初回準備とモバイル認証
 
-#103 の設計目標は、承認済みの一回限りの Runner 準備後、スマホから Codex の設定と再認証を行えるようにすることです。RustDesk やデスクトップ操作を必要としない構成にします。モバイル Auth UI と実端末での通し試験は後続です。[認証経路とプロバイダー別の方針](architecture/runner-onboarding.md)
+#103 の設計目標は、承認済みの Runner 準備後、所有者がホストのデスクトップを操作せずスマホから初回認証・再認証を進められるようにすることです。認証とジョブ実行は個別に承認します。[認証経路とプロバイダー別の方針](architecture/runner-onboarding.md)
+
+| 項目 | `f59e6c4` で確認できる範囲 |
+| --- | --- |
+| 3 社の Windows x64 管理導入 | Codex・Google Antigravity CLI・Claude Code の固定カタログ、ユーザー領域への配置と取得・承認の内部部品があります。通常の Runner から利用する製品セットアップ入口は未実装で、3 社の実環境での通し受入は未確認です。[導入サービス](../apps/local-runner/provider-setup-service.mjs) |
+| Codex のモバイル認証 | 起動時に対象を固定する独立プレビューと合成試験があります。通常の Runner ID・プロファイルを選ぶ製品 Auth UI は未実装で、iPhone Safari での初回認証・再認証・復帰は未確認です。[独立プレビューの試用手順](../apps/codex-auth-preview/README.md) |
+| Google と Anthropic の本人認証 | Google は既存認証を使った監督付き合成ジョブの記録と、別のクォータ照会実装があります。Claude Code は公式の本人操作手順の案内と任意の API モデル一覧確認の範囲です。両社ともスマホからの初回認証・再認証は未確認です。[プロバイダーごとの経路と観測記録](architecture/runner-onboarding.md#プロバイダーごとの経路) |
 
 | 順序 | 受入条件 |
 | --- | --- |
@@ -97,7 +112,7 @@ main の記述はこの checkout に保存された `origin/main`（`6713fe20f2e
 
 ### 定期実行とRunner単体配布のパイロット
 
-[#64](https://github.com/Xpotato1024/Xpotato-Hub/pull/64) は、ローカル Hub が起動中に固定間隔で検証用タスクを割り当てる。LLM-01 と WS-01 の GPT-6.2 Sol の結果を一つの台帳で確認した。接続が途絶えた端末へ割り当て済みの未起動ジョブに対する開始期限は後続。[#65](https://github.com/Xpotato1024/Xpotato-Hub/pull/65) は別スタックの Windows x64 Runner 単体ビルド。LLM-01 の Node がない PATH で実際の exe から割当取得と結果返却まで確認した。どちらも #63 を親とし、合成タスクのみ。main への取り込み、正式配布、実文書の実行は行っていない。
+[#64](https://github.com/Xpotato1024/Xpotato-Hub/pull/64) の当時の試行では、ローカル Hub が固定間隔で検証用タスクを割り当て、LLM-01 と WS-01 の GPT-6.2 Sol の結果を一つの台帳で確認した。未起動ジョブの開始期限は後続の #66 で実装された。[#65](https://github.com/Xpotato1024/Xpotato-Hub/pull/65) の当時の試行では、LLM-01 の Node がない PATH で Windows x64 Runner の exe から割当を取得して結果を返した。どちらの試行も #63 を親とする時点の合成タスクに限る。
 
 ### ローカルの運用条件と開発準備
 

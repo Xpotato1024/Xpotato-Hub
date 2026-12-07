@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { codexChild } from './app-server.mjs';
 import { deviceLogin } from './login.mjs';
 import { page, pagePolicy } from './page.mjs';
+import { providerSetupRoutes } from './provider-setup.mjs';
 import { createProviderCheck } from './providers.mjs';
 
 const cookieName = '__Host-hub-codex-trial';
@@ -53,7 +54,7 @@ function hasHeader(req, name, expected) {
 
 export function authPreview({
   origin, owner, target, key, spawnChild, challengeMs, rpcMs, providerEnv, providerFetch, diagnosticSink,
-  antigravityCheck,
+  antigravityCheck, providerSetup,
   mode = 'keyed', bootstrapMs = 15 * 60_000, sessionMs = 30 * 60_000,
 }) {
   const url = new URL(origin);
@@ -65,7 +66,8 @@ export function authPreview({
   }
   const login = deviceLogin(spawnChild, { challengeMs, rpcMs, diagnosticSink });
   const checkProvider = createProviderCheck({ env: providerEnv, fetchImpl: providerFetch, antigravityCheck });
-  const html = page({ serveOnly });
+  const setupRoutes = providerSetupRoutes(providerSetup);
+  const html = page({ serveOnly, setupEnabled: setupRoutes.size > 0 });
   let bootstrap = serveOnly ? undefined : digest(key);
   const bootDeadline = Date.now() + bootstrapMs;
   const bootTimer = serveOnly ? undefined : setTimeout(() => { bootstrap = undefined; }, bootstrapMs);
@@ -132,8 +134,9 @@ export function authPreview({
       return reply(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8' });
     }
     const provider = providerActions.get(req.url);
+    const setup = setupRoutes.get(req.url);
     const unlock = !serveOnly && req.url === '/api/session';
-    if (req.method !== 'POST' || !(unlock || actions.has(req.url) || provider)) {
+    if (req.method !== 'POST' || !(unlock || actions.has(req.url) || provider || setup)) {
       return reply(res, 404, { error: 'not-found' });
     }
     if (!hasHeader(req, 'origin', origin) || !hasHeader(req, 'content-type', 'application/json')) {
@@ -142,8 +145,14 @@ export function authPreview({
     if (unlock) return bootstrapOwner(req, res);
     if (!activeSession(req)) return sessionRequired(res);
     const length = req.headers['content-length'];
-    if ((length !== undefined && length !== '0') || req.headers['transfer-encoding'] !== undefined) {
+    const acceptsConsent = setup && (req.url.endsWith('/confirm') || req.url.endsWith('/account'));
+    if (!acceptsConsent && ((length !== undefined && length !== '0') || req.headers['transfer-encoding'] !== undefined)) {
       return reply(res, 400, { error: 'unexpected-body' });
+    }
+    if (setup) {
+      const [status, body] = await setup(req, { isActive: () => activeSession(req), deadline: session.deadline });
+      if (!activeSession(req)) return sessionRequired(res);
+      return reply(res, status, body);
     }
     if (provider) {
       const result = await checkProvider(...provider);

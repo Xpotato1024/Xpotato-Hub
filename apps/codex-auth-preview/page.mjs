@@ -149,6 +149,97 @@ function screen(window, document) {
     }
     if (unlocked) void act('status');
   });
+
+  const setupProvider = element('setup-provider');
+  const setupPlan = element('setup-plan');
+  const setupDetails = element('setup-details');
+  const setupConfirm = element('setup-confirm');
+  const setupDecline = element('setup-decline');
+  const setupAccount = element('setup-account');
+  const setupStatus = element('setup-status');
+  const setupMessages = {
+    'setup-plan': '内容を確認して、セットアップを許可するか選んでください。',
+    'setup-denied': '対象 Runner の有効な許可を確認できませんでした。',
+    'setup-unavailable': 'セットアップの状態を確認できません。',
+    'setup-busy': '別のプロバイダーを処理中です。',
+    'consent-unavailable': '同意の受付が終了しました。対象と計画を確認し直してください。',
+    'cli-unavailable': 'CLI の準備が完了しませんでした。',
+    'cli-required': '対象 Runner で使える CLI を確認できませんでした。',
+    'account-verified': '対象 Runner でアカウント認証を確認しました。',
+    'account-denied': '認証確認が拒否されました。',
+    'account-unknown': 'CLI は利用できます。アカウントの状態は不明です。',
+    'account-consent-required': 'CLI がログインの必要を報告しました。',
+    declined: 'セットアップを見送りました。',
+    running: '対象 Runner で処理中…',
+    planning: '対象 Runner を確認中…',
+    idle: '対象と計画を確認してください。',
+  };
+  const officialInstructions = {
+    'codex-chatgpt-device-code': '対象 Runner の専用プロファイルで公式 Codex CLI を起動し、本人が ChatGPT ログインを選んでください。',
+    'antigravity-cli-login': '対象 Runner の同じ実行環境で、本人が公式 Antigravity CLI のログイン手順を実行してください。',
+    'claude-cli-login': '対象 Runner の同じ実行環境で、本人が公式 Claude Code のログイン手順を実行してください。',
+  };
+  let setupInFlight = false;
+  let setupRunning = false;
+  let setupToken;
+
+  function renderSetup(data) {
+    setupRunning = ['running', 'planning'].includes(data.state);
+    setupProvider.disabled = setupPlan.disabled = setupRunning;
+    setupToken = data.token;
+    setupConfirm.hidden = setupDecline.hidden = !(data.state === 'setup-plan' && setupToken);
+    setupAccount.hidden = !(data.state === 'account-consent-required' && setupToken);
+    const plan = data.plan;
+    setupDetails.hidden = !plan;
+    setupDetails.textContent = plan ? [
+      'Runner ' + plan.runnerId + ' / 端末 ' + plan.endpointId + ' / プロファイル ' + plan.profileId,
+      '対象 ' + plan.provider + ' / ' + plan.platform + ' ' + plan.arch + ' / ユーザー領域',
+      'CLI ' + (plan.cli === 'installed' ? '利用可能な既存版あり' : '利用可能な既存版なし'),
+      '導入が必要な場合の固定版 ' + plan.version,
+      '配布元 ' + plan.origin + ' / ' + plan.size + ' バイト',
+      plan.algorithm + ' ' + plan.digest,
+    ].join('\n') : '';
+    const cli = data.cli === 'installed' ? 'CLI を導入しました。' : data.cli === 'reused' ? '既存の CLI を再利用しました。' : '';
+    const message = data.state === 'official-account-flow' && Object.hasOwn(officialInstructions, data.flow)
+      ? officialInstructions[data.flow]
+      : Object.hasOwn(setupMessages, data.state) ? setupMessages[data.state] : setupMessages['setup-unavailable'];
+    setupStatus.textContent = cli + message;
+  }
+
+  async function actSetup(action, answer) {
+    if (hidden || panel.hidden || setupInFlight || !setupProvider.value) return;
+    if ((action === 'confirm' || action === 'account') && !setupToken) return;
+    setupInFlight = true;
+    const revision = accessRevision;
+    setupProvider.disabled = setupPlan.disabled = true;
+    setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = true;
+    if (action !== 'status') setupStatus.textContent = setupMessages.planning;
+    try {
+      const { status: response, data } = await request('provider-setup/' + setupProvider.value + '/' + action,
+        answer === undefined ? undefined : { token: setupToken, consent: answer });
+      if (hidden || panel.hidden || revision !== accessRevision) return;
+      if (response === 401 || response === 403 || response === 410) return denyAccess(response);
+      renderSetup(data);
+    } catch {
+      if (!hidden && !panel.hidden && revision === accessRevision) {
+        // A lost reply may have followed a successful consent submission.
+        if (action === 'confirm' || action === 'account') renderSetup({ state: 'running' });
+        setupStatus.textContent = '接続できません。通信を確認してください。';
+      }
+    } finally {
+      setupInFlight = false;
+      setupProvider.disabled = setupPlan.disabled = setupRunning;
+      setupConfirm.disabled = setupDecline.disabled = setupAccount.disabled = false;
+    }
+  }
+
+  if (setupProvider) {
+    setupProvider.addEventListener('change', () => renderSetup({ state: 'idle' }));
+    setupPlan.addEventListener('click', () => { void actSetup('plan'); });
+    setupConfirm.addEventListener('click', () => { void actSetup('confirm', true); });
+    setupDecline.addEventListener('click', () => { void actSetup('confirm', false); });
+    setupAccount.addEventListener('click', () => { void actSetup('account', true); });
+  }
   const apiMessages = {
     connected: '公式 API がキーを受け付けました。',
     'setup-required': '設定が必要です。承認済みの API キーをホストで設定してください。',
@@ -260,6 +351,9 @@ function screen(window, document) {
     if (expiresAt && Date.now() >= expiresAt) clearCode();
     if (!panel.hidden) return act('status');
   }, 1500);
+  if (setupProvider) window.setInterval(() => {
+    if (setupRunning) return actSetup('status');
+  }, 1500);
 }
 
 const script = `(${screen.toString()})(window, document);`;
@@ -274,6 +368,8 @@ const style = `
   .official { display: block; text-align: center; border: 1px solid currentColor; border-radius: .25rem; }
   #code { display: block; text-align: center; font: bold 1.6rem ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
   #target, #return-address, .runner-target { overflow-wrap: anywhere; }
+  #setup-details { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #setup-provider { font: inherit; max-width: 100%; }
   .login-command { -webkit-user-select: text; user-select: text; }
   details { margin-block: .85rem; }
   summary { cursor: pointer; }
@@ -290,7 +386,20 @@ const unlockForm = `<form id="unlock" method="post" autocomplete="off" hidden>
   <button type="submit">接続する</button>
 </form>`;
 
-export const page = ({ serveOnly }) => `<!doctype html>
+const setupControls = `<label for="setup-provider">プロバイダー</label>
+    <select id="setup-provider">
+      <option value="codex">Codex</option>
+      <option value="google-antigravity">Antigravity CLI</option>
+      <option value="anthropic">Claude Code</option>
+    </select>
+    <button id="setup-plan" type="button">対象と計画を確認</button>
+    <p id="setup-details" hidden></p>
+    <button id="setup-confirm" type="button" hidden>表示された対象のセットアップに同意する</button>
+    <button id="setup-decline" type="button" hidden>同意しない</button>
+    <button id="setup-account" type="button" hidden>公式ログイン手順の案内を許可する</button>
+    <p id="setup-status" role="status"></p>`;
+
+export const page = ({ serveOnly, setupEnabled }) => `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Codex 認証</title><style>${style}</style></head>
@@ -300,6 +409,10 @@ export const page = ({ serveOnly }) => `<!doctype html>
 ${serveOnly ? '' : unlockForm}
 <section id="panel" hidden>
   <p id="target"></p>
+  <section aria-labelledby="setup-heading">
+    <h2 id="setup-heading">Runner のプロバイダー準備</h2>
+    ${setupEnabled ? setupControls : '<p>このプレビューでは Runner のセットアップを利用できません。</p>'}
+  </section>
   <h2>ChatGPT アカウント</h2>
   <p>コードを発行する前に、Safari アプリで <strong id="return-address"></strong> を開いてください。</p>
   <button id="check" type="button">認証状態を確認</button>

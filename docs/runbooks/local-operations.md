@@ -4,13 +4,15 @@
 
 個人ファイルなしで画面を試す場合は、Node.js 24 で [プロジェクト概要デモ](../../project-overview/README.md) を起動します。
 
-ローカル Hub を起動する場合は、Windows の PowerShell で `node.exe` を実行できるようにします。新規クローンには個人原本と実環境の設定は含まれません。次の前提がそろってから起動します。
+以下の起動・停止は Windows PowerShell でチェックアウトからソース版 Hub と閲覧サーバーを起動する手順です。`node.exe` を実行できるようにします。新規クローンには個人原本と実環境の設定は含まれません。次の前提がそろってから起動します。
 
 - `runtime/data/tasks.json` に本人が管理する既存の原本が利用できる状態にします。原本の配置・更新は本人が明示的に判断し、[タスクの更新手順](task-updates.md)に従います。
 - `runtime/config/tailnet-view.json` に、運用担当者が確認した実環境の設定を用意します。[設定例](../../config/tailnet-view.example.json)は項目の確認に使います。`listenIP` は対象端末に割り当て済みで利用が承認された Tailscale IPv4、`listenPort` は承認済みの閲覧用ポート、`backendPort` は編集サーバーの `4317` です。`4319` は閲覧ポートの例です。
 - 編集用の `4317` と設定した閲覧用ポートが空いていることを確認します。実環境の設定や閲覧経路の承認がそろっていない場合は、運用担当者に確認します。
 
 現行の `scripts/run.ps1` は操作を分岐する前に `runtime/config/tailnet-view.json` を読み込み、JSON として解析します。`start`、`status`、`stop` のすべてにこのファイルが必要です。
+
+Windows x64 の単体実行ファイルを使う場合は `--data` に Hub JSON の絶対パスを指定します。通常の Windows セットアップで作成されるスタートメニューのショートカットは `%LOCALAPPDATA%\Xpotato\data\hub\tasks.json` を指定して起動します。起動前に、操作対象の原本と起動方法を確認してください。[単体実行ファイル](../../scripts/distribution/README.md)・[Windows セットアップと同意](../../scripts/distribution/windows/README.md#インストールと起動)
 
 ## 検証と起動
 
@@ -27,16 +29,26 @@ powershell -NoProfile -File scripts/run.ps1 start
 
 ### プロジェクト概要と閲覧入口
 
-ローカルと Tailnet 閲覧の `/` は、どちらも `/project/` にリダイレクトします。両方の入口で `GET /project/ui-source.json` からタスク名・ID・所属・保存済みの状態を読み取ります。Tailnet はこの完全一致パスと既存の `/api/tasks` を GET・HEAD で中継します。両パスでクエリ付き URL は 404 を返し、管理とローカルの GitHub レビュー API は localhost に限定します。単体デモは専用の架空データを使います。原本の編集は [既存の更新手順](task-updates.md)、端末・作業管理は localhost の `/management` を使います。運用担当者は iPhone でも既存の承認済み閲覧 URL から概要を開けます。
+ローカルと Tailnet 閲覧の `/` は、どちらも `/project/` にリダイレクトします。組み込み概要は `GET /project/ui-source.json` で原本のタスク ID・タイトル・所属プロジェクト・保存済みの業務状態を読み、検索と詳細に表示します。進捗に表示するのは保存済みの業務状態で、Runner の稼働や PR・CI は概要の一覧に未連携です。原本の編集は [タスクの更新手順](task-updates.md) を使います。
+
+Tailnet はこの完全一致パスと既存の `/api/tasks` を GET・HEAD で中継し、両パスでクエリ付き URL を拒否します。既存 ACL は両方に適用されます。概要用の応答は原本のメモや外部 URL を省きますが、閲覧範囲を確認するときは `/api/tasks` の応答も確認してください。端末・作業管理と GitHub のローカルレビューは localhost 限定です。スマホの閲覧は既存の承認済み閲覧 URL を使います。プロバイダー認証は独立した試用段階です。[概要のデータ範囲](../../project-overview/README.md#データの取得先)・[モバイル認証の試用範囲](../roadmap.md#runner-の初回準備とモバイル認証)
+
+以下は回帰確認の手順です。単体デモの画面確認には架空データを使います。
 
 - ルーティングはチェックアウトのルートで `node --test test/tailnet-view.test.mjs project-overview/server.test.mjs` を実行して確認します。
 - 画面の回帰確認は `node project-overview/server.mjs` を起動し、ブラウザーで `http://127.0.0.1:4173/navigation-check.html` を開きます。幅 320・390・960 CSS px などで文字サイズ 100% と 200% を計測します。320 CSS px と、390 CSS px の 200% では画面選択と「移動」を使います。390 CSS px の 100% と 960 CSS px では等幅の4タブが一行に収まります。設定メニューの寸法とフォーカス、JavaScript 無効時の非表示、画面移動後のブラウザーの「戻る」、固定ナビ、横はみ出し、HUB-025 の分岐図を検査し、PASS/FAIL を表示します。
-- Hub の `/project/` でプロジェクト選択の隣にある三本線を開きます。「端末・接続」は同じ接続先の `/management` が HEAD に成功したときに開けます。単体デモや通常の Tailnet 閲覧入口では「利用不可」と表示されます。Tab で「設定メニュー」に移動し、Enter で開くと「閉じる」にフォーカスします。Tab と Shift+Tab で背景の操作項目に移らず、Esc で閉じると三本線にフォーカスが戻ることを確認します。横に背景が見える幅では、背景を押しても閉じられます。
+- Hub の `/project/` でプロジェクト選択の隣にある三本線を開きます。「端末・作業管理」は同じ接続先の `/management` が HEAD に成功したときに開けます。単体デモや通常の Tailnet 閲覧入口では「利用不可」と表示されます。Tab で「設定メニュー」に移動し、Enter で開くと「閉じる」にフォーカスします。Tab と Shift+Tab で背景の操作項目に移らず、Esc で閉じると三本線にフォーカスが戻ることを確認します。横に背景が見える幅では、背景を押しても閉じられます。
 - localhost の Hub では `/project/?view=overview` を開き、登録済みのタスクを選んで詳細の台帳状態を確認します。HUB-025 の依存線、倍率、横移動の確認は架空データを使う単体サーバーで行います。本文をスクロールしてからナビを操作し、現在地とフォーカスが見えることを確認します。
+
+### GitHub のローカルレビュー
+
+実 PR の確認は、運用担当者が 1 リポジトリ限定の読み取り専用 GitHub App と、対象タスクの正式な PR URL を設定し、localhost の Hub から開きます。取得した CI 観測結果と上限内の変更ファイル・差分を確認できます。チェック 0 件、取得不能、取得できた結果を区別し、現在の head の必須 CI やマージ可否は GitHub 側で別途確認します。Hub から GitHub へのレビュー送信・マージは未実装です。[ソース版の設定と差分の取得範囲](../../project-overview/github-live-review.md#hub-に組み込まれたローカルレビュー)
+
+同じリポジトリ限定の読み取りは明示設定した Windows x64 の Hub 実行ファイルでも利用できます。登録 Runner による固定修正には別途設定と明示送出が必要です。実 PR を Windows 実行ファイルから読み取った過去の記録と、登録 Runner の固定修正を合成データで通した試験があります。実 GitHub App・配布版・実 Runner・実モデルを同じ試行で通す受入は未確認です。[Windows 版のレビュー設定](../../scripts/distribution/README.md#windows-版で使えるレビュー機能)・[登録 Runner の合成検証](../../scripts/distribution/runner/README.md)・[実 PR の読み取り記録](../roadmap.md#既存のローカル検証)
 
 ## 稼働確認と停止
 
-localhost のヘッダーにある「端末・作業管理」では、明示的に設定した Runner 実証台帳のコピーを閲覧できます。[端末・作業管理](runner-management.md)
+localhost の「端末・作業管理」では、明示的に設定した Runner 実証台帳のコピーや、端末表示用の設定値を閲覧できます。定期実行を編集する場合は、別途明示設定した定期実行台帳を使います。[端末・作業管理](runner-management.md)・[定期実行の管理](local-runner-schedule.md#localhost-の管理画面)
 
 ```powershell
 powershell -NoProfile -File scripts/run.ps1 status

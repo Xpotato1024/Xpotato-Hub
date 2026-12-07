@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { request } from 'node:http';
+import { join, resolve } from 'node:path';
 import { Duplex } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
+import { createProviderSetupService } from '../local-runner/provider-setup-service.mjs';
 import { authPreview } from './server.mjs';
 
 const origin = 'https://trial.example.ts.net:8443';
@@ -276,6 +279,167 @@ test('provider POST routes require explicit API selection and keep the Serve gua
   assert.deepEqual(calls[0].options.headers, { 'x-goog-api-key': 'fixture-gemini-key' });
   assert.doesNotMatch(result.text, /fixture/);
   assert.equal(f.children.length, 0);
+});
+
+function syntheticRunner() {
+  const identity = {
+    runnerId: 'runner-fixture', endpointId: 'endpoint-fixture', profileId: 'profile-fixture',
+    executionIdentity: 'private-fixture-user', certificateFingerprint: 'private-fixture-certificate',
+    userDataDirectory: resolve('private-fixture-data'), installMode: 'user',
+  };
+  const executablePath = join(identity.userDataDirectory, 'fixture.exe');
+  const runner = {
+    identity, installed: new Set(['anthropic']), grants: [], calls: [],
+    account: 'auth-required', installGate: Promise.resolve(),
+  };
+  runner.grant = (provider, operation = 'provider-setup') => {
+    const { version, digest } = PROVIDER_RELEASE_CATALOG.find(release => release.provider === provider);
+    runner.grants.push({ ...runner.identity, provider, operation, version, digest });
+  };
+  runner.coordinator = {
+    resolve(provider) {
+      runner.calls.push(['inspect', provider]);
+      const bound = { ...runner.identity };
+      const service = createProviderSetupService({
+        readRunnerIdentity: () => Object.keys(bound).every(field => runner.identity[field] === bound[field])
+          ? runner.identity : null,
+        evaluateGrant: scope => runner.grants.some(grant =>
+          Object.entries(scope).every(([field, value]) => grant[field] === value)),
+        async findExistingCli({ provider }) {
+          runner.calls.push(['locate', provider]);
+          return runner.installed.has(provider) ? executablePath : null;
+        },
+        async probeAccount({ provider }) {
+          runner.calls.push(['probe', provider]);
+          return runner.account;
+        },
+      }, () => ({
+        plan: (provider, version) => ({ provider, version }),
+        async install(plan) {
+          runner.calls.push(['install', plan.provider, plan.version]);
+          await runner.installGate;
+          runner.installed.add(plan.provider);
+          return { status: 'installed', executablePath };
+        },
+      }));
+      return { identity: bound, service, cli: runner.installed.has(provider) ? 'installed' : 'missing' };
+    },
+  };
+  return runner;
+}
+
+const setupRoute = (provider, action) => '/api/provider-setup/' + provider + '/' + action;
+
+async function setupState(f, provider, expected) {
+  for (let n = 0; n < 30; n++) {
+    const response = await f.call(setupRoute(provider, 'status'));
+    assert.equal(response.status, 200);
+    if (response.data.state === expected) return response.data;
+    await wait(10);
+  }
+  assert.fail('Provider setup did not reach ' + expected);
+}
+
+test('setup routes are absent by default and guard every configured action', async t => {
+  const disabled = await fixture(t);
+  await disabled.unlock();
+  assert.equal((await disabled.call(setupRoute('codex', 'plan'))).status, 404);
+  assert.match((await disabled.call('/', { method: 'GET' })).text, /セットアップを利用できません/);
+
+  const runner = syntheticRunner();
+  const f = await fixture(t, { providerSetup: runner.coordinator });
+  for (const action of ['plan', 'confirm', 'status', 'account']) {
+    const path = setupRoute('codex', action);
+    assert.equal((await f.call(path)).status, 401);
+  }
+  await f.unlock();
+  for (const action of ['plan', 'confirm', 'status', 'account']) {
+    const path = setupRoute('codex', action);
+    for (const headers of [
+      { Origin: 'https://other.ts.net' }, { Origin: undefined }, { Origin: [origin, origin] },
+      { 'Tailscale-User-Login': 'other' }, { 'Tailscale-Funnel-Request': '?1' },
+    ]) assert.equal((await f.call(path, { headers })).status, 403);
+    assert.equal((await f.call(path, { method: 'GET' })).status, 404);
+  }
+  for (const provider of ['__proto__', 'other', 'gemini', 'codex%2f..']) {
+    assert.equal((await f.call(setupRoute(provider, 'plan'))).status, 404);
+  }
+  assert.equal((await f.call(setupRoute('codex', 'plan') + '?runner=other')).status, 404);
+  assert.equal((await f.call(setupRoute('codex', 'plan'), { body: { role: 'owner' } })).status, 400);
+  assert.deepEqual(runner.calls, []);
+});
+
+test('synthetic Runner setup over HTTP binds consent to one plan and keeps account consent separate', async t => {
+  const runner = syntheticRunner();
+  const install = Promise.withResolvers();
+  runner.installGate = install.promise;
+  t.after(() => install.resolve());
+  const f = await fixture(t, { providerSetup: runner.coordinator, mode: 'serve-only', key: undefined });
+  const provider = 'codex';
+  const route = action => setupRoute(provider, action);
+  const plan = await f.call(route('plan'));
+  const release = PROVIDER_RELEASE_CATALOG.find(release => release.provider === provider);
+  assert.deepEqual(plan.data.plan, {
+    runnerId: 'runner-fixture', endpointId: 'endpoint-fixture', profileId: 'profile-fixture',
+    provider, version: release.version, platform: release.platform, arch: release.arch, origin: release.origin,
+    size: release.size, installMode: 'user', algorithm: release.algorithm, digest: release.digest, cli: 'missing',
+  });
+  assert.doesNotMatch(plan.text, /private-fixture|fixture.exe|official-account-flow/);
+  assert.equal((await f.call(route('status'))).data.token, undefined);
+  const answer = { token: plan.data.token, consent: true };
+  assert.equal((await f.call(route('confirm'), { body: { ...answer, role: 'owner' } })).status, 400);
+  assert.equal((await f.call(setupRoute('anthropic', 'confirm'), { body: answer })).status, 409);
+  assert.equal((await f.call(route('account'), { body: answer })).status, 409);
+  assert.equal((await f.call(route('confirm'), { body: { ...answer, consent: false } })).data.state, 'declined');
+  assert.equal((await f.call(route('confirm'), { body: answer })).status, 409);
+  assert.deepEqual(runner.calls, [['inspect', provider]]);
+
+  async function confirm() {
+    const { data } = await f.call(route('plan'));
+    const body = { token: data.token, consent: true };
+    assert.equal((await f.call(route('confirm'), { body })).status, 202);
+    assert.equal((await f.call(route('confirm'), { body })).status, 409);
+  }
+
+  await confirm();
+  await setupState(f, provider, 'setup-denied');
+  assert.ok(runner.calls.every(([action]) => action === 'inspect'));
+  runner.grant(provider);
+  await confirm();
+  await setupState(f, provider, 'running');
+  assert.equal((await f.call(setupRoute('anthropic', 'plan'))).data.state, 'setup-busy');
+  install.resolve();
+  const ready = await setupState(f, provider, 'account-consent-required');
+  assert.equal(ready.cli, 'installed');
+  assert.equal(ready.flow, undefined);
+  const accountAnswer = { token: ready.token, consent: true };
+  assert.equal((await f.call(route('account'), { body: accountAnswer })).status, 202);
+  await setupState(f, provider, 'setup-denied');
+
+  runner.grant(provider, 'provider-account-consent');
+  await confirm();
+  const reused = await setupState(f, provider, 'account-consent-required');
+  assert.equal(reused.cli, 'reused');
+  assert.equal((await f.call(route('account'), { body: { token: reused.token, consent: true } })).status, 202);
+  const official = await setupState(f, provider, 'official-account-flow');
+  assert.equal(official.flow, 'codex-chatgpt-device-code');
+  assert.equal(official.token, undefined);
+  assert.deepEqual(runner.calls.filter(([action]) => action === 'install'), [['install', provider, release.version]]);
+  assert.equal(f.children.length, 0);
+});
+
+test('consent for an old Runner is denied even when its replacement has a grant', async t => {
+  const runner = syntheticRunner();
+  const f = await fixture(t, { providerSetup: runner.coordinator });
+  await f.unlock();
+  const provider = 'anthropic';
+  const { data } = await f.call(setupRoute(provider, 'plan'));
+  assert.equal(data.plan.cli, 'installed');
+  runner.identity = { ...runner.identity, certificateFingerprint: 'replacement-certificate' };
+  runner.grant(provider);
+  assert.equal((await f.call(setupRoute(provider, 'confirm'), { body: { token: data.token, consent: true } })).status, 202);
+  await setupState(f, provider, 'setup-denied');
+  assert.deepEqual(runner.calls, [['inspect', provider]]);
 });
 
 test('bootstrap locks after five failures and expires without spawning a child', async t => {
@@ -588,6 +752,43 @@ async function mobilePage(f) {
   }
   return { html, elements, handlers, timers, document, window, selection, until, requests };
 }
+
+test('setup screen waits for a plan, then for separate setup and login clicks', async t => {
+  const runner = syntheticRunner();
+  const provider = 'anthropic';
+  runner.grant(provider);
+  runner.grant(provider, 'provider-account-consent');
+  const f = await fixture(t, { providerSetup: runner.coordinator, mode: 'serve-only', key: undefined });
+  const { elements, handlers, timers, until, requests } = await mobilePage(f);
+  await until(() => !elements.get('panel').hidden);
+  assert.deepEqual(runner.calls, []);
+  elements.get('setup-provider').value = provider;
+  handlers.get('setup-provider:change')();
+  assert.equal(elements.get('setup-confirm').hidden, true);
+  handlers.get('setup-plan:click')();
+  await until(() => !elements.get('setup-confirm').hidden);
+  assert.match(elements.get('setup-details').textContent, /runner-fixture.*endpoint-fixture.*profile-fixture/);
+  assert.match(elements.get('setup-details').textContent, /利用可能な既存版あり/);
+  assert.equal(elements.get('setup-account').hidden, true);
+
+  handlers.get('setup-decline:click')();
+  await until(() => elements.get('setup-status').textContent.includes('見送りました'));
+  assert.deepEqual(runner.calls, [['inspect', provider]]);
+  handlers.get('setup-plan:click')();
+  await until(() => !elements.get('setup-confirm').hidden);
+  handlers.get('setup-confirm:click')();
+  await until(() => elements.get('setup-status').textContent.includes('処理中'));
+  await timers[1]();
+  assert.equal(elements.get('setup-account').hidden, false);
+  assert.ok(!requests.includes(setupRoute(provider, 'account')));
+
+  handlers.get('setup-account:click')();
+  await until(() => elements.get('setup-status').textContent.includes('処理中'));
+  await timers[1]();
+  assert.match(elements.get('setup-status').textContent, /本人が公式 Claude Code/);
+  assert.equal(elements.get('setup-account').hidden, true);
+  assert.equal(f.children.length, 0);
+});
 
 test('provider controls show account setup first and opt in to API checks by click', async t => {
   let probeState;
