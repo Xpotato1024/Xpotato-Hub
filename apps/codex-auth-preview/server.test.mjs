@@ -293,14 +293,19 @@ test('the owner session deadline cancels an active challenge and prevents furthe
   const f = await fixture(t, { sessionMs: 1200 });
   await f.unlock();
   assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  const ui = await mobilePage(f);
+  await ui.until(() => ui.elements.get('code').textContent === code);
   const child = f.children[0];
   await once(child, 'close');
+  await ui.timers[0]();
   assert.equal((await f.call('/api/status')).status, 401);
+  assert.equal(ui.elements.get('code').textContent, '');
+  assert.equal(ui.elements.get('challenge').hidden, true);
+  assert.equal(ui.elements.get('panel').hidden, true);
   assert.deepEqual(f.messages.at(-1), { method: 'account/login/cancel', params: { loginId: id } });
 });
 
-test('mobile page checks, manually starts and cancels against the same HTTP routes', async t => {
-  const f = await fixture(t);
+async function mobilePage(f) {
   const html = await f.call('/', { method: 'GET' });
   assert.equal(html.status, 200);
   assert.match(html.text, /<meta name="viewport"/);
@@ -309,16 +314,43 @@ test('mobile page checks, manually starts and cancels against the same HTTP rout
   const elements = new Map();
   const handlers = new Map();
   const timers = [];
-  const document = { getElementById: name => {
-    if (!elements.has(name)) elements.set(name, {
-      hidden: true, textContent: '', value: '',
-      addEventListener: (event, fn) => handlers.set(name + ':' + event, fn),
-    });
-    return elements.get(name);
-  } };
+  const selection = {
+    range: null,
+    removeAllRanges() { this.range = null; },
+    addRange(range) { this.range = range; },
+  };
+  const document = {
+    activeElement: null,
+    createRange: () => ({
+      selectNodeContents(node) { this.textNode = node.firstChild; },
+    }),
+    getElementById(name) {
+      if (elements.has(name)) return elements.get(name);
+      let hidden = true;
+      const node = {
+        firstChild: null, value: '', visibilityWrites: 0,
+        get hidden() { return hidden; },
+        set hidden(value) {
+          this.visibilityWrites++;
+          hidden = value;
+        },
+        get textContent() { return this.firstChild?.text ?? ''; },
+        set textContent(text) {
+          // Reassigning textContent replaces the selected text node, even for equal text.
+          if (this.firstChild && selection.range?.textNode === this.firstChild) selection.removeAllRanges();
+          this.firstChild = text ? { text } : null;
+        },
+        addEventListener: (event, fn) => handlers.set(name + ':' + event, fn),
+      };
+      elements.set(name, node);
+      return node;
+    },
+  };
   const window = {
     addEventListener: (event, fn) => handlers.set(event, fn),
     setInterval: fn => { timers.push(fn); },
+    navigator: {},
+    getSelection: () => selection,
     async fetch(url, options) {
       const response = await f.call(url, { body: options.body ? JSON.parse(options.body) : undefined });
       return { status: response.status, json: async () => response.data };
@@ -331,6 +363,12 @@ test('mobile page checks, manually starts and cancels against the same HTTP rout
     while (!condition() && Date.now() < deadline) await wait(15);
     assert.ok(condition());
   }
+  return { html, elements, handlers, timers, document, window, selection, until };
+}
+
+test('mobile page checks, manually starts and cancels against the same HTTP routes', async t => {
+  const f = await fixture(t);
+  const { elements, handlers, timers, until } = await mobilePage(f);
   await until(() => !elements.get('unlock').hidden);
   assert.equal(f.children.length, 0);
   elements.get('key').value = key;
@@ -347,4 +385,74 @@ test('mobile page checks, manually starts and cancels against the same HTTP rout
   assert.equal(elements.get('code').textContent, '');
   handlers.get('pagehide')();
   assert.equal(timers.length, 1);
+});
+
+test('mobile page keeps selection and copy focus across polls, then clears the completed challenge', async t => {
+  const f = await fixture(t);
+  await f.unlock();
+  assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  const { html, elements, handlers, timers, document, window, selection, until } = await mobilePage(f);
+  assert.match(html.text, /<code id="code" tabindex="0"><\/code>/);
+  assert.match(html.text, /<button id="copy" type="button">コピー<\/button>/);
+  const codeElement = elements.get('code');
+  const button = elements.get('copy');
+  const result = elements.get('copy-result');
+  const challenge = elements.get('challenge');
+  await until(() => codeElement.textContent === code);
+  const visibilityWrites = challenge.visibilityWrites;
+  const poll = timers[0];
+  const click = handlers.get('copy:click');
+  const textNode = codeElement.firstChild;
+  const range = document.createRange();
+  range.selectNodeContents(codeElement);
+  selection.addRange(range);
+  document.activeElement = button;
+
+  const writes = [];
+  let settle;
+  window.navigator.clipboard = {
+    writeText(value) {
+      writes.push(value);
+      return new Promise(resolve => { settle = resolve; });
+    },
+  };
+  const copying = click();
+  assert.deepEqual(writes, [code]); // Called before the click handler yields.
+  for (let i = 0; i < 3; i++) {
+    await poll();
+    assert.equal(codeElement.firstChild, textNode);
+    assert.equal(selection.range, range);
+    assert.equal(document.activeElement, button);
+    assert.equal(challenge.hidden, false);
+    assert.equal(challenge.visibilityWrites, visibilityWrites);
+    assert.equal(result.textContent, '');
+  }
+  settle();
+  await copying;
+  assert.match(result.textContent, /コピーしました/);
+
+  for (const clipboard of [undefined, { writeText: async () => { throw new Error('denied'); } }]) {
+    window.navigator.clipboard = clipboard;
+    selection.removeAllRanges();
+    await click();
+    assert.match(result.textContent, /選択してコピー/);
+    const fallbackRange = selection.range;
+    assert.equal(fallbackRange.textNode, textNode);
+    await poll();
+    assert.equal(selection.range, fallbackRange);
+    assert.equal(document.activeElement, button);
+  }
+
+  window.navigator.clipboard = { writeText: () => new Promise(resolve => { settle = resolve; }) };
+  const pending = click();
+  f.notify({ loginId: id, success: true }, signedIn);
+  await f.state('auth-recognized');
+  await poll();
+  assert.match(elements.get('status').textContent, /認証を確認しました/);
+  assert.equal(codeElement.textContent, '');
+  assert.equal(selection.range, null);
+  assert.equal(challenge.hidden, true);
+  settle();
+  await pending;
+  assert.equal(result.textContent, '');
 });
