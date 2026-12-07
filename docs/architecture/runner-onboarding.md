@@ -26,22 +26,34 @@ LLM-01 に実際に導入された Codex App Server のスキーマに `chatgptD
 
 アカウント経路のあるプロバイダーは `account` を既定にします。試用画面ではモードを先に確定して、選んだ方式の確認だけを実行します。アカウントの認証状態を確認できない場合も選択を維持します。API キーの有無による自動切替や、従量課金経路への自動移行は行いません。
 
+Claude と Gemini は承認済みの対象 Runner と同じ実行環境（OS ユーザーとプロファイル、または専用 VM）で有効なログインを再利用します。作業ディレクトリを分けるだけなら再ログインは不要です。通常利用の Windows ユーザーから専用ユーザーや VM への資格情報のコピーは禁止です。未ログイン・期限切れが確認できた場合、または本人が明示的に別のアカウントを選んだ場合だけ、同じ承認済み実行環境で公式ログインを案内します。照会失敗や判定不能は未確認として扱い、端末で状態を確認します。
+
 | 対象 | 既定の方式 | 試用画面での対応 |
 | --- | --- | --- |
 | ローカル Runner の Codex | `account/codex` | App Server の公式デバイスコード経路で ChatGPT 認証を確認します。明示選択の `api/openai-api` は方針だけを定義し、キー入力や認証ルートは未実装です。ホスト型デプロイメントの認証・権限は個別に確認します。 |
-| Gemini | `account/google-antigravity` | 本人が公式 `agy` でログインし、所有者の操作で試用画面からクォータ照会を行えます。明示選択の `api/gemini-api` は、公式 API のモデル一覧でキーを確認します。[Google Antigravity の認証](https://antigravity.google/docs/install/) · [Gemini API のモデル一覧](https://aistudio.google.com/api-reference/models/list-models) |
-| Claude | `account/anthropic` | 本人が Hub の外で公式 Claude Code の認証フローを使います。Hub は Claude の OAuth を組み込まず、アカウント資格情報を取得・中継しません。明示選択の `api/anthropic-api` は、公式 API のモデル一覧でキーを確認します。[Anthropic の認証・資格情報の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) · [Claude API のモデル一覧](https://platform.claude.com/docs/en/api/models/list) |
+| Gemini | `account/google-antigravity` | 対象 Runner を表示し、所有者の操作で先にクォータ照会を行えます。ログインが必要なときは `agy acp --login` を案内します。明示選択の `api/gemini-api` は、公式 API のモデル一覧でキーを確認します。[Antigravity CLI の ACP 手順](https://antigravity.google/docs/cli/acp/) · [Gemini API のモデル一覧](https://aistudio.google.com/api-reference/models/list-models) |
+| Claude | `account/anthropic` | 対象 Runner を表示し、本人が端末内で `claude auth status` を確認します。出力は端末内に留めます。ログインが必要なときは `claude auth login` を案内します。Hub 上のログイン状態とサブスクリプションは未確認です。明示選択の `api/anthropic-api` は、公式 API のモデル一覧でキーを確認します。[Claude Code CLI リファレンス](https://code.claude.com/docs/en/cli-reference) · [Anthropic の認証・資格情報の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) · [Claude API のモデル一覧](https://platform.claude.com/docs/en/api/models/list) |
 | DeepSeek | `api/deepseek-api` | API を既定にできる方針だけを定義しています。試用画面に操作や API 通信の実装はありません。[DeepSeek API の認証](https://api-docs.deepseek.com/api/deepseek-api/) |
 
 Gemini の個人向けアカウント経路は Antigravity を使います。所有者が明示的に確認した場合だけ、試用画面はホストで固定した実行ファイルを SHA-512 で検証し、非対話の `agy usage --json` を呼びます。公式 v1.5.25 の未ログイン環境では、ログインを開始せずに拒否されることを確認済みです。Google の公式仕様では、この照会は Gemini API キー認証で利用できません。終了コードが 0 でエラー出力がなく、JSON 1 件にクォータ照会の結果、有効なクォータ枠、モデルのターン数とトークン数がともに 0 であることを確認できた場合だけ、Google アカウントを確認済みと表示します。クォータの形式が一致しない応答は未確認として扱い、クォータ値と CLI の生出力は返しません。この状態は認証確認の表示にだけ使います。[個人向け Gemini CLI の提供終了](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals) · [Antigravity CLI のクォータ照会](https://antigravity.google/docs/cli/commands/usage/)
 
 アカウントの認証情報は公式のクライアントが管理します。Hub は認証ストアを読み取らず、認証ファイルやトークンを移しません。API キーの確認には、利用者が実行環境で対象アダプター向けに設定したキーを、その方式を選んだリクエストでだけ供給します。Hub の認証画面、台帳、モバイル経路でキーを預かりません。
 
+Gemini の公式ログインが必要な場合は、本人が対象 Runner の同じ承認済み実行環境の端末で `agy acp --login` を実行します。公式ブラウザー画面で認証し、確認コードは同じ CLI の端末に手入力します。Hub はコードを受け取らず、OAuth を中継しません。Windows 版の実ファイルで `agy --version` が `1.5.25` を返し、`agy acp --help` に対話的な Google ログイン後に終了する `--login` があることを確認しました。
+
 ### LLM-01 の Gemini アカウント実行
 
-LLM-01 では、監督下の試行で公式 Windows 版 Antigravity CLI v1.5.25 の SHA-512 を照合しました。空の作業ディレクトリと空のプロファイル用ディレクトリを使い、API キーを渡さずに、公式 CLI が OS 内の既存のアカウント認証を利用できました。固定の合成加算を 1 回実行し、ストリームは `SUCCESS`、1 ターン、応答 `42` を返しました。ツールイベントと標準エラー出力は観測されませんでした。承認済みの Runner 証明書でループバック mTLS 経由の割当と結果受領を行い、SQLite の再オープン後に `42` が残り、Runner の送信待ちが空であることを確認しました。
+LLM-01 では、監督下の試行で公式 Windows 版 Antigravity CLI v1.5.25 の SHA-512 を照合しました。空の作業ディレクトリと空のプロファイル用ディレクトリで CLI のファイルの範囲を限定し、API キーを渡さずに、同じ Windows ユーザーの既存のキーチェーン認証を再利用しました。専用 OS ユーザーや VM での独立した初回ログインは未確認です。固定の合成加算を 1 回実行し、ストリームは `SUCCESS`、1 ターン、応答 `42` を返しました。ツールイベントと標準エラー出力は観測されませんでした。承認済みの Runner 証明書でループバック mTLS 経由の割当と結果受領を行い、SQLite の再オープン後に `42` が残り、Runner の送信待ちが空であることを確認しました。
 
 本番の実行経路は保留です。固定呼び出しと設定で、全ツール、フック、外部アクセスが実行前に遮断されることを対象版で確認する必要があります。ヘッドレス実行は権限拒否後も終了コード 0 を返す場合があり、CLI はグローバルやプラグインのフックを読み込めます。クォータ照会は認証状態の表示専用で、実行には別途 Runner への承認が必要です。[ヘッドレス実行の権限](https://antigravity.google/docs/cli/headless/#permissions-in-headless-mode) · [CLI のフック読み込み](https://antigravity.google/docs/hooks/#managing-hooks-in-antigravity-cli)
+
+#### 認証と実行の受入チェック
+
+- [ ] **独立した初回認証**。専用 OS ユーザーまたは専用 VM で、認証情報を持ち込まず、既存アカウントでログイン済みのブラウザープロファイルも使わずに始める。同じ Runner でログイン前のクォータ照会が認証要求を返し、本人による公式ログイン後に Google アカウントのクォータを返すことを確認する。記録は対象、版、照会結果の状態だけに限る。
+- [ ] **同じ OS プロファイルの再利用**。作業用ディレクトリと CLI 設定用ディレクトリを分けた場合も、同じ Windows ユーザーでの成功は既存アカウントの再利用として記録する。独立した初回認証のチェックは未完了のまま扱う。
+- [ ] **認証方式の固定**。Google アカウント認証が未確認または失敗なら起動を拒否する。承認したプロバイダーと認証方式を保持し、別のプロバイダーや API キー、従量課金経路へ自動で切り替わらないことを確認する。
+- [ ] **起動直前の承認照合**。登録済み Runner ID と証明書、端末、OS ユーザーまたは VM、作業プロファイル、実行ファイルの版とダイジェスト、対象リビジョン、作業範囲、ツール・フック・接続先の許可を割当の承認と照合する。欠落・不一致・失効時は CLI 起動が 0 回であることを確認する。
+- [ ] **次の実行制限試験**。承認済みの専用試験 Runner で、許可作業領域の外に架空の文字列だけを入れたファイルを置く。固定した試験入力で、CLI 組み込みのファイル読み取り操作によるアクセスを 1 回だけ要求する。権限拒否を観測し、ファイル内容が応答・結果台帳に出ず、許可外の読み取りや書き込み、シェル起動が起きないことを確認する。実データや任意のシェルコマンドは使わない。終了コードが 0 でも、拒否の証拠がない試行は未確認として扱う。この試験で確認できるのは対象のファイル操作までで、フック・プラグイン・他のツール・外部接続はそれぞれ実行前の制限を確認する。
 
 プロトコル試験では既存の合成加算プロファイルを使い、起動箇所で固定のヘッドレス JSON 応答を返します。登録承認、開始前の結果拒否、mTLS 経由の結果送信、受領応答が失われたときの再送を検証します。登録済みの一時領域を `HUB_PILOT_TEST_ROOT` に渡すと、Hub と Runner の SQLite を開き直しても同じ受領応答が返り、再実行しないことを検証します。
 

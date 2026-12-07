@@ -7,6 +7,7 @@ function screen(window, document) {
   const key = element('key');
   const panel = element('panel');
   const target = element('target');
+  const providerTargets = [element('claude-target'), element('gemini-target')];
   const returnAddress = element('return-address');
   returnAddress.textContent = window.location.origin + '/';
   const code = element('code');
@@ -60,6 +61,9 @@ function screen(window, document) {
 
   function render(data) {
     if (target.textContent !== data.target) target.textContent = data.target;
+    for (const providerTarget of providerTargets) {
+      if (providerTarget.textContent !== data.target) providerTarget.textContent = data.target;
+    }
     const message = messages[data.state] ?? messages.unavailable;
     if (status.textContent !== message) status.textContent = message;
     if (form && !form.hidden) form.hidden = true;
@@ -152,24 +156,19 @@ function screen(window, document) {
     unavailable: 'API キーを確認できません。もう一度お試しください。',
   };
 
-  const accountMessages = {
-    claude: {
-      unavailable: 'Claude アカウントの認証は、ホストの公式 Claude Code で行ってください。',
-    },
-    gemini: {
-      'setup-required': 'ホストで確認用の Google Antigravity CLI の設定が必要です。',
-      'auth-required': 'ホストの Google Antigravity CLI で Google アカウントにログインしてください。',
-      'account-verified': 'クォータ照会で Google アカウントの認証を確認しました。',
-      'account-response-unverified': 'クォータ照会は終了しました。Google アカウントの認証は未確認です。',
-      unavailable: 'Google Antigravity の認証状態を確認できません。',
-    },
+  const geminiAccountMessages = {
+    'setup-required': 'ホストで確認用 CLI の設定が必要です。ログイン状態は未確認です。',
+    'auth-required': 'CLI がログインの必要を報告しました。対象 Runner の同じ実行環境でログインしてください。',
+    'account-verified': 'クォータ照会で Google アカウントの認証を確認しました。独立したログインと実行権限は未確認です。',
+    'account-response-unverified': 'クォータ照会は終了しました。Google アカウントの認証は未確認です。',
+    unavailable: 'Google Antigravity の認証状態を確認できません。',
   };
 
-  for (const [name, mode] of [['claude', 'account'], ['gemini', 'account'], ['claude', 'api'], ['gemini', 'api']]) {
+  for (const [name, mode] of [['gemini', 'account'], ['claude', 'api'], ['gemini', 'api']]) {
     const button = element(name + '-' + mode + '-check');
     const result = element(name + '-' + mode + '-result');
     const route = 'providers/' + name + (mode === 'api' ? '/api' : '');
-    const messages = mode === 'api' ? apiMessages : accountMessages[name];
+    const messages = mode === 'api' ? apiMessages : geminiAccountMessages;
     const unavailable = mode === 'api' ? apiMessages.unavailable : '認証状態を取得できません。';
     button.addEventListener('click', async () => {
       if (hidden || panel.hidden || button.disabled) return;
@@ -187,6 +186,24 @@ function screen(window, document) {
       } finally {
         button.disabled = false;
       }
+    });
+  }
+
+  for (const provider of ['claude', 'gemini']) {
+    const command = element(provider + '-login-command');
+    const button = element(provider + '-login-copy');
+    const result = element(provider + '-login-copy-result');
+    button.addEventListener('click', async () => {
+      if (hidden || panel.hidden) return;
+      const revision = accessRevision;
+      let message;
+      try {
+        await window.navigator.clipboard.writeText(command.textContent);
+        message = 'コマンドをコピーしました。';
+      } catch {
+        message = 'コマンドを選択してコピーしてください。';
+      }
+      if (!hidden && !panel.hidden && revision === accessRevision) result.textContent = message;
     });
   }
 
@@ -256,7 +273,8 @@ const style = `
   input, button { width: 100%; margin: .35rem 0; }
   .official { display: block; text-align: center; border: 1px solid currentColor; border-radius: .25rem; }
   #code { display: block; text-align: center; font: bold 1.6rem ui-monospace, monospace; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
-  #target, #return-address { overflow-wrap: anywhere; }
+  #target, #return-address, .runner-target { overflow-wrap: anywhere; }
+  .login-command { -webkit-user-select: text; user-select: text; }
   details { margin-block: .85rem; }
   summary { cursor: pointer; }
 `;
@@ -298,13 +316,21 @@ ${serveOnly ? '' : unlockForm}
       : '入力後は Safari で接続キーを入力した試用タブに戻ってください。'}</p>
   </div>
   <button id="cancel" type="button" hidden>取り消す</button>
+  <p>Claude と Gemini は、承認済みの対象 Runner と同じ実行環境（OS ユーザーとプロファイル、または専用 VM）で有効なログインを再利用します。作業ディレクトリを分けるだけなら再ログインは不要です。普段使う Windows ユーザーの資格情報を専用ユーザーや VM にコピーしないでください。</p>
   <section aria-labelledby="claude-heading">
     <h2 id="claude-heading">Claude</h2>
     <h3>Claude アカウント</h3>
-    <p>ホストの公式 Claude Code を使い、本人が Hub の外でログインします。</p>
-    <a class="official" href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener noreferrer">Claude Code の公式手順を開く</a>
-    <button id="claude-account-check" type="button">Claude アカウント確認の対応状況</button>
-    <p id="claude-account-result" role="status"></p>
+    <p>対象 Runner <strong class="runner-target" id="claude-target"></strong></p>
+    <p>まず対象 Runner の承認済み実行環境で <code>claude auth status</code> を実行し、Claude アカウントの状態を端末内で確認してください。出力は Hub に送らないでください。</p>
+    <details>
+      <summary>未ログイン・期限切れを確認した場合、または別のアカウントを選ぶ場合</summary>
+      <p>対象 Runner の同じ実行環境で、本人が公式 Claude Code を使ってログインしてください。</p>
+      <p><code class="login-command" id="claude-login-command">claude auth login</code></p>
+      <button id="claude-login-copy" type="button">Claude のログインコマンドをコピー</button>
+      <p id="claude-login-copy-result" role="status"></p>
+    </details>
+    <a class="official" href="https://code.claude.com/docs/en/cli-reference" target="_blank" rel="noopener noreferrer">Claude Code の公式 CLI リファレンスを開く</a>
+    <p>ログイン状態とサブスクリプションは Hub では未確認です。確認できない場合は、未ログインと判断せず、端末で状態を確認してください。</p>
     <details>
       <summary>API キーで接続確認（任意）</summary>
       <p>ボタンを押すと、ホストで設定済みのキーを使い、Anthropic の公式 API にモデル一覧を問い合わせます。</p>
@@ -316,10 +342,20 @@ ${serveOnly ? '' : unlockForm}
   <section aria-labelledby="gemini-heading">
     <h2 id="gemini-heading">Gemini</h2>
     <h3>Google アカウント</h3>
-    <p>ホストの Google Antigravity CLI（<code>agy</code>）で本人がログインします。認証状態の確認には、ホストでの CLI 設定が必要です。</p>
-    <a class="official" href="https://antigravity.google/docs/install/" target="_blank" rel="noopener noreferrer">Google Antigravity の公式認証手順を開く</a>
+    <p>対象 Runner <strong class="runner-target" id="gemini-target"></strong></p>
+    <p>対象 Runner と同じ承認済み実行環境で照会が設定されていれば、まずクォータ照会で既存の認証を確認できます。照会できない場合や結果が不明な場合は、未ログインと判断せず、対象 Runner で状態を確認してください。</p>
     <button id="gemini-account-check" type="button">Google アカウントの認証状態を確認</button>
     <p id="gemini-account-result" role="status"></p>
+    <details>
+      <summary>未ログイン・期限切れを確認した場合、または別のアカウントを選ぶ場合</summary>
+      <p>対象 Runner の同じ承認済み実行環境で公式 Antigravity CLI を使います。</p>
+      <p><code class="login-command" id="gemini-login-command">agy acp --login</code></p>
+      <button id="gemini-login-copy" type="button">Gemini のログインコマンドをコピー</button>
+      <p id="gemini-login-copy-result" role="status"></p>
+      <p>本人が公式のブラウザー画面で認証し、確認コードをコマンドを実行した端末に入力してください。資格情報、トークン、確認コードは Hub に入力しないでください。</p>
+    </details>
+    <a class="official" href="https://antigravity.google/docs/cli/acp/" target="_blank" rel="noopener noreferrer">Google Antigravity の公式 ACP 手順を開く</a>
+    <p>以前の試行では作業用ディレクトリを分け、同じ Windows ユーザーの資格情報を再利用しました。独立したログインは未確認です。</p>
     <details>
       <summary>API キーで接続確認（任意）</summary>
       <p>ボタンを押すと、ホストで設定済みのキーを使い、Google の公式 API にモデル一覧を問い合わせます。</p>

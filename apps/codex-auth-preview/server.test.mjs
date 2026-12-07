@@ -546,8 +546,9 @@ async function mobilePage(f) {
       const tag = html.text.match(new RegExp('<[^<>]+ id="' + name + '"[^<>]*>'))?.[0];
       if (!tag) return null;
       let hidden = /\bhidden\b/.test(tag);
+      const initialText = html.text.slice(html.text.indexOf(tag) + tag.length).match(/^[^<]+/)?.[0];
       const node = {
-        firstChild: null, value: '', visibilityWrites: 0,
+        firstChild: initialText ? { text: initialText } : null, value: '', visibilityWrites: 0,
         removeAttribute(name) { if (name === 'datetime') delete this.dateTime; },
         get hidden() { return hidden; },
         set hidden(value) {
@@ -606,18 +607,47 @@ test('provider controls show account setup first and opt in to API checks by cli
   await mobile.until(() => !mobile.elements.get('panel').hidden);
   assert.deepEqual(mobile.requests, ['/api/status']);
   assert.equal(antigravityCheck.mock.callCount(), 0);
-  assert.match(mobile.html.text, /href="https:\/\/antigravity\.google\/docs\/install\/"/);
+  assert.doesNotMatch(mobile.html.text, /<(?:form|input|textarea)\b/);
+  assert.match(mobile.html.text, /ログイン状態とサブスクリプションは Hub では未確認/);
+  assert.match(mobile.html.text, /作業ディレクトリを分けるだけなら再ログインは不要です/);
+  assert.match(mobile.html.text, /普段使う Windows ユーザーの資格情報を専用ユーザーや VM にコピーしない/);
+  assert.match(mobile.html.text, /結果が不明な場合は、未ログインと判断せず/);
+  assert.match(mobile.html.text, /<code>claude auth status<\/code>.*出力は Hub に送らない/);
+  assert.ok(mobile.html.text.indexOf('<code>claude auth status</code>') <
+    mobile.html.text.indexOf('id="claude-login-command"'));
+  assert.ok(mobile.html.text.indexOf('id="gemini-account-check"') <
+    mobile.html.text.indexOf('id="gemini-login-command"'));
+  assert.equal([...mobile.html.text.matchAll(/<details>\s*<summary>未ログイン・期限切れを確認した場合、または別のアカウントを選ぶ場合<\/summary>/g)].length, 2);
+  assert.match(mobile.html.text, /同じ Windows ユーザーの資格情報を再利用しました。独立したログインは未確認/);
+  assert.match(mobile.html.text, /確認コードをコマンドを実行した端末に入力/);
+  assert.match(mobile.html.text, /href="https:\/\/code\.claude\.com\/docs\/en\/cli-reference"/);
+  assert.match(mobile.html.text, /href="https:\/\/antigravity\.google\/docs\/cli\/acp\/"/);
+  const writeText = t.mock.fn(async () => {});
+  mobile.window.navigator.clipboard = { writeText };
+  for (const [provider, command] of [['claude', 'claude auth login'], ['gemini', 'agy acp --login']]) {
+    assert.equal(mobile.elements.get(provider + '-target').textContent, target);
+    assert.equal(mobile.elements.get(provider + '-login-command').textContent, command);
+    await mobile.handlers.get(provider + '-login-copy:click')();
+    assert.deepEqual([...writeText.mock.calls.at(-1).arguments], [command]);
+    assert.equal(mobile.elements.get(provider + '-login-copy-result').textContent, 'コマンドをコピーしました。');
+  }
+  assert.deepEqual(mobile.requests, ['/api/status']);
+  assert.equal(writeText.mock.callCount(), 2);
+  mobile.window.navigator.clipboard = { async writeText() { throw new Error('clipboard unavailable'); } };
+  await mobile.handlers.get('claude-login-copy:click')();
+  assert.match(mobile.elements.get('claude-login-copy-result').textContent, /選択してコピー/);
+  assert.deepEqual(mobile.requests, ['/api/status']);
   for (const provider of ['claude', 'gemini']) {
-    assert.ok(mobile.html.text.indexOf(`id="${provider}-account-check"`) <
+    assert.ok(mobile.html.text.indexOf(`id="${provider}-login-command"`) <
       mobile.html.text.indexOf(`id="${provider}-api-check"`));
     await mobile.handlers.get(provider + '-api-check:click')();
     assert.match(mobile.elements.get(provider + '-api-result').textContent, /設定が必要/);
     assert.equal(mobile.requests.at(-1), '/api/providers/' + provider + '/api');
   }
   const cases = [
-    ['setup-required', /CLI の設定が必要/],
+    ['setup-required', /CLI の設定が必要です。ログイン状態は未確認/],
     ['auth-required', /ログインしてください/],
-    ['account-verified', /クォータ照会で Google アカウントの認証を確認しました/],
+    ['account-verified', /クォータ照会で Google アカウントの認証を確認しました。独立したログインと実行権限は未確認/],
     ['account-response-unverified', /認証は未確認/],
     ['unavailable', /認証状態を確認できません/],
   ];

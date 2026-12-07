@@ -61,7 +61,14 @@ try {
 
 ## プロバイダーの認証方式
 
-Codex は ChatGPT アカウント、Gemini は Google Antigravity CLI（`agy`）で使う Google アカウント、Claude は公式 Claude Code で使う Claude アカウントが既定です。Codex と Claude Code は対応する既存の公式 CLI を使い、任意導入は別途設計します。Codex の API 方式は方針だけを定義しており、この画面にキー入力や API 用の認証ルートはありません。Claude のアカウント認証は本人が Hub の外で公式 Claude Code を使って行います。[方式ごとの対応と公式資料](../../docs/architecture/runner-onboarding.md#プロバイダーごとの経路) · [Anthropic の認証・資格情報の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
+Codex は ChatGPT アカウント、Gemini は Google Antigravity CLI（`agy`）で使う Google アカウント、Claude は公式 Claude Code で使う Claude アカウントが既定です。Codex と Claude Code は対応する既存の公式 CLI を使い、任意導入は別途設計します。Codex の API 方式は方針だけを定義しており、この画面にキー入力や API 用の認証ルートはありません。[方式ごとの対応と公式資料](../../docs/architecture/runner-onboarding.md#プロバイダーごとの経路)
+
+Claude と Gemini の案内には、起動時の `HUB_CODEX_AUTH_TARGET` の表示名を使います。表示名は端末とプロファイルの目印です。コマンドのコピーはログインを開始せず、接続先や実行権限を確認しません。
+
+承認済みの対象 Runner と同じ実行環境（OS ユーザーとプロファイル、または専用 VM）で有効なログインを再利用します。作業ディレクトリを分けるだけなら再ログインは不要です。通常利用の Windows ユーザーから専用ユーザーや VM への資格情報のコピーは禁止です。未ログイン・期限切れを確認した場合、または本人が明示的に別のアカウントを選んだ場合だけ、画面の案内を開いて同じ実行環境で公式ログインを行います。状態が不明な場合は端末で確認します。
+
+- **Claude**。まず対象 Runner の端末で `claude auth status` を実行し、Claude アカウントの状態を確認します。出力は端末内に留めます。ログインが必要な場合は `claude auth login` を使います。プレビュー上のログイン状態とサブスクリプションは未確認です。[Claude Code CLI リファレンス](https://code.claude.com/docs/en/cli-reference) · [Anthropic の認証・資格情報の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
+- **Gemini**。照会を対象 Runner と同じ承認済み実行環境で設定していれば、まずクォータ照会で既存の Google アカウント認証を確認できます。設定不足や判定不能は未確認です。ログインが必要な場合は `agy acp --login` を使い、本人が公式ブラウザー画面で認証して同じ CLI の端末に確認コードを入力します。資格情報、トークン、確認コードは Hub に入力しません。[Antigravity CLI の ACP 手順](https://antigravity.google/docs/cli/acp/) · [認証と実行の受入チェック](../../docs/architecture/runner-onboarding.md#認証と実行の受入チェック)
 
 Gemini のアカウント確認を使う場合は、ホスト側で検証済みの公式 `agy.exe` の絶対パスを `HUB_CODEX_AUTH_AGY_EXE`、公式配布物の SHA-512 を `HUB_CODEX_AUTH_AGY_SHA512` に設定します。所有者が「Google アカウントの認証状態を確認」を押した場合だけ、固定した実行ファイルで `agy usage --json` を実行します。認証の操作は本人が CLI 側で行い、試用画面はプロンプトを送信しません。[Antigravity CLI のクォータ照会](https://antigravity.google/docs/cli/commands/usage/)
 
@@ -73,7 +80,7 @@ Gemini と Claude の API キー確認を使う場合は、所有者が承認し
 | --- | --- | --- |
 | `setup-required` | `false` | ホスト設定が不足しているか、実行ファイルを検証できなかった |
 | `auth-required` | `true` | CLI がログインを求めた |
-| `account-verified` | `true` | CLI が Google アカウントのクォータを返し、モデルの実行を伴わない照会だと確認できた |
+| `account-verified` | `true` | CLI が Google アカウントのクォータを返し、モデルの実行を伴わない照会だと確認できた。独立したログインと実行権限は未確認 |
 | `account-response-unverified` | `true` | 照会は終了したが、アカウントの認証は未確認 |
 | `unavailable` | `false` | 照会結果を判定できなかった |
 
