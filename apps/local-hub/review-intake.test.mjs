@@ -222,7 +222,8 @@ async function correctionFixture(t) {
     }
     assert.fail('Correction did not reach a durable outcome');
   };
-  return { ...hub, start, server, checkout, path, head, git: inCheckout, call, release, inspect, waitFor };
+  return { ...hub, start, startLegacy: hub.start, server, checkout, path, head, git: inCheckout,
+    call, release, inspect, waitFor };
 }
 
 test('local correction reserves once across servers and records independently measured Git diff and file bytes',
@@ -238,6 +239,9 @@ test('local correction reserves once across servers and records independently me
     assert.equal((await f.call('queue-correction', { ...plan, path: 'other.txt' })).status, 400);
     assert.equal((await f.call('queue-correction', { ...plan, attemptId: 'stale' })).status, 409);
     assert.equal((await f.call('queue-correction', plan)).body.attempt.status, 'queued');
+    const legacyServer = await f.startLegacy();
+    assert.equal((await f.call('run', {}, legacyServer)).body.error, 'supervised-correction-required');
+    assert.equal((await f.inspect()).body.attempt.status, 'queued');
     assert.equal(await readFile(f.path, 'utf8'), originalText);
     const second = await f.start();
     const run = client => f.call('run-correction', { attemptId }, client);
@@ -267,7 +271,9 @@ test('local correction reserves once across servers and records independently me
     assert.deepEqual(await run(restarted), { status: 409, body: { error: 'stale-review' } });
   });
 
-for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale PR at start', 'stale PR after write']) {
+for (const variant of [
+  'wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale PR at start', 'stale PR after write', 'extra file after write',
+]) {
   test(`local correction with ${variant} cannot promote evidence`, gitRequired, async t => {
     const f = await correctionFixture(t);
     const { body: { attempt: { attemptId } } } = await f.release();
@@ -278,8 +284,11 @@ for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale
     if (variant === 'dirty checkout') await writeFile(join(f.checkout, 'other.txt'), 'untracked');
     if (variant === 'hardlinked file') await link(f.path, join(f.temp, 'linked.txt'));
     let observations = 0;
-    f.onObserve(() => {
+    f.onObserve(async () => {
       observations++;
+      if (variant === 'extra file after write' && observations === 3) {
+        await writeFile(join(f.checkout, 'other.txt'), 'untracked after edit');
+      }
       if (variant === 'stale PR at start' && observations === 2 ||
           variant === 'stale PR after write' && observations === 3) {
         // Return a different observation just at the measurement or receipt boundary.
@@ -289,14 +298,14 @@ for (const variant of ['wrong HEAD', 'dirty checkout', 'hardlinked file', 'stale
     });
     const started = await f.call('run-correction', { attemptId });
     assert.equal(started.status, 202);
-    if (variant.startsWith('stale PR')) {
+    if (variant.startsWith('stale PR') || variant === 'extra file after write') {
       // Let the background observation occur before polling would advance the hook.
       for (let retries = 0; observations < (variant === 'stale PR at start' ? 2 : 3) && retries < 500; retries++) {
         await delay(20);
       }
     }
     const { body: result } = await f.waitFor(f.inspect);
-    const wrote = variant === 'stale PR after write';
+    const wrote = variant.endsWith('after write');
     assert.equal(result.attempt.status, wrote ? 'needs-reconciliation' : 'blocked');
     assert.equal(result.attempt.receipt, undefined);
     assert.equal(result.state, 'released');

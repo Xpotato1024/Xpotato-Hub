@@ -150,7 +150,7 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
     db.prepare('UPDATE intake SET entry = ?, supplement = ?, attempt = ? WHERE id = ?')
       .run(JSON.stringify(entry), proposed ? JSON.stringify(proposed) : null, attempt ? JSON.stringify(attempt) : null, scopeId);
   } else if (operation === 'run') {
-    if (correction) throw fail(409, 'supervised-correction-required');
+    if (correction || attempt?.profile === CORRECTION_PROFILE) throw fail(409, 'supervised-correction-required');
     if (!attempt) throw fail(409, 'intake-conflict');
     if (!attempt.receipt) {
       acknowledge();
@@ -286,17 +286,9 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
             return { binding: correctionBinding(latest, { taskId, attemptId: reservation.attemptId }),
               fresh: () => stillFresh(clock()) };
           });
-          let observed;
-          if (result.status === 'verified') {
-            try {
-              observed = await observe();
-            } catch {
-              result = { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
-            }
-          }
           withLedger(path, db => {
             const now = clock();
-            if (observed && !observed.fresh(now)) {
+            if (result.status === 'verified' && !result.fresh()) {
               result = { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
             }
             transact(db, scope, { ...body, operation: 'finish-correction' }, undefined, true, correction, now, result);

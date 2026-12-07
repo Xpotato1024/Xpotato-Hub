@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, realpathSync, writeSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { CORRECTION_FILE, createCorrectionInspection } from '../local-runner/git-preflight.mjs';
-import { decideCorrectionRevision } from './correction-revision.mjs';
+import { decideCorrectionRevision, sameCorrectionBinding } from './correction-revision.mjs';
 
 export const CORRECTION_PROFILE = 'local-verification-text-v1';
 const before = Buffer.from('This is teh verification text.\n');
@@ -53,11 +53,20 @@ export function createSupervisedCorrection({ checkout, executable, repositoryId 
         writeAttempted = true;
         if (writeSync(fd, after, 0, after.length, 0) !== after.length) throw new Error('short write');
         fsyncSync(fd);
+        let reviewed;
+        try {
+          reviewed = await readCurrent();
+        } catch {
+          return { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
+        }
+        if (!sameCorrectionBinding(binding, reviewed.binding)) {
+          return { status: 'needs-reconciliation', reason: 'post-edit-review-unavailable' };
+        }
         const post = await observe(binding);
         if (post.status !== 'dirty' || !post.patch || !checkFile(fd, after)) {
           return { status: 'needs-reconciliation', reason: 'post-edit-verification' };
         }
-        return { status: 'verified', evidence: {
+        return { status: 'verified', fresh: reviewed.fresh, evidence: {
           profile: CORRECTION_PROFILE, binding, preEditHeadSha: measurement.headSha, changedPaths: [CORRECTION_FILE],
           diffSha256: createHash('sha256').update(post.patch, 'utf8').digest('hex'),
           tests: ['clean-pre-edit-head', 'verification-text-exact-bytes', 'only-allowed-unstaged-git-diff'],
