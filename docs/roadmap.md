@@ -4,6 +4,8 @@
 
 このロードマップは [PR #30](https://github.com/Xpotato1024/Xpotato-Hub/pull/30) で更新します。まず既存のローカル環境で、新しい委譲経路、実行証跡、人間のレビュー、差し戻しの引き渡しまでを検証します。現行の localhost 編集と Tailscale IPv4 の閲覧専用入口を維持します。Cloudflare、リモート MCP、Linux・macOS の単体配布（[#48](https://github.com/Xpotato1024/Xpotato-Hub/issues/48)）は後続です。デプロイ、認証・権限、ネットワーク、サービスの常駐設定を変更する場合は別途承認を得ます。
 
+授業・会議からの起票と本人発案を同じタスクの準備・実行・レビューにつなぐ提案は、[要件と受入条件](requirements/task-intake.md)および[詳細設計・導入順](architecture/task-intake.md)を参照。
+
 ## main と作業中の PR（2026-12-06）
 
 main の記述はこの checkout に保存された `origin/main`（`6713fe20f2ee28e00f0108ce7f531b423704e4e2`）の履歴に基づきます。PR の掲載は配備や正式配布の完了を示しません。
