@@ -115,6 +115,7 @@ async function main([configPath, command, ...extra]) {
       const outcome = command === 'watch' ? await watchRunner(step, { signal, report }) : await step();
       report(outcome);
       if (command === 'watch' && outcome.state === 'start-uncertain') process.exitCode = 2;
+      if (command === 'run' && outcome.state === 'waiting-for-workspace-capacity') process.exitCode = 1;
     } finally {
       outbox.close();
       if (command === 'watch') process.off('SIGINT', stop);

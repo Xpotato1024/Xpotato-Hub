@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { expectedAnswer, fail, fields, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, validId } from './protocol.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 import { encodeGitResult, GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
+import { InsufficientWorkspaceCapacity } from './workspace-allocation.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
@@ -148,7 +149,12 @@ export async function runOnce(request, outbox, launch, { reviewEnabled = false, 
   if (task.startedAt !== null) return uncertain;
   if (!git && !review && beforeCodexStart) {
     if (outbox.hasStart(attemptId)) return uncertain;
-    beforeCodexStart(attemptId);
+    try {
+      beforeCodexStart(attemptId);
+    } catch (error) {
+      if (!(error instanceof InsufficientWorkspaceCapacity)) throw error;
+      return { state: 'waiting-for-workspace-capacity', workId };
+    }
   }
   if (!outbox.reserveStart(attemptId)) return uncertain;
   // An acknowledgement is a one-shot launch permit. Never retry this transition blindly.

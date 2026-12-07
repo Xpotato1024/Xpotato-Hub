@@ -6,9 +6,15 @@ import { inspect, localPath, protectGitGrants, protectWorkspaceFiles, rejectGitA
 const pathError = () => fail(400, 'Unsafe Runner workspace layout. Check workspace-config on the Runner.');
 const capacityError = () => fail(400, 'Runner workspace capacity unavailable. Check workspace-config on the Runner.');
 
-function capacity(root) {
+export class InsufficientWorkspaceCapacity extends Error {
+  constructor() {
+    super('Insufficient Runner workspace capacity. Check workspace-config on the Runner.');
+  }
+}
+
+function capacity(root, statfs) {
   try {
-    const { blocks, bavail, bsize, frsize } = statfsSync(root, { bigint: true });
+    const { blocks, bavail, bsize, frsize } = statfs(root, { bigint: true });
     const blockBytes = frsize || bsize;
     const volumeCapacityBytes = Number(blocks * blockBytes);
     const volumeAvailableBytes = Number(bavail * blockBytes);
@@ -20,7 +26,7 @@ function capacity(root) {
   }
 }
 
-export function workspaceAllocation(config, configPath) {
+export function workspaceAllocation(config, configPath, { statfs = statfsSync } = {}) {
   const configured = Object.hasOwn(config, 'workspaceBudgetBytes');
   const configuredBudgetBytes = configured ? config.workspaceBudgetBytes : null;
   if (configured && (!Number.isSafeInteger(configuredBudgetBytes) || configuredBudgetBytes < 0)) {
@@ -49,7 +55,7 @@ export function workspaceAllocation(config, configPath) {
   }
 
   function budget() {
-    const observed = capacity(workspaceRoot);
+    const observed = capacity(workspaceRoot, statfs);
     const { volumeAvailableBytes } = observed;
     const effectiveBudgetBytes = Math.min(configuredBudgetBytes ?? volumeAvailableBytes, volumeAvailableBytes);
     return { workspaceRoot, configuredBudgetBytes, ...observed, effectiveBudgetBytes,
@@ -69,7 +75,7 @@ export function workspaceAllocation(config, configPath) {
       throw pathError();
     }
     if (configured && !budget().budgetSatisfied) {
-      fail(400, 'Insufficient Runner workspace capacity. Check workspace-config on the Runner.');
+      throw new InsufficientWorkspaceCapacity();
     }
     return { path, root };
   }
