@@ -6,9 +6,11 @@ import { launchCodex, runOnce } from './runner.mjs';
 import { httpsEndpoint, runnerRequest } from './transport.mjs';
 import { openOutbox } from './sqlite.mjs';
 import { fields } from './protocol.mjs';
+import { watchRunner } from './watch.mjs';
 
-const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run>
-  join reads the invitation token from stdin. run handles one assignment.`;
+const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
+  join reads the invitation token from stdin. run handles one assignment.
+  watch polls in the foreground until Ctrl+C or an uncertain start.`;
 
 function absolute(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('Config paths must be absolute');
@@ -83,19 +85,28 @@ async function main([configPath, command, ...extra]) {
     console.log(usage);
     return;
   }
-  if (extra.length || !['fingerprint', 'join', 'status', 'run'].includes(command)) throw new Error(usage);
+  if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch'].includes(command)) throw new Error(usage);
   const config = loadConfig(configPath);
   const request = (action, body) => runnerRequest(config, action, body);
   if (command === 'fingerprint') {
     console.log(config.fingerprint);
     return;
   }
-  if (command === 'run') {
+  if (command === 'run' || command === 'watch') {
     const outbox = prepareOutbox(config, configPath);
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    if (command === 'watch') process.on('SIGINT', stop);
     try {
-      console.log(JSON.stringify(await runOnce(request, outbox, (task) => launchCodex(config, task))));
+      const { signal } = controller;
+      const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal), { signal });
+      const report = (outcome) => console.log(JSON.stringify(outcome));
+      const outcome = command === 'watch' ? await watchRunner(step, { signal, report }) : await step();
+      report(outcome);
+      if (command === 'watch' && outcome.state === 'start-uncertain') process.exitCode = 2;
     } finally {
       outbox.close();
+      if (command === 'watch') process.off('SIGINT', stop);
     }
     return;
   }
@@ -103,6 +114,6 @@ async function main([configPath, command, ...extra]) {
 }
 
 main(process.argv.slice(2)).catch((error) => {
-  console.error(error.message);
+  console.error(error.startUncertain ? 'Start acknowledgement unavailable' : error.message);
   process.exitCode = 1;
 });

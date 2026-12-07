@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Duplex } from 'node:stream';
 import { Agent } from 'node:https';
 import { connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { createRunnerServer, runnerRequest } from './transport.mjs';
 import { openHub } from './storage.mjs';
 import { openOutbox } from './sqlite.mjs';
 import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
 import { PROFILE, sumBrief } from './protocol.mjs';
+import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
 
 const briefA = sumBrief('17, 25');
 const briefB = sumBrief('101, -9, 8');
@@ -146,6 +149,19 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
   await runOnce(a, aOutbox, () => assert.fail('duplicate launch'));
   assert.deepEqual(hub.inspect().tasks.map(task => task.result), [result(42), result(100)]);
   await assert.rejects(a('result', { ...addressA, result: result(43) }), { status: 409 });
+  hub.approveReview('llm-01', new X509Certificate(certA.cert).fingerprint256);
+  const snapshot = reviewSnapshot('\\'.repeat(MAX_TEXT_BYTES));
+  hub.dispatchReview('llm-01', 'review-a', snapshot);
+  assert.equal(await a('claim'), null);
+  assert.equal(await b('claim', { reviewProfile: REVIEW_PROFILE }), null);
+  await assert.rejects(a('claim', { reviewProfile: 'arbitrary' }), { status: 400 });
+  const review = await a('claim', { reviewProfile: REVIEW_PROFILE });
+  assert.deepEqual(review.snapshot, snapshot);
+  const reviewAddress = { workId: review.workId, attemptId: review.attemptId };
+  await assert.rejects(b('start', reviewAddress), { status: 404 });
+  await a('start', reviewAddress);
+  await assert.rejects(a('result', { ...reviewAddress, result: { status: 'completed', answer: 42 } }), { status: 400 });
+  await a('result', { ...reviewAddress, result: { status: 'completed', findings: [] } });
   hub.dispatch('llm-01', 'start-retry', briefA);
   const uncertain = async (action, body) => {
     const reply = await a(action, body);
@@ -156,10 +172,76 @@ test('pilot HTTPS flow pairs two independent workers and restricts both to their
   assert.deepEqual(await runOnce(a, aOutbox, () => assert.fail('duplicate launch')), {
     state: 'start-uncertain', workId: 'start-retry',
   });
+  const old = hub.inspect().tasks.find(({ workId }) => workId === 'start-retry');
+  const address = { workId: old.workId, attemptId: old.attemptId };
+  await assert.rejects(a('reconcile', { ...address, disposition: 'stopped-confirmed' }), { status: 404 });
+  hub.reconcile(old.runner, old.workId, old.attemptId, 'stopped-confirmed', 'Synthetic worker exit verified');
+  await assert.rejects(a('start', address), { status: 409 });
+  const envelope = { ...address, result: result(42) };
+  await assert.rejects(b('result', envelope), (error) => error.status === 404 && error.receipt === undefined);
+  await assert.rejects(a('result', envelope), {
+    status: 409, receipt: { ...address, status: 'reconciled', disposition: 'stopped-confirmed',
+      reconciledAt: hub.inspect().tasks.find(({ workId }) => workId === old.workId).reconciliation.reconciledAt },
+  });
+  aOutbox.save(envelope);
+  for (const error of [
+    Object.assign(new Error('unauthorized'), { status: 403 }),
+    Object.assign(new Error('generic conflict'), { status: 409 }),
+    Object.assign(new Error('wrong receipt'), { status: 409, receipt: {
+      ...address, attemptId: assignedA.attemptId, status: 'reconciled', disposition: 'stopped-confirmed', reconciledAt: 1,
+    } }),
+  ]) {
+    await assert.rejects(runOnce(async () => { throw error; }, aOutbox, () => assert.fail('unexpected launch')), error);
+    assert.deepEqual(aOutbox.pending(), [envelope]);
+  }
+  hub.dispatch('llm-01', 'fresh-work', briefA);
+  assert.deepEqual(await runOnce(a, aOutbox, (task) => {
+    assert.equal(task.workId, 'fresh-work');
+    return result(42);
+  }), { state: 'returned', workId: 'fresh-work', result: result(42) });
+  assert.deepEqual(aOutbox.pending(), []);
   hub.revoke('llm-01');
   await assert.rejects(a('status'), { status: 403 });
   await assert.rejects(a('result', { ...addressA, result: result(42) }), { status: 403 });
   assert.equal((await b('status')).state, 'active');
+});
+
+test('a start request lost before recording stays uncertain until exact local reconciliation', async (t) => {
+  const hub = openHub(':memory:');
+  const outbox = openOutbox(':memory:');
+  t.after(() => { outbox.close(); hub.close(); });
+  const identity = enroll(hub, Date.now());
+  hub.dispatch('llm-01', 'lost-request', briefA);
+  const request = async (action) => {
+    assert.equal(action, 'claim', 'start request must never be retried');
+    return hub.claim(identity);
+  };
+  await assert.rejects(runOnce(async (action) => {
+    if (action === 'start') throw new Error('lost start request');
+    return request(action);
+  }, outbox, () => assert.fail('unexpected launch')), { startUncertain: 'lost-request' });
+  assert.deepEqual(await runOnce(request, outbox, () => assert.fail('unexpected launch')),
+    { state: 'start-uncertain', workId: 'lost-request' });
+  const [old] = hub.inspect().tasks;
+  assert.equal(old.startedAt, null);
+  assert.throws(() => hub.dispatch(old.runner, 'new-request', briefA), { status: 409 });
+  assert.throws(() => hub.reconcile('ws-01', old.workId, old.attemptId, 'not-started-confirmed', 'fixture'), { status: 404 });
+  assert.throws(() => hub.reconcile(old.runner, old.workId, 'wrong-attempt', 'not-started-confirmed', 'fixture'), { status: 404 });
+  assert.throws(() => hub.reconcile(old.runner, old.workId, old.attemptId, 'timeout', 'fixture'), { status: 400 });
+  assert.throws(() => hub.reconcile(old.runner, old.workId, old.attemptId, 'not-started-confirmed', '  '), { status: 400 });
+  const close = (reason) => hub.reconcile(old.runner, old.workId, old.attemptId, 'not-started-confirmed', reason);
+  const first = close('Verified worker was never launched');
+  assert.deepEqual(close('Repeated confirmation'), first);
+  assert.deepEqual(hub.inspect().tasks[0], { ...old, reconciliation: {
+    status: 'reconciled', disposition: first.disposition, reason: first.reason, reconciledAt: first.reconciledAt,
+  } });
+  hub.dispatch(old.runner, old.workId, briefA);
+  assert.equal(await request('claim'), null);
+  hub.dispatch(old.runner, 'new-request', briefA);
+  assert.throws(() => hub.start(identity, old.workId, old.attemptId), { status: 409 });
+  const task = await request('claim');
+  assert.equal(task.workId, 'new-request');
+  assert.notEqual(task.attemptId, old.attemptId);
 });
 
 function enroll(hub, time) {
@@ -231,12 +313,56 @@ test('pilot SQLite restart keeps a lost start receipt and never launches twice',
     hub.close();
     outbox.close();
     hub = outbox = undefined;
+    // Exercise migration with a pre-existing assignment and a pending outbox envelope.
+    const legacy = new DatabaseSync(hubFile);
+    try {
+      legacy.exec(`DROP INDEX one_open_task_per_runner;
+        ALTER TABLE tasks DROP COLUMN reconciliation;
+        CREATE UNIQUE INDEX one_open_task_per_runner ON tasks(runner) WHERE result IS NULL;`);
+    } finally {
+      legacy.close();
+    }
     hub = openHub(hubFile);
     outbox = openOutbox(runnerFile);
     assert.deepEqual(await runOnce(send(other), outbox, () => assert.fail('duplicate launch')), { state: 'idle', replayed: 1 });
     assert.deepEqual(await runOnce(request, outbox, () => assert.fail('duplicate launch')), { state: 'start-uncertain', workId: 'sum-a' });
     assert.deepEqual(manage('inspect').tasks[1].result, result(100));
-    assert.throws(() => hub.dispatch('llm-01', 'sum-b', briefB), { status: 409 });
+    assert.throws(() => hub.dispatch('llm-01', 'sum-new', briefB), { status: 409 });
+    const [old, completed] = manage('inspect').tasks;
+    assert.throws(() => hub.reconcile(completed.runner, completed.workId, completed.attemptId,
+      'stopped-confirmed', 'fixture'), { status: 409 });
+    const args = ['reconcile', old.runner, old.workId, old.attemptId, 'not-started-confirmed'];
+    const exec = promisify(execFile);
+    const receipts = await Promise.all(['Verified worker never launched (A)', 'Verified worker never launched (B)']
+      .map(async (reason) => JSON.parse((await exec(process.execPath, [entry, hubFile, ...args, reason])).stdout)));
+    assert.deepEqual(receipts[0], receipts[1]);
+    assert.ok(['Verified worker never launched (A)', 'Verified worker never launched (B)'].includes(receipts[0].reason));
+    assert.ok(Number.isSafeInteger(receipts[0].reconciledAt));
+    assert.deepEqual(manage(...args, 'Repeated confirmation'), receipts[0]);
+    assert.throws(() => hub.reconcile(old.runner, old.workId, old.attemptId, 'stopped-confirmed', 'fixture'), { status: 409 });
+    const [closed] = manage('inspect').tasks;
+    assert.deepEqual(closed, { ...old, reconciliation: {
+      status: 'reconciled', disposition: receipts[0].disposition, reason: receipts[0].reason, reconciledAt: receipts[0].reconciledAt,
+    } });
+    manage('dispatch', 'llm-01', 'sum-new', '101, -9, 8');
+    assert.deepEqual(await runOnce(request, outbox, (task) => {
+      assert.equal(task.workId, 'sum-new');
+      return result(100);
+    }), { state: 'returned', workId: 'sum-new', result: result(100) });
+    manage('dispatch', 'llm-01', 'sum-pending', '17, 25');
+    await assert.rejects(runOnce(async (action, body) => {
+      if (action === 'result') throw new Error('result still pending');
+      return request(action, body);
+    }, outbox, async () => result(42)), /result still pending/);
+    const [pending] = outbox.pending();
+    manage('reconcile', old.runner, pending.workId, pending.attemptId, 'stopped-confirmed', 'Worker exit verified');
+    outbox.close();
+    outbox = undefined;
+    outbox = openOutbox(runnerFile);
+    assert.deepEqual(outbox.pending(), [pending]);
+    assert.deepEqual(await runOnce(request, outbox, () => assert.fail('closed assignment must not launch')),
+      { state: 'idle', replayed: 1 });
+    assert.deepEqual(outbox.pending(), []);
   } finally {
     hub?.close();
     outbox?.close();

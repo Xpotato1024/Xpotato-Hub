@@ -5,14 +5,18 @@ import { isAbsolute } from 'node:path';
 import { openHub } from './storage.mjs';
 import { createRunnerServer } from './transport.mjs';
 import { sumBrief } from './protocol.mjs';
+import { readReviewFile } from './document-review.mjs';
 
 const usage = `Pilot only: node hub.mjs <absolute SQLite path> <command>
   init
   serve <loopback or Tailnet IPv4> <port> <absolute server key PEM> <absolute server cert PEM>
   invite <runner>
   approve <runner> <SHA-256 certificate fingerprint>
+  approve-review <runner> <SHA-256 certificate fingerprint>
   revoke <runner>
   dispatch <runner> <work-id> <"integer, integer, ...">
+  dispatch-review <runner> <work-id> <absolute local .md or .txt file>
+  reconcile <runner> <work-id> <attempt-id> <not-started-confirmed|stopped-confirmed> <reason>
   inspect`;
 
 function absolute(path) {
@@ -25,7 +29,8 @@ async function main([dbPath, command, ...args]) {
     console.log(usage);
     return;
   }
-  const arity = { init: 0, serve: 4, invite: 1, approve: 2, revoke: 1, dispatch: 3, inspect: 0 };
+  const arity = { init: 0, serve: 4, invite: 1, approve: 2, 'approve-review': 2,
+    revoke: 1, dispatch: 3, 'dispatch-review': 3, reconcile: 5, inspect: 0 };
   if (!Object.hasOwn(arity, command) || args.length !== arity[command]) throw new Error(usage);
   absolute(dbPath);
   if (command === 'init') closeSync(openSync(dbPath, 'wx', 0o600));
@@ -48,6 +53,8 @@ async function main([dbPath, command, ...args]) {
     }
     if (command === 'init') console.log(JSON.stringify({ state: 'initialized' }));
     else if (command === 'dispatch') console.log(JSON.stringify(hub.dispatch(args[0], args[1], sumBrief(args[2]))));
+    else if (command === 'approve-review') console.log(JSON.stringify(hub.approveReview(...args)));
+    else if (command === 'dispatch-review') console.log(JSON.stringify(hub.dispatchReview(args[0], args[1], readReviewFile(args[2]))));
     else console.log(JSON.stringify(hub[command](...args)));
   } finally {
     hub.close();
