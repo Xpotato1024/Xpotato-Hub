@@ -21,6 +21,22 @@
 .hub-header > .hub-nav { position: static; padding-block-start: 0; }
 html:has(.hub-header) { scroll-padding-block-start: calc(var(--hub-nav-height, 61px) + 5px); }
 .hub-header ~ main { scroll-margin-block-start: 0; }
+.source-stale {
+  position: fixed;
+  inset-inline: max(.5rem, env(safe-area-inset-left)) max(.5rem, env(safe-area-inset-right));
+  inset-block-end: max(.5rem, env(safe-area-inset-bottom));
+  z-index: 3;
+  inline-size: fit-content;
+  margin: 0 auto;
+  pointer-events: none;
+}
+.source-stale:not(:empty) {
+  padding: .25rem .5rem;
+  background: var(--hub-paper);
+  color: var(--hub-ink);
+  border: 1px solid var(--hub-muted);
+  border-radius: var(--hub-radius);
+}
 .hub-header-row {
   box-sizing: border-box;
   display: grid;

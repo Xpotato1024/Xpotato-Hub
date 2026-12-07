@@ -23,6 +23,7 @@ let tasks = [];
 let frame = {now:Date.now(), byTask:new Map()};
 let capabilities = {decisions:false, ci:false, history:false};
 let sourceStatus = "loading";
+let lastLocal;
 let initialRender = true;
 const readLocation = () => {
   const route = readWorkRoute(new URLSearchParams(win.location.search), projects);
@@ -199,6 +200,7 @@ function setSourceStatus(status) {
   sourceStatus = status;
   const message = {loading:"Hub データを確認しています…",
     unavailable:"この端末の Hub データに接続できません。",
+    unauthorized:"Hub データの閲覧が許可されていません。",
     error:"Hub データを読み込めませんでした。"}[status] ?? "";
   el("work-source-status").textContent = message;
   el("work-source-status").hidden = status === "ready";
@@ -213,7 +215,13 @@ function setSourceStatus(status) {
   header.dismiss();
 }
 function acceptSnapshot(next) {
-  const status = next?.status === "ready" ? "ready" : next?.status === "unavailable" ? "unavailable" : "error";
+  const stale = next?.status === "transient" && lastLocal;
+  const notice = el("source-stale");
+  const message = stale ? "更新できません。前回のデータを表示中。" : "";
+  if (notice.textContent !== message) notice.textContent = message;
+  if (stale) return;
+  const status = ["ready", "unavailable", "unauthorized"].includes(next?.status) ? next.status : "error";
+  lastLocal = status === "ready" && next.source === "local" ? next : undefined;
   const wasReady = sourceStatus === "ready";
   setSourceStatus(status);
   if (status !== "ready") {
