@@ -67,12 +67,13 @@ Gemini のアカウント確認を使う場合は、ホスト側で検証済み�
 
 Gemini と Claude の API キー確認を使う場合は、所有者が承認したキーをホスト側で `HUB_CODEX_AUTH_GEMINI_API_KEY` または `HUB_CODEX_AUTH_CLAUDE_API_KEY` として設定します。画面の「API キーで接続確認（任意）」を開き、対象の確認ボタンを押した場合だけ、対応する公式 API のモデル一覧を 1 件問い合わせます。応答は認証の状態だけを返します。キーを設定しても既定の方式は変わらず、アカウントを確認できない場合も API へ自動で切り替わりません。確認操作は推論や課金設定の変更を行いません。
 
-所有者セッションの同一オリジン POST で、`/api/providers/gemini` と `/api/providers/claude` はアカウント方式を扱います。任意の API キー確認は末尾に `/api` を付けたルートで受け付けます。Gemini のアカウント照会は次の固定状態を返します。CLI の生出力は返しません。
+所有者セッションの同一オリジン POST で、`/api/providers/gemini` と `/api/providers/claude` はアカウント方式を扱います。任意の API キー確認は末尾に `/api` を付けたルートで受け付けます。Gemini のアカウント照会は次の固定状態を返します。応答にクォータ値や CLI の生出力は含まれません。確認済みの表示はこの照会の結果を示し、権限の付与やタスク実行には使いません。
 
 | `state` | `checked` | 意味 |
 | --- | --- | --- |
 | `setup-required` | `false` | ホスト設定が不足しているか、実行ファイルを検証できなかった |
 | `auth-required` | `true` | CLI がログインを求めた |
+| `account-verified` | `true` | CLI が Google アカウントのクォータを返し、モデルの実行を伴わない照会だと確認できた |
 | `account-response-unverified` | `true` | 照会は終了したが、アカウントの認証は未確認 |
 | `unavailable` | `false` | 照会結果を判定できなかった |
 

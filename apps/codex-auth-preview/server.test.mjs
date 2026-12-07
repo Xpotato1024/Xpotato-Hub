@@ -212,7 +212,7 @@ test('provider POST routes require explicit API selection and keep the Serve gua
   const expectedSha512 = 'a'.repeat(128);
   const reads = [];
   const antigravityCheck = t.mock.fn(async () => ({
-    state: 'auth-required', stderr: 'fixture-private-output',
+    state: 'account-verified', stderr: 'fixture-private-output',
   }));
   const f = await fixture(t, {
     mode: 'serve-only',
@@ -247,7 +247,7 @@ test('provider POST routes require explicit API selection and keep the Serve gua
   assert.equal(account.status, 200);
   assert.equal(account.headers['cache-control'], 'no-store, max-age=0');
   assert.deepEqual(account.data, {
-    mode: 'account', method: 'google-antigravity', state: 'auth-required', checked: true,
+    mode: 'account', method: 'google-antigravity', state: 'account-verified', checked: true,
   });
   assert.doesNotMatch(account.text, /fixture/);
   const claude = await f.call('/api/providers/claude');
@@ -617,6 +617,7 @@ test('provider controls show account setup first and opt in to API checks by cli
   const cases = [
     ['setup-required', /CLI の設定が必要/],
     ['auth-required', /ログインしてください/],
+    ['account-verified', /クォータ照会で Google アカウントの認証を確認しました/],
     ['account-response-unverified', /認証は未確認/],
     ['unavailable', /認証状態を確認できません/],
   ];

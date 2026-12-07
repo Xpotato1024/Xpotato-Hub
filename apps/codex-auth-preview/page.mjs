@@ -159,6 +159,7 @@ function screen(window, document) {
     gemini: {
       'setup-required': 'ホストで確認用の Google Antigravity CLI の設定が必要です。',
       'auth-required': 'ホストの Google Antigravity CLI で Google アカウントにログインしてください。',
+      'account-verified': 'クォータ照会で Google アカウントの認証を確認しました。',
       'account-response-unverified': 'クォータ照会は終了しました。Google アカウントの認証は未確認です。',
       unavailable: 'Google Antigravity の認証状態を確認できません。',
     },

@@ -23,6 +23,7 @@ async function checkGoogleAccount(env, check) {
     const { state } = await check({ executablePath, expectedSha512 });
     switch (state) {
       case 'auth-required':
+      case 'account-verified':
       case 'account-response-unverified':
         return { state, checked: true };
       case 'setup-required':

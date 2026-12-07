@@ -157,6 +157,94 @@ test('separates an unambiguous authentication error from ambiguous and failed re
   }
 });
 
+function quotaResponse() {
+  return {
+    status: 'fixture-quota-reply',
+    num_turns: 0,
+    usage: { total_tokens: 0 },
+    command: {
+      name: 'usage',
+      data: { groups: [{
+        name: 'Fixture group', description: 'Synthetic quota group', buckets: [{
+          id: 'fixture-limit', name: 'Fixture limit', window: 'fixture-interval',
+          remaining_fraction: 0.25, reset_time: '2096-02-29T01:02:03.123Z',
+        }],
+      }] },
+    },
+  };
+}
+
+function checkOutput(t, stdout, stderr = '') {
+  const { files } = fakeFiles(t);
+  const { spawnImpl } = fakeChild(t, (child) => {
+    child.stdout.write(stdout);
+    child.stderr.write(stderr);
+    child.emit('close', 0, null);
+  });
+  return checkProvider(configured, { files, spawnImpl, env: {} });
+}
+
+test('verifies only the account state for a single structured quota reply with no model activity', async (t) => {
+  for (const fraction of [0, 0.25, 1]) {
+    const response = quotaResponse();
+    const { groups } = response.command.data;
+    groups[0].buckets[0].remaining_fraction = fraction;
+    groups.unshift({ name: 'Empty fixture group', description: '', buckets: [] });
+    const stdout = `${JSON.stringify(response, null, 2)}\r\n`;
+    assert.deepEqual(await checkOutput(t, stdout), { state: 'account-verified' });
+  }
+});
+
+test('keeps zero-exit replies unverified when the quota shape, counters, or diagnostics are ambiguous', async (t) => {
+  const changes = [
+    ['missing status', (reply) => { delete reply.status; }],
+    ['blank status', (reply) => { reply.status = ' '; }],
+    ['non-string status', (reply) => { reply.status = 1; }],
+    ['error status', (reply) => { reply.status = 'authentication_error'; }],
+    ['explicit error', (reply) => { reply.error = privateText; }],
+    ['error flag', (reply) => { reply.is_error = true; }],
+    ['nonzero turns', (reply) => { reply.num_turns = 1; }],
+    ['string turns', (reply) => { reply.num_turns = '0'; }],
+    ['nonzero tokens', (reply) => { reply.usage.total_tokens = 1; }],
+    ['missing token count', (reply) => { delete reply.usage.total_tokens; }],
+    ['wrong command', (reply) => { reply.command.name = 'Usage'; }],
+    ['command failure', (reply) => { reply.command.data.error = privateText; }],
+    ['groups object', (reply) => { reply.command.data.groups = {}; }],
+    ['empty groups', (reply, groups) => { groups.length = 0; }],
+    ['empty buckets', (reply, groups) => { groups[0].buckets = []; }],
+    ['wrong group description type', (reply, groups) => { groups[0].description = null; }],
+    ['non-record group mixed with valid quota', (reply, groups) => { groups.push([]); }],
+    ['non-record bucket mixed with valid quota', (reply, groups) => { groups[0].buckets.push(null); }],
+    ['blank identity', (reply, groups, bucket) => { bucket.id = ' '; }],
+    ['wrong window type', (reply, groups, bucket) => { bucket.window = 1; }],
+    ['string fraction', (reply, groups, bucket) => { bucket.remaining_fraction = '0.5'; }],
+    ['negative fraction', (reply, groups, bucket) => { bucket.remaining_fraction = -0.1; }],
+    ['fraction above one', (reply, groups, bucket) => { bucket.remaining_fraction = 1.1; }],
+    ['non-ISO reset time', (reply, groups, bucket) => { bucket.reset_time = '29 Feb 2096'; }],
+    ['impossible reset date', (reply, groups, bucket) => { bucket.reset_time = '2097-02-29T01:02:03Z'; }],
+  ];
+  const unverified = { state: 'account-response-unverified' };
+  for (const [label, change] of changes) {
+    const reply = quotaResponse();
+    const { groups } = reply.command.data;
+    change(reply, groups, groups[0].buckets[0]);
+    assert.deepEqual(await checkOutput(t, JSON.stringify(reply)), unverified, label);
+  }
+  const valid = JSON.stringify(quotaResponse());
+  for (const [label, stdout, stderr] of [
+    ['multiple records', `${valid}\n${valid}`],
+    ['array envelope', `[${valid}]`],
+    ['extra stdout', `${valid}\nfixture diagnostic`],
+    ['stderr diagnostic', valid, 'fixture diagnostic'],
+    ['non-finite number', valid.replace(':0.25', ':1e400')],
+    ['invalid UTF-8 inside JSON', Buffer.concat([
+      Buffer.from(valid.slice(0, -1) + ',"fixture":"'), Buffer.from([0xff]), Buffer.from('"}'),
+    ])],
+  ]) {
+    assert.deepEqual(await checkOutput(t, stdout, stderr), unverified, label);
+  }
+});
+
 test('sanitizes synchronous launch errors and child or stream errors', async (t) => {
   const { files } = fakeFiles(t);
   assert.deepEqual(await checkProvider(configured, {

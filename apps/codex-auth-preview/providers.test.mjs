@@ -135,6 +135,7 @@ test('Google account preflight uses only the pinned CLI config even when it fail
   const cases = [
     ['auth-required', 'auth-required', true],
     ['account-response-unverified', 'account-response-unverified', true],
+    ['account-verified', 'account-verified', true],
     ['invalid-executable', 'setup-required', false],
     ['setup-required', 'setup-required', false],
     ['unavailable', 'unavailable', false],
