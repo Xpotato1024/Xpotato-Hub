@@ -8,18 +8,27 @@ function accountState(result) {
   return result.account?.type === 'chatgpt' ? 'auth-recognized' : 'unavailable';
 }
 
-export function deviceLogin(spawnChild, { challengeMs = 10 * 60_000, rpcMs = 12_000 } = {}) {
+export function deviceLogin(spawnChild, { challengeMs = 10 * 60_000, rpcMs = 12_000, diagnosticSink } = {}) {
   let state = 'unchecked';
   let current;
+  let diagnosticsLeft = 256;
+
+  function diagnose(phase, reason) {
+    if (typeof diagnosticSink !== 'function' || diagnosticsLeft === 0) return;
+    diagnosticsLeft--;
+    const event = { phase, reason, atMs: Date.now() };
+    // The sink cannot interrupt state transitions or child cleanup.
+    void Promise.resolve().then(() => diagnosticSink(event)).catch(() => {});
+  }
 
   function snapshot() {
-    if (state === 'waiting' && Date.now() >= current.expiresAt) void finish(current, 'expired', true);
+    if (state === 'waiting' && Date.now() >= current.expiresAt) void expire(current);
     return state === 'waiting'
       ? { state, code: current.code, expiresAt: current.expiresAt }
       : { state, busy: Boolean(current) };
   }
 
-  function finish(operation, nextState, cancel = false) {
+  function finish(operation, nextState, reason, cancel = false) {
     if (operation !== current || operation.finishing) return operation.finishing;
     state = nextState;
     delete operation.code;
@@ -35,7 +44,12 @@ export function deviceLogin(spawnChild, { challengeMs = 10 * 60_000, rpcMs = 12_
         current = undefined;
       }
     })();
+    diagnose(operation.phase, reason);
     return operation.finishing;
+  }
+
+  function expire(operation) {
+    return finish(operation, 'expired', operation.expiryReason, true);
   }
 
   async function completed(operation, notice) {
@@ -49,44 +63,56 @@ export function deviceLogin(spawnChild, { challengeMs = 10 * 60_000, rpcMs = 12_
     }
     if (state !== 'waiting' || notice.loginId !== operation.loginId) return;
     if (Date.now() >= operation.expiresAt) {
-      await finish(operation, 'expired', true);
+      await expire(operation);
       return;
     }
     if (!notice.success) {
-      await finish(operation, 'failed');
+      await finish(operation, 'failed', 'provider-negative-completion');
       return;
     }
     delete operation.code;
     state = 'confirming';
+    operation.phase = 'confirming';
+    diagnose(operation.phase, 'provider-reported-success');
     try {
       const confirmed = accountState(await operation.rpc.read());
-      if (Date.now() >= operation.expiresAt) await finish(operation, 'expired', true);
-      else await finish(operation, confirmed);
+      if (Date.now() >= operation.expiresAt) await expire(operation);
+      else await finish(operation, confirmed,
+        confirmed === 'auth-recognized' ? 'auth-recognized' : 'local-auth-not-visible');
     } catch {
-      await finish(operation, 'unavailable');
+      await finish(operation, 'unavailable', 'rpc-failed');
     }
   }
 
   async function run(action, sessionDeadline) {
     if (current) return snapshot();
-    const operation = { earlyCompletions: [] };
+    const operation = { earlyCompletions: [], phase: 'launching' };
     current = operation;
     state = 'checking';
     try {
       operation.rpc = appServer(spawnChild(), notice => { void completed(operation, notice); },
-        () => { void finish(operation, 'unavailable'); }, rpcMs);
+        () => { void finish(operation, 'unavailable', 'transport-failed'); }, rpcMs);
+      operation.phase = 'initializing';
       await operation.rpc.initialize();
+      operation.phase = 'checking-account';
       const before = accountState(await operation.rpc.read());
       if (operation.finishing) return snapshot();
       const eligible = action === 'start' && before === 'auth-required' ||
         action === 'reauth' && before === 'auth-recognized';
-      if (!eligible || Date.now() >= sessionDeadline) {
-        await finish(operation, before);
+      if (!eligible) {
+        await finish(operation, before, action === 'check' ? 'check-finished' : 'action-ineligible');
+        return snapshot();
+      }
+      if (Date.now() >= sessionDeadline) {
+        await finish(operation, before, 'owner-session-expired');
         return snapshot();
       }
 
       state = 'starting';
-      const expiresAt = Math.min(Date.now() + challengeMs, sessionDeadline);
+      operation.phase = 'starting';
+      const challengeDeadline = Date.now() + challengeMs;
+      const expiresAt = Math.min(challengeDeadline, sessionDeadline);
+      operation.expiryReason = sessionDeadline <= challengeDeadline ? 'owner-session-expired' : 'challenge-expired';
       const result = await operation.rpc.start();
       if (operation.finishing) return snapshot();
       if (typeof result?.loginId === 'string' && /^[\w-]{1,128}$/.test(result.loginId)) {
@@ -95,29 +121,35 @@ export function deviceLogin(spawnChild, { challengeMs = 10 * 60_000, rpcMs = 12_
       if (result?.type !== 'chatgptDeviceCode' || result.verificationUrl !== deviceUrl ||
           typeof result.userCode !== 'string' || !/^[A-Z0-9-]{4,32}$/i.test(result.userCode) ||
           !operation.loginId) {
-        await finish(operation, 'unavailable', true);
+        await finish(operation, 'unavailable', 'invalid-challenge', true);
       } else if (Date.now() >= expiresAt) {
-        await finish(operation, 'expired', true);
+        await expire(operation);
       } else {
         operation.code = result.userCode;
         operation.expiresAt = expiresAt;
         state = 'waiting';
-        operation.timer = setTimeout(() => { void finish(operation, 'expired', true); }, expiresAt - Date.now());
+        operation.phase = 'waiting';
+        operation.timer = setTimeout(() => { void expire(operation); }, expiresAt - Date.now());
+        diagnose(operation.phase, 'challenge-ready');
         const early = operation.earlyCompletions.find(notice => notice.loginId === operation.loginId);
         operation.earlyCompletions.length = 0;
         if (early) await completed(operation, early);
       }
     } catch {
-      await finish(operation, 'unavailable', true);
+      await finish(operation, 'unavailable', operation.phase === 'launching' ? 'transport-failed' : 'rpc-failed', true);
     }
     return snapshot();
   }
 
-  async function cancel() {
+  async function cancel(reason) {
     // A confirmation read may be in flight. The matching completion already ended login polling.
-    if (current) await finish(current, 'cancelled', state === 'waiting');
+    if (current) await finish(current, 'cancelled', reason, state === 'waiting');
     return snapshot();
   }
 
-  return { snapshot, run, cancel };
+  return {
+    snapshot, run,
+    cancel: () => cancel('cancelled'),
+    expireSession: () => cancel('owner-session-expired'),
+  };
 }

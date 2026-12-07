@@ -45,13 +45,13 @@ async function readKey(req) {
 }
 
 export function authPreview({
-  origin, owner, target, key, spawnChild, challengeMs, rpcMs, providerEnv,
+  origin, owner, target, key, spawnChild, challengeMs, rpcMs, providerEnv, diagnosticSink,
   bootstrapMs = 15 * 60_000, sessionMs = 30 * 60_000,
 }) {
   const url = new URL(origin);
   if (origin !== url.origin || url.protocol !== 'https:' || !url.hostname.endsWith('.ts.net') ||
       !owner || !target || !keyPattern.test(key ?? '')) throw new Error('Invalid preview configuration');
-  const login = deviceLogin(spawnChild, { challengeMs, rpcMs });
+  const login = deviceLogin(spawnChild, { challengeMs, rpcMs, diagnosticSink });
   const checkProvider = createProviderCheck({ env: providerEnv });
   let bootstrap = digest(key);
   const bootDeadline = Date.now() + bootstrapMs;
@@ -91,7 +91,7 @@ export function authPreview({
     session = { hash: digest(token), deadline: Date.now() + sessionMs };
     sessionTimer = setTimeout(() => {
       session = undefined;
-      void login.cancel();
+      void login.expireSession();
     }, sessionMs);
     sessionTimer.unref();
     return reply(res, 200, { ok: true }, {
@@ -188,6 +188,8 @@ async function main() {
     key,
     spawnChild: () => codexChild(executable, profile),
     providerEnv: variables,
+    diagnosticSink: variables.HUB_CODEX_AUTH_DIAGNOSTICS === '1'
+      ? event => console.error(JSON.stringify(event)) : undefined,
   });
   preview.server.once('error', () => {
     process.exitCode = 1;

@@ -101,6 +101,7 @@ async function fixture(t, overrides = {}) {
   const preview = authPreview({
     origin, owner, target, key, ...overrides,
     spawnChild() {
+      if (overrides.spawnFailure) throw new Error('sensitive fixture');
       const child = spawn(process.execPath, ['--input-type=module', '-e', fakeSource, JSON.stringify({
         account, login: overrides.login ?? loginResponse, earlyCompletion: overrides.earlyCompletion,
         startError: overrides.startError, stall: overrides.stall,
@@ -171,6 +172,15 @@ async function fixture(t, overrides = {}) {
   };
 }
 
+function assertDiagnostics(events, expected) {
+  let previous = 0;
+  assert.deepEqual(events.map(({ atMs, ...event }) => {
+    assert.ok(Number.isSafeInteger(atMs) && atMs >= previous && atMs <= Date.now());
+    previous = atMs;
+    return [event.phase, event.reason, Object.keys(event).sort()];
+  }), expected.map(([phase, reason]) => [phase, reason, ['phase', 'reason']]));
+}
+
 test('preview requires owner and a one-use launch key for all API access', async t => {
   const f = await fixture(t);
   assert.equal((await f.call('/', { method: 'GET', headers: { 'Tailscale-User-Login': 'other' } })).status, 403);
@@ -205,7 +215,8 @@ test('bootstrap locks after five failures and expires without spawning a child',
 });
 
 test('matching completion triggers a fresh ChatGPT account read and does not expose account data', async t => {
-  const f = await fixture(t);
+  const events = [];
+  const f = await fixture(t, { diagnosticSink: event => events.push(event) });
   await f.unlock();
   assert.equal((await f.call('/api/check')).data.state, 'auth-required');
   const start = await f.call('/api/start');
@@ -222,6 +233,12 @@ test('matching completion triggers a fresh ChatGPT account read and does not exp
   f.notify({ loginId: id, success: true }, signedIn);
   const result = await f.state('auth-recognized');
   assert.doesNotMatch(result.text, /example\.invalid|fixture-token|TEST-0123/);
+  assertDiagnostics(events, [
+    ['checking-account', 'check-finished'],
+    ['waiting', 'challenge-ready'],
+    ['confirming', 'provider-reported-success'],
+    ['confirming', 'auth-recognized'],
+  ]);
   assert.deepEqual(f.messages.map(message => message.method), [
     'initialize', 'initialized', 'account/read',
     'initialize', 'initialized', 'account/read', 'account/login/start', 'account/read',
@@ -234,28 +251,64 @@ test('matching completion triggers a fresh ChatGPT account read and does not exp
   assert.equal((await f.call('/api/reauth')).data.state, 'waiting');
 });
 
+test('a matching provider success can leave local auth required', async t => {
+  const events = [];
+  const f = await fixture(t, { diagnosticSink: event => events.push(event) });
+  await f.unlock();
+  assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  f.notify({ loginId: id, success: true }, signedOut);
+  const result = await f.state('auth-required');
+  assert.deepEqual(result.data, { state: 'auth-required', busy: false, target });
+  assertDiagnostics(events, [
+    ['waiting', 'challenge-ready'],
+    ['confirming', 'provider-reported-success'],
+    ['confirming', 'local-auth-not-visible'],
+  ]);
+});
+
 test('early matching completion still requires a fresh account and an API key cannot confirm it', async t => {
+  const events = [];
   const f = await fixture(t, {
     earlyCompletion: { account: { type: 'apiKey', accessToken: 'fixture-token' }, requiresOpenaiAuth: true },
+    diagnosticSink: event => events.push(event),
   });
   await f.unlock();
   const result = await f.call('/api/start');
   assert.equal(result.data.state, 'unavailable');
   assert.doesNotMatch(result.text, /fixture-token|TEST-0123/);
   assert.equal(f.messages.filter(x => x.method === 'account/read').length, 2);
+  assertDiagnostics(events, [
+    ['waiting', 'challenge-ready'],
+    ['confirming', 'provider-reported-success'],
+    ['confirming', 'local-auth-not-visible'],
+  ]);
 });
 
 test('cancel, expiry and shutdown clear the challenge and send its exact login ID', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   for (const mode of ['cancelled', 'expired', 'shutdown']) {
-    const f = await fixture(t, { challengeMs: mode === 'expired' ? 250 : 10_000 });
+    const events = [];
+    const f = await fixture(t, {
+      challengeMs: mode === 'expired' ? 250 : 10_000,
+      diagnosticSink: event => events.push(event),
+    });
     await f.unlock();
     assert.equal((await f.call('/api/start')).data.state, 'waiting');
+    if (mode === 'expired') {
+      const closed = once(f.children[0], 'close');
+      t.mock.timers.tick(250);
+      await closed;
+    }
     if (mode === 'cancelled') await f.call('/api/cancel');
     if (mode === 'shutdown') await f.preview.stop();
-    else assert.equal((await f.state(mode)).data.code, undefined);
+    else assert.deepEqual((await f.call('/api/status')).data, { state: mode, busy: false, target });
     assert.deepEqual(f.messages.filter(x => x.method === 'account/login/cancel'),
       [{ method: 'account/login/cancel', params: { loginId: id } }]);
     assert.notEqual(f.children[0].signalCode ?? f.children[0].exitCode, null);
+    assertDiagnostics(events, [
+      ['waiting', 'challenge-ready'],
+      ['waiting', mode === 'expired' ? 'challenge-expired' : 'cancelled'],
+    ]);
   }
 });
 
@@ -267,18 +320,28 @@ test('rejects a different verification URL, sanitizes errors and recovers after 
   assert.doesNotMatch(bad.text, /TEST-0123|https:/);
   assert.equal(invalid.messages.at(-1).method, 'account/login/cancel');
 
-  const error = await fixture(t, { startError: true });
+  const rpcEvents = [];
+  const error = await fixture(t, { startError: true, diagnosticSink: event => rpcEvents.push(event) });
   await error.unlock();
   assert.doesNotMatch((await error.call('/api/start')).text, /fixture-token/);
+  assertDiagnostics(rpcEvents, [['starting', 'rpc-failed']]);
 
-  const f = await fixture(t);
+  const events = [];
+  const f = await fixture(t, { diagnosticSink: event => events.push(event) });
   await f.unlock();
   await f.call('/api/start');
   f.children[0].send({ disconnect: true });
   assert.equal((await f.state('unavailable')).data.code, undefined);
   assert.equal((await f.call('/api/start')).data.state, 'waiting');
+  f.notify({ loginId: 'other-attempt', success: true, error: 'sensitive fixture' });
   f.notify({ loginId: id, success: false, error: 'sensitive fixture' });
   assert.doesNotMatch((await f.state('failed')).text, /sensitive fixture|TEST-0123/);
+  assertDiagnostics(events, [
+    ['waiting', 'challenge-ready'],
+    ['waiting', 'transport-failed'],
+    ['waiting', 'challenge-ready'],
+    ['waiting', 'provider-negative-completion'],
+  ]);
 });
 
 test('a stalled login-start clears its state after timeout', async t => {
@@ -290,19 +353,46 @@ test('a stalled login-start clears its state after timeout', async t => {
 });
 
 test('the owner session deadline cancels an active challenge and prevents further access', { timeout: 5000 }, async t => {
-  const f = await fixture(t, { sessionMs: 1200 });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const events = [];
+  const f = await fixture(t, { sessionMs: 1200, diagnosticSink: event => events.push(event) });
   await f.unlock();
   assert.equal((await f.call('/api/start')).data.state, 'waiting');
   const ui = await mobilePage(f);
   await ui.until(() => ui.elements.get('code').textContent === code);
-  const child = f.children[0];
-  await once(child, 'close');
+  const closed = once(f.children[0], 'close');
+  t.mock.timers.tick(1200);
+  await closed;
   await ui.timers[0]();
   assert.equal((await f.call('/api/status')).status, 401);
   assert.equal(ui.elements.get('code').textContent, '');
   assert.equal(ui.elements.get('challenge').hidden, true);
   assert.equal(ui.elements.get('panel').hidden, true);
   assert.deepEqual(f.messages.at(-1), { method: 'account/login/cancel', params: { loginId: id } });
+  assertDiagnostics(events, [
+    ['waiting', 'challenge-ready'],
+    ['waiting', 'owner-session-expired'],
+  ]);
+});
+
+test('the diagnostic sink is bounded and failures do not affect HTTP responses', async t => {
+  const events = [];
+  const f = await fixture(t, {
+    spawnFailure: true,
+    diagnosticSink(event) {
+      events.push(event);
+      throw new Error('sensitive sink error');
+    },
+  });
+  assert.equal((await f.call('/api/start')).status, 401);
+  assert.deepEqual(events, []);
+  await f.unlock();
+  for (let i = 0; i < 257; i++) {
+    const response = await f.call('/api/start');
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.data, { state: 'unavailable', busy: false, target });
+  }
+  assertDiagnostics(events, Array.from({ length: 256 }, () => ['launching', 'transport-failed']));
 });
 
 async function mobilePage(f) {
