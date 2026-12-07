@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { constants, createReadStream, existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Duplex } from 'node:stream';
 import { Agent } from 'node:https';
@@ -20,6 +20,7 @@ import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-revie
 import { CORRECTION_PROFILE, GIT_PROFILE, gitScope } from './git-contract.mjs';
 import { createSupervisedCorrection } from '../local-hub/supervised-correction.mjs';
 import { createPublicCorrectionCheck, createRegisteredCorrection } from './registered-correction.mjs';
+import { identity, inspect, localPath, version } from './workspace-paths.mjs';
 
 const briefA = sumBrief('17, 25');
 const briefB = sumBrief('101, -9, 8');
@@ -356,6 +357,253 @@ test('separate pilot CLI entry points reject unsupported arguments', () => {
     assert.equal(unknown.status, 1, unknown.stderr);
     assert.match(unknown.stderr, /Pilot only/);
   }
+});
+
+for (const durable of [false, true]) {
+  test(`Antigravity response fixture crosses the Runner protocol (${durable ? 'SQLite restart' : 'in memory'})`, {
+    skip: (!opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates') ||
+      (durable && !durableRoot && 'set HUB_PILOT_TEST_ROOT to a registered disposable root'),
+  }, async (t) => {
+    let dir;
+    let hub;
+    let outbox;
+    let agent;
+    const close = () => {
+      agent?.destroy();
+      hub?.close();
+      hub = undefined;
+      outbox?.close();
+      outbox = undefined;
+    };
+    t.after(async () => {
+      close();
+      if (dir) await rm(dir, { recursive: true, force: true });
+    });
+    if (durable) {
+      assert.ok(isAbsolute(durableRoot));
+      dir = await mkdtemp(join(await realpath(durableRoot), 'antigravity-protocol-'));
+    }
+    const hubPath = dir ? join(dir, 'hub.sqlite') : ':memory:';
+    const outboxPath = dir ? join(dir, 'runner.sqlite') : ':memory:';
+    hub = openHub(hubPath);
+    outbox = openOutbox(outboxPath);
+    const tls = certificate();
+    const runner = certificate();
+    agent = memoryAgent(createRunnerServer(hub, tls));
+    const config = { url: 'https://127.0.0.1:48443', ca: tls.cert, ...runner };
+    const request = (action, body) => runnerRequest(config, action, body, agent);
+
+    // The documented headless JSON envelope is a fixture at the launch seam.
+    // Only the fixed arithmetic answer is mapped into the existing pilot contract.
+    const stdout = '{"conversation_id":"synthetic","status":"SUCCESS","response":"42","num_turns":1}';
+    const workId = 'antigravity-protocol-fixture';
+    const launch = t.mock.fn(async (task) => {
+      assert.equal(task.workId, workId);
+      assert.equal(task.profile, PROFILE);
+      assert.equal(task.brief, briefA);
+      const response = JSON.parse(stdout);
+      assert.equal(response.status, 'SUCCESS');
+      return result(Number(response.response));
+    });
+
+    await request('join', { token: hub.invite('llm-01').token });
+    await assert.rejects(runOnce(request, outbox, launch), { status: 403 });
+    assert.equal(launch.mock.callCount(), 0);
+    hub.approve('llm-01', new X509Certificate(runner.cert).fingerprint256);
+    hub.dispatch('llm-01', workId, briefA);
+    const assigned = await request('claim');
+    const address = { workId, attemptId: assigned.attemptId };
+    const envelope = { ...address, result: result(42) };
+    await assert.rejects(request('result', envelope), { status: 409 });
+    let originalReceipt;
+    await assert.rejects(runOnce(async (action, body) => {
+      const reply = await request(action, body);
+      if (action === 'result') {
+        originalReceipt = reply;
+        throw new Error('synthetic lost result receipt');
+      }
+      return reply;
+    }, outbox, launch), /synthetic lost result receipt/);
+    assert.equal(launch.mock.callCount(), 1);
+    assert.deepEqual(outbox.pending(), [envelope]);
+    assert.deepEqual(originalReceipt, { ...address, completedAt: hub.inspect().tasks[0].completedAt });
+    assert.ok(Number.isSafeInteger(originalReceipt.completedAt));
+
+    if (durable) {
+      close();
+      hub = openHub(hubPath);
+      outbox = openOutbox(outboxPath);
+      agent = memoryAgent(createRunnerServer(hub, tls));
+      assert.deepEqual(outbox.pending(), [envelope]);
+      assert.equal(outbox.hasStart(address.attemptId), true);
+    }
+    assert.deepEqual(await runOnce(async (action, body) => {
+      const reply = await request(action, body);
+      if (action === 'result') assert.deepEqual(reply, originalReceipt);
+      return reply;
+    }, outbox, launch), { state: 'idle', replayed: 1 });
+    assert.equal(launch.mock.callCount(), 1);
+    assert.deepEqual(outbox.pending(), []);
+    assert.equal(outbox.hasStart(address.attemptId), false);
+    assert.deepEqual(hub.inspect().tasks[0].result, result(42));
+  });
+}
+
+function assertAntigravityResponse(proc) {
+  assert.ok(!proc.error && proc.signal === null && proc.status === 0, 'Antigravity process did not exit successfully');
+  assert.ok(proc.stderr === '', 'Antigravity wrote diagnostics');
+  let events;
+  try {
+    events = proc.stdout.trim().split(/\r?\n/u).map(line => JSON.parse(line));
+  } catch {
+    assert.fail('Expected a headless Antigravity NDJSON stream');
+  }
+  const [first] = events;
+  const last = events.at(-1);
+  assert.ok(first?.event === 'init' && first.init && last?.event === 'result', 'Expected init and terminal result');
+  for (const event of events.slice(1, -1)) {
+    const step = event?.step_update;
+    assert.ok(event?.event === 'step_update'
+      && ['user_input', 'agent_response', 'checkpoint'].includes(step?.step_type)
+      && step.tool_name == null && step.tool_info == null && step.subagent_info == null,
+    'Unexpected or tool-related Antigravity event');
+  }
+  const reply = last.result;
+  assert.ok(reply?.status === 'SUCCESS' && reply.num_turns === 1 && !reply.error
+    && typeof reply.response === 'string' && reply.response.trim() === '42',
+  'Expected one successful Antigravity turn with answer 42');
+  return result(42);
+}
+
+test('Antigravity live acceptance validates only one clean synthetic response', () => {
+  const init = { event: 'init', init: { tools: ['run_command'] } };
+  const answer = { event: 'result', result: { status: 'SUCCESS', num_turns: 1, response: '42\n' } };
+  const proc = (...events) => ({ status: 0, signal: null, stderr: '', stdout: events.map(event => JSON.stringify(event)).join('\n') });
+  assert.deepEqual(assertAntigravityResponse(proc(init, answer)), result(42));
+  assert.throws(() => assertAntigravityResponse(proc(init, {
+    event: 'step_update', step_update: { step_type: 'tool', tool_name: 'synthetic' },
+  }, answer)), /tool-related/);
+  assert.throws(() => assertAntigravityResponse(proc(init, answer, answer)), /tool-related/);
+  assert.throws(() => assertAntigravityResponse({ ...proc(init, answer), stderr: 'synthetic diagnostic' }), /diagnostics/);
+  assert.throws(() => assertAntigravityResponse(proc(init, {
+    ...answer, result: { ...answer.result, num_turns: 2 },
+  })), /one successful/);
+});
+
+test('Antigravity supervised Windows account smoke through loopback mTLS', {
+  skip: process.env.HUB_AGY_LIVE_ACCEPTANCE !== '1' ? 'set HUB_AGY_LIVE_ACCEPTANCE=1 to opt in'
+    : process.platform !== 'win32' && 'requires Windows',
+}, async (t) => {
+  assert.ok(opensslAvailable, 'OpenSSL is required for ephemeral mTLS certificates');
+  const root = localPath(durableRoot);
+  const rootIdentity = identity(inspect(root, 'isDirectory'));
+  const marker = join(root, '.codex-task-owner.json');
+  inspect(marker, 'isFile');
+  const owner = JSON.parse(await readFile(marker, 'utf8'));
+  assert.ok(owner.Version === 1 && owner.TempRoot === root && owner.TaskId === basename(root)
+    && /^[a-f0-9-]{36}$/u.test(owner.TaskId), 'Expected a registered disposable root');
+
+  const source = localPath(process.env.HUB_AGY_1_5_25_EXE);
+  const sha512 = process.env.HUB_AGY_1_5_25_SHA512;
+  assert.ok(basename(source).toLowerCase() === 'agy.exe' && /^[a-f0-9]{128}$/iu.test(sha512),
+    'Expected agy.exe and the trusted Windows v1.5.25 release SHA-512');
+  const sourceVersion = version(inspect(source, 'isFile'));
+  const dir = await mkdtemp(join(root, 'antigravity-live-'));
+  const dirIdentity = identity(inspect(dir, 'isDirectory'));
+  let hub;
+  let outbox;
+  let server;
+  function closeDatabases() {
+    hub?.close();
+    hub = undefined;
+    outbox?.close();
+    outbox = undefined;
+  }
+  t.after(async () => {
+    if (server?.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    closeDatabases();
+    assert.ok(identity(inspect(root, 'isDirectory')) === rootIdentity
+      && identity(inspect(dir, 'isDirectory')) === dirIdentity, 'Disposable directory identity changed');
+    await rm(dir, { recursive: true });
+  });
+
+  // Stage only the verified release bytes. No adjacent files from the installed CLI are used.
+  const executable = join(dir, 'agy.exe');
+  await copyFile(source, executable, constants.COPYFILE_EXCL);
+  assert.ok(version(inspect(source, 'isFile')) === sourceVersion, 'Configured Antigravity executable changed during staging');
+  const executableVersion = version(inspect(executable, 'isFile'));
+  const hash = createHash('sha512');
+  for await (const chunk of createReadStream(executable)) hash.update(chunk);
+  assert.ok(hash.digest('hex') === sha512.toLowerCase(), 'Antigravity executable does not match the release digest');
+
+  const cwd = join(dir, 'checkout');
+  const systemRoot = localPath(process.env.SystemRoot);
+  const env = { SystemRoot: systemRoot, WINDIR: systemRoot, PATH: join(systemRoot, 'System32') };
+  for (const [folder, names] of [
+    ['home', ['HOME', 'USERPROFILE']], ['appdata', ['APPDATA']], ['localappdata', ['LOCALAPPDATA']],
+    ['xdg-config', ['XDG_CONFIG_HOME']], ['xdg-data', ['XDG_DATA_HOME']], ['xdg-cache', ['XDG_CACHE_HOME']],
+    ['xdg-state', ['XDG_STATE_HOME']], ['xdg-runtime', ['XDG_RUNTIME_DIR']], ['temp', ['TEMP', 'TMP', 'TMPDIR']],
+  ]) {
+    const path = join(dir, folder);
+    await mkdir(path);
+    for (const name of names) env[name] = path;
+  }
+  await mkdir(cwd);
+  const settings = {
+    agentMode: '', toolPermission: 'strict', allowNonWorkspaceAccess: false,
+    permissions: { allow: [], ask: [], deny: [
+      'command(*)', 'unsandboxed(*)', 'mcp(*)', 'read_file(*)', 'write_file(*)',
+      'read_url(*)', 'execute_url(*)', 'download_url(*)',
+    ] },
+  };
+  const args = ['--settings', JSON.stringify(settings), '--sandbox', '--disable-slash-commands',
+    '--print-timeout', '25s', '--output-format', 'stream-json', '--print',
+    'Calculate 17 plus 25. Reply with only the number, no punctuation. Do not use tools.'];
+
+  const hubPath = join(dir, 'hub.sqlite');
+  const outboxPath = join(dir, 'runner.sqlite');
+  hub = openHub(hubPath);
+  outbox = openOutbox(outboxPath);
+  const tls = certificate();
+  const runner = certificate();
+  server = createRunnerServer(hub, tls);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const config = { url: `https://127.0.0.1:${server.address().port}`, ca: tls.cert, ...runner };
+  let receipt;
+  const request = async (action, body) => {
+    const reply = await runnerRequest(config, action, body);
+    if (action === 'result') receipt = reply;
+    return reply;
+  };
+  await request('join', { token: hub.invite('llm-01').token });
+  hub.approve('llm-01', new X509Certificate(runner.cert).fingerprint256);
+  const workId = 'antigravity-supervised-smoke';
+  hub.dispatch('llm-01', workId, briefA);
+  const launch = t.mock.fn(task => {
+    assert.equal(task.workId, workId);
+    assert.equal(task.profile, PROFILE);
+    assert.equal(task.brief, briefA);
+    assert.ok(version(inspect(executable, 'isFile')) === executableVersion, 'Staged Antigravity executable changed');
+    return assertAntigravityResponse(spawnSync(executable, args, {
+      cwd, env, encoding: 'utf8', shell: false, windowsHide: true,
+      timeout: 35_000, maxBuffer: 256 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+  });
+  assert.deepEqual(await runOnce(request, outbox, launch), { state: 'returned', workId, result: result(42) });
+  assert.equal(launch.mock.callCount(), 1);
+  assert.deepEqual(outbox.pending(), []);
+  assert.equal(outbox.hasStart(receipt.attemptId), false);
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  closeDatabases();
+  hub = openHub(hubPath);
+  outbox = openOutbox(outboxPath);
+  const [stored] = hub.inspect().tasks;
+  assert.deepEqual({ workId: stored.workId, attemptId: stored.attemptId, completedAt: stored.completedAt }, receipt);
+  assert.deepEqual(stored.result, result(42));
+  assert.deepEqual(outbox.pending(), []);
 });
 
 test('pilot HTTPS flow pairs two independent workers and restricts both to their assignment', {

@@ -36,3 +36,27 @@ LLM-01 に実際に導入された Codex App Server のスキーマに `chatgptD
 Gemini の個人向けアカウント経路は Antigravity を使います。所有者が明示的に確認した場合だけ、試用画面はホストで固定した実行ファイルを SHA-512 で検証し、非対話の `agy usage --json` を呼びます。公式 v1.5.25 の未ログイン環境では、ログインを開始せずに拒否されることを確認済みです。Google の公式仕様では、この照会は Gemini API キー認証で利用できません。終了コードが 0 でエラー出力がなく、JSON 1 件にクォータ照会の結果、有効なクォータ枠、モデルのターン数とトークン数がともに 0 であることを確認できた場合だけ、Google アカウントを確認済みと表示します。クォータの形式が一致しない応答は未確認として扱い、クォータ値と CLI の生出力は返しません。この状態は認証確認の表示にだけ使います。[個人向け Gemini CLI の提供終了](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals) · [Antigravity CLI のクォータ照会](https://antigravity.google/docs/cli/commands/usage/)
 
 アカウントの認証情報は公式のクライアントが管理します。Hub は認証ストアを読み取らず、認証ファイルやトークンを移しません。API キーの確認には、利用者が実行環境で対象アダプター向けに設定したキーを、その方式を選んだリクエストでだけ供給します。Hub の認証画面、台帳、モバイル経路でキーを預かりません。
+
+### LLM-01 の Gemini アカウント実行
+
+LLM-01 では、監督下の試行で公式 Windows 版 Antigravity CLI v1.5.25 の SHA-512 を照合しました。空の作業ディレクトリと空のプロファイル用ディレクトリを使い、API キーを渡さずに、公式 CLI が OS 内の既存のアカウント認証を利用できました。固定の合成加算を 1 回実行し、ストリームは `SUCCESS`、1 ターン、応答 `42` を返しました。ツールイベントと標準エラー出力は観測されませんでした。承認済みの Runner 証明書でループバック mTLS 経由の割当と結果受領を行い、SQLite の再オープン後に `42` が残り、Runner の送信待ちが空であることを確認しました。
+
+本番の実行経路は保留です。固定呼び出しと設定で、全ツール、フック、外部アクセスが実行前に遮断されることを対象版で確認する必要があります。ヘッドレス実行は権限拒否後も終了コード 0 を返す場合があり、CLI はグローバルやプラグインのフックを読み込めます。クォータ照会は認証状態の表示専用で、実行には別途 Runner への承認が必要です。[ヘッドレス実行の権限](https://antigravity.google/docs/cli/headless/#permissions-in-headless-mode) · [CLI のフック読み込み](https://antigravity.google/docs/hooks/#managing-hooks-in-antigravity-cli)
+
+プロトコル試験では既存の合成加算プロファイルを使い、起動箇所で固定のヘッドレス JSON 応答を返します。登録承認、開始前の結果拒否、mTLS 経由の結果送信、受領応答が失われたときの再送を検証します。登録済みの一時領域を `HUB_PILOT_TEST_ROOT` に渡すと、Hub と Runner の SQLite を開き直しても同じ受領応答が返り、再実行しないことを検証します。
+
+監督下の Windows 受入試験を行う場合は、本人が公式 CLI でアカウント認証を済ませ、OpenSSL と登録済みの一時領域を用意します。リポジトリのルートで、公式 Windows v1.5.25 の `agy.exe` の正規絶対パスと、信頼済みの公式リリース SHA-512 を設定します。通常の CI ではスキップされます。
+
+```powershell
+$env:HUB_PILOT_TEST_ROOT = '<登録済みの TempRoot>'
+$env:HUB_AGY_1_5_25_EXE = '<公式 agy.exe の正規絶対パス>'
+$env:HUB_AGY_1_5_25_SHA512 = '<公式リリースの SHA-512>'
+$env:HUB_AGY_LIVE_ACCEPTANCE = '1'
+try {
+  node --test --test-name-pattern='^Antigravity supervised Windows account smoke' apps/local-runner/pilot.test.mjs
+} finally {
+  Remove-Item Env:HUB_AGY_LIVE_ACCEPTANCE
+}
+```
+
+試験は登録領域の専用サブディレクトリに実行ファイルだけを複製し、起動するバイト列の SHA-512 を照合します。固定プロンプトを 1 回だけ送り、標準エラー出力、ツールイベント、想定外の応答を失敗として扱います。終了時に試験が作ったサブディレクトリを削除します。登録領域自体は登録した担当者が終了確認します。
