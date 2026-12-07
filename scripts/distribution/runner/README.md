@@ -24,6 +24,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Runner の実行ファイル検証に失敗' }
 
 Runner を停止し、状態 DB の更新が止まったことを確認してから、Hub の台帳にある試行 ID を `& $Runner $Config workspace-inventory $AttemptId` に渡します。Windows のパス属性の確認にはシステムの PowerShell が必要です。出力の読み方と診断できる範囲は [試行の作業フォルダーを確認する](../../../apps/local-runner/README.md#試行の作業フォルダーを確認する) を参照してください。
 
+Runner の作業領域は、端末で用意した設定 JSON を `& $Runner $Config workspace-config` に渡して検証します。Windows の Hub 用インストーラーは Runner の設定や保存先を作成しません。容量判定と出力の読み方は [作業領域と容量を確認する](../../../apps/local-runner/README.md#作業領域と容量を確認する) を参照してください。
+
 同じ exe で Git 事前確認、算術タスク、作業フォルダーの点検を検証するには、ビルドした後に次を実行します。Git と OpenSSL は既存の実行ファイルの絶対パスを指定します。
 
 ```powershell

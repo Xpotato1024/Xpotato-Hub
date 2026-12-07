@@ -6,7 +6,7 @@ import vm from 'node:vm';
 export const runnerAssets = [
   'cli.mjs', 'runner.mjs', 'transport.mjs', 'sqlite.mjs', 'protocol.mjs',
   'watch.mjs', 'document-review.mjs', 'git-preflight.mjs', 'git-contract.mjs',
-  'workspace-inventory.mjs',
+  'workspace-inventory.mjs', 'workspace-paths.mjs', 'workspace-allocation.mjs',
 ];
 
 export const runnerSource = new URL('../../../apps/local-runner/', import.meta.url);

@@ -8,6 +8,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openOutbox } from './sqlite.mjs';
 import { inventoryFromConfig, readAttemptRecord, runnerOutboxName } from './workspace-inventory.mjs';
+import { workspaceAllocation } from './workspace-allocation.mjs';
+import { launchCodex, runOnce } from './runner.mjs';
+import { PROFILE, SCOPE, sumBrief } from './protocol.mjs';
+import { openHub } from './storage.mjs';
+import { watchRunner } from './watch.mjs';
 
 // Public certificate for synthetic fixtures. Only its fingerprint is used.
 const cert = '-----BEGIN CERTIFICATE-----\n' + [
@@ -99,6 +104,235 @@ function inventoryFixture(t) {
   }));
   return { config, configPath, dbPath, foreign };
 }
+
+test('workspace config reports a local capacity snapshot without creating state', diskFixture, (t) => {
+  const { config, configPath } = inventoryFixture(t);
+  const diagnose = () => runCli(configPath, 'workspace-config');
+  const set = (options) => writeFileSync(configPath, JSON.stringify({ ...config, ...options }));
+  const legacy = diagnose();
+  assert.equal(legacy.status, 0, legacy.stderr);
+  const report = JSON.parse(legacy.stdout);
+  assert.equal(report.workspaceRoot, config.workspaceRoot);
+  assert.equal(report.configuredBudgetBytes, null);
+  assert.equal(report.budgetSatisfied, true);
+  assert.equal(report.effectiveBudgetBytes, report.volumeAvailableBytes);
+  assert.ok(report.volumeCapacityBytes >= report.volumeAvailableBytes);
+  assert.doesNotMatch(legacy.stdout, /codex-home|cert\.pem|absent\.key/u);
+
+  const impossible = Number.MAX_SAFE_INTEGER;
+  set({ workspaceBudgetBytes: impossible });
+  const insufficient = diagnose();
+  assert.equal(insufficient.status, 1, insufficient.stderr);
+  const rejected = JSON.parse(insufficient.stdout);
+  assert.equal(rejected.budgetSatisfied, false);
+  assert.equal(rejected.effectiveBudgetBytes, rejected.volumeAvailableBytes);
+  for (const value of [-1, 1.5, null, '4294967296', impossible + 1]) {
+    set({ workspaceBudgetBytes: value });
+    const invalid = diagnose();
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, '');
+    assert.match(invalid.stderr, /non-negative safe integer/u);
+  }
+  assert.deepEqual(readdirSync(config.stateDir), []);
+  assert.deepEqual(readdirSync(config.workspaceRoot), []);
+});
+
+test('arithmetic admission stops before start and rechecks the attempt after acknowledgement', diskFixture, async (t) => {
+  const { config, configPath, dbPath, foreign } = inventoryFixture(t);
+  const attemptId = randomUUID();
+  const task = { workId: 'fixture', attemptId, profile: PROFILE, scope: SCOPE, brief: sumBrief('1, 2'),
+    startedAt: null, receipt: { status: 'claimed', requestId: attemptId, expectedRevision: 0, revision: 1 } };
+  const outbox = openOutbox(dbPath);
+  const actions = [];
+  const request = (action) => {
+    actions.push(action);
+    if (action === 'claim') return task;
+    if (action === 'start') {
+      symlinkSync(foreign, join(config.workspaceRoot, attemptId), process.platform === 'win32' ? 'junction' : 'dir');
+      return { startedAt: 1 };
+    }
+    return { workId: task.workId, attemptId, completedAt: 2 };
+  };
+  const run = (workspaceBudgetBytes) => {
+    const allocation = workspaceAllocation({ ...config, workspaceBudgetBytes }, configPath);
+    return runOnce(request, outbox, (assignment) => launchCodex(config, assignment, undefined, allocation),
+      { beforeCodexStart: allocation.checkAttempt });
+  };
+
+  try {
+    assert.deepEqual(await run(Number.MAX_SAFE_INTEGER), {
+      state: 'waiting-for-workspace-capacity', workId: task.workId,
+    });
+    assert.deepEqual(actions.splice(0), ['claim']);
+    assert.equal(outbox.hasStart(attemptId), false);
+    assert.deepEqual(readdirSync(config.workspaceRoot), []);
+
+    assert.equal(outbox.reserveStart(attemptId), true);
+    assert.equal((await run(Number.MAX_SAFE_INTEGER)).state, 'start-uncertain');
+    assert.deepEqual(actions.splice(0), ['claim']);
+    outbox.ack(attemptId);
+    const result = await run(0);
+    assert.deepEqual(result, { state: 'returned', workId: task.workId, result: { status: 'launch-failed' } });
+    assert.deepEqual(actions, ['claim', 'start', 'result']);
+    assert.deepEqual(readdirSync(foreign), []);
+    assert.deepEqual(readdirSync(config.workspaceRoot), [attemptId]);
+  } finally {
+    outbox.close();
+  }
+});
+
+for (const resolution of ['recovered', 'expired', 'cancelled']) {
+  test(`one watch loop polls arithmetic work through capacity wait (${resolution})`, diskFixture, async (t) => {
+    const { config, configPath } = inventoryFixture(t);
+    const due = Date.parse('2026-12-06T00:00:00Z');
+    let now = due;
+    let bavail = 1n;
+    const allocation = workspaceAllocation({ ...config, workspaceBudgetBytes: 2 }, configPath, {
+      statfs: () => ({ blocks: 10n, bavail, bsize: 1n }),
+    });
+    const hub = openHub(':memory:', () => now);
+    const outbox = openOutbox(':memory:');
+    t.after(() => { outbox.close(); hub.close(); });
+    const identity = { fingerprint: 'fixture', validFrom: due - 1000, validTo: due + 60000 };
+    hub.join(identity, hub.invite('fixture').token);
+    hub.approve('fixture', identity.fingerprint);
+    hub.createSchedule('capacity', 'fixture', new Date(due).toISOString(), '60');
+    const [{ workId, latestStartMs }] = hub.tickSchedules();
+    const actions = [];
+    const claims = [];
+    const reports = [];
+    let launches = 0;
+    const request = async (action, body) => {
+      actions.push(action);
+      if (action === 'claim') {
+        const task = hub.claim(identity);
+        claims.push(task);
+        return task;
+      }
+      const args = [identity, body.workId, body.attemptId];
+      return action === 'start' ? hub.start(...args) : hub.result(...args, body.result);
+    };
+    const launch = async ({ attemptId }) => {
+      launches++;
+      allocation.createAttempt(attemptId);
+      return { status: 'completed', answer: 42 };
+    };
+    const controller = new AbortController();
+    const { signal } = controller;
+    const waitDelays = resolution === 'recovered' ? [1000, 2000, 4000, 8000, 10000, 10000] : [1000];
+    let sleeps = 0;
+    const outcome = await watchRunner(() => runOnce(request, outbox, launch, {
+      signal, beforeCodexStart: allocation.checkAttempt,
+    }), {
+      signal,
+      report: (report) => reports.push(report),
+      sleep: async (delay) => {
+        sleeps++;
+        if (sleeps <= waitDelays.length) {
+          assert.equal(delay, waitDelays[sleeps - 1]);
+          assert.deepEqual(actions, Array(sleeps).fill('claim'));
+          assert.deepEqual(claims.at(-1), claims[0]);
+          assert.equal(claims[0].startedAt, null);
+          assert.equal(outbox.hasStart(claims[0].attemptId), false);
+          assert.deepEqual(outbox.pending(), []);
+          assert.deepEqual(readdirSync(config.workspaceRoot), []);
+          if (sleeps === waitDelays.length) {
+            bavail = 2n;
+            if (resolution === 'expired') now = latestStartMs + 1;
+            if (resolution === 'cancelled') {
+              hub.reconcile('fixture', workId, claims[0].attemptId, 'not-started-confirmed', 'Fixture cancelled');
+            }
+          }
+        } else {
+          assert.equal(delay, 1000);
+          if (claims.at(-1) === null) controller.abort();
+          else assert.equal(sleeps, waitDelays.length + 1);
+        }
+      },
+    });
+    assert.deepEqual(outcome, { state: 'stopped' });
+    const [{ attemptId }] = claims;
+    const [record] = hub.inspect().tasks;
+    const waitReports = waitDelays.map((delayMs) => ({ state: 'waiting-for-workspace-capacity', workId, delayMs }));
+    const waitClaims = Array(waitDelays.length).fill('claim');
+    if (resolution === 'recovered') {
+      assert.deepEqual(actions, [...waitClaims, 'claim', 'start', 'result', 'claim']);
+      assert.deepEqual(claims.at(-2), claims[0]);
+      assert.equal(launches, 1);
+      assert.equal(record.startedAt, due);
+      assert.deepEqual(record.result, { status: 'completed', answer: 42 });
+      assert.deepEqual(reports, [...waitReports, { state: 'returned', workId, result: record.result }]);
+      assert.deepEqual(readdirSync(config.workspaceRoot), [attemptId]);
+    } else {
+      assert.deepEqual(actions, [...waitClaims, 'claim']);
+      assert.equal(claims.at(-1), null);
+      assert.equal(launches, 0);
+      assert.equal(record.startedAt, null);
+      assert.equal(record.result, null);
+      if (resolution === 'expired') assert.equal(record.expiredAtMs, latestStartMs + 1);
+      else assert.equal(record.reconciliation?.disposition, 'not-started-confirmed');
+      assert.deepEqual(reports, waitReports);
+      assert.deepEqual(readdirSync(config.workspaceRoot), []);
+    }
+    assert.deepEqual(record.receipt, claims[0].receipt);
+    assert.equal(outbox.hasStart(attemptId), false);
+    assert.deepEqual(outbox.pending(), []);
+  });
+}
+
+test('watch propagates Hub refusal, unreadable capacity and unsafe attempt paths', diskFixture, async (t) => {
+  const { config, configPath } = inventoryFixture(t);
+  const outbox = openOutbox(':memory:');
+  t.after(() => outbox.close());
+  const attemptId = randomUUID();
+  const task = { workId: 'fixture', attemptId, profile: PROFILE, scope: SCOPE, brief: sumBrief('1, 2'),
+    startedAt: null, receipt: { status: 'claimed', requestId: attemptId, expectedRevision: 0, revision: 1 } };
+  const denied = Object.assign(new Error('fixture authorization refused'), { status: 403 });
+  let reads = 0;
+  const allocation = workspaceAllocation({ ...config, workspaceBudgetBytes: 2 }, configPath, {
+    statfs: () => { reads++; throw new Error('fixture capacity unavailable'); },
+  });
+  const watch = (reply) => watchRunner(() => runOnce(async (action) => {
+    assert.equal(action, 'claim');
+    return reply();
+  }, outbox, () => assert.fail('must not launch'), { beforeCodexStart: allocation.checkAttempt }), {
+    sleep: () => assert.fail('must not retry'),
+    report: () => assert.fail('must not report a capacity wait'),
+  });
+  await assert.rejects(watch(() => { throw denied; }), (error) => error === denied);
+  assert.equal(reads, 0);
+  await assert.rejects(watch(() => task), { status: 400, message: /capacity unavailable/u });
+  assert.equal(reads, 1);
+  mkdirSync(join(config.workspaceRoot, attemptId));
+  await assert.rejects(watch(() => task), { status: 400, message: /Unsafe Runner workspace layout/u });
+  assert.equal(reads, 1);
+  assert.equal(outbox.hasStart(attemptId), false);
+});
+
+test('workspace allocation rejects aliases, overlap and Git checkouts, and creates a fresh attempt once', diskFixture, (t) => {
+  const { config, configPath, foreign } = inventoryFixture(t);
+  const allocate = (paths = {}) => workspaceAllocation({ ...config, ...paths }, configPath);
+  const alias = join(foreign, 'workspace-alias');
+  symlinkSync(config.workspaceRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const checkout = join(foreign, 'checkout');
+  const jobs = join(checkout, 'jobs');
+  mkdirSync(jobs, { recursive: true });
+  writeFileSync(join(checkout, '.git'), 'gitdir: fixture\n');
+  for (const paths of [
+    { workspaceRoot: alias }, { workspaceRoot: jobs }, { workspaceRoot: config.stateDir },
+    { workspaceRoot: foreign + '/.' }, { codexHome: join(config.workspaceRoot, 'home') },
+    { keyFile: join(config.workspaceRoot, 'secret.pem') },
+    { gitPreflight: { checkouts: { fixture: config.workspaceRoot } } },
+  ]) assert.throws(() => allocate(paths).diagnose(), /Unsafe Runner workspace layout/u);
+  const allocation = allocate();
+  assert.throws(() => allocation.createAttempt('../foreign'), /Invalid attempt ID/u);
+  const id = randomUUID();
+  const path = allocation.createAttempt(id);
+  assert.equal(path, join(config.workspaceRoot, id));
+  assert.deepEqual(readdirSync(path), []);
+  assert.throws(() => allocation.createAttempt(id), /Unsafe Runner workspace layout/u);
+  assert.deepEqual(readdirSync(config.workspaceRoot), [id]);
+});
 
 test('inventory observes one real attempt and distinguishes residual, unsupported and unsafe paths', diskFixture, (t) => {
   const { config, configPath, dbPath, foreign } = inventoryFixture(t);
