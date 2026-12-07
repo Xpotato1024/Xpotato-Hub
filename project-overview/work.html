@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./ui/hub-header.css">
+  <link rel="stylesheet" href="./ui/work.css">
+  <script type="module" src="./work.mjs"></script>
+  <title>あなたの対応 · Xpotato Hub</title>
+</head>
+<body class="work-page">
+  <a class="skip" href="#main">本文へ移動</a>
+  <header class="hub-header mast">
+    <div class="hub-header-row">
+      <a class="hub-logo" href="./" aria-label="Xpotato Hub 概要">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><rect x="2" y="2" width="20" height="20" rx="5"/><path d="m8 8 8 8m0-8-8 8"/></svg>
+        <span>Xpotato Hub</span>
+      </a>
+      <button id="filter-toggle" class="hub-control hub-icon-button" type="button" aria-label="プロジェクトを絞り込む"
+        aria-haspopup="dialog" aria-controls="project-filter" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>
+      </button>
+      <button id="settings-toggle" class="hub-control hub-icon-button" type="button" aria-label="メニュー"
+        aria-haspopup="dialog" aria-controls="settings-drawer" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="work-layout" tabindex="-1">
+    <div class="work-heading">
+      <h1 id="work-title" tabindex="-1">あなたの対応</h1>
+      <span class="work-demo">合成デモ</span>
+    </div>
+    <form id="work-search" class="work-search" role="search" aria-label="全タスク検索" hidden>
+      <label for="work-query">題名・ID・プロジェクト・次の行動</label>
+      <div class="work-search-fields">
+        <input id="work-query" name="q" type="search" maxlength="120" autocomplete="off" enterkeyhint="search">
+        <button class="hub-control work-primary" type="submit">検索</button>
+        <button id="work-clear-query" class="hub-control" type="button">クリア</button>
+      </div>
+    </form>
+    <div class="work-summary">
+      <p id="work-count" role="status" aria-atomic="true"></p>
+      <p id="work-scope"></p>
+    </div>
+    <ul id="work-results" class="work-results" role="list"></ul>
+    <div id="work-empty" class="work-empty" hidden>
+      <p id="work-empty-message"></p>
+      <button id="work-reset" class="hub-control" type="button">条件を解除</button>
+    </div>
+    <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
+  </main>
+
+  <dialog id="project-filter" class="hub-dialog" aria-labelledby="filter-title">
+    <div class="hub-dialog-heading">
+      <h2 id="filter-title">プロジェクトで絞り込む</h2>
+      <button id="filter-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <label><input id="filter-all" type="checkbox"><span>すべて</span></label>
+    <div id="filter-projects"></div>
+    <button id="filter-apply" class="hub-control" type="button">適用</button>
+  </dialog>
+  <dialog id="settings-drawer" class="hub-dialog hub-drawer" aria-labelledby="settings-title">
+    <div class="hub-dialog-heading">
+      <h2 id="settings-title">メニュー</h2>
+      <button id="settings-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <nav aria-label="画面を移動">
+      <ul>
+        <li><a href="./">概要</a></li>
+        <li><a href="./work.html?view=attention" data-work-view="attention">あなたの対応</a></li>
+        <li><a href="./work.html?view=projects" data-work-view="projects">プロジェクト一覧</a></li>
+        <li><a href="./work.html?view=search" data-work-view="search">全タスク検索</a></li>
+        <li>
+          <a id="settings-management" href="/management" hidden>端末・作業管理</a>
+          <span id="settings-management-unavailable">端末・作業管理（利用不可）</span>
+        </li>
+      </ul>
+    </nav>
+  </dialog>
+</body>
+</html>
