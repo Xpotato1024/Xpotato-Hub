@@ -1,4 +1,5 @@
 import { win32 } from 'node:path';
+import { ownerBindingFilename } from './provider-owner-binding.mjs';
 
 const grantFilename = 'provider-setup-grants.json';
 const sidPattern = /^S-1-(?:0|[1-9][0-9]{0,14})(?:-(?:0|[1-9][0-9]{0,9})){1,15}$/u;
@@ -70,6 +71,14 @@ function safeEntry(entry, path, kind, trusted, expectedOwnerSid) {
 // supply this evidence. File identity, hard links and races are caller concerns.
 // The caller independently pins the owner and approves every trusted SID.
 export function verifyProviderGrantDirectoryPolicy(policy, snapshot) {
+  return verifyDirectoryPolicy(policy, snapshot, grantFilename);
+}
+
+export function verifyProviderOwnerBindingPolicy(policy, snapshot) {
+  return verifyDirectoryPolicy(policy, snapshot, ownerBindingFilename);
+}
+
+function verifyDirectoryPolicy(policy, snapshot, filename) {
   if (!exactFields(policy, ['protectedDirectory', 'expectedOwnerSid', 'trustedSids']) ||
       !exactFields(snapshot, ['fixedLocalVolume', 'entries']) || snapshot.fixedLocalVolume !== true ||
       !Array.isArray(snapshot.entries)) return false;
@@ -83,7 +92,7 @@ export function verifyProviderGrantDirectoryPolicy(policy, snapshot) {
     trusted.add(sid);
   }
 
-  const paths = [win32.join(protectedDirectory, grantFilename)];
+  const paths = [win32.join(protectedDirectory, filename)];
   for (let path = protectedDirectory; ; path = win32.dirname(path)) {
     paths.push(path);
     if (path === win32.dirname(path)) break;

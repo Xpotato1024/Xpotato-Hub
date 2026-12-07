@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { win32 } from 'node:path';
+import { maxOwnerBindingBytes, ownerBindingFilename } from './provider-owner-binding.mjs';
 
 const systemRoot = 'C:\\Windows';
 const powershellHome = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
@@ -88,11 +89,34 @@ function Read-DriveMapping($root, $buffer) {
     $mapping
 }
 
-function Read-Entry($path, $directory, $mapping, $buffer, $capacity) {
+function Read-Payload($handle, $buffer) {
+    # Read at most one byte beyond the document limit, including on short reads.
+    [uint32]$size = 0
+    $limit = ${maxOwnerBindingBytes} + 1
+    while ($size -lt $limit) {
+        [uint32]$count = 0
+        if ($native::ReadFile($handle, [IntPtr]::Add($buffer, $size), $limit - $size,
+            [ref]$count, [IntPtr]::Zero) -eq 0) { throw 'Read failed' }
+        if ($count -eq 0) { break }
+        $size += $count
+    }
+    if ($size -eq 0 -or $size -ge $limit) { throw 'Unexpected binding size' }
+    $bytes = [byte[]]::new($size)
+    [Runtime.InteropServices.Marshal]::Copy($buffer, $bytes, 0, $size)
+    [Convert]::ToBase64String($bytes)
+}
+
+function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHandles, $expectedOwner) {
     # READ_CONTROL | FILE_READ_ATTRIBUTES, OPEN_EXISTING,
     # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
-    $handle = $native::CreateFileW($path, 0x20080, 7, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    $binding = $null -ne $bindingHandles
+    # FILE_READ_DATA (FILE_LIST_DIRECTORY on ancestors) participates in
+    # share-access checks. A metadata-only handle cannot pin the path chain.
+    $access = if ($binding) { 0x20081 } else { 0x20080 }
+    $share = if ($binding) { 1 } else { 7 }
+    $handle = $native::CreateFileW($path, $access, $share, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
     if ($handle.ToInt64() -eq -1 -or $handle -eq [IntPtr]::Zero) { throw 'Open failed' }
+    if ($binding) { $bindingHandles.Add($handle) }
     try {
         if ($native::GetFileType($handle) -ne 1) { throw 'Unexpected handle type' }
         # FILE_NAME_NORMALIZED | VOLUME_NAME_NT ties this handle to the
@@ -129,9 +153,16 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity) {
         $entry.path = $path
         $entry.kind = if ($directory) { 'directory' } else { 'file' }
         $entry.reparsePoint = $false
+        if ($expectedOwner -and ($entry.ownerSid -cne $expectedOwner -or -not $entry.daclProtected)) {
+            throw 'Unexpected binding owner or DACL'
+        }
+        if ($binding -and -not $directory) {
+            # The payload comes from the same handle that supplied the metadata.
+            $entry.payload = Read-Payload $handle $buffer
+        }
         $entry
     } finally {
-        $null = $native::CloseHandle($handle)
+        if (-not $binding) { $null = $native::CloseHandle($handle) }
     }
 }
 
@@ -147,12 +178,25 @@ try {
         [IntPtr], [IntPtr], [uint32].MakeByRefType(), [IntPtr], [uint32])
     Add-NativeMethod 'advapi32.dll' 'GetKernelObjectSecurity' ([int]) @([IntPtr], [uint32], [IntPtr], [uint32], [uint32].MakeByRefType())
     Add-NativeMethod 'kernel32.dll' 'CloseHandle' ([int]) @([IntPtr])
+    Add-NativeMethod 'kernel32.dll' 'ReadFile' ([int]) @([IntPtr], [IntPtr], [uint32], [uint32].MakeByRefType(), [IntPtr])
     Add-NativeMethod 'kernel32.dll' 'GetDriveTypeW' ([uint32]) @([string])
     Add-NativeMethod 'kernel32.dll' 'QueryDosDeviceW' ([uint32]) @([string], [IntPtr], [uint32])
     $native = $builder.CreateType()
 
     $inputBytes = [Convert]::FromBase64String([Console]::ReadLine())
     $paths = [Text.UTF8Encoding]::new($false, $true).GetString($inputBytes).Split([char]10)
+    $handles = $null
+    if ($readBinding) {
+        $ownerSid = $paths[0]
+        $paths = $paths[1..($paths.Count - 1)]
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try {
+            if ($identity.User.Value -cne $ownerSid) { throw 'Unexpected process token SID' }
+        } finally {
+            $identity.Dispose()
+        }
+        $handles = [Collections.Generic.List[IntPtr]]::new()
+    }
     if ($paths.Count -lt 3 -or $paths.Count -gt 32) { throw 'Unexpected path count' }
     $capacity = 131072
     $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal($capacity)
@@ -160,13 +204,19 @@ try {
         $mapping = Read-DriveMapping $paths[0] $buffer
         $entries = @(
             for ($index = 0; $index -lt $paths.Count; $index++) {
-                Read-Entry $paths[$index] ($index -lt $paths.Count - 1) $mapping $buffer $capacity
+                $expectedOwner = if ($readBinding -and $index -ge $paths.Count - 2) { $ownerSid }
+                Read-Entry $paths[$index] ($index -lt $paths.Count - 1) $mapping $buffer $capacity $handles $expectedOwner
             }
         )
         if (-not [string]::Equals((Read-DriveMapping $paths[0] $buffer), $mapping, [StringComparison]::Ordinal)) {
             throw 'Drive mapping changed'
         }
     } finally {
+        if ($readBinding) {
+            for ($index = $handles.Count - 1; $index -ge 0; $index--) {
+                $null = $native::CloseHandle($handles[$index])
+            }
+        }
         [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
     }
     $snapshot = @{ fixedLocalVolume = $true; entries = $entries }
@@ -182,14 +232,18 @@ const args = Object.freeze([
   '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
   Buffer.from(script, 'utf16le').toString('base64'),
 ]);
+const bindingArgs = Object.freeze([
+  ...args.slice(0, -1),
+  Buffer.from('$readBinding = $true\n' + script, 'utf16le').toString('base64'),
+]);
 
-function approvedPaths(directory) {
+function approvedPaths(directory, filename) {
   if (typeof directory !== 'string' || !directory.isWellFormed() || !/^[A-Za-z]:\\[^\\]/u.test(directory) ||
       directory.length >= 248 || win32.normalize(directory) !== directory ||
       /[\x00-\x1f\x7f/:"<>|?*]/u.test(directory.slice(2)) ||
       directory.slice(3).split('\\').some(part => !part || /[ .]$/u.test(part) || deviceName.test(part))) return null;
 
-  const file = win32.join(directory, grantFilename);
+  const file = win32.join(directory, filename);
   if (file.length >= 260) return null;
   const paths = [file];
   for (let path = directory; ; path = win32.dirname(path)) {
@@ -268,18 +322,43 @@ function validEntry(entry, path, isFile) {
 // nor atomic and cannot bind later file access to an observed object, protect
 // against swaps across entries, or guarantee that a DACL or link count persists.
 export async function readProviderGrantDirectorySnapshot(protectedDirectory, { run = runPowerShell } = {}) {
-  const paths = approvedPaths(protectedDirectory);
+  const paths = approvedPaths(protectedDirectory, grantFilename);
+  return readSnapshot(paths, args, run);
+}
+
+// Only the fixed binding filename under the independently pinned application
+// root is readable. The binding mode keeps the checked chain open until it
+// finishes reading. This is a point-in-time read, not a lease on the path or ACL.
+export async function readProviderOwnerBindingSnapshot(applicationRoot, expectedOwnerSid, { run = runPowerShell } = {}) {
+  if (!validSid(expectedOwnerSid)) return null;
+  const paths = approvedPaths(applicationRoot, ownerBindingFilename);
+  return readSnapshot(paths, bindingArgs, run, expectedOwnerSid);
+}
+
+async function readSnapshot(paths, command, run, expectedOwnerSid) {
   if (!paths || (run === runPowerShell && process.platform !== 'win32')) return null;
 
   try {
-    const input = Buffer.from(paths.join('\n'), 'utf8').toString('base64') + '\n';
-    const output = await run(powershell, args, input);
+    const lines = expectedOwnerSid === undefined ? paths : [expectedOwnerSid, ...paths];
+    const input = Buffer.from(lines.join('\n'), 'utf8').toString('base64') + '\n';
+    const output = await run(powershell, command, input);
     if (!Buffer.isBuffer(output) || output.length > maxBuffer) return null;
     const snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output));
     if (!exactFields(snapshot, ['fixedLocalVolume', 'entries']) || snapshot.fixedLocalVolume !== true ||
-        !Array.isArray(snapshot.entries) || snapshot.entries.length !== paths.length ||
-        !snapshot.entries.every((entry, index) => validEntry(entry, paths[index], index === paths.length - 1))) return null;
-    return snapshot;
+        !Array.isArray(snapshot.entries) || snapshot.entries.length !== paths.length) return null;
+
+    let bytes;
+    if (expectedOwnerSid !== undefined) {
+      const leaf = snapshot.entries.at(-1);
+      if (!leaf || typeof leaf.payload !== 'string' || leaf.payload.length > Math.ceil(maxOwnerBindingBytes / 3) * 4) {
+        return null;
+      }
+      bytes = Buffer.from(leaf.payload, 'base64');
+      if (bytes.length === 0 || bytes.length > maxOwnerBindingBytes || bytes.toString('base64') !== leaf.payload) return null;
+      delete leaf.payload;
+    }
+    if (!snapshot.entries.every((entry, index) => validEntry(entry, paths[index], index === paths.length - 1))) return null;
+    return bytes ? { snapshot, bytes } : snapshot;
   } catch {
     return null;
   }

@@ -107,7 +107,7 @@ test('rejects failed, over-limit, partial or non-UTF-8 process output', async ()
   }
 });
 
-test('Windows PowerShell preserves supported binary ACEs and rejects unsupported descriptors in memory', {
+test('Windows PowerShell validates binary ACLs and reads binding bytes through the same handle in memory', {
   skip: process.platform !== 'win32',
 }, async () => {
   let command;
@@ -164,12 +164,18 @@ test('Windows PowerShell preserves supported binary ACEs and rejects unsupported
         static [int]$Links = 1
         static [uint32]$VolumeFlags = 8
         static [string]$Path
+        static [string]$RequestedPath = 'C:\Approved\provider-setup-grants.json'
         static [byte[]]$Descriptor
         static [int]$Reads = 0
         static [int]$Closes = 0
+        static [int]$PayloadReads = 0
+        static [bool]$Binding = $false
         static [IntPtr] CreateFileW([string]$path, [uint32]$access, [uint32]$share, [IntPtr]$sa,
                                    [uint32]$disposition, [uint32]$flags, [IntPtr]$template) {
-            if ($path -cne 'C:\Approved\provider-setup-grants.json' -or $access -ne 0x20080 -or
+            $expectedAccess = if ([FixtureNative]::Binding) { 0x20081 } else { 0x20080 }
+            $expectedShare = if ([FixtureNative]::Binding) { 1 } else { 7 }
+            if ($path -cne [FixtureNative]::RequestedPath -or $access -ne $expectedAccess -or
+                $share -ne $expectedShare -or
                 $disposition -ne 3 -or $flags -ne 0x02200000) { throw 'Unexpected open' }
             return [IntPtr]42
         }
@@ -202,6 +208,17 @@ test('Windows PowerShell preserves supported binary ACEs and rejects unsupported
             return 1
         }
         static [int] CloseHandle([IntPtr]$handle) { [FixtureNative]::Closes++; return 1 }
+        static [int] ReadFile([IntPtr]$handle, [IntPtr]$buffer, [uint32]$size, [ref]$read, [IntPtr]$overlapped) {
+            if ($handle -ne [IntPtr]42 -or [FixtureNative]::Closes -ne 5 -or
+                [FixtureNative]::Reads -ne 2) { throw 'Payload was read without the metadata handle' }
+            if ([FixtureNative]::PayloadReads++ -lt 2) {
+                [Runtime.InteropServices.Marshal]::WriteByte($buffer, 65)
+                $read.Value = [uint32]1
+            } else {
+                $read.Value = [uint32]0
+            }
+            return 1
+        }
     }
     $native = [FixtureNative]
     $path = 'C:\Approved\provider-setup-grants.json'
@@ -229,6 +246,28 @@ test('Windows PowerShell preserves supported binary ACEs and rejects unsupported
             if (-not $rejected -or [FixtureNative]::Reads -ne 1) { throw 'Read outside supported path evidence' }
         }
         if ([FixtureNative]::Closes -ne 5) { throw 'Handle left open' }
+        [FixtureNative]::Binding = $true
+        [FixtureNative]::VolumeFlags = 8
+        $handles = [Collections.Generic.List[IntPtr]]::new()
+        $binding = Read-Entry $path $false $mapping $buffer 131072 $handles 'S-1-5-18'
+        if ($binding.payload -cne 'QUE=' -or $handles.Count -ne 1 -or [FixtureNative]::PayloadReads -ne 3) {
+            throw 'Unexpected binding bytes'
+        }
+        $rejected = $false
+        try { $null = Read-Entry $path $false $mapping $buffer 131072 $handles 'S-1-5-19' } catch { $rejected = $true }
+        if (-not $rejected -or [FixtureNative]::PayloadReads -ne 3) { throw 'Read for wrong owner' }
+        [FixtureNative]::Attributes = 0x400
+        $rejected = $false
+        try { $null = Read-Entry $path $false $mapping $buffer 131072 $handles 'S-1-5-18' } catch { $rejected = $true }
+        if (-not $rejected -or [FixtureNative]::PayloadReads -ne 3) { throw 'Read a reparse point' }
+        [FixtureNative]::RequestedPath = 'C:\Approved'
+        [FixtureNative]::Path = $mapping + '\Approved'
+        [FixtureNative]::Attributes = 0x10
+        $directory = Read-Entry 'C:\Approved' $true $mapping $buffer 131072 $handles 'S-1-5-18'
+        if ($directory.kind -ne 'directory' -or $directory.ContainsKey('payload') -or $handles.Count -ne 4 -or
+            [FixtureNative]::Closes -ne 5 -or [FixtureNative]::PayloadReads -ne 3) {
+            throw 'Directory handle was not retained without a payload read'
+        }
     } finally {
         [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
     }
