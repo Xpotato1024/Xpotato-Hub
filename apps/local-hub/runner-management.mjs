@@ -1,0 +1,129 @@
+import { lstatSync, openSync, readSync, closeSync, realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { expectedAnswer, SCOPE, validId } from '../local-runner/protocol.mjs';
+import { REVIEW_PROFILE, REVIEW_SCOPE } from '../local-runner/document-review.mjs';
+import { GIT_PROFILE, gitScope } from '../local-runner/git-contract.mjs';
+import { deviceLimit, localPath, readDeviceProfiles } from './device-profiles.mjs';
+
+export const runnerProjects = Object.freeze([
+  { id: SCOPE.projectId, name: '合成試験' },
+  { id: REVIEW_SCOPE.projectId, name: '文書レビュー' },
+  { id: gitScope().projectId, name: '開発支援' },
+  { id: 'unclassified', name: 'プロジェクト不明' },
+]);
+
+const workLimit = 6;
+const maxSnapshotBytes = 16 * 1024 * 1024;
+
+function snapshotUri(path) {
+  if (!localPath(path)) throw new Error('Expected an absolute local snapshot path');
+  const resolved = realpathSync(path);
+  if (!localPath(resolved)) throw new Error('Expected a local snapshot file');
+  const info = lstatSync(resolved);
+  if (!info.isFile() || info.size > maxSnapshotBytes) {
+    throw new Error('Expected a bounded local snapshot file');
+  }
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    if (lstatSync(resolved + suffix, { throwIfNoEntry: false })) throw new Error('Unexpected SQLite sidecar');
+  }
+  const fd = openSync(resolved, 'r');
+  try {
+    const header = Buffer.alloc(20);
+    if (readSync(fd, header, 0, header.length, 0) !== header.length
+      || header.toString('ascii', 0, 16) !== 'SQLite format 3\0' || header[18] !== 1 || header[19] !== 1) {
+      throw new Error('Expected a standalone rollback-mode SQLite snapshot');
+    }
+  } finally {
+    closeSync(fd);
+  }
+  // The configured copy is a closed, standalone snapshot. Immutable mode avoids journal/SHM activity.
+  return pathToFileURL(resolved).href + '?mode=ro&immutable=1';
+}
+
+function projectOf(brief) {
+  if (brief === REVIEW_PROFILE) return REVIEW_SCOPE.projectId;
+  if (brief === GIT_PROFILE) return gitScope().projectId;
+  try {
+    expectedAnswer(brief);
+    return SCOPE.projectId;
+  } catch {
+    return 'unclassified';
+  }
+}
+
+function configuredEndpoint(name, profile) {
+  return { name, profile, registration: null, lastActivityAt: null, workTruncated: false, work: [] };
+}
+
+export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(project => project.id), profiles = new Map()) {
+  const endpoints = db.prepare(`
+    SELECT runner AS name, state AS registration FROM runners ORDER BY runner LIMIT ?
+  `).all(deviceLimit + 1);
+  const registrations = new Map(endpoints.map(({ name, registration }) => [name, registration]));
+  const names = [...new Set([...registrations.keys(), ...profiles.keys()])].sort();
+  const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(column => column.name));
+  const presence = column => columns.has(column) ? `${column} IS NOT NULL` : '0';
+  db.function('runner_project', { deterministic: true }, projectOf);
+  const activity = db.prepare(`
+    SELECT MAX(MAX(COALESCE(started_at, -1), COALESCE(completed_at, -1))) AS lastActivityAt
+    FROM tasks WHERE runner = ?
+  `);
+  const assignedWork = db.prepare(`
+    SELECT work_id AS id, started_at AS startedAt, completed_at AS completedAt, runner_project(brief) AS projectId,
+      CASE WHEN completed_at IS NOT NULL THEN 'completed'
+        WHEN ${presence('reconciliation')} THEN 'reconciled'
+        WHEN ${presence('expired_at_ms')} THEN 'expired'
+        WHEN started_at IS NOT NULL THEN 'started'
+        ELSE 'assigned' END AS state
+    FROM tasks WHERE runner = ? AND runner_project(brief) IN (${projectIds.map(() => '?').join(',')})
+    ORDER BY state NOT IN ('started', 'assigned'), completed_at DESC, work_id LIMIT ?
+  `);
+  const recordedAt = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : null;
+
+  return {
+    status: 'snapshot',
+    projects: runnerProjects,
+    endpointsTruncated: names.length > deviceLimit,
+    endpoints: names.slice(0, deviceLimit).map(name => {
+      const profile = profiles.get(name);
+      if (!registrations.has(name)) return configuredEndpoint(name, profile);
+      const registration = registrations.get(name);
+      if (!validId(name) || !['pending', 'active', 'revoked'].includes(registration)) {
+        throw new Error('Invalid Runner registration record');
+      }
+      const rows = assignedWork.all(name, ...projectIds, workLimit + 1);
+      const work = rows.slice(0, workLimit).map(({ id, startedAt, completedAt, projectId, state }) => {
+        if (!validId(id)) throw new Error('Invalid Runner work ID');
+        return { id, projectId, state, startedAt: recordedAt(startedAt), completedAt: recordedAt(completedAt) };
+      });
+      const { lastActivityAt } = activity.get(name);
+      return { name, registration, lastActivityAt: recordedAt(lastActivityAt), workTruncated: rows.length > workLimit, work,
+        ...(profile && { profile }) };
+    }),
+  };
+}
+
+export async function readRunnerSnapshot(path, projectIds, profilePath) {
+  const { profiles, ...profileNotice } = readDeviceProfiles(profilePath);
+  const offline = status => ({
+    status, ...profileNotice,
+    ...(profiles.size && {
+      projects: runnerProjects, endpointsTruncated: false,
+      endpoints: [...profiles.keys()].sort().map(name => configuredEndpoint(name, profiles.get(name))),
+    }),
+  });
+  if (path === undefined) return offline('not-configured');
+  try {
+    const uri = snapshotUri(path);
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(uri, { readOnly: true });
+    try {
+      db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;');
+      return { ...projectRunnerSnapshot(db, projectIds, profiles), ...profileNotice };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return offline('unavailable');
+  }
+}

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {ciEvidence} from "../domain/ci-evidence.mjs";
 import {demoFrame, edges, repositories, tasks} from "../demo.mjs";
-import {focusedTaskHTML, rowHTML, taskDetailHTML} from "../ui/views.mjs";
+import {taskProgressHTML} from "../ui/task-progress.mjs";
+import {readTask} from "./progress.mjs";
+import {focusedTaskHTML, taskDetailHTML} from "../ui/views.mjs";
 
 const minute = 60_000;
 const now = Date.UTC(2026, 11, 5);
@@ -146,22 +148,25 @@ test("unavailable collections and malformed snapshots fail closed", () => {
   }
 });
 
-test("overview, list and task detail agree while legacy success stays in history", () => {
+test("overview, progress and task detail agree while legacy success stays in history", () => {
   const frame = demoFrame(0);
   const catalog = {tasks, edges, repos:new Map(repositories.map(r => [r.id,r])), byId:new Map(tasks.map(t => [t.id,t]))};
+  const progress = selected => taskProgressHTML([selected], {
+    now:frame.now, renderTaskLabel:() => "", runsForTask:() => [], ciForTask:task => readTask(frame, task).ciRecords,
+  });
   for (const [id, label] of [["HUB-021","CI失敗 · 未着手"], ["HUB-027","CI失敗 · 対応中"]]) {
     const selected = catalog.byId.get(id);
     const panel = focusedTaskHTML(selected, frame, catalog);
-    for (const html of [panel, rowHTML(selected, frame), taskDetailHTML(selected, frame, catalog)]) {
+    for (const html of [panel, progress(selected), taskDetailHTML(selected, frame, catalog)]) {
       assert.ok(html.includes(label));
       assert.ok(!html.includes("マージ可能"));
     }
-    assert.match(panel, /GitHub CI <small>合成データ/);
+    assert.match(panel, /<\/summary><div class="ci-detail"><p class="ci-origin">GitHub CI · 合成データ/);
     assert.match(panel, /ジョブの状態と最終更新/);
     if (id === "HUB-021") assert.match(panel, /PR・CIの履歴[\s\S]*成功/);
   }
   const selected = catalog.byId.get("HUB-024");
   frame.state.ciEvidence.targets.find(row => row.taskId === selected.id).attempt++;
-  assert.match(rowHTML(selected, frame), /CI未確認/);
+  assert.match(progress(selected), /CI未確認/);
   assert.doesNotMatch(taskDetailHTML(selected, frame, catalog), /CI検証中/);
 });

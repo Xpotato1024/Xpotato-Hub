@@ -21,7 +21,6 @@
     ["@layer components > @media (hover: hover) > .branch-node:hover", "border-color", "#b9aada"]
   ],
   "ui/progress.css": [
-    ["@layer components > .progress-modes [aria-pressed=\"true\"]", "color", "white"],
     ["@layer components > #open-task", "color", "white"],
     ["@layer components > .review-link:not([hidden])", "color", "white"]
   ]

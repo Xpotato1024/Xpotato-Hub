@@ -1,15 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tasks, edges, repositories, demoFrame } from "./demo.mjs";
+import { edges, demoFrame } from "./demo.mjs";
+import {demoCatalog as catalog} from "./application/demo-catalog.mjs";
 import { focusedTaskHTML, taskDetailHTML } from "./views.mjs";
 import { buildPrerequisiteGraph } from "./domain/graph.mjs";
 import { pathHTML } from "./ui/graph.mjs";
 
-const catalog = {
-  edges,
-  byId: new Map(tasks.map(task => [task.id, task])),
-  repos: new Map(repositories.map(repository => [repository.id, repository])),
-};
 const task = id => catalog.byId.get(id);
 const frame = { now: Date.parse("2026-12-05T09:00:00+09:00"), state: {} };
 const renderSelected = (selected, _frame, _catalog, compact) =>
@@ -19,7 +15,8 @@ const renderSelected = (selected, _frame, _catalog, compact) =>
 function detailPath(id, source = catalog) {
   const html = taskDetailHTML(task(id), demoFrame(0), source);
   assert.equal(html.match(/class="selected-node"/g)?.length, 1);
-  return html.slice(html.indexOf('<section class="detail-section relationship-section"'));
+  const start = html.indexOf('<section class="detail-section relationship-section"');
+  return html.slice(start, html.indexOf("</section>", start) + "</section>".length);
 }
 
 test("task detail puts direct dependencies around one compact selected task", () => {
@@ -47,7 +44,7 @@ test("detail keeps candidates and unresolved references off the confirmed branch
   assert.match(references, /data-focus-task="task:viewer:device:pr:122"[\s\S]*候補[\s\S]*demo branch fixture/);
   assert.doesNotMatch(mixed, /件が合流/);
   const unresolved = detailPath("HUB-028");
-  assert.match(unresolved, /dependency-references[\s\S]*タスクID未特定[\s\S]*関係未確認[\s\S]*import/);
+  assert.match(unresolved, /dependency-references[\s\S]*参照先不明[\s\S]*関係未確認[\s\S]*import/);
   assert.match(unresolved, /全体は未確認/);
   assert.doesNotMatch(unresolved, /dependency-rank|data-focus-task|登録された先行タスクなし/);
   const invalid = detailPath("HUB-021", {...catalog, edges: [{...edges[0], to: "missing"}]});
@@ -124,7 +121,7 @@ test("candidate and unknown relations stay distinct and never count as confirmed
 
   const html = pathHTML(task(paperId), frame, catalog, false, renderSelected);
   assert.match(html, /Sim · PR #122 → Paper #126/);
-  assert.match(html, /Device \/ #122/);
+  assert.match(html, /デモ研究者 \/ 実験レポート[\s\S]*VIEW-014/);
   assert.match(html, /候補/);
   assert.match(html, /Sim の検証結果が確定してから Paper の測定条件を更新する。/);
   assert.match(html, /data-focus-task="task:viewer:sim:pr:122"/);
@@ -133,7 +130,6 @@ test("candidate and unknown relations stay distinct and never count as confirmed
   assert.doesNotMatch(html, /run-viewer/);
 
   const unresolved = pathHTML(task("HUB-028"), frame, catalog, false, renderSelected);
-  assert.match(unresolved, /タスクID未特定/);
   assert.match(unresolved, /関係未確認/);
   assert.match(unresolved, /参照先不明/);
   assert.doesNotMatch(unresolved, /先行タスクは登録されていません/);
@@ -187,7 +183,7 @@ test("all neighbor text is escaped and repeated task controls keep stable task-b
     edges: [...edges],
   };
   const source = injected.byId.get("HUB-021");
-  injected.byId.set("HUB-021", { ...source, title: "<img src=x>", code: "<root>" });
+  injected.byId.set("HUB-021", { ...source, title: "<img src=x>", hubTaskId: "<root>" });
   const html = pathHTML(task("HUB-024"), frame, injected, true, renderSelected);
   assert.match(html, /&lt;img src=x&gt;/);
   assert.match(html, /&lt;root&gt;/);

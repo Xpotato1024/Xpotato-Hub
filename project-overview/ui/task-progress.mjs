@@ -1,0 +1,38 @@
+import {esc} from "./project-label.mjs";
+import {agentTrialCardHTML, evidenceHTML, trialMarkersHTML} from "./views.mjs";
+
+/**
+ * 絞り込み済みのタスクを渡す。taskIdentity は表示や並び順に依存しない一意なキーを返す。
+ * renderTaskLabel は操作要素を含まない所属・タスク名の共通表示 HTML を返す。
+ * runsForTask は対象タスクに属する順序付きの {run, evidence} 配列を返す。
+ * taskDetailHref を渡す場合は、画面側で生成したタスク詳細 URL を返す。
+ */
+export function taskProgressHTML(tasks, {
+  now, taskIdentity = task => task.id, renderTaskLabel, runsForTask, ciForTask, taskDetailHref,
+}) {
+  const groups = [];
+  const seen = new Set();
+  for (const task of tasks) {
+    const taskId = String(taskIdentity(task));
+    if (seen.has(taskId)) continue;
+    seen.add(taskId);
+    const entries = runsForTask(task) ?? [];
+    const key = "task-progress:" + taskId;
+    const href = taskDetailHref?.(task);
+    const link = href ? '<a class="agent-task-focus" href="' + esc(href) +
+      '" data-focus-key="' + esc(key + ":link") + '" data-focus-task="' + esc(taskId) + '">タスク詳細</a>' : '';
+    const cards = entries.length
+      ? '<div class="agent-run-list">' + entries.map(({run, evidence}) =>
+        agentTrialCardHTML(run, taskId, now, evidence)).join("") + '</div>'
+      : '<p class="agent-empty">実行の記録はありません。</p>';
+    const ci = (ciForTask?.(task) ?? []).map(record => evidenceHTML(record, now, key)).join("");
+
+    groups.push('<details class="agent-task-group" data-task-id="' + esc(taskId) +
+      '" data-detail-key="' + esc(key) + '"><summary class="task-progress-summary" data-focus-key="' +
+      esc(key + ":summary") + '"><span class="agent-task-heading">' +
+      renderTaskLabel(task) + trialMarkersHTML(entries) + '</span></summary>' +
+      '<div class="task-progress-body">' + link + cards + ci + '</div></details>');
+  }
+  return '<section class="agent-map task-progress" aria-label="進捗">' +
+    (groups.join("") || '<p class="agent-empty">この範囲にタスクはありません。</p>') + '</section>';
+}

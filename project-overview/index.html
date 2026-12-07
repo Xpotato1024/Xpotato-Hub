@@ -9,34 +9,41 @@
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./ui/progress.css">
   <link rel="stylesheet" href="./ui/branch.css">
+  <link rel="stylesheet" href="./ui/hub-header.css">
   <script type="module" src="./app.mjs"></script>
   <title>概要 · Xpotato Hub</title>
 </head>
 <body>
   <a class="skip" href="#main">本文へ移動</a>
-  <header class="mast">
-    <div class="mast-inner">
-      <div class="identity">
-        <span class="brand"><span class="brand-mark" aria-hidden="true">X</span><span>Xpotato <b>Hub</b></span></span>
-        <span class="demo-label">合成デモ</span>
+  <header class="hub-header mast">
+    <div class="hub-header-row">
+      <a id="hub-logo" class="hub-logo" href="./index.html">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><rect x="2" y="2" width="20" height="20" rx="5"/><path d="m8 8 8 8m0-8-8 8"/></svg>
+        <span>Xpotato Hub</span>
+      </a>
+      <button id="filter-toggle" class="hub-control hub-icon-button" type="button" aria-label="プロジェクトを絞り込む"
+        aria-haspopup="dialog" aria-controls="project-filter" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>
+      </button>
+      <button id="settings-toggle" class="hub-control hub-icon-button" type="button" aria-label="設定メニュー"
+        aria-haspopup="dialog" aria-controls="settings-drawer" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
+      </button>
+    </div>
+    <nav class="hub-nav" aria-label="メイン">
+      <div class="hub-nav-inner hub-pages">
+        <div id="nav"></div>
       </div>
-      <label class="project-control">
-        <span class="project-label">プロジェクト</span>
-        <span class="select-wrap"><select id="project" aria-label="プロジェクト"></select></span>
-      </label>
-    </div>
+    </nav>
   </header>
-  <nav class="hub-nav" aria-label="メイン">
-    <div class="hub-nav-inner hub-pages">
-      <div id="nav"></div>
-      <div id="secondary-nav"></div>
-    </div>
-  </nav>
   <main id="main" tabindex="-1">
-    <nav id="task-breadcrumb" class="task-breadcrumb" aria-label="パンくずリスト" hidden>
+    <div class="project-display">
+      <label id="project-label" for="project" hidden>表示プロジェクト</label>
+      <select id="project" hidden></select>
+      <span class="demo-label">合成デモ</span>
+    </div>
+    <nav id="task-breadcrumb" class="task-breadcrumb" aria-label="概要への移動" hidden>
       <a id="task-overview" href="?view=overview">概要</a>
-      <span aria-hidden="true">/</span>
-      <span id="task-code" aria-current="page"></span>
     </nav>
     <div class="page-title">
       <h1 id="page-name" tabindex="-1">概要</h1>
@@ -47,7 +54,14 @@
         <button class="clock-toggle" id="clock-toggle" aria-label="デモ時計を一時停止" type="button"></button>
       </div>
     </div>
-    <section id="progress" aria-labelledby="page-name">
+    <p id="task-scope" class="hub-task-scope" hidden></p>
+    <div class="filter-results">
+      <p id="filter-summary"></p>
+      <p id="result-count" role="status" aria-atomic="true"></p>
+    </div>
+    <p id="task-route-notice" role="status" hidden>指定のタスクは現在の範囲にないか、登録されていません。</p>
+    <p id="no-project-selection" hidden>選択なしの条件があるため、結果は 0 件です。</p>
+    <p id="no-filter-results" hidden>条件に一致する記録はありません。</p>
       <section id="branch-view" aria-labelledby="branch-heading">
         <div id="project-changes" class="event-panel" role="group" aria-label="プロジェクトの変更">
           <div class="overview-history-entry">
@@ -69,22 +83,16 @@
           <h2 id="branch-heading">タスクの分岐と合流</h2>
           <a id="open-task" aria-labelledby="open-task branch-selection" hidden>タスク詳細</a>
         </div>
-        <div class="branch-key" aria-label="線の種類"><span>確定</span><span>候補・未確認</span></div>
+        <div class="branch-key" aria-label="依存関係の確度">
+          <span data-certainty="confirmed">確定</span>
+          <span data-certainty="candidate">候補</span>
+          <span data-certainty="unknown">関係未確認</span>
+        </div>
         <div id="branch-plot" role="region" aria-labelledby="branch-heading" tabindex="0"></div>
         <h2 id="branch-selection" tabindex="-1">選択中のタスク</h2>
+        <p class="branch-readiness-key">確定した依存関係の充足　充足・未充足・充足不明</p>
         <div id="branch-detail"></div>
       </section>
-      <div id="list-view" class="task-list-view" hidden>
-        <section class="task-region" aria-labelledby="tasks-heading">
-          <div class="section-title"><h2 id="tasks-heading">タスク一覧</h2><span class="count" id="task-count"></span><span class="section-repo" id="list-repo"></span></div>
-          <div id="task-list" class="editorial-list"></div>
-        </section>
-        <details class="list-summary">
-          <summary>状態別の件数</summary>
-          <div id="summary" class="summary" aria-label="状態別の件数"></div>
-        </details>
-      </div>
-    </section>
     <section id="task-detail" class="task-detail" aria-labelledby="page-name" hidden>
       <p id="task-context" class="task-context"></p>
       <div class="task-detail-actions">
@@ -104,16 +112,34 @@
         </div>
       </section>
     </section>
-    <section id="agents" aria-labelledby="page-name" hidden>
-      <div class="section-title"><h2>タスク別の担当</h2><span class="map-interval" id="map-interval">5 秒ごとに更新</span></div>
+    <section id="progress" aria-labelledby="page-name" hidden>
+      <p class="map-interval" id="map-interval">5 秒ごとに更新</p>
       <div id="agent-map" tabindex="-1"></div>
     </section>
     <section id="history" aria-labelledby="page-name" hidden>
-      <div class="section-title"><h2>現在の CI（合成）</h2><span class="count" id="history-count"></span></div>
+      <div class="section-title"><h2>現在の CI（合成）</h2><span id="history-count" hidden></span></div>
       <div id="review-list" class="editorial-list" tabindex="-1"></div>
     </section>
     <noscript>合成デモを表示するには JavaScript を有効にしてください。</noscript>
   </main>
   <footer><span class="footer-line"><span class="footer-mark" aria-hidden="true">X</span> Xpotato Hub</span><span>合成データのみ · 閲覧専用</span></footer>
+  <dialog id="project-filter" class="hub-dialog hub-filter" aria-labelledby="filter-title">
+    <div class="hub-dialog-heading">
+      <h2 id="filter-title">絞り込み</h2>
+      <button id="filter-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <div id="filter-fields"></div>
+    <div class="hub-filter-actions">
+      <button id="filter-reset" class="hub-control" type="button">リセット</button>
+      <button id="filter-apply" class="hub-control" type="button">適用</button>
+    </div>
+  </dialog>
+  <dialog id="settings-drawer" class="hub-dialog hub-drawer" aria-labelledby="settings-title">
+    <div class="hub-dialog-heading">
+      <h2 id="settings-title">設定メニュー</h2>
+      <button id="settings-close" class="hub-control" type="button" autofocus>閉じる</button>
+    </div>
+    <nav aria-label="画面を移動"><ul id="settings-links"></ul></nav>
+  </dialog>
 </body>
 </html>

@@ -7,14 +7,16 @@ ADR は判断の背景、採用した方法、代替案や制約を残す文書�
 | [ADR-0101](ADR-0101-dads-adoption.md) | DADS の部分採用 | 採用。ローカル Hub の表示層。旧 ADR-001 |
 | [ADR-0102](ADR-0102-task-navigation.md) | 利用目的に沿ったタスクの導線 | 採用。ローカル Hub の表示層。旧 ADR-002 |
 | [ADR-0103](ADR-0103-readable-ui.md) | 可読性と可変幅の改善 | 採用。ローカル Hub の表示層。旧 ADR-003 |
-| [ADR-0104](ADR-0104-project-overview.md) | タスクの流れと担当の観測 | 概要画面と模擬レビューに採用。本番での観測と保存は検討段階 |
+| [ADR-0104](ADR-0104-project-overview.md) | タスクの流れと担当の観測 | 概要画面と模擬レビューに採用。進捗と担当の画面構成は [ADR-0113](ADR-0113-task-progress.md) で一部置換 |
 | [ADR-0105](ADR-0105-branch-card-status.md) | 分岐図カードの作業・CI 表示 | 2026-12-05 採用。一部置換（CI 表示と固定寸法は [ADR-0109](ADR-0109-ci-evidence.md)） |
 | [ADR-0106](ADR-0106-branch-zoom-controls.md) | 分岐図の倍率操作 | 採用。合成デモ |
 | [ADR-0107](ADR-0107-bounded-history.md) | 変更履歴の 20 件ずつの表示 | ローカル試作に採用。本番 DB 接続は検討段階 |
-| [ADR-0108](ADR-0108-sticky-navigation.md) | ページ移動の固定ナビゲーション | 採用。合成デモ |
+| [ADR-0108](ADR-0108-sticky-navigation.md) | ページ移動の固定ナビゲーション | 採用。ナビの項目は [ADR-0113](ADR-0113-task-progress.md) で一部置換 |
 | [ADR-0109](ADR-0109-ci-evidence.md) | リビジョン別 CI 証跡と対応着手 | 合成データで採用。実接続は検討段階 |
 | [ADR-0110](ADR-0110-local-hub-layout.md) | ローカル Hub のソース配置 | 提案。この PR でのローカル Hub のソース配置（未マージ） |
 | [ADR-0111](ADR-0111-windows-user-installation.md) | Windows のユーザー単位インストールと配布ライセンス | 提案。Hub 本体の MIT とプログラム／データの分離 |
+| [ADR-0112](ADR-0112-local-runner-management.md) | ローカル Hub の端末・作業管理 | 提案。Runner 実証台帳の読み取り専用表示 |
+| [ADR-0113](ADR-0113-task-progress.md) | タスクと試行を同じ進捗画面で読む | 2026-12-07 採用。合成デモ |
 
 ## 採番と状態
 
