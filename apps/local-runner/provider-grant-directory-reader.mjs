@@ -1,0 +1,286 @@
+import { execFile } from 'node:child_process';
+import { win32 } from 'node:path';
+
+const systemRoot = 'C:\\Windows';
+const powershellHome = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
+const powershell = win32.join(powershellHome, 'powershell.exe');
+const grantFilename = 'provider-setup-grants.json';
+const timeout = 5_000;
+const maxBuffer = 512 * 1024;
+const maxEntries = 32;
+const maxAces = 256;
+const deviceName = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/iu;
+const sidPattern = /^S-1-(?:0|[1-9][0-9]{0,14})(?:-(?:0|[1-9][0-9]{0,9})){1,15}$/u;
+
+// P/Invoke definitions live in memory. GetKernelObjectSecurity supplies the binary
+// descriptor before an ACL wrapper can normalize its entries.
+const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$PSModuleAutoloadingPreference = 'None'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+function Add-NativeMethod($library, $name, [type]$result, [type[]]$parameters) {
+    $method = $builder.DefinePInvokeMethod(
+        $name, $library, [Reflection.MethodAttributes]'Public, Static, PinvokeImpl',
+        [Reflection.CallingConventions]::Standard, $result, $parameters,
+        [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor
+        [Reflection.MethodImplAttributes]::PreserveSig)
+}
+
+function Read-Descriptor([byte[]]$bytes, [bool]$directory) {
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0)
+    $acl = $raw.DiscretionaryAcl
+    $control = [int]$raw.ControlFlags
+    $protected = ($control -band 0x1000) -ne 0
+    if ($null -eq $raw.Owner -or ($control -band 0x8004) -ne 0x8004 -or
+        $null -eq $acl -or $acl.Count -lt 1 -or $acl.Count -gt 256 -or $acl.Revision -notin 2, 4) {
+        throw 'Unsupported descriptor'
+    }
+
+    # Verify that RawAcl did not drop or change anything in the native ACL.
+    $offset = [BitConverter]::ToUInt32($bytes, 16)
+    $length = [BitConverter]::ToUInt16($bytes, $offset + 2)
+    if ($offset -lt 20 -or $length -ne $acl.BinaryLength -or $offset + $length -gt $bytes.Length) {
+        throw 'Invalid DACL extent'
+    }
+    $roundTrip = [byte[]]::new($length)
+    $acl.GetBinaryForm($roundTrip, 0)
+    if ([Convert]::ToBase64String($bytes, $offset, $length) -cne [Convert]::ToBase64String($roundTrip)) {
+        throw 'DACL projection lost information'
+    }
+
+    $previousRank = 0
+    $aces = @(
+        foreach ($ace in $acl) {
+            $flags = [int]$ace.AceFlags
+            if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback -or
+                $null -eq $ace.SecurityIdentifier -or $ace.OpaqueLength -ne 0 -or
+                $ace.BinaryLength -ne 8 + $ace.SecurityIdentifier.BinaryLength -or
+                ($flags -band 0x1f) -ne $flags -or
+                (($flags -band 0x0c) -ne 0 -and ($flags -band 3) -eq 0) -or
+                ($protected -and ($flags -band 0x10) -ne 0) -or
+                (-not $directory -and $flags -ne 0)) {
+                throw 'Unsupported ACE'
+            }
+            switch ([int]$ace.AceType) {
+                0 { $type = 'allow'; $rank = 1 }
+                1 { $type = 'deny'; $rank = 0 }
+                default { throw 'Unsupported ACE type' }
+            }
+            if (($flags -band 0x10) -ne 0) { $rank = 2 }
+            if ($rank -lt $previousRank) { throw 'Noncanonical DACL' }
+            $previousRank = $rank
+            $mask = $ace.AccessMask
+            if ($mask -eq 0 -or ($mask -band 0x001f01ff) -ne $mask) { throw 'Unsupported access mask' }
+            @{ type = $type; sid = $ace.SecurityIdentifier.Value; mask = $mask; flags = $flags }
+        }
+    )
+    @{ ownerSid = $raw.Owner.Value; daclProtected = $protected; daclCanonical = $true; aces = $aces }
+}
+
+function Read-DriveMapping($root, $buffer) {
+    $length = $native::QueryDosDeviceW($root.Substring(0, 2), $buffer, 32768)
+    if ($length -lt 2 -or $native::GetDriveTypeW($root) -ne 3) { throw 'Unsupported drive' }
+    $mapping = [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer, $length).Split([char]0)[0]
+    if ($mapping -cnotmatch '^\\Device\\HarddiskVolume[0-9]+\z') { throw 'Unsupported drive mapping' }
+    $mapping
+}
+
+function Read-Entry($path, $directory, $mapping, $buffer, $capacity) {
+    # READ_CONTROL | FILE_READ_ATTRIBUTES, OPEN_EXISTING,
+    # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
+    $handle = $native::CreateFileW($path, 0x20080, 7, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    if ($handle.ToInt64() -eq -1 -or $handle -eq [IntPtr]::Zero) { throw 'Open failed' }
+    try {
+        if ($native::GetFileType($handle) -ne 1) { throw 'Unexpected handle type' }
+        # FILE_NAME_NORMALIZED | VOLUME_NAME_NT ties this handle to the
+        # previously observed fixed-volume mapping and the exact long name.
+        $length = $native::GetFinalPathNameByHandleW($handle, $buffer, 512, 2)
+        if ($length -eq 0 -or $length -ge 512) { throw 'Final path unavailable' }
+        $resolved = [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer, $length)
+        $ordinal = [StringComparison]::Ordinal
+        if (-not [string]::Equals($resolved, $mapping + $path.Substring(2), $ordinal) -and
+            ($path.Length -ne 3 -or -not [string]::Equals($resolved, $mapping, $ordinal))) {
+            throw 'Unexpected final path'
+        }
+        if ($native::GetFileInformationByHandle($handle, $buffer) -eq 0) { throw 'File information unavailable' }
+        $attributes = [Runtime.InteropServices.Marshal]::ReadInt32($buffer)
+        # BY_HANDLE_FILE_INFORMATION.nNumberOfLinks.
+        $links = [Runtime.InteropServices.Marshal]::ReadInt32($buffer, 40)
+        if (($attributes -band 0x440) -ne 0 -or ((($attributes -band 0x10) -ne 0) -ne $directory) -or
+            (-not $directory -and $links -ne 1)) {
+            throw 'Unexpected file attributes or links'
+        }
+        [uint32]$volumeFlags = 0
+        if ($native::GetVolumeInformationByHandleW($handle, [IntPtr]::Zero, 0, [IntPtr]::Zero,
+            [IntPtr]::Zero, [ref]$volumeFlags, [IntPtr]::Zero, 0) -eq 0 -or ($volumeFlags -band 8) -eq 0) {
+            throw 'Persistent ACL support unavailable'
+        }
+
+        # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
+        [uint32]$used = 0
+        if ($native::GetKernelObjectSecurity($handle, 5, $buffer, $capacity, [ref]$used) -eq 0 -or
+            $used -lt 20 -or $used -gt $capacity) { throw 'Descriptor unavailable' }
+        $bytes = [byte[]]::new($used)
+        [Runtime.InteropServices.Marshal]::Copy($buffer, $bytes, 0, $used)
+        $entry = Read-Descriptor $bytes $directory
+        $entry.path = $path
+        $entry.kind = if ($directory) { 'directory' } else { 'file' }
+        $entry.reparsePoint = $false
+        $entry
+    } finally {
+        $null = $native::CloseHandle($handle)
+    }
+}
+
+try {
+    $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly(
+        [Reflection.AssemblyName]::new('HubGrantDirectoryReader'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $builder = $assembly.DefineDynamicModule('Native').DefineType('NativeMethods', 'Public')
+    Add-NativeMethod 'kernel32.dll' 'CreateFileW' ([IntPtr]) @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])
+    Add-NativeMethod 'kernel32.dll' 'GetFileType' ([uint32]) @([IntPtr])
+    Add-NativeMethod 'kernel32.dll' 'GetFileInformationByHandle' ([int]) @([IntPtr], [IntPtr])
+    Add-NativeMethod 'kernel32.dll' 'GetFinalPathNameByHandleW' ([uint32]) @([IntPtr], [IntPtr], [uint32], [uint32])
+    Add-NativeMethod 'kernel32.dll' 'GetVolumeInformationByHandleW' ([int]) @([IntPtr], [IntPtr], [uint32],
+        [IntPtr], [IntPtr], [uint32].MakeByRefType(), [IntPtr], [uint32])
+    Add-NativeMethod 'advapi32.dll' 'GetKernelObjectSecurity' ([int]) @([IntPtr], [uint32], [IntPtr], [uint32], [uint32].MakeByRefType())
+    Add-NativeMethod 'kernel32.dll' 'CloseHandle' ([int]) @([IntPtr])
+    Add-NativeMethod 'kernel32.dll' 'GetDriveTypeW' ([uint32]) @([string])
+    Add-NativeMethod 'kernel32.dll' 'QueryDosDeviceW' ([uint32]) @([string], [IntPtr], [uint32])
+    $native = $builder.CreateType()
+
+    $inputBytes = [Convert]::FromBase64String([Console]::ReadLine())
+    $paths = [Text.UTF8Encoding]::new($false, $true).GetString($inputBytes).Split([char]10)
+    if ($paths.Count -lt 3 -or $paths.Count -gt 32) { throw 'Unexpected path count' }
+    $capacity = 131072
+    $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal($capacity)
+    try {
+        $mapping = Read-DriveMapping $paths[0] $buffer
+        $entries = @(
+            for ($index = 0; $index -lt $paths.Count; $index++) {
+                Read-Entry $paths[$index] ($index -lt $paths.Count - 1) $mapping $buffer $capacity
+            }
+        )
+        if (-not [string]::Equals((Read-DriveMapping $paths[0] $buffer), $mapping, [StringComparison]::Ordinal)) {
+            throw 'Drive mapping changed'
+        }
+    } finally {
+        [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
+    }
+    $snapshot = @{ fixedLocalVolume = $true; entries = $entries }
+    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1'))
+    [Console]::WriteLine(($snapshot | Microsoft.PowerShell.Utility\ConvertTo-Json -Compress -Depth 6))
+} catch {
+    # Do not expose host paths, SIDs or exception details in diagnostics.
+    exit 1
+}
+`;
+
+const args = Object.freeze([
+  '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+  Buffer.from(script, 'utf16le').toString('base64'),
+]);
+
+function approvedPaths(directory) {
+  if (typeof directory !== 'string' || !directory.isWellFormed() || !/^[A-Za-z]:\\[^\\]/u.test(directory) ||
+      directory.length >= 248 || win32.normalize(directory) !== directory ||
+      /[\x00-\x1f\x7f/:"<>|?*]/u.test(directory.slice(2)) ||
+      directory.slice(3).split('\\').some(part => !part || /[ .]$/u.test(part) || deviceName.test(part))) return null;
+
+  const file = win32.join(directory, grantFilename);
+  if (file.length >= 260) return null;
+  const paths = [file];
+  for (let path = directory; ; path = win32.dirname(path)) {
+    paths.push(path);
+    if (path === win32.dirname(path)) break;
+  }
+  return paths.length <= maxEntries ? paths.reverse() : null;
+}
+
+function runPowerShell(executable, arguments_, input) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(executable, arguments_, {
+      cwd: powershellHome,
+      env: {
+        SystemRoot: systemRoot,
+        WINDIR: systemRoot,
+        PATH: win32.join(systemRoot, 'System32'),
+        PSModulePath: win32.join(powershellHome, 'Modules'),
+      },
+      encoding: 'buffer',
+      timeout,
+      killSignal: 'SIGKILL',
+      maxBuffer,
+      windowsHide: true,
+    }, (error, stdout, stderr) => {
+      if (error || stderr.length !== 0) reject(new Error('Windows ACL observation failed'));
+      else resolve(stdout);
+    });
+    child.stdin.on('error', reject);
+    child.stdin.end(input);
+  });
+}
+
+function exactFields(value, fields) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
+}
+
+function validSid(value) {
+  if (typeof value !== 'string' || value.trim() !== value || !sidPattern.test(value)) return false;
+  const [authority, ...parts] = value.slice(4).split('-');
+  return Number(authority) <= 0xffffffffffff && parts.every(part => Number(part) <= 0xffffffff);
+}
+
+function validAce(ace, isFile, protectedDacl) {
+  return exactFields(ace, ['type', 'sid', 'mask', 'flags']) &&
+    (ace.type === 'allow' || ace.type === 'deny') && validSid(ace.sid) &&
+    Number.isInteger(ace.mask) && ace.mask > 0 && ace.mask <= 0x001f01ff && (ace.mask & ~0x001f01ff) === 0 &&
+    Number.isInteger(ace.flags) && ace.flags >= 0 && ace.flags <= 0x1f &&
+    ((ace.flags & 0x0c) === 0 || (ace.flags & 3) !== 0) &&
+    (!protectedDacl || (ace.flags & 0x10) === 0) && (!isFile || ace.flags === 0);
+}
+
+function validEntry(entry, path, isFile) {
+  if (!exactFields(entry, ['path', 'kind', 'reparsePoint', 'ownerSid', 'daclProtected', 'daclCanonical', 'aces']) ||
+      entry.path !== path || entry.kind !== (isFile ? 'file' : 'directory') || entry.reparsePoint !== false ||
+      !validSid(entry.ownerSid) || typeof entry.daclProtected !== 'boolean' || entry.daclCanonical !== true ||
+      !Array.isArray(entry.aces) || entry.aces.length < 1 || entry.aces.length > maxAces) return false;
+
+  let previousRank = 0;
+  for (const ace of entry.aces) {
+    if (!validAce(ace, isFile, entry.daclProtected)) return false;
+    const rank = (ace.flags & 0x10) !== 0 ? 2 : ace.type === 'allow' ? 1 : 0;
+    if (rank < previousRank) return false;
+    previousRank = rank;
+  }
+  return true;
+}
+
+// The caller must pin and independently approve the directory. This observes
+// metadata for its ancestors and the policy's one fixed grant filename.
+// Canonicality covers explicit deny/allow order and placement of inherited
+// ACEs, whose relative order is preserved; inheritance origin is unavailable.
+// Attributes and DACL come from one handle per entry. Handles are opened by
+// absolute path and closed before return. The walk is neither handle-relative
+// nor atomic and cannot bind later file access to an observed object, protect
+// against swaps across entries, or guarantee that a DACL or link count persists.
+export async function readProviderGrantDirectorySnapshot(protectedDirectory, { run = runPowerShell } = {}) {
+  const paths = approvedPaths(protectedDirectory);
+  if (!paths || (run === runPowerShell && process.platform !== 'win32')) return null;
+
+  try {
+    const input = Buffer.from(paths.join('\n'), 'utf8').toString('base64') + '\n';
+    const output = await run(powershell, args, input);
+    if (!Buffer.isBuffer(output) || output.length > maxBuffer) return null;
+    const snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output));
+    if (!exactFields(snapshot, ['fixedLocalVolume', 'entries']) || snapshot.fixedLocalVolume !== true ||
+        !Array.isArray(snapshot.entries) || snapshot.entries.length !== paths.length ||
+        !snapshot.entries.every((entry, index) => validEntry(entry, paths[index], index === paths.length - 1))) return null;
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
