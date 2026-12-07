@@ -4,31 +4,44 @@ import { syntheticCI } from "./synthetic-ci.mjs";
 const DEMO_START = Date.parse("2026-12-05T09:00:00+09:00");
 const MAX_ELAPSED_SECONDS = 365 * 24 * 60 * 60;
 
+export const owners = [
+  {id:"fixture-org", name:"デモ組織", kind:"organization"},
+  {id:"fixture-person", name:"デモ研究者", kind:"person"},
+];
+
 export const projects = [
-  { id: "hub", name: "Xpotato Hub" },
-  { id: "viewer", name: "実験レポート" },
+  { id: "hub", ownerId:"fixture-org", name: "Xpotato Hub", origin: {kind: "github-project-v2", nodeId: "fixture-project-v2-hub"} },
+  { id: "viewer", ownerId:"fixture-person", name: "実験レポート", origin: {kind: "hub"} },
 ];
 
 export const repositories = [
-  { id: "repo-hub", name: "project-overview", projectId: "hub" },
-  { id: "repo-viewer", name: "record-viewer", projectId: "viewer" },
-  { id: "repo:viewer:sim", name: "Sim", projectId: "viewer" },
-  { id: "repo:viewer:device", name: "Device", projectId: "viewer" },
-  { id: "repo:viewer:paper", name: "Paper", projectId: "viewer" },
+  { id: "repo-hub", ownerId:"fixture-org", name: "project-overview", projectId: "hub" },
+  { id: "repo-viewer", ownerId:"fixture-person", name: "record-viewer", projectId: "viewer" },
+  { id: "repo:viewer:sim", ownerId:"fixture-person", name: "Sim", projectId: "viewer" },
+  { id: "repo:viewer:device", ownerId:"fixture-org", name: "Device", projectId: "viewer" },
+  { id: "repo:viewer:paper", ownerId:"fixture-person", name: "Paper", projectId: "viewer" },
 ];
 
 export const tasks = [
-  { id: "HUB-021", code: "HUB-021", title: "依存整理", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-dependency-cleanup" },
-  { id: "HUB-024", code: "HUB-024", title: "進行パネル", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-progress-panel" },
-  { id: "HUB-025", code: "HUB-025", title: "表示調整", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-display" },
-  { id: "HUB-026", code: "HUB-026", title: "同期確認", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-sync-check" },
-  { id: "HUB-027", code: "HUB-027", title: "レビュー待ち", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-review" },
-  { id: "HUB-028", code: "HUB-028", title: "情報未取得", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: false },
-  { id: "VIEW-012", code: "VIEW-012", title: "再生確認", projectId: "viewer", repositoryId: "repo-viewer", planned: true, edgesKnown: true, gitBranch: "demo/record-playback" },
-  { id: "task:viewer:sim:pr:122", code: "#122", title: "Codex作業の引継ぎ", projectId: "viewer", repositoryId: "repo:viewer:sim", planned: false, edgesKnown: true, gitBranch: "demo/sim-handoff" },
-  { id: "task:viewer:device:pr:122", code: "#122", title: "別環境の実行を確認", projectId: "viewer", repositoryId: "repo:viewer:device", planned: false, edgesKnown: true, gitBranch: "demo/device-run" },
-  { id: "task:viewer:paper:pr:126", code: "#126", title: "Simの結果を反映", projectId: "viewer", repositoryId: "repo:viewer:paper", planned: true, edgesKnown: true, gitBranch: "demo/paper-measurement" },
+  { id: "HUB-021", hubTaskId:"HUB-021", code: "HUB-021", title: "依存整理", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-dependency-cleanup" },
+  { id: "HUB-024", hubTaskId:"HUB-024", code: "HUB-024", title: "進行パネル", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-progress-panel" },
+  { id: "HUB-025", hubTaskId:"HUB-025", code: "HUB-025", title: "表示調整", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-display" },
+  { id: "HUB-026", hubTaskId:"HUB-026", code: "HUB-026", title: "同期確認", projectId: "hub", repositoryId: "repo-hub", planned: true, edgesKnown: true, gitBranch: "demo/hub-sync-check" },
+  { id: "HUB-027", hubTaskId:"HUB-027", code: "HUB-027", title: "レビュー待ち", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: true, gitBranch: "demo/hub-review" },
+  { id: "HUB-028", hubTaskId:"HUB-028", code: "HUB-028", title: "情報未取得", projectId: "hub", repositoryId: "repo-hub", planned: false, edgesKnown: false },
+  { id: "VIEW-012", hubTaskId:"VIEW-012", code: "VIEW-012", title: "再生確認", projectId: "viewer", repositoryId: "repo-viewer", planned: true, edgesKnown: true, gitBranch: "demo/record-playback" },
+  { id: "task:viewer:sim:pr:122", hubTaskId:"VIEW-013", code: "#122", title: "Codex作業の引継ぎ", projectId: "viewer", repositoryId: "repo:viewer:sim", planned: false, edgesKnown: true, gitBranch: "demo/sim-handoff" },
+  { id: "task:viewer:device:pr:122", hubTaskId:"VIEW-014", code: "#122", title: "別環境の実行を確認", projectId: "viewer", repositoryId: "repo:viewer:device", planned: false, edgesKnown: true, gitBranch: "demo/device-run" },
+  { id: "task:viewer:paper:pr:126", hubTaskId:"VIEW-015", code: "#126", title: "Simの結果を反映", projectId: "viewer", repositoryId: "repo:viewer:paper", planned: true, edgesKnown: true, gitBranch: "demo/paper-measurement" },
 ];
+
+// Explicit human decisions are independent of PR and CI observations.
+export const decisions = new Map([
+  ["HUB-027", {kind:"review", status:"pending", question:"レビュー結果を受け入れて次の作業へ進めるか",
+    nextAction:"タスクの経緯を確認し、追加確認が必要か判断する。"}],
+  ["task:viewer:sim:pr:122", {kind:"handoff", status:"pending", question:"Sim の検証結果を後続タスクへ引き継げるか",
+    nextAction:"差分と CI を確認する。", review:{repositoryId:"repo:viewer:sim", pr:"#122"}}],
+]);
 
 export const edges = [
   { id: "edge-hub-021-024", from: "HUB-021", to: "HUB-024", kind: "prerequisite", certainty: "confirmed", source: "issue", satisfied: true },
@@ -38,7 +51,7 @@ export const edges = [
   { id: "edge-unmapped-hub-028", from: null, to: "HUB-028", kind: "prerequisite", certainty: "unknown", source: "import", reason: "参照元のタスクIDが特定されていない。", satisfied: null },
   { id: "edge:viewer:sim122:paper126", from: "task:viewer:sim:pr:122", to: "task:viewer:paper:pr:126", kind: "prerequisite", certainty: "confirmed", source: "Sim · PR #122 → Paper #126", reason: "Sim の検証結果が確定してから Paper の測定条件を更新する。", satisfied: false },
   { id: "edge:viewer:sim122:device122", from: "task:viewer:sim:pr:122", to: "task:viewer:device:pr:122", kind: "prerequisite", certainty: "confirmed", source: "Sim · PR #122 → Device #122", reason: "Sim の手順を別環境でも再現する。", satisfied: true },
-  { id: "edge:viewer:device122:paper126", from: "task:viewer:device:pr:122", to: "task:viewer:paper:pr:126", kind: "prerequisite", certainty: "candidate", source: "demo branch fixture", reason: "Device の再現結果も Paper の測定条件に必要か確認中。", satisfied: null },
+  { id: "edge:viewer:device122:paper126", from: "task:viewer:device:pr:122", to: "task:viewer:paper:pr:126", kind: "prerequisite", certainty: "candidate", source: "Device · PR #122 → Paper #126", reason: "Device の再現結果も Paper の測定条件に必要か確認中。", satisfied: null },
 ];
 
 const githubReviews = [
@@ -86,10 +99,39 @@ const PROVIDER_FOR_RUN = new Map([
   ["run-hub024-ws-01", { provider: "claude", tool: "Claude Code", alias: "Claude" }],
   ["run-hub024-cloud-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
   ["run-hub026-ws-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
-  ["run-view012-llm-01", { provider: "codex", tool: "Codex CLI", alias: "Codex" }],
+  ["run-view012-llm-01", { provider: "local", tool: "ローカル LLM", alias: "ローカル" }],
   ["run-viewer-sim-llm-01", { provider: "codex", tool: "Codex CLI", alias: "Codex" }],
   ["run-viewer-device-cloud-01", { provider: "gemini", tool: "Gemini CLI", alias: "Gemini" }],
   ["run-hub027-ws-last", { provider: "claude", tool: "Claude Code", alias: "Claude" }],
+]);
+
+// Synthetic card records. Checkpoints are observed milestones, independent of the replay clock.
+const AGENT_CARD_FIXTURES = new Map([
+  ["run-hub024-llm-01", {
+    vendor: "OpenAI", model: "GPT-6.2 sol", role: "実装",
+    checkpoints: [
+      { label: "変更点を整理", state: "done" },
+      { label: "差分を作成", state: "current", started: true },
+      { label: "回帰確認", state: "pending" },
+    ],
+  }],
+  ["run-hub024-ws-01", {
+    vendor: "Anthropic", model: "Claude Sonnet 4.6", role: "テスト",
+    checkpoints: [
+      { label: "ケースを作成", state: "done" },
+      { label: "テスト実行", state: "current" },
+    ],
+  }],
+  ["run-hub024-cloud-01", { vendor: "Google", model: "Gemini 3 Pro", role: "同期検証" }],
+  ["run-view012-llm-01", { vendor: "ローカル", model: "Qwen4-35b-a3b", role: "テスト" }],
+  ["run-hub026-ws-01", {
+    vendor: "Google", model: "Gemini 3 Pro", role: "調査",
+    checkpoints: [
+      { label: "同期ログを採取", state: "done" },
+      { label: "不一致を照合", state: "current" },
+      { label: "結果を記録", state: "pending" },
+    ],
+  }],
 ]);
 
 function legacyRunIdentity(run) {
@@ -318,8 +360,15 @@ export function demoFrame(elapsedSeconds) {
 
   addRun(runs, "HUB-028", "run-hub028-unverified", "runner-unverified", DEMO_START - 3 * 60_000);
 
+  const agentRegistry = registeredAgentFixture(runs, heartbeats, connections);
+  const agentCardEvidence = new Map();
+  for (const {runId, runKey} of agentRegistry.registrations) {
+    const evidence = AGENT_CARD_FIXTURES.get(runId);
+    if (evidence) agentCardEvidence.set(runKey, structuredClone(evidence));
+  }
   return {
     now,
+    agentCardEvidence,
     state: {
       now,
       plans,
@@ -328,7 +377,7 @@ export function demoFrame(elapsedSeconds) {
         heartbeats,
         connections,
       },
-      agentRegistry: registeredAgentFixture(runs, heartbeats, connections),
+      agentRegistry,
       githubReviews,
       githubActions: frameGithubActions,
       ciEvidence: syntheticCI(DEMO_START, now),

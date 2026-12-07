@@ -1,9 +1,10 @@
+import {taskLabelText, taskScopeHTML, taskTitleHTML} from "./task-label.mjs";
 import {readTask} from "../application/progress.mjs";
 import {branchLayout, routeBranchEdges} from "./branch-layout.mjs";
 import {createBranchZoom} from "./branch-zoom.mjs";
 import {
   taskStatusLabel,
-  compactCI,
+  taskCompactCI,
   agentProviderLabel,
   agentRunStatusLabel,
   agentFreshnessLabel,
@@ -142,20 +143,15 @@ export function createBranchDiagram(plot, onSelect) {
     button.style.gridRow = String(row + 1);
 
     const heading = element(doc, "span", "branch-node-heading");
-    const repository = catalog?.repos?.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
-    const taskId = String(task.id);
-    const displayCode = task.code || taskId;
-    const visibleIdentity = `${repository} / ${displayCode}`;
-    const accessibleIdentity = displayCode === taskId
-      ? visibleIdentity
-      : `${visibleIdentity}（タスクID ${taskId}）`;
-    const repositoryLine = element(doc, "span", "branch-node-repo", repository);
-    const code = element(doc, "span", "branch-node-code", displayCode);
+    const accessibleIdentity = taskLabelText(task, catalog);
+    const repositoryLine = element(doc, "span", "branch-node-repo hub-task-scope");
+    repositoryLine.innerHTML = taskScopeHTML(task, catalog);
     const status = element(doc, "span", "branch-task-status");
     const structure = element(doc, "span", "branch-node-structure");
     const title = element(doc, "strong", "branch-node-title", task.title || "タイトル不明");
     structure.setAttribute("aria-hidden", "true");
-    heading.append(repositoryLine, code, status, structure);
+    title.innerHTML = taskTitleHTML(task, catalog);
+    heading.append(repositoryLine, title, status, structure);
 
     const signalGroup = element(doc, "span", "branch-agent-group");
     const signalHeadingRow = element(doc, "span", "branch-agent-heading-row");
@@ -170,16 +166,16 @@ export function createBranchDiagram(plot, onSelect) {
     const bar = element(doc, "progress", "branch-ci-progress");
     bar.setAttribute("aria-hidden", "true");
     ciLine.append(ciCount, bar);
-    button.append(heading, title, ciLine, signalGroup);
-    button.title = `${accessibleIdentity}。${task.title || "タイトル不明"}`;
+    button.append(heading, ciLine, signalGroup);
+    button.title = accessibleIdentity;
     button.addEventListener("click", () => {
       // Explicit focus keeps touch activation and keyboard selection aligned.
       reveal(task.id, true);
       onSelect?.(task.id);
     });
 
-    const record = {entry, task, button, status, structure, ciCount, bar, signalHeading, signalCount, signalList, signalSignature: null,
-      identity: accessibleIdentity, visibleIdentity};
+    const record = {entry, task, button, status, structure, ciCount, bar, signalCount, signalList, signalSignature: null,
+      identity: accessibleIdentity};
     nodes.set(task.id, record);
     if (resizeObserver) resizeObserver.observe(button);
     return button;
@@ -193,17 +189,17 @@ export function createBranchDiagram(plot, onSelect) {
     const checking = ci?.status === "running";
     const failed = ci?.status === "failure";
     const activityLabel = taskStatusLabel(kind);
-    const {label: ciLabel, count, estimate} = compactCI(ci);
+    const {label: ciLabel, count, estimate} = taskCompactCI(facts);
     record.button.dataset.cardState = failed ? "failure" : checking ? "ci" : working ? "working" : "neutral";
-    record.status.textContent = failed || checking ? ciLabel : activityLabel;
-    record.status.dataset.status = failed ? "failure" : checking ? "ci" : kind;
-    record.ciCount.textContent = [failed || checking ? "" : ciLabel, count, estimate].filter(Boolean).join(" · ");
+    record.status.textContent = activityLabel;
+    record.status.dataset.status = kind;
+    record.ciCount.textContent = [ciLabel, count, estimate].filter(Boolean).join(" · ");
     record.bar.hidden = !ci?.progress;
     if (ci?.progress) {
       record.bar.max = ci.progress.total;
       record.bar.value = ci.progress.done;
     }
-    record.signalHeading.textContent = checking && working ? "担当は作業中" : "エージェント状況";
+
     record.button.setAttribute("aria-pressed", String(record.task.id === activeId));
 
     const runs = facts?.activity?.runs || [];
@@ -222,7 +218,7 @@ export function createBranchDiagram(plot, onSelect) {
     const agentDetails = runs.map(agentAccessibleText).join("。") || "実行記録なし";
     const structureText = record.structure.textContent ? `。${record.structure.textContent}` : "";
     const statusText = [activityLabel, ciLabel, count, estimate].filter(Boolean).join("。");
-    record.button.setAttribute("aria-label", `${record.identity}。${record.task.title || "タイトル不明"}。タスク状態: ${statusText}${structureText}。エージェント: ${agentDetails}`);
+    record.button.setAttribute("aria-label", `${record.identity}。作業の観測、CI: ${statusText}${structureText}。エージェント: ${agentDetails}`);
   }
 
   function updateStructureCounts() {

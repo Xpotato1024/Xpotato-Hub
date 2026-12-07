@@ -2,11 +2,11 @@
 
 - 日付：2026-12-05
 - 状態：提案
-- 適用範囲：[ADR-0113](ADR-0113-local-assignment-advisor.md) の担当候補提示に渡す、ローカルの読み取り専用入力。
+- 適用範囲：[ADR-0118](ADR-0118-local-assignment-advisor.md) の担当候補提示に渡す、ローカルの読み取り専用入力。
 
 ## 判断
 
-`buildProjectRoleRoster({ project, observations, nowMs })` は、呼出元が出典を確認した二つの JSON 相当の入力から `{ agents, issues }` を返す。`agents` と同じ `nowMs` を `adviseAssignments` に渡す。候補提示に必要なタスク、計画、依頼者、元実装者の確認は ADR-0113 に従う。
+`buildProjectRoleRoster({ project, observations, nowMs })` は、呼出元が出典を確認した二つの JSON 相当の入力から `{ agents, issues }` を返す。`agents` と同じ `nowMs` を `adviseAssignments` に渡す。候補提示に必要なタスク、計画、依頼者、元実装者の確認は [ADR-0118](ADR-0118-local-assignment-advisor.md) に従う。
 
 | 入力 | 責務 |
 | --- | --- |

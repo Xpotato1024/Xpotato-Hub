@@ -23,15 +23,26 @@ powershell -NoProfile -File scripts/run.ps1 start
 
 起動処理は編集用の `server.mjs` と閲覧用の `tailnet-view.mjs` を通常ユーザーのプロセスとして開始します。PID、スクリプトの絶対パス、ポート、閲覧 URL は `runtime/processes.json`、標準出力と標準エラーは `runtime/logs/` に記録します。
 
-編集の入口は `http://localhost:4317/` です。閲覧の入口は設定済みの Tailscale IPv4 と閲覧用ポートで、GET と HEAD のみを受け付け、Host の IP・ポートと Origin を制限します。アクセス範囲は既存の tailnet ACL に従います。アプリでの本人アカウント照合はありません。LAN や全インターフェースへのバインド、ACL・ファイアウォールの変更、サービスの永続化には個別の承認が必要です。この手順では既存の入口を使い、端末の再起動後は手動で起動します。
+ローカルの入口は `http://localhost:4317/` です。閲覧の入口は設定済みの Tailscale IPv4 と閲覧用ポートで、GET と HEAD のみを受け付け、Host の IP・ポートと Origin を制限します。アクセス範囲は既存の tailnet ACL に従います。アプリでの本人アカウント照合はありません。LAN や全インターフェースへのバインド、ACL・ファイアウォールの変更、サービスの永続化には個別の承認が必要です。この手順では既存の入口を使い、端末の再起動後は手動で起動します。
+
+### プロジェクト概要と閲覧入口
+
+ローカルと Tailnet 閲覧の `/` は、どちらも `/project/` にリダイレクトします。両方の入口で `GET /project/ui-source.json` からタスク名・ID・所属・保存済みの状態を読み取ります。Tailnet はこの完全一致パスと既存の `/api/tasks` を GET・HEAD で中継します。両パスでクエリ付き URL は 404 を返し、管理とローカルの GitHub レビュー API は localhost に限定します。単体デモは専用の架空データを使います。原本の編集は [既存の更新手順](task-updates.md)、端末・作業管理は localhost の `/management` を使います。運用担当者は iPhone でも既存の承認済み閲覧 URL から概要を開けます。
+
+- ルーティングはチェックアウトのルートで `node --test test/tailnet-view.test.mjs project-overview/server.test.mjs` を実行して確認します。
+- 画面の回帰確認は `node project-overview/server.mjs` を起動し、ブラウザーで `http://127.0.0.1:4173/navigation-check.html` を開きます。幅 320・390・960 CSS px などで文字サイズ 100% と 200% を計測します。320 CSS px と、390 CSS px の 200% では画面選択と「移動」を使います。390 CSS px の 100% と 960 CSS px では等幅の4タブが一行に収まります。設定メニューの寸法とフォーカス、JavaScript 無効時の非表示、画面移動後のブラウザーの「戻る」、固定ナビ、横はみ出し、HUB-025 の分岐図を検査し、PASS/FAIL を表示します。
+- Hub の `/project/` でプロジェクト選択の隣にある三本線を開きます。「端末・接続」は同じ接続先の `/management` が HEAD に成功したときに開けます。単体デモや通常の Tailnet 閲覧入口では「利用不可」と表示されます。Tab で「設定メニュー」に移動し、Enter で開くと「閉じる」にフォーカスします。Tab と Shift+Tab で背景の操作項目に移らず、Esc で閉じると三本線にフォーカスが戻ることを確認します。横に背景が見える幅では、背景を押しても閉じられます。
+- localhost の Hub では `/project/?view=overview` を開き、登録済みのタスクを選んで詳細の台帳状態を確認します。HUB-025 の依存線、倍率、横移動の確認は架空データを使う単体サーバーで行います。本文をスクロールしてからナビを操作し、現在地とフォーカスが見えることを確認します。
 
 ## 稼働確認と停止
+
+localhost のヘッダーにある「端末・作業管理」では、明示的に設定した Runner 実証台帳のコピーを閲覧できます。[端末・作業管理](runner-management.md)
 
 ```powershell
 powershell -NoProfile -File scripts/run.ps1 status
 ```
 
-`status` は保存済みの起動情報を表示します。停止後も記録は残ります。稼働を確認するには、記録した PID とスクリプトの絶対パスを Windows のプロセス情報と照合し、対象ポートの待ち受け PID が一致することを確認します。続けて同じ端末から編集 URL を開き、許可された tailnet 端末から記録済みの閲覧 URL を開きます。どちらも表示の確認までとし、原本を更新する必要はありません。応答しない場合は `runtime/logs/` の該当ロールのログを確認します。
+`status` は保存済みの起動情報を表示します。停止後も記録は残ります。稼働を確認するには、記録した PID とスクリプトの絶対パスを Windows のプロセス情報と照合し、対象ポートの待ち受け PID が一致することを確認します。続けて同じ端末からローカル URL を開き、許可された tailnet 端末から記録済みの閲覧 URL を開きます。どちらも表示の確認までとし、原本を更新する必要はありません。応答しない場合は `runtime/logs/` の該当ロールのログを確認します。
 
 ```powershell
 powershell -NoProfile -File scripts/run.ps1 stop
@@ -49,14 +60,14 @@ powershell -NoProfile -File scripts/run.ps1 stop
 
 Dot は親プロセス経由でネイティブ Codex を起動し、登録済みのデスクトップランタイムを継承する。既定の子 `exec` 経路ではパッケージ ID が付与されない。
 
-1. 検証端末 の同一 Windows アカウントで、公式のワークスペースサンドボックス事前確認を実行し、`MXC_OK` の出力を確認する。検証端末 では実行に成功した。 [Windows サンドボックス公式ドキュメント](https://learn.chatgpt.com/docs/windows/windows-sandbox)
+1. 検証端末の同一 Windows アカウントで、公式のワークスペースサンドボックス事前確認を実行し、`MXC_OK` の出力を確認する。検証端末では実行に成功した。 [Windows サンドボックス公式ドキュメント](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
    ```powershell
    codex -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile :workspace -- cmd.exe /d /c echo MXC_OK
    ```
 
-2. 委譲時は `codex -a never exec -s workspace-write -c 'windows.sandbox="mxc"' --json ...` で、その呼び出しに限って MXC を指定する。同じ 検証端末 の同じ一時フィクスチャで、編集前のテストが失敗し、実際のエージェントのシェルによるコード編集後に、テスト自体が未変更のまま同じテストが通過した。システム設定とユーザー設定は変更せず、権限昇格や保護の緩和も行わない。
-3. 引き継ぎを完了する条件は、実際のシェルコマンドの実行記録を確認し、編集前後のテスト結果とテスト自体が未変更であることを検証できた場合とする。プロセスの終了コードだけでは完了と判定しない。MXC が利用できない場合はその経路での委譲を中止し、権限付与済みで事前検証済みのランナーを使用する。保護を弱める設定への切り替えは禁止する。この確認の適用範囲は 検証端末 のネイティブ Windows Codex に限る。別の Windows 端末 と WSL 上の Codex の動作は未確認。
+2. 委譲時は `codex -a never exec -s workspace-write -c 'windows.sandbox="mxc"' --json ...` で、その呼び出しに限って MXC を指定する。同じ 検証端末の同じ一時フィクスチャで、編集前のテストが失敗し、実際のエージェントのシェルによるコード編集後に、テスト自体が未変更のまま同じテストが通過した。システム設定とユーザー設定は変更せず、権限昇格や保護の緩和も行わない。
+3. 引き継ぎを完了する条件は、実際のシェルコマンドの実行記録を確認し、編集前後のテスト結果とテスト自体が未変更であることを検証できた場合とする。プロセスの終了コードだけでは完了と判定しない。MXC が利用できない場合はその経路での委譲を中止し、権限付与済みで事前検証済みのランナーを使用する。保護を弱める設定への切り替えは禁止する。ネイティブ Windows の検証端末2台で、MXCを明示した最小の編集・テストを確認した。既定の経路を修復したわけではなく、WSL上のCodexは未検証。
 
 ## 復旧と切り戻し
 

@@ -10,7 +10,7 @@ node scripts/distribution/build.mjs C:\local-builds\hub
 
 On first run, use `init --data` with the absolute path to a new file in an existing directory. In the example, `C:\hub-work` must already exist. The command writes a blank Hub JSON v1 file with UTC timestamps and exits without starting HTTP. It refuses existing destinations, including symbolic links. If you already have a valid Hub JSON file, use its path directly in the Web command.
 
-The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. The Web command requires an explicit, existing Hub JSON file. UI updates use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. Read the URL from stdout when using `--port 0`. Press Ctrl+C to stop and remove the unpacked application files.
+The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. The Web command requires an explicit, existing Hub JSON file. The local task and execution APIs use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. The URL printed on stdout opens the synthetic overview at `/project/`, and the root URL redirects there. Management remains available at `/management`. Press Ctrl+C to stop and remove the unpacked application files.
 
 ## ローカルの読み取り専用 MCP
 
@@ -27,7 +27,7 @@ The executable embeds the same server and web assets used by the source app. It 
 }
 ```
 
-MCP は標準入出力で通信します。HTTP リスナーは起動せず、読み取り専用で動作します。認証情報は不要です。標準入力が閉じると、展開したアプリケーションファイルを削除して終了します。Web のタスクデスクと MCP は、明示したローカル Hub JSON を参照します。実際の GitHub データを使うプロジェクト概要ページは今回の配布範囲外です。
+MCP は標準入出力で通信します。HTTP リスナーは起動せず、読み取り専用で動作します。認証情報は不要です。標準入力が閉じると、展開したアプリケーションファイルを削除して終了します。ローカル API と MCP は明示したローカル Hub JSON を参照します。ローカル概要は指定した Hub JSON のタスクを表示します。
 
 ## 実行ファイルのテスト
 

@@ -103,7 +103,92 @@ function enableFilePreviews(doc, element, query, isCurrent, fetchImpl) {
   };
 }
 
-export async function showGitHubReview(doc, params, fetchImpl = fetch) {
+async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
+  const section = element("intake");
+  if (!section || !taskId || data.pullState !== "open") return;
+  const suffix = name => element("intake-" + name);
+  const form = suffix("form");
+  const input = suffix("text");
+  const status = suffix("status");
+  const fallback = suffix("fallback");
+  const refresh = suffix("refresh");
+  const direct = suffix("direct");
+  const save = form.querySelector("button");
+  const original = suffix("original");
+  const {baseSha, headSha} = data;
+  let scopeId;
+
+  async function request(operation, fields = {}) {
+    save.disabled = direct.disabled = refresh.disabled = true;
+    try {
+      const response = await fetchImpl("./api/intake", {
+        method: "POST", mode: "same-origin", credentials: "omit", cache: "no-store", redirect: "error",
+        headers: {"X-Hub-Review": "1", "Content-Type": "application/json"},
+        signal: AbortSignal.timeout(35_000), body: JSON.stringify({operation, taskId, baseSha, headSha, ...fields}),
+      });
+      if (!isCurrent() || (response.status === 404 && section.hidden)) return;
+      if (!response.ok) {
+        if (response.status === 409 && operation !== "inspect") return await request("inspect");
+        throw new Error(response.status === 409 ? "対象版が変わりました。レビューを開き直してください。" :
+          "受付の状態を取得できませんでした。もう一度お試しください。");
+      }
+      const result = await response.json();
+      if (!isCurrent()) return;
+      const scope = result.scope;
+      if (scope.taskId !== taskId || scope.repository !== data.repository || scope.number !== data.number ||
+          scope.prId !== String(data.pullId) || scope.repositoryId !== String(data.repositoryId) ||
+          scope.ownerId !== String(data.ownerId) || scope.installationId !== String(data.installationId) ||
+          scope.baseSha !== baseSha || scope.headSha !== headSha) {
+        throw new Error("対象版が変わりました。レビューを開き直してください。");
+      }
+      scopeId = scope.scopeId;
+      const correctionStatus = {
+        queued: "送出済み · ローカル修正の開始待ち",
+        running: "ローカル修正を確認中",
+        completed: "ローカル修正の差分を確認済み",
+        blocked: "ローカル修正を保留しました",
+        abandoned: "運用者がローカル修正を終了しました",
+        "pending-verification": "ローカル修正済み · 運用者による完了の再確認待ち",
+        "needs-reconciliation": "ローカル修正の状態を運用者が確認する必要があります",
+      };
+      const hasCorrectionStatus = ["local-verification-text-v1", "operator-text-correction-v1"]
+        .includes(result.attempt?.profile) &&
+        Object.hasOwn(correctionStatus, result.attempt.status);
+      status.textContent = hasCorrectionStatus ? correctionStatus[result.attempt.status] : {
+        empty: "この版にメモを保存します。",
+        awaiting_intake: "保存済み · 文脈確認待ち",
+        released: "送出済み · 試行の実行待ち",
+        acknowledged: "送出済み · 試験実行完了",
+      }[result.state];
+      form.hidden = result.state !== "empty";
+      original.hidden = result.original === null;
+      original.textContent = result.original ?? "";
+      fallback.hidden = result.state !== "awaiting_intake";
+      if (fallback.hidden) fallback.open = false;
+      refresh.hidden = false;
+      section.hidden = false;
+    } catch (error) {
+      if (!isCurrent()) return;
+      status.textContent = error.message === "対象版が変わりました。レビューを開き直してください。"
+        ? error.message : "受付の状態を確認できませんでした。再試行してください。";
+      if (!scopeId) form.hidden = true;
+      refresh.hidden = false;
+      section.hidden = false;
+    } finally {
+      save.disabled = direct.disabled = refresh.disabled = false;
+    }
+  }
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!save.disabled && input.value.trim()) void request("submit", {scopeId, feedback: input.value});
+  };
+  direct.onclick = () => { if (!direct.disabled) void request("direct", {scopeId}); };
+  refresh.onclick = () => { if (!refresh.disabled) void request("inspect"); };
+  await request("inspect");
+}
+
+export async function showGitHubReview(doc, params, fetchImpl = fetch, localTaskId) {
   const element = suffix => doc.getElementById("github-review-" + suffix);
   const selection = {};
   activeReviews.set(doc, selection);
@@ -122,6 +207,11 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch) {
   element("files-button").disabled = true;
   element("files-status").textContent = "";
   element("files-list").replaceChildren();
+  const intake = element("intake");
+  if (intake) {
+    intake.hidden = true;
+    element("intake-text").value = "";
+  }
   const status = element("status");
   const number = parseGitHubPullNumber(params.get("pr"));
   if (number === null || params.get("source") !== "github" || [...params].length !== 2) {
@@ -170,4 +260,5 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch) {
     `取得したチェック結果は ${data.checks.length} 件です。各チェックが対象としたコミットは未確認です。`;
   const query = githubReviewFilesQuery(data);
   if (query !== null) enableFilePreviews(doc, element, query, isCurrent, fetchImpl);
+  await enableReviewIntake(element, localTaskId, data, isCurrent, fetchImpl);
 }

@@ -13,7 +13,7 @@ const tailnet = new URL('../tailnet-view.mjs', import.meta.url);
 const localApp = new URL('../apps/local-hub/server.mjs', import.meta.url);
 const tailnetApp = new URL('../apps/local-hub/tailnet-view.mjs', import.meta.url);
 const store = new URL('../apps/local-hub/storage/store.mjs', import.meta.url);
-const publicIndex = new URL('../public/index.html', import.meta.url);
+const projectIndex = new URL('../project-overview/index.html', import.meta.url);
 
 // Run from an isolated fixture directory so no test uses the personal runtime.
 test('再配置後も別の作業ディレクトリから起動・import できる', async t => {
@@ -74,6 +74,6 @@ test('再配置後も別の作業ディレクトリから起動・import でき�
       } finally {
         await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       }
-    `, '--', local.href, store.href, publicIndex.href, fixture]);
+    `, '--', local.href, store.href, projectIndex.href, fixture]);
   });
 });

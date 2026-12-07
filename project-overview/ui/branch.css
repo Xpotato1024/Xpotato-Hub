@@ -118,10 +118,13 @@
     stroke: #77717f;
     stroke-dasharray: 2 4;
   }
+  .branch-key span[data-certainty="unknown"]::before { border-top-style: dotted; }
+  .branch-readiness-key { color: var(--color-muted); font-size: .8rem; }
   .branch-node {
     position: relative;
     z-index: 1;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     align-items: start;
     gap: .42rem;
@@ -194,11 +197,9 @@
     display: block;
     grid-column: 1 / -1;
     min-inline-size: 0;
-    overflow: hidden;
     color: var(--color-muted);
     font: 550 .68rem/1.35 var(--font-mono);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .branch-task-status {
     display: inline-flex;
@@ -238,10 +239,7 @@
     overflow-wrap: anywhere;
   }
   .branch-node-title {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    display: block;
     min-inline-size: 0;
     font-size: .91rem;
     font-weight: 680;
