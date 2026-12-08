@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createRegisteredReviewListener, readRegisteredListenerSettings } from './registered-review-listener.mjs';
-import { createServer, loadLocalReviewOptions } from './server.mjs';
+import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, validateInstalledProviderData } from './server.mjs';
 
 /**
  * @typedef {object} HubStartupSettings
@@ -10,6 +10,8 @@ import { createServer, loadLocalReviewOptions } from './server.mjs';
 
 export function createInstalledHubStartup(signal, {
   loadReviewOptions = loadLocalReviewOptions,
+  loadProviderOptions = loadInstalledProviderOptions,
+  validateProviderData = validateInstalledProviderData,
   createListener = createRegisteredReviewListener,
   createWebServer = createServer,
 } = {}) {
@@ -21,21 +23,28 @@ export function createInstalledHubStartup(signal, {
      * Pass settings already verified by the caller. Omit them for SEA environment configuration.
      * @param {HubStartupSettings} [settings]
      */
-    async start({ dataPath, executable, port, deviceProfilesPath }, settings) {
+    async start({ dataPath, executable, port, deviceProfilesPath, providerMode = false }, settings) {
       if (signal.aborted) return;
-      const registered = settings === undefined
+      const registered = providerMode || (settings === undefined
         ? Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name))
-        : settings.registration !== null;
-      failureMessage = registered
-        ? 'Could not configure registered Runner review. Check the complete local bridge configuration.'
-        : 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
-      const reviewOptions = settings === undefined ? await loadReviewOptions({
+        : settings.registration !== null);
+      failureMessage = providerMode
+        ? 'Could not start installed provider mode. Check protected provisioning, active Runner enrollment and existing owner/TLS settings.'
+        : registered
+          ? 'Could not configure registered Runner review. Check the complete local bridge configuration.'
+          : 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
+      const provider = providerMode ? await loadProviderOptions({ executable }, process.env) : undefined;
+      if (provider) {
+        dataPath = provider.dataPath;
+        await validateProviderData(dataPath);
+      }
+      const reviewOptions = provider?.webOptions ?? settings?.webOptions ?? await loadReviewOptions({
         requireRegistered: registered,
         installedLaunch: { executable, dataPath },
-      }) : settings.webOptions;
+      });
       if (signal.aborted) return;
       if (registered) {
-        const registration = settings === undefined ? readRegisteredListenerSettings(process.env) : settings.registration;
+        const registration = providerMode || settings === undefined ? readRegisteredListenerSettings(process.env) : settings.registration;
         await lifecycle.start(createListener, dataPath, reviewOptions, registration);
         if (signal.aborted) return;
       }
@@ -44,7 +53,7 @@ export function createInstalledHubStartup(signal, {
       failureMessage = 'Could not serve the application on the requested loopback port.';
       const codexLogin = reviewOptions.verifyCodexOwner ? await bridge?.startCodexLogin?.() : undefined;
       if (signal.aborted) return;
-      const webOptions = settings === undefined ? {
+      const webOptions = !providerMode && settings === undefined ? {
         ...reviewOptions,
         runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
         runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
@@ -77,10 +86,11 @@ export function createRegisteredReviewLifecycle(signal) {
 
   return {
     get listener() { return listener; },
-    start(createListener, dataPath, reviewOptions, registration) {
+    async start(createListener, dataPath, reviewOptions, registration) {
       // Keep the listener available for cleanup even if binding fails.
       listener = createListener(dataPath, reviewOptions, registration);
-      return listen(listener.server, listener.port);
+      if (listener.checkStartupAuthority) await listener.checkStartupAuthority();
+      if (!signal.aborted) await listen(listener.server, listener.port);
     },
     listen,
     startReconciliation() {

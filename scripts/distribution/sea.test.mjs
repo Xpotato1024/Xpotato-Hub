@@ -42,6 +42,7 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   assert.equal(help.status, 0);
   assert.equal(help.stdout, [
     'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
+    '       xpotato-hub.exe provider [--port <0 or 1024-65535>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID',
     '',
@@ -52,6 +53,19 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /must exist/);
   assert.doesNotMatch(missing.stdout + missing.stderr, /private-file/);
+}));
+
+test('stock SEA provider mode refuses unprovisioned startup and caller-selected data', { skip: !exe }, () => withTemp((work, env) => {
+  const isolated = Object.fromEntries(Object.entries(env).filter(([name]) => !/^HUB_/iu.test(name)));
+  const denied = runExe(work, isolated, ['provider', '--port', '0']);
+  assert.equal(denied.status, 1);
+  assert.equal(denied.stdout, '');
+  assert.match(denied.stderr, /Could not start installed provider mode/u);
+  const callerData = runExe(work, isolated, ['provider', '--data', join(work, 'tasks.json')]);
+  assert.equal(callerData.status, 1);
+  assert.equal(callerData.stdout, '');
+  assert.match(callerData.stderr, /Usage:/u);
+  assert.deepEqual(readdirSync(work), []);
 }));
 
 test('SEA init rejects missing or invalid arguments and destinations', { skip: !exe }, () => withTemp((work, env) => {

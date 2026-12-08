@@ -12,8 +12,8 @@ import { Duplex, PassThrough } from 'node:stream';
 import test from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
 import { runInNewContext } from 'node:vm';
-import { createServer, loadLocalReviewOptions } from '../apps/local-hub/server.mjs';
-import { readProviderLaunchRecord } from '../apps/local-hub/provider-launch-record.mjs';
+import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions } from '../apps/local-hub/server.mjs';
+import { readProviderLaunchRecord, writeProviderLaunchRecord } from '../apps/local-hub/provider-launch-record.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
 import { createInstalledHubStartup } from '../apps/local-hub/registered-review-lifecycle.mjs';
@@ -490,6 +490,115 @@ test('SEA Web orders registered review startup and cleans up on shutdown and sta
   }
 });
 
+test('the provider writer and stock SEA mode share protected enrollment and fail before binding', async t => {
+  const launcher = await readFile(new URL('../scripts/distribution/launcher.cjs', import.meta.url), 'utf8');
+  const realRequire = createRequire(import.meta.url);
+  const executable = win32.join(applicationRoot, 'xpotato-hub.exe');
+  const dataPath = win32.join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json');
+  const fingerprint = Array(32).fill('AB').join(':');
+  const env = { ...registeredReviewEnv(fingerprint), HUB_REVIEW_REGISTERED_QUEUE_DB: fixtureQueuePath,
+    HUB_CODEX_LOGIN_OWNER_KEY: 'a'.repeat(64), HUB_RUNNER_SCHEDULE_DB: fixtureQueuePath };
+  const saved = process.env;
+  process.env = env;
+  t.after(() => { process.env = saved; });
+  let record;
+  let acl;
+  const windowsOptions = { async run(_exe, _args, input) {
+    if (!input) return Buffer.from(`${sid}\r\n${localAppData}\r\n`);
+    const [owner, ...paths] = Buffer.from(input.trim(), 'base64').toString().split('\n');
+    assert.equal(owner, sid);
+    if (paths.at(-1).endsWith('provider-owner-binding.json')) return selectorSnapshot(paths, selector, acl);
+    assert.equal(paths.at(-1), win32.join(applicationRoot, 'provider-authority', 'provider-launch.json'));
+    return record && selectorSnapshot(paths, JSON.parse(record), acl);
+  } };
+  const now = Date.now();
+  const queue = openHub(':memory:', () => now);
+  t.after(() => queue.close());
+  const writer = () => writeProviderLaunchRecord('fixture-owner', env, { windowsOptions, openQueue(path, options) {
+    assert.equal(path, fixtureQueuePath);
+    assert.deepEqual(options, { readOnly: true });
+    return { ...queue, close() {} };
+  } });
+  const identity = { fingerprint, validFrom: now - 1000, validTo: now + 60_000 };
+  queue.join(identity, queue.invite(selector.runnerId).token);
+  queue.approve(selector.runnerId, fingerprint);
+  await assert.rejects(writer(), /active Windows provider enrollment/u);
+  queue.bindWindowsProviderTarget(selector.runnerId, fingerprint, selector.endpointId, selector.profileId);
+  const published = await writer();
+  assert.deepEqual(JSON.parse(published), launchRecord(fingerprint, queue.correctionQueueId()));
+
+  for (const scenario of [
+    'valid', 'missing record', 'stock volume ACL', 'wrong queue', 'copied executable', 'caller data',
+    'queue override', 'runner override', 'fingerprint override',
+  ]) {
+    process.env = { ...env, HUB_LOCAL_REVIEW_REPOSITORY: fixtureQueuePath, HUB_RUNNER_PILOT_SNAPSHOT: fixtureQueuePath };
+    if (scenario === 'queue override') process.env.HUB_REVIEW_REGISTERED_QUEUE_DB = 'C:\\other\\queue.sqlite';
+    if (scenario === 'runner override') process.env.HUB_REVIEW_REGISTERED_RUNNER = 'other-runner';
+    if (scenario === 'fingerprint override') {
+      process.env.HUB_REVIEW_REGISTERED_FINGERPRINT = Array(32).fill('CD').join(':');
+    }
+    record = scenario === 'missing record' ? undefined : published;
+    acl = scenario === 'stock volume ACL' ? 'untrusted volume add-subdirectory' : undefined;
+    const execPath = scenario === 'copied executable' ? 'C:\\copy\\xpotato-hub.exe' : executable;
+    const argv = [execPath, execPath, 'provider', '--port', '0'];
+    if (scenario === 'caller data') argv.push('--data', dataPath);
+    const runtime = Object.assign(new EventEmitter(), { argv, execPath });
+    const events = [];
+    const fakeServer = port => Object.assign(new EventEmitter(), {
+      listen(address) {
+        assert.equal(address.host, '127.0.0.1');
+        this.listening = true;
+        events.push(port);
+        queueMicrotask(() => this.emit('listening'));
+        return this;
+      },
+      address: () => ({ port }),
+      close(done) { this.listening = false; done(); },
+    });
+    const require = name => {
+      if (name === 'node:sea') return { isSea: () => true, getAssetKeys: () => [] };
+      if (name === 'node:fs') return { mkdtempSync: () => 'embedded-fixture', rmSync() {} };
+      if (name === 'node:module') return { createRequire: () => entry => {
+        assert.equal(entry, './registered-review-lifecycle.mjs');
+        return { createInstalledHubStartup: signal => createInstalledHubStartup(signal, {
+          loadReviewOptions() { assert.fail('Provider mode must use protected provisioning'); },
+          loadProviderOptions: (launch, env) => loadInstalledProviderOptions(launch, env, windowsOptions),
+          validateProviderData(path) { assert.equal(path, dataPath); },
+          createListener(path, options) {
+            assert.equal(path, dataPath);
+            assert.equal(options.providerOnly, true);
+            return {
+              server: fakeServer(4319), port: 4319,
+              async checkStartupAuthority() {
+                assert.deepEqual(await options.providerRegistration.readLaunchRecord(), JSON.parse(published));
+                if (scenario === 'wrong queue') throw new Error('Queue mismatch fixture');
+              },
+              startCodexLogin() {}, startReconciliation() {}, closeQueue() { events.push('closed queue'); },
+            };
+          },
+          createWebServer(path, options) {
+            assert.equal(path, dataPath);
+            assert.equal(options.runnerScheduleDbPath, undefined);
+            assert.equal(options.runnerSnapshotPath, undefined);
+            assert.equal(options.reviewRepo, undefined);
+            return fakeServer(4317);
+          },
+        }) };
+      } };
+      return realRequire(name);
+    };
+    await runInNewContext(launcher, { require, process: runtime, AbortController, console: {
+      log() { queueMicrotask(() => runtime.emit('SIGINT')); },
+      error() { events.push('error'); },
+    } });
+    if (scenario === 'valid') assert.deepEqual(events, [4319, 4317, 'closed queue']);
+    else {
+      assert.deepEqual(events, scenario === 'wrong queue' ? ['error', 'closed queue'] : ['error']);
+      assert.equal(runtime.exitCode, 1, scenario);
+    }
+  }
+});
+
 function findOpenSsl() {
   const windows = process.platform === 'win32';
   const override = process.env.HUB_OPENSSL_TEST_EXE;
@@ -709,6 +818,46 @@ test('the existing registered review listener serves redacted provider status to
     queue.approve(otherRunner, otherFingerprint);
     assert.equal((await send('status', {}, another)).state, 'active');
     await assert.rejects(send(providerStatus, {}, another), { status: 403 });
+    await t.test('provider-only startup checks the live queue and exposes only provider routes', async () => {
+      const mockRead = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+        if (path === tlsKey) return Buffer.from(tls.key);
+        if (path === tlsCert) return Buffer.from(tls.cert);
+        return readFileSync(path, ...args);
+      });
+      syncBuiltinESMExports();
+      let providerBridge;
+      try {
+        providerBridge = createRegisteredReviewListener(dataPath, {
+          ...options, reviewIntake: undefined, providerOnly: true,
+          openRegisteredQueue: () => ({ ...queue, close() {} }),
+        }, { port: 0, key: tlsKey, cert: tlsCert });
+      } finally {
+        mockRead.mock.restore();
+        syncBuiltinESMExports();
+      }
+      const originalBridge = bridge;
+      try {
+        bridge = providerBridge;
+        bridge.server.prependListener('secureConnection', socket => {
+          Object.defineProperties(socket, { localAddress: { value: '127.0.0.1' }, remoteAddress: { value: '127.0.0.1' } });
+        });
+        currentLaunch = { ...validLaunch, queueId: fixtureQueueId };
+        await assert.rejects(bridge.checkStartupAuthority(), /active queue/u);
+        currentLaunch = validLaunch;
+        await bridge.checkStartupAuthority();
+        assert.deepEqual(await send(providerStatus), { registered: true });
+        await assert.rejects(send(providerStatus, {}, another), { status: 403 });
+        for (const action of ['join', 'status', 'claim', 'start', 'result']) {
+          await assert.rejects(send(action), { status: 404 });
+        }
+        currentLaunch = null;
+        assert.deepEqual(await send(providerStatus), { registered: false });
+      } finally {
+        currentLaunch = validLaunch;
+        providerBridge.closeQueue();
+        bridge = originalBridge;
+      }
+    });
     await t.test('ordinary Management and registered mTLS complete a one-use App Server challenge', async t => {
       await assert.rejects(send(codexLoginAction, { state: 'probe' }), { status: 404 });
       const codexLogin = await bridge.startCodexLogin();

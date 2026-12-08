@@ -19,8 +19,22 @@ export async function readInstalledProviderSelector({ executable, dataPath }, wi
   const profile = await readWindowsInstallProfile(windowsOptions);
   if (!profile) return null;
   const applicationRoot = win32.join(profile.localAppData, 'Xpotato', 'hub');
+  const installedDataPath = win32.join(profile.localAppData, 'Xpotato', 'data', 'hub', 'tasks.json');
   if (executable !== win32.join(applicationRoot, 'xpotato-hub.exe') ||
-      dataPath !== win32.join(profile.localAppData, 'Xpotato', 'data', 'hub', 'tasks.json')) return null;
+      (dataPath !== undefined && dataPath !== installedDataPath)) return null;
+  const selector = await readProvisionedSelector(profile, applicationRoot, windowsOptions);
+  return selector && { ...selector, dataPath: installedDataPath };
+}
+
+// The external provisioner runs as the intended Windows owner. It resolves the
+// same selector without relying on the location of its own Node executable.
+export async function readProviderProvisioningSelector(windowsOptions) {
+  const profile = await readWindowsInstallProfile(windowsOptions);
+  if (!profile) return null;
+  return readProvisionedSelector(profile, win32.join(profile.localAppData, 'Xpotato', 'hub'), windowsOptions);
+}
+
+async function readProvisionedSelector(profile, applicationRoot, windowsOptions) {
   const binding = await readProtectedSelector(applicationRoot, profile.ownerSid, windowsOptions);
   return binding ? { applicationRoot, expectedOwnerSid: profile.ownerSid, binding } : null;
 }

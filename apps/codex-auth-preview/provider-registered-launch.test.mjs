@@ -701,9 +701,7 @@ test('installed Hub startup reads bound Antigravity and Claude observations thro
   assert.deepEqual(sideEffects.probes, 5);
 });
 
-test('installed startup receives explicit headless provider observations over enrolled mTLS', {
-  skip: !fixtureSupported, timeout: 15_000,
-}, async t => {
+async function checkInstalledObservations(t, providerMode) {
   const { config, options, approve, state, sideEffects, hub } = await fixture(t, false, true);
   approve();
   const { runnerId, endpointId, profileId, certificateFingerprint } = config.expectedIdentity;
@@ -725,24 +723,42 @@ test('installed startup receives explicit headless provider observations over en
     return readFileSync(path, ...args);
   });
   syncBuiltinESMExports();
-  const startup = createInstalledHubStartup(new AbortController().signal);
+  const webOptions = {
+    openRegisteredQueue: () => ({ ...hub, close() {} }),
+    providerRegistration: {
+      runner: runnerId, fingerprint: certificateFingerprint, readSelector: async () => target,
+      readLaunchRecord: async () => record,
+      async readObservationGrants() { return { setup: grantDeadline, account: accountRevoked ? undefined : grantDeadline }; },
+    },
+  };
+  const dataPath = join(config.applicationRoot, 'tasks.json');
+  const startup = createInstalledHubStartup(new AbortController().signal, {
+    loadProviderOptions: async () => ({
+      dataPath, webOptions: { ...webOptions, providerOnly: true, verifyCodexOwner: () => false },
+    }),
+    validateProviderData: path => assert.equal(path, dataPath),
+  });
   t.after(() => startup.stop());
   let server;
   let bridge;
+  const saved = process.env;
   try {
-    ({ server, bridge } = await startup.start({ port: 0 }, {
+    const settings = {
       registration: { port: 0, key, cert },
       webOptions: {
-        openRegisteredQueue: () => ({ ...hub, close() {} }),
+        ...webOptions,
         reviewIntake: { checkReviewBridge() {}, startRegisteredReconciliation() {} },
-        providerRegistration: {
-          runner: runnerId, fingerprint: certificateFingerprint, readSelector: async () => target,
-          readLaunchRecord: async () => record,
-          async readObservationGrants() { return { setup: grantDeadline, account: accountRevoked ? undefined : grantDeadline }; },
-        },
       },
-    }));
+    };
+    if (providerMode) {
+      process.env = {
+        ...saved, HUB_REVIEW_REGISTERED_PORT: '0', HUB_REVIEW_REGISTERED_TLS_KEY: key,
+        HUB_REVIEW_REGISTERED_TLS_CERT: cert,
+      };
+    }
+    ({ server, bridge } = await startup.start({ port: 0, providerMode }, providerMode ? undefined : settings));
   } finally {
+    process.env = saved;
     files.mock.restore();
     syncBuiltinESMExports();
   }
@@ -776,7 +792,24 @@ test('installed startup receives explicit headless provider observations over en
   await assert.rejects(send({ ...begin, profileId: 'other-profile' }), { status: 403 });
   record = { ...launch, queueId: 'another-queue' };
   await assert.rejects(send(begin), { status: 403 });
+  if (providerMode) {
+    await assert.rejects(observeRegisteredProvider(producer, google.provider, options), launchError);
+    assert.equal(sideEffects.probes, 0);
+  }
   record = launch;
+  if (providerMode) {
+    await assert.rejects(runnerRequest(producer.runnerTls, 'status', {}, options.runnerAgent), { status: 404 });
+    for (const [method, path] of [
+      ['PUT', '/api/tasks'], ['POST', '/api/execution'],
+      ['POST', '/api/local/schedules'], ['PATCH', '/api/local/schedules'],
+      ['POST', '/local-review/api/intake-operator'],
+    ]) {
+      const response = await httpResponse(server.address().port, server, path, {
+        method, headers: { 'Content-Type': 'application/json' }, payload: '{}',
+      });
+      assert.equal(response.status, 404, `${method} ${path}`);
+    }
+  }
   const pending = await send(begin);
   const finish = { phase: 'finish', provider: google.provider, ...pending, installation: 'installed', account: 'auth-required' };
   await assert.rejects(send({ ...finish, rawOutput: 'private' }), { status: 400 });
@@ -809,7 +842,15 @@ test('installed startup receives explicit headless provider observations over en
   assert.match(revoked.text, /class="management-registration">失効</u);
   assert.doesNotMatch(revoked.text, /導入済み|<td>(必要|不要)<\/td>/u);
   assert.equal(sideEffects.probes, 3);
-});
+}
+
+test('installed review startup receives explicit headless provider observations over enrolled mTLS', {
+  skip: !fixtureSupported, timeout: 15_000,
+}, t => checkInstalledObservations(t, false));
+
+test('stock provider-only startup shows fresh one-shot observations in Management', {
+  skip: !fixtureSupported, timeout: 15_000,
+}, t => checkInstalledObservations(t, true));
 
 test('registered preview smoke-checks real disk readers', {
   skip: !fixtureSupported || !root, timeout: 90_000,

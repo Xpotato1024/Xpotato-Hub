@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, resolve, win32 } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
@@ -12,7 +12,7 @@ import { projectIds } from '../../project-overview/application/project-selection
 import { providerIds, renderProviderOnboarding } from '../../project-overview/ui/provider-onboarding-status.mjs';
 import { validId } from '../local-runner/protocol.mjs';
 import { readInstalledProviderSelector, readWindowsProviderOwnerBinding } from '../local-runner/provider-owner-binding-windows.mjs';
-import { readProviderLaunchRecord } from './provider-launch-record.mjs';
+import { readProviderEnrollmentSettings, readProviderLaunchRecord } from './provider-launch-record.mjs';
 import { codexLoginPath, createCodexOwnerVerifier, handleCodexLogin } from './provider-codex-login.mjs';
 import { readProtectedCodexLoginDeadline, readProtectedProviderGrantDeadlines, readProtectedProviderSetupDeadline } from '../local-runner/provider-setup-grants.mjs';
 
@@ -88,7 +88,7 @@ export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
   providerStartupDiagnostic,
   readOnly = false, readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations, readRegisteredProviderTarget,
-  codexLogin, verifyCodexOwner,
+  codexLogin, verifyCodexOwner, providerOnly = false,
 } = {}) {
   // 起動側だけが対象を指定する。reader は対象ごとに現行の登録と各プロバイダーの承認を照合する。
   const providerTargets = enrolledProviderTargets(providerStateTargets);
@@ -116,6 +116,7 @@ export function createServer(dataPath = defaultDataPath, {
           return reply(error.status || 503, '{"error":"Codex ログインを利用できません"}');
         }
       }
+      if (providerOnly && !['GET', 'HEAD'].includes(req.method)) return reply(404, '{"error":"見つかりません"}');
       if (req.url === '/management/codex-login.mjs' && ['GET', 'HEAD'].includes(req.method)) {
         const body = req.method === 'HEAD' ? '' : await readFile(new URL('project-overview/ui/codex-login.mjs', repositoryRoot));
         return reply(200, body, 'text/javascript; charset=utf-8');
@@ -268,6 +269,52 @@ export function createServer(dataPath = defaultDataPath, {
   });
 }
 
+function installedProviderRegistration(installed, { runner, fingerprint, queuePath }, windowsOptions) {
+  if (!installed || installed.binding.runnerId !== runner) return;
+  const protectedDirectory = win32.join(installed.applicationRoot, 'provider-authority');
+  return {
+    runner, fingerprint, protectedDirectory,
+    readLoginDeadline: record => readProtectedCodexLoginDeadline(record, protectedDirectory, windowsOptions),
+    readSetupDeadline: (provider, record) => readProtectedProviderSetupDeadline(provider, record, protectedDirectory, windowsOptions),
+    readObservationGrants: (provider, record) => readProtectedProviderGrantDeadlines(provider, record, protectedDirectory, windowsOptions),
+    readLaunchRecord: () => readProviderLaunchRecord({ ...installed, fingerprint, queuePath }, windowsOptions),
+    readSelector: () => readWindowsProviderOwnerBinding({
+      applicationRoot: installed.applicationRoot, expectedOwnerSid: installed.expectedOwnerSid,
+      enrolledTargets: [installed.binding],
+    }, windowsOptions),
+  };
+}
+
+export async function loadInstalledProviderOptions(installedLaunch, env, windowsOptions) {
+  const enrollment = readProviderEnrollmentSettings(env);
+  const verifyCodexOwner = createCodexOwnerVerifier(env.HUB_CODEX_LOGIN_OWNER_KEY);
+  const installed = await readInstalledProviderSelector(installedLaunch, windowsOptions);
+  const providerRegistration = installedProviderRegistration(installed, enrollment, windowsOptions);
+  const record = verifyCodexOwner && await providerRegistration?.readLaunchRecord();
+  if (!record) throw new Error('Expected protected provider provisioning and the existing owner key');
+  const readCurrentLaunch = providerRegistration.readLaunchRecord;
+  providerRegistration.readLaunchRecord = async () => {
+    const current = await readCurrentLaunch();
+    return current && Object.keys(record).every(field => current[field] === record[field]) ? current : null;
+  };
+  const { openExistingCorrectionQueue } = await import('../local-runner/storage.mjs');
+  return {
+    dataPath: installed.dataPath,
+    webOptions: {
+      providerOnly: true, providerRegistration, verifyCodexOwner,
+      openRegisteredQueue: () => openExistingCorrectionQueue(enrollment.queuePath, { initialize: false }),
+      providerStartupDiagnostic: providerStartupCheck('not-configured', true),
+    },
+  };
+}
+
+export async function validateInstalledProviderData(dataPath) {
+  if (await realpath(dataPath) !== dataPath || !(await stat(dataPath)).isFile()) {
+    throw new Error('Expected the installed Hub tasks file');
+  }
+  await loadData(dataPath);
+}
+
 export async function loadLocalReviewOptions({ requireRegistered = false, installedLaunch } = {}, windowsOptions) {
   const installed = installedLaunch && await readInstalledProviderSelector(installedLaunch, windowsOptions);
   const selectorValidated = Boolean(installed);
@@ -316,21 +363,7 @@ export async function loadLocalReviewOptions({ requireRegistered = false, instal
     registered = { runner, fingerprint, repoId, expectedSha256, expectedBytes: Number(approvedBytes),
       openQueue: () => openExistingCorrectionQueue(queuePath) };
   }
-  const providerRegistration = registered && installed && installed.binding.runnerId === runner ? {
-    runner, fingerprint,
-    protectedDirectory: win32.join(installed.applicationRoot, 'provider-authority'),
-    readLoginDeadline: record => readProtectedCodexLoginDeadline(record,
-      win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
-    readSetupDeadline: (provider, record) => readProtectedProviderSetupDeadline(provider, record,
-      win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
-    readObservationGrants: (provider, record) => readProtectedProviderGrantDeadlines(provider, record,
-      win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
-    readLaunchRecord: () => readProviderLaunchRecord({ ...installed, fingerprint, queuePath }, windowsOptions),
-    readSelector: () => readWindowsProviderOwnerBinding({
-      applicationRoot: installed.applicationRoot, expectedOwnerSid: installed.expectedOwnerSid,
-      enrolledTargets: [installed.binding],
-    }, windowsOptions),
-  } : undefined;
+  const providerRegistration = registered && installedProviderRegistration(installed, { runner, fingerprint, queuePath }, windowsOptions);
   return { reviewHandler, reviewRepo, providerRegistration,
     verifyCodexOwner: providerRegistration && createCodexOwnerVerifier(process.env.HUB_CODEX_LOGIN_OWNER_KEY),
     providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated', selectorValidated) : providerStartupDiagnostic,

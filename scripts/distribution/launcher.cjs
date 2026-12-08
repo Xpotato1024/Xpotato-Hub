@@ -7,19 +7,21 @@ const { dirname, join, parse: parsePath } = require('node:path');
 
 const usage = [
   'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
+  '       xpotato-hub.exe provider [--port <0 or 1024-65535>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
   '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID',
 ].join('\n');
 
-function parse(args) {
+function parse(args, providerMode) {
   const options = new Map();
+  const allowed = providerMode ? ['--port'] : ['--data', '--port', '--device-profiles'];
   for (let index = 0; index < args.length; index += 2) {
     const [flag, value] = [args[index], args[index + 1]];
-    if (!['--data', '--port', '--device-profiles'].includes(flag) || options.has(flag) || !value || value.startsWith('--')) return;
+    if (!allowed.includes(flag) || options.has(flag) || !value || value.startsWith('--')) return;
     options.set(flag, value);
   }
   const port = options.get('--port') ?? '4317';
-  if (options.has('--data') && /^\d{1,5}$/.test(port) && (+port === 0 || (+port >= 1024 && +port <= 65535))) {
+  if ((providerMode || options.has('--data')) && /^\d{1,5}$/.test(port) && (+port === 0 || (+port >= 1024 && +port <= 65535))) {
     return { data: options.get('--data'), port: Number(port), deviceProfilesPath: options.get('--device-profiles') };
   }
 }
@@ -62,7 +64,8 @@ async function main(args) {
   const mcp = args[0] === 'mcp';
   const init = args[0] === 'init';
   const intake = args[0] === 'intake';
-  const options = mcp || init || intake ? undefined : parse(args);
+  const providerMode = args[0] === 'provider';
+  const options = mcp || init || intake ? undefined : parse(providerMode ? args.slice(1) : args, providerMode);
   if (!mcp && !init && !intake && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
@@ -98,16 +101,19 @@ async function main(args) {
       return;
     }
 
-    const { loadData } = fromApp('./storage/store.mjs');
     const { createInstalledHubStartup } = fromApp('./registered-review-lifecycle.mjs');
 
-    error = 'The --data file must exist and contain valid Hub data.';
-    const dataPath = realpathSync(options.data);
-    if (!statSync(dataPath).isFile()) throw new Error();
-    await loadData(dataPath);
+    let dataPath;
+    if (!providerMode) {
+      const { loadData } = fromApp('./storage/store.mjs');
+      error = 'The --data file must exist and contain valid Hub data.';
+      dataPath = realpathSync(options.data);
+      if (!statSync(dataPath).isFile()) throw new Error();
+      await loadData(dataPath);
+    }
     startup = createInstalledHubStartup(shutdown.signal);
     const started = await startup.start({ dataPath, executable: process.execPath, port: options.port,
-      deviceProfilesPath: options.deviceProfilesPath });
+      deviceProfilesPath: options.deviceProfilesPath, providerMode });
     if (!started) return;
     const { server, bridge, lifetime } = started;
     if (!shutdown.signal.aborted) {

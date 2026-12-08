@@ -43,7 +43,7 @@ async function createRegisteredProviderSource({
   clock = Date.now, windowsOptions, ownerBindingWindowsOptions, spawnImpl, inspectPath, runnerAgent = false,
   registrationReader,
   grantLookup = createProviderSetupGrantLookup,
-} = {}) {
+} = {}, { observationOnly = false } = {}) {
   let coordinator;
   const lifetime = new AbortController();
   const activeProbes = new Set();
@@ -111,7 +111,16 @@ async function createRegisteredProviderSource({
     if (!registration || !lookup) throw unavailable();
 
     const requestRunner = (action, body) => runnerRequest(tls, action, body, runnerAgent, lifetime.signal);
-    const startupStatus = await requestRunner('status', {});
+    let startupStatus;
+    if (observationOnly) {
+      const { registered } = await requestRunner('provider-registration-status', {});
+      if (registered !== true) throw unavailable();
+      startupStatus = registration.readRegistrationStatus({
+        runner: identity.runnerId, fingerprint: identity.certificateFingerprint,
+      });
+    } else {
+      startupStatus = await requestRunner('status', {});
+    }
     const context = createProviderRegisteredContext({
       enabled, expectedIdentity: identity, startupStatus, readRegistrationStatus: registration.readRegistrationStatus,
       readLocalExecution: () => trusted() ? readExecution() : null,
@@ -120,6 +129,7 @@ async function createRegisteredProviderSource({
         return grant?.grantedBy === grantOwnerId ? grant : null;
       },
     }, { clock });
+    if (observationOnly && !context.readRegisteredIdentity()) throw unavailable();
     coordinator = createProviderSetupCoordinator({
       ...context, readRegisteredTarget: registration.readRegisteredTarget,
       readApprovedExecutable, verifyExistingExecutable, verifySigner,
@@ -156,7 +166,9 @@ export async function observeRegisteredProvider(config, provider, dependencies) 
   if (!release || typeof config?.applicationRoot !== 'string' ||
       config.protectedDirectory !== join(config.applicationRoot, 'provider-authority') ||
       config.protectedDirectory !== config.expectedIdentity?.userDataDirectory) throw unavailable();
-  const { coordinator, identity, requestRunner, stop, trusted } = await createRegisteredProviderSource(config, dependencies);
+  const { coordinator, identity, requestRunner, stop, trusted } = await createRegisteredProviderSource(
+    config, dependencies, { observationOnly: true },
+  );
   try {
     const { runnerId, endpointId, profileId } = identity;
     const target = { runnerId, endpointId, profileId };

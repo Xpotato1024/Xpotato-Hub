@@ -21,6 +21,21 @@ Web 版では、明示設定したリポジトリのローカルレビュー画�
 
 通常起動では修正専用リスナーは無効です。設定が揃うと Hub は Web と修正専用 mTLS の両方の待受先を表示します。どちらも `127.0.0.1` に固定されます。設定が不完全なら終了コード `1` で終了します。Hub の定期確認の対象は、明示送出されレビュー台帳に予約された登録修正の試行です。修正専用リスナーは通常作業の取得・開始・結果受理を拒否します。Runner 側の設定と合成検証は [Windows x64 Runner の単体ビルド](runner/README.md) を参照してください。
 
+## 配備済み Windows 環境でのプロバイダー連携
+
+通常版の配置先にある `xpotato-hub.exe provider` は、Windows が解決した `LocalApplicationData\Xpotato\data\hub\tasks.json` を使用します。ポートは通常と同じ `4317` で、必要なら `--port` で指定できます。Web と登録 Runner の mTLS は既存の共通起動処理でループバックに待ち受けます。Runner 側の経路は登録確認、プロバイダー観測、既存の Codex ログイン交換に限ります。通常ショートカットの起動方法は [Windows ユーザー単位インストール](../../docs/decisions/ADR-0111-windows-user-installation.md) を参照してください。
+
+### 配備元と起動側の境界
+
+1. 配備元は対象 Windows ユーザーの既知フォルダーを使い、`Xpotato\hub\provider-owner-binding.json` に既存の登録先を設定します。選択ファイルと親ディレクトリは対象 SID が所有し、継承を無効にした正規 DACL を持つ必要があります。既存の検査は固定ローカルボリューム上でルートまでの所有者・ACE・再解析点を検証します。
+2. 配備元と Hub に既存の `HUB_REVIEW_REGISTERED_QUEUE_DB`、`HUB_REVIEW_REGISTERED_RUNNER`、`HUB_REVIEW_REGISTERED_FINGERPRINT` を同じ値で渡します。配備元は対象ユーザーとして `node scripts/distribution/windows/write-provider-launch-record.mjs --grant-owner <既存の付与者 ID>` を実行します。コマンドは OS 由来の SID と保護済み選択ファイルを読み、既存キューを読み取り専用で開いて、承認済みかつ有効な端末・プロファイル・証明書の組とキュー ID を照合します。
+3. 配備元は終了コード 0 の標準出力を UTF-8 バイト列として受け取り、対象 SID が所有する `Xpotato\hub\provider-authority\provider-launch.json` として保護済みディレクトリ内に原子的に公開します。ディレクトリとレコードには継承を無効にした正規 DACL が必要です。保護済みのキュー本体・SQLite サイドカー、既存の `provider-setup-grants.json`、既存 TLS 鍵・証明書と所有者キーの配布も配備元が担います。再配備時は Hub を停止し、更新後に起動します。
+4. Hub に既存の `HUB_REVIEW_REGISTERED_PORT`、`HUB_REVIEW_REGISTERED_TLS_KEY`、`HUB_REVIEW_REGISTERED_TLS_CERT` と `HUB_CODEX_LOGIN_OWNER_KEY` を渡します。Hub は保護済みレコードを読んだ後、mTLS リスナーに使うキュー自体の ID と現行の登録状態を確認してから待ち受けます。プロバイダー操作は既存の証明書指紋、所有者キー、同一 Origin、対象・操作別の期限付き承認に従います。
+
+ホスト CI のボリュームルートには、既存の検査が信頼する SID に該当しない所有者、信頼対象外の子ディレクトリ作成 ACE と継承可能な書き込み ACE がありました。いずれも検査の拒否条件です。通常の Inno はユーザー権限で導入するため、この祖先を変更できません。同じボリュームの Program Files へ移してもルートの検査は残ります。MSIX の OS 管理ルートは同梱コードを保護しますが、外部の選択ファイル、承認原本、キューへのアクセス条件は配備に依存します。既存の条件を満たす Windows 環境が配備の前提です。[Inno CI の診断](https://github.com/Xpotato1024/Xpotato-Hub/actions/runs/48094503105/job/147576824595) · [MSIX の受入条件](../../docs/decisions/ADR-0119-msix-owner-runner-watch.md)
+
+隔離検証は `node --test test/provider-startup.test.mjs test/provider-launch-record-data.test.mjs` で再現できます。SEA 入口から共通起動までの順序、配備レコードの生成と読取り、登録キュー不一致時の停止、および合成証明書を使用した mTLS 経路を確認します。対象 Windows プロファイルの ACL、SQLite の実ファイル、実インストールは配備時の検証対象です。
+
 ## 本人の一言を起票候補に保存する
 
 Hub の所有者が、本人だけが利用できるローカルセッションから `intake` を直接実行します。`$inbox` には、既に Windows ACL で保存ファイルごと保護されている非公開ディレクトリの絶対パスを指定します。公開配下や共有フォルダーは使わず、CLI や保存先へのアクセスをアダプターや Runner に委任しないでください。CLI は ACL を検査・変更しません。

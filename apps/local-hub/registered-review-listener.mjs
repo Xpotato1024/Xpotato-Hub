@@ -16,13 +16,14 @@ export function readRegisteredListenerSettings(env) {
 
 /** @param {RegisteredListenerSettings} settings */
 export function createRegisteredReviewListener(dataPath, {
-  reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner, readBoundProviderObservations,
+  reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner, readBoundProviderObservations, providerOnly = false,
 }, settings) {
   const { port, key, cert } = settings;
   if (!Number.isInteger(port) || (port !== 0 && (port < 1024 || port > 65535)) ||
       ![key, cert].every(path => /^[a-z]:[\\/][^:]+$/iu.test(path ?? '')) ||
-      typeof reviewIntake?.checkReviewBridge !== 'function' ||
-      typeof reviewIntake.startRegisteredReconciliation !== 'function' || typeof openRegisteredQueue !== 'function') {
+      typeof openRegisteredQueue !== 'function' || (providerOnly
+        ? !providerRegistration?.readLaunchRecord || typeof verifyCodexOwner !== 'function'
+        : typeof reviewIntake?.checkReviewBridge !== 'function' || typeof reviewIntake.startRegisteredReconciliation !== 'function')) {
     throw new Error('Expected the local registered review listener configuration');
   }
   const queue = openRegisteredQueue();
@@ -35,15 +36,20 @@ export function createRegisteredReviewListener(dataPath, {
     const readTasks = () => loadData(dataPath);
     const transportOptions = {
       correctionOnly: true,
+      providerOnly,
       get codexLogin() {
         if (providerRegistration && (verifyCodexOwner || codexLogin)) return runnerCodexLogin;
       },
-      checkReviewBridge: (...args) => reviewIntake.checkReviewBridge(...args, readTasks),
+      checkReviewBridge: !providerOnly ? (...args) => reviewIntake.checkReviewBridge(...args, readTasks) : undefined,
       checkProviderRegistration: providerRegistration && (async identity => {
         const { runner, fingerprint, readSelector } = providerRegistration;
         if (identity.fingerprint !== fingerprint) fail(403, 'Runner is not authorized');
         const enrollment = queue.status(identity);
         if (enrollment.runner !== runner || enrollment.state !== 'active') fail(403, 'Runner is not authorized');
+        if (providerOnly) {
+          const record = await readProviderLaunchRecord();
+          return record !== null && queue.isWindowsProviderRegistered(identity, runner, record);
+        }
         const selector = await readSelector();
         // Use the queue that already backs this listener. Check enrollment after
         // the asynchronous selector read so revocation during it still applies.
@@ -91,7 +97,7 @@ export function createRegisteredReviewListener(dataPath, {
       const record = await readProviderLaunchRecord?.();
       if (!record) {
         inbox?.clear();
-        return readEnrollment();
+        return providerOnly ? null : readEnrollment();
       }
       const deadline = await providerRegistration.readSetupDeadline?.(provider, record).catch(() => undefined);
       let observations;
@@ -106,7 +112,7 @@ export function createRegisteredReviewListener(dataPath, {
       if (!current || !Object.keys(record).every(field => current[field] === record[field]) ||
           !['runnerId', 'endpointId', 'profileId'].every(field => current[field] === enrollment.target[field])) {
         inbox?.clear();
-        return readEnrollment();
+        return providerOnly ? null : readEnrollment();
       }
       return {
         ...enrollment, observations: projectObservations ? projectObservations() : observations,
@@ -141,8 +147,11 @@ export function createRegisteredReviewListener(dataPath, {
       return codexLogin;
     });
     return { port, server, readRegisteredProviderTarget, readProviderLaunchRecord, startCodexLogin,
+      checkStartupAuthority: providerOnly ? async () => {
+        if (!await readProviderLaunchRecord()) throw new Error('Provider authority does not match the active queue');
+      } : undefined,
       closeQueue() { inbox?.clear(); codexLogin?.close(); queue.close(); },
-      startReconciliation: () => reviewIntake.startRegisteredReconciliation(readTasks) };
+      startReconciliation: () => reviewIntake?.startRegisteredReconciliation(readTasks) };
   } catch (error) {
     queue.close();
     throw error;

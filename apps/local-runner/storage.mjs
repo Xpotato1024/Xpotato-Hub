@@ -20,7 +20,7 @@ const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS fir
   interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
 const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
 
-export function openExistingCorrectionQueue(path) {
+export function openExistingCorrectionQueue(path, { readOnly = false, initialize = !readOnly } = {}) {
   if (!isAbsolute(path) || !lstatSync(path).isFile() || normalize(path) !== normalize(realpathSync.native(path))) {
     fail(503, 'Expected the canonical path of an existing Runner queue');
   }
@@ -32,10 +32,14 @@ export function openExistingCorrectionQueue(path) {
     probe.close();
   }
   if (!id) fail(503, 'Runner queue identity is unavailable');
-  const queue = openHub(path);
-  if (queue.correctionQueueId() === id) return queue;
-  queue.close();
-  fail(409, 'Runner queue changed');
+  const queue = openHub(path, Date.now, { existing: !initialize, readOnly });
+  try {
+    if (queue.correctionQueueId() !== id) fail(409, 'Runner queue changed');
+    return queue;
+  } catch (error) {
+    queue.close();
+    throw error;
+  }
 }
 
 export function openHub(path, clock = Date.now, { existing = false, readOnly = false } = {}) {
