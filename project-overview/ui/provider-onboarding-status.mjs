@@ -57,7 +57,7 @@ export function renderProviderOnboarding(targets, codexLoginTarget) {
     if (target && (registration === 'revoked' || registration === 'expired')) {
       const label = registration === 'revoked' ? '失効' : '期限切れ';
       return `<details class="management-details management-provider-inactive" open>
-  <summary><span class="management-provider-hide">${label}の Runner を隠す</span><span class="management-provider-show">非表示の Runner を表示</span></summary>
+  <summary><span class="management-provider-hide">${label}の Runner を隠す</span><span class="management-provider-show">非表示の Runner を表示 (${target.runnerId})</span></summary>
   <div class="management-details-body">${heading}<span class="management-registration">${label}</span></div>
 </details>`;
     }

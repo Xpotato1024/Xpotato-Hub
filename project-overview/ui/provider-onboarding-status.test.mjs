@@ -54,7 +54,7 @@ test('失効・期限切れの登録は既定で開いた disclosure に表示�
     assert.match(html, /^<details class="management-details management-provider-inactive" open>\s*<summary>/u);
     const [, summary, body] = html.match(/<summary>(.+)<\/summary>\s*(.+)\s*<\/details>$/u);
     assert.ok(summary.includes(`class="management-provider-hide">${label}の Runner を隠す</span>`));
-    assert.ok(summary.includes('class="management-provider-show">非表示の Runner を表示</span>'));
+    assert.ok(summary.includes(`class="management-provider-show">非表示の Runner を表示 (${target.runnerId})</span>`));
     assert.match(body, /端末 device-fixture \/ プロファイル profile-fixture \/ Runner runner-fixture/u);
     assert.ok(body.includes(`class="management-registration">${label}</span>`));
     assert.doesNotMatch(html, /公式ログイン|導入済み|不要/u);
@@ -65,6 +65,15 @@ test('失効・期限切れの登録は既定で開いた disclosure に表示�
   const unknown = renderProviderOnboarding([]);
   assert.match(unknown, /照会対象の登録情報を確認できません。/u);
   assert.doesNotMatch(unknown, /<details|失効|期限切れ|runner-fixture/u);
+});
+
+test('同じ端末・プロファイルの Runner を折りたたみ時の操作名で区別できる', () => {
+  const html = renderProviderOnboarding(['runner-a', 'runner-b'].map(runnerId => ({
+    target: { runnerId, endpointId: 'device-fixture', profileId: 'profile-fixture' },
+    registration: 'revoked',
+  })));
+  const captions = Array.from(html.matchAll(/<span class="management-provider-show">([^<]+)<\/span><\/summary>/gu), ([, caption]) => caption);
+  assert.deepEqual(captions, ['非表示の Runner を表示 (runner-a)', '非表示の Runner を表示 (runner-b)']);
 });
 
 test('折りたたむと再表示、開くと非表示の操作名を表示する', async () => {
