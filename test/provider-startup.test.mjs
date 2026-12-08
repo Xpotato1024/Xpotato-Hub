@@ -155,23 +155,27 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     'apps/local-runner/provider-owner-binding.mjs',
   ]);
   const env = process.env;
-  process.env = { LOCALAPPDATA: 'D:\\Wrong-Profile', USERPROFILE: 'D:\\Wrong-Profile' };
   t.after(() => { process.env = env; });
   const realRequire = createRequire(import.meta.url);
 
   for (const [scenario, expected, expectedReads] of [
     ['protected selector', 'selector-validated', 2],
+    ['registered bridge', 'selector-validated', 2],
     ['other profile', 'unverified', 1],
     ['wrong SID', 'unverified', 2],
     ['missing binding', 'unverified', 2],
     ['unprotected binding', 'unverified', 2],
     ['unavailable profile', 'unverified', 1],
   ]) {
+    const registered = scenario === 'registered bridge';
+    process.env = registered ? registeredReviewEnv(Array(32).fill('1A').join(':')) : {};
+    Object.assign(process.env, { LOCALAPPDATA: 'D:\\Wrong-Profile', USERPROFILE: 'D:\\Wrong-Profile' });
     const runtime = Object.assign(new EventEmitter(), { argv: [executable, executable, '--data', dataPath, '--port', port],
       execPath: executable, env: process.env });
     const ready = Promise.withResolvers();
     let server;
     let reads = 0;
+    const readTarget = t.mock.fn(async () => selector);
     let requestedPaths;
     const windowsOptions = {
       async run(_executable, _args, input) {
@@ -195,6 +199,19 @@ test('stock Windows shortcut reaches the protected selector check through the SE
         realpathSync: path => path, statSync: () => ({ isFile: () => true }) };
       if (name === 'node:module') return { createRequire: () => entry => {
         if (entry === './storage/store.mjs') return { async loadData(path) { assert.equal(path, dataPath); } };
+        if (entry === './registered-review-listener.mjs') return { createRegisteredReviewListener(path, options) {
+          assert.equal(path, dataPath);
+          assert.equal(options.providerRegistration.runner, selector.runnerId);
+          const bridge = new EventEmitter();
+          bridge.listen = address => {
+            assert.deepEqual({ ...address }, { host: '127.0.0.1', port: 4319 });
+            queueMicrotask(() => bridge.emit('listening'));
+            return bridge;
+          };
+          bridge.address = () => ({ port: 4319 });
+          return { server: bridge, port: 4319, readRegisteredProviderTarget: readTarget,
+            closeQueue() {}, startReconciliation() {} };
+        } };
         assert.equal(entry, './server.mjs');
         return { loadLocalReviewOptions: options => loadLocalReviewOptions(options, windowsOptions),
           createServer(path, options) {
@@ -219,9 +236,12 @@ test('stock Windows shortcut reaches the protected selector check through the SE
       for (const method of ['HEAD', 'GET']) {
         const result = await request(server, { method });
         assert.equal(result.status, 200, scenario);
-        assert.equal(result.headers[header], `v1; runner-review=not-configured; ${missing.replace('unverified', expected)}`, scenario);
-        assert.doesNotMatch(result.body, /fixture-device|fixture-profile|導入済み|ログインが必要/u);
+        const reviewDiagnostic = registered ? 'settings-validated' : 'not-configured';
+        assert.equal(result.headers[header], `v1; runner-review=${reviewDiagnostic}; ${missing.replace('unverified', expected)}`, scenario);
+        assert.equal(result.body.includes('端末 fixture-device'), registered && method === 'GET');
+        assert.doesNotMatch(result.body, /導入済み|ログインが必要/u);
       }
+      assert.equal(readTarget.mock.callCount(), registered ? 1 : 0);
       assert.equal((await request(server, { method: 'POST', url: '/api/provider-setup/codex/recheck' })).status, 405);
       assert.equal(reads, expectedReads, scenario);
       if (expectedReads === 2 && scenario !== 'missing binding') assert.deepEqual(requestedPaths, [sid, leaf]);
@@ -326,16 +346,34 @@ test('the existing registered review listener serves redacted provider status to
     };
     const endpoint = { url: 'https://127.0.0.1:4319', ca: tls.cert };
     const send = (action, body, client = enrolled) => runnerRequest({ ...endpoint, ...client }, action, body, agent);
+    const readObservations = t.mock.fn(() => []);
+    const managementServer = createServer(dataPath, {
+      ...options,
+      readRegisteredProviderTarget: bridge.readRegisteredProviderTarget,
+      readProviderObservations: readObservations,
+    });
+    const expectManagementTarget = async expected => {
+      const result = await request(managementServer, { method: 'GET' });
+      assert.equal(result.status, 200);
+      assert.equal(result.body.includes('端末 fixture-device / プロファイル fixture-profile / Runner fixture-runner'), expected);
+      assert.equal(result.body.includes('照会対象の登録情報を確認できません。'), !expected);
+      assert.equal((result.body.match(/<td>未確認<\/td>/gu) ?? []).length, 6);
+      assert.doesNotMatch(result.body, /導入済み|利用可能な CLI なし/);
+    };
 
+    await expectManagementTarget(false);
     await assert.rejects(send(providerStatus, {}, {}), { status: 401 });
     const pending = await send('join', { token: queue.invite(selector.runnerId).token });
     assert.equal(pending.state, 'pending');
     await assert.rejects(send(providerStatus), { status: 403 });
+    await expectManagementTarget(false);
     assert.deepEqual(await send('status'), pending);
     const active = queue.approve(selector.runnerId, fingerprint);
     assert.deepEqual(await send(providerStatus), { registered: false });
+    await expectManagementTarget(false);
     queue.bindWindowsProviderTarget(selector.runnerId, fingerprint, selector.endpointId, selector.profileId);
     assert.deepEqual(await send(providerStatus), { registered: true });
+    await expectManagementTarget(true);
     assert.deepEqual(await send('status'), active);
     await assert.rejects(send('claim'), { status: 403 });
     assert.equal(await send('claim', { correctionProfile: CORRECTION_PROFILE }), null);
@@ -350,12 +388,20 @@ test('the existing registered review listener serves redacted provider status to
     for (const field of ['runnerId', 'endpointId', 'profileId']) {
       currentSelector = { ...selector, [field]: 'changed' };
       assert.deepEqual(await send(providerStatus), { registered: false });
+      await expectManagementTarget(false);
     }
     currentSelector = selector;
+    duringSelectorRead = () => { throw new Error('fixture selector unavailable'); };
+    await expectManagementTarget(false);
+    duringSelectorRead = undefined;
+    await expectManagementTarget(true);
     remoteAddress = '100.64.0.5';
     await assert.rejects(send(providerStatus), { status: 404 });
     remoteAddress = '127.0.0.1';
-    const management = await request(createServer(dataPath, options));
+    duringSelectorRead = t.mock.fn();
+    const management = await request(managementServer);
+    assert.equal(duringSelectorRead.mock.callCount(), 0);
+    duringSelectorRead = undefined;
     assert.equal(management.headers[header], `v1; runner-review=settings-validated; ${missing.replace('unverified', 'selector-validated')}`);
     const publicStatus = await request(createServer(dataPath, options), { method: 'POST', url: `/runner/v1/${providerStatus}` });
     assert.equal(publicStatus.status, 405);
@@ -369,13 +415,18 @@ test('the existing registered review listener serves redacted provider status to
     assert.equal(tailnet.headers[header], undefined);
 
     const priorTime = now;
-    now = Date.parse(cert.validTo);
+    duringSelectorRead = () => { now = Date.parse(cert.validTo); };
+    await expectManagementTarget(false);
+    duringSelectorRead = undefined;
     await assert.rejects(send(providerStatus), { status: 403 });
     now = priorTime;
+    await expectManagementTarget(true);
     duringSelectorRead = () => queue.revoke(selector.runnerId);
     await assert.rejects(send(providerStatus), { status: 403 });
     duringSelectorRead = undefined;
+    await expectManagementTarget(false);
     await assert.rejects(send(providerStatus), { status: 403 });
     await assert.rejects(send('status'), { status: 403 });
     assert.equal(queueOpens, 1);
+    assert.equal(readObservations.mock.callCount(), 0);
   });

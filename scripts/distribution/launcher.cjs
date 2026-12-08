@@ -133,6 +133,7 @@ async function main(args) {
     error = 'Could not serve the application on the requested loopback port.';
     const server = createServer(dataPath, {
       ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+      readRegisteredProviderTarget: bridge?.readRegisteredProviderTarget,
       runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
       deviceProfilesPath: options.deviceProfilesPath,
     });

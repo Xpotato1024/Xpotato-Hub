@@ -46,6 +46,16 @@ async function readProviderResults(target, read) {
   }
 }
 
+async function readRegisteredProviderGroups(read) {
+  if (!read) return [];
+  try {
+    const targets = enrolledProviderTargets([await read()]);
+    return targets.map(target => ({ target, results: [] }));
+  } catch {
+    return [];
+  }
+}
+
 function localSourceCatalog(tasks) {
   const ids = new Map();
   const projects = [];
@@ -67,7 +77,7 @@ function localSourceCatalog(tasks) {
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
   providerStartupDiagnostic,
-  readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations,
+  readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations, readRegisteredProviderTarget,
 } = {}) {
   // 起動側だけが対象を指定する。reader は対象ごとに現行の登録と各プロバイダーの承認を照合する。
   const providerTargets = enrolledProviderTargets(providerStateTargets);
@@ -198,9 +208,9 @@ export function createServer(dataPath = defaultDataPath, {
         const asset = await readFile(resolve(publicPath, filename), 'utf8');
         let body = asset;
         if (url.pathname === '/management') {
-          const groups = await Promise.all(providerTargets.map(async target => ({
+          const groups = providerTargets.length ? await Promise.all(providerTargets.map(async target => ({
             target, results: await readProviderResults(target, readProviderObservations),
-          })));
+          }))) : await readRegisteredProviderGroups(readRegisteredProviderTarget);
           body = asset.replace('<!-- provider-onboarding-status -->', () => renderProviderOnboarding(groups));
         }
         return reply(200, body, `${type}; charset=utf-8`);

@@ -338,6 +338,16 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     status(identity) {
       return view(authorized(identity, clock(), false));
     },
+    matchesWindowsProviderEnrollment(runner, fingerprint, selector) {
+      // Local display prerequisite. It does not authenticate a Runner or grant an operation.
+      if (!selector || selector.runnerId !== runner) return false;
+      const binding = encodeWindowsProviderTarget(fingerprint, selector.endpointId, selector.profileId);
+      if (binding === null) return false;
+      const row = byRunner(runner);
+      const now = clock();
+      return row?.state === 'active' && row.fingerprint === fingerprint && row.windows_provider_target === binding &&
+        Number.isSafeInteger(now) && now >= 0 && Number.isSafeInteger(row.cert_until) && now < row.cert_until;
+    },
     isWindowsProviderRegistered(identity, runner, selector) {
       const now = clock();
       const row = authorized(identity, now);

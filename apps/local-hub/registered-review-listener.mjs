@@ -29,7 +29,12 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
         return queue.isWindowsProviderRegistered(identity, runner, selector);
       }),
     });
-    return { port: Number(port), server, closeQueue: () => queue.close(),
+    const readRegisteredProviderTarget = providerRegistration && (async () => {
+      const { runner, fingerprint, readSelector } = providerRegistration;
+      const selector = await readSelector();
+      return queue.matchesWindowsProviderEnrollment(runner, fingerprint, selector) ? selector : null;
+    });
+    return { port: Number(port), server, readRegisteredProviderTarget, closeQueue: () => queue.close(),
       startReconciliation: () => reviewIntake.startRegisteredReconciliation(readTasks) };
   } catch (error) {
     queue.close();
