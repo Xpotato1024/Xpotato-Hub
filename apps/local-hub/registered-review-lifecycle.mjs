@@ -69,8 +69,11 @@ export function createInstalledHubStartup(signal, {
       return { server, bridge, lifetime: lifecycle.waitForClose() };
     },
     async stop() {
-      await lifecycle.stop();
-      lifecycle.closeQueue();
+      try {
+        await lifecycle.stop();
+      } finally {
+        lifecycle.closeQueue();
+      }
     },
   };
 }
@@ -99,9 +102,13 @@ export function createRegisteredReviewLifecycle(signal) {
     waitForClose() {
       return Promise.race(servers.map(server => once(server, 'close', { signal })));
     },
-    stop() {
-      return Promise.all([stopReconciliation?.(), ...servers.filter(server => server.listening).map(server =>
+    async stop() {
+      const results = await Promise.allSettled([(async () => stopReconciliation?.())(), ...servers.filter(server => server.listening).map(server =>
         new Promise(resolve => server.close(resolve)))]);
+      return results.map(result => {
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
+      });
     },
     closeQueue() { listener?.closeQueue(); },
   };

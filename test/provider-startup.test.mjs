@@ -50,6 +50,49 @@ test('Hub SEA includes the installed Hub startup and its registered listener', (
   }
 });
 
+test('Installed Hub closes both servers before releasing the queue when reconciliation shutdown fails', async t => {
+  for (const scenario of ['synchronous throw', 'asynchronous rejection']) {
+    await t.test(scenario, async () => {
+      const failure = new Error('fixture reconciliation shutdown failed');
+      const events = [];
+      const makeServer = name => Object.assign(new EventEmitter(), {
+        listen() {
+          this.listening = true;
+          queueMicrotask(() => this.emit('listening'));
+          return this;
+        },
+        close(done) {
+          events.push('close ' + name);
+          this.listening = false;
+          setImmediate(() => {
+            events.push('closed ' + name);
+            this.emit('close');
+            done();
+          });
+        },
+      });
+      const startup = createInstalledHubStartup(new AbortController().signal, {
+        createListener: () => ({
+          server: makeServer('bridge'),
+          port: 4319,
+          startReconciliation() {
+            return () => {
+              if (scenario === 'synchronous throw') throw failure;
+              return Promise.reject(failure);
+            };
+          },
+          closeQueue() { events.push('close queue'); },
+        }),
+        createWebServer: () => makeServer('Web'),
+      });
+      await startup.start({ dataPath: 'fixture.json', executable: 'fixture.exe', port: 4317 },
+        { registration: { port: 4319, key: 'fixture-key', cert: 'fixture-cert' }, webOptions: {} });
+      await assert.rejects(startup.stop(), error => error === failure);
+      assert.deepEqual(events, ['close bridge', 'close Web', 'closed bridge', 'closed Web', 'close queue']);
+    });
+  }
+});
+
 function launchRecord(fingerprint, queueId = fixtureQueueId) {
   return { ...selector, ownerSid: sid, certificateFingerprint: fingerprint,
     queuePath: fixtureQueuePath, queueId, grantOwnerId: 'fixture-owner' };
