@@ -85,7 +85,9 @@ export function providerSetupRoutes(coordinator) {
             const result = await binding.service.recommendAccountConsent(provider);
             const { state } = publicResult(result, provider, 'account');
             if (!isActive()) return [403, { error: 'denied' }];
-            binding.recordRecheck?.(state);
+            const recorded = await binding.recordRecheck?.(state, isActive);
+            if (!isActive()) return [403, { error: 'denied' }];
+            if (recorded === false) return [200, { state: 'setup-denied' }];
             return [200, { state: state === 'official-account-flow' ? 'auth-required' : state }];
           } catch {
             if (isActive()) coordinator.discardRecheck?.(provider);

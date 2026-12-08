@@ -3,9 +3,9 @@ import { once } from 'node:events';
 import { join, parse } from 'node:path';
 import { NativeProbeCleanupError, probeNativeAccount } from '../local-runner/provider-native-account-probes.mjs';
 import { createProviderRegisteredContext } from '../local-runner/provider-registered-context.mjs';
-import { createProviderRegistrationReader } from '../local-runner/provider-registration-reader.mjs';
 import { createProviderSetupGrantLookup } from '../local-runner/provider-setup-grants.mjs';
 import { createWindowsExecutionReader } from '../local-runner/provider-windows-execution.mjs';
+import { assembleWindowsProviderRegistration } from '../local-runner/provider-windows-registration.mjs';
 import { httpsEndpoint, runnerRequest } from '../local-runner/transport.mjs';
 import { localPath } from '../local-runner/workspace-paths.mjs';
 import { createProviderSetupCoordinator } from './provider-setup-coordinator.mjs';
@@ -33,13 +33,14 @@ function pem(value) {
 // 第2引数は信頼済みテストハーネスによる意図的な fixture 差し替え専用。
 export async function startRegisteredProviderPreview({
   enabled, origin, owner, key, port, expectedIdentity, expectedExecution,
+  applicationRoot, expectedOwnerSid,
   runnerTls, dbPath, protectedDirectory, grantOwnerId, windowsDirectory,
   codexHome, userProfile, appData, localAppData,
   verifyLaunchBoundary, verifyOwnerDirectory,
   readApprovedExecutable, verifyExistingExecutable, verifySigner,
 } = {}, {
-  clock = Date.now, windowsOptions, spawnImpl, inspectPath, runnerAgent = false,
-  registrationReader = createProviderRegistrationReader,
+  clock = Date.now, windowsOptions, ownerBindingWindowsOptions, spawnImpl, inspectPath, runnerAgent = false,
+  registrationReader,
   grantLookup = createProviderSetupGrantLookup,
 } = {}) {
   let coordinator;
@@ -70,6 +71,7 @@ export async function startRegisteredProviderPreview({
 
     const identity = Object.freeze({ ...expectedIdentity });
     const execution = Object.freeze({ ...expectedExecution });
+    if (expectedOwnerSid !== identity.executionIdentity) throw unavailable();
     const url = httpsEndpoint(runnerTls?.url);
     if (url.hostname !== host) throw unavailable();
     const tls = Object.freeze({ url: url.origin, ca: pem(runnerTls.ca), cert: pem(runnerTls.cert), key: pem(runnerTls.key) });
@@ -83,6 +85,7 @@ export async function startRegisteredProviderPreview({
     });
     const boundary = Object.freeze({
       identity, execution, owner, grantOwnerId, origin, host, port, runnerUrl: tls.url,
+      applicationRoot: canonical(applicationRoot), expectedOwnerSid,
       dbPath: canonical(dbPath), protectedDirectory: canonical(protectedDirectory),
       codexHome: canonical(codexHome), env,
     });
@@ -97,20 +100,21 @@ export async function startRegisteredProviderPreview({
     const verifyGrants = directory => verifyOwnerDirectory(directory, grantPath, grantOwnerId) === true;
     if (!trusted() || !verifyGrants(boundary.protectedDirectory)) throw unavailable();
 
-    const readRegistrationStatus = registrationReader({
-      dbPath: boundary.dbPath, runner: identity.runnerId, fingerprint: cert.fingerprint256, certificate: tls.cert,
-    }, { clock });
+    const registration = await assembleWindowsProviderRegistration({
+      applicationRoot: boundary.applicationRoot, expectedOwnerSid, enrolledTarget: identity,
+      dbPath: boundary.dbPath, certificate: tls.cert,
+    }, { windowsOptions: ownerBindingWindowsOptions, registrationReader, clock });
     const readExecution = createWindowsExecutionReader({
       windowsDirectory: env.SystemRoot, expectedExecution: execution,
     }, windowsOptions);
     const lookup = grantLookup({
       protectedDirectory: boundary.protectedDirectory, verifyOwnerDirectory: verifyGrants,
     }, { clock });
-    if (!readRegistrationStatus || !lookup) throw unavailable();
+    if (!registration || !lookup) throw unavailable();
 
     const startupStatus = await runnerRequest(tls, 'status', {}, runnerAgent);
     const context = createProviderRegisteredContext({
-      enabled, expectedIdentity: identity, startupStatus, readRegistrationStatus,
+      enabled, expectedIdentity: identity, startupStatus, readRegistrationStatus: registration.readRegistrationStatus,
       readLocalExecution: () => trusted() ? readExecution() : null,
       lookupGrant(scope) {
         const grant = lookup(scope);
@@ -118,7 +122,8 @@ export async function startRegisteredProviderPreview({
       },
     }, { clock });
     coordinator = createProviderSetupCoordinator({
-      ...context, readApprovedExecutable, verifyExistingExecutable, verifySigner,
+      ...context, readRegisteredTarget: registration.readRegisteredTarget,
+      readApprovedExecutable, verifyExistingExecutable, verifySigner,
       async probeAccount(request) {
         const signal = AbortSignal.any([request.signal, lifetime.signal]);
         const probe = probeNativeAccount({ ...request, signal }, { codexHome: boundary.codexHome, env, spawnImpl })
@@ -135,7 +140,7 @@ export async function startRegisteredProviderPreview({
         }
       },
     }, {
-      inspectPath, clock, observeRechecks: true,
+      inspectPath, clock,
       fetch() { throw unavailable(); },
     });
     preview = authPreview({

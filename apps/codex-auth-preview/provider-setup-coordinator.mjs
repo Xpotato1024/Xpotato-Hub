@@ -50,19 +50,21 @@ async function managedCli(path, release, inspectPath, files, verifySigner) {
 
 // ローカル Runner の起動コードだけがこのアダプターを渡す。登録の読み取りは
 // 有効な登録と証明書から現在の本人性を返し、実行環境は独立に確認する。
+// readRegisteredTarget を渡す場合は、非同期で所有者設定と現行登録を照合する。
 // evaluateGrant は完全な scope の現行承認を同期的に検証する。
 // approved executable の null は確認済みの未導入を表す。
 export function createProviderSetupCoordinator({
-  readRegisteredIdentity, readExecutionContext, evaluateGrant, readApprovedExecutable,
+  readRegisteredIdentity, readRegisteredTarget, readExecutionContext, evaluateGrant, readApprovedExecutable,
   verifyExistingExecutable, probeAccount, verifySigner,
 }, runtimeOptions = {}) {
   const { platform = process.platform, arch = process.arch, inspectPath = inspect,
     files = { open, readdir }, fetch: fetchRelease = globalThis.fetch,
-    observeRechecks = false, clock = Date.now } = runtimeOptions;
+    clock = Date.now } = runtimeOptions;
   if (platform !== 'win32' || arch !== 'x64' || ![
     readRegisteredIdentity, readExecutionContext, evaluateGrant, readApprovedExecutable,
     verifyExistingExecutable, probeAccount,
-  ].every(adapter => typeof adapter === 'function')) throw unavailable();
+  ].every(adapter => typeof adapter === 'function') ||
+      (readRegisteredTarget !== undefined && typeof readRegisteredTarget !== 'function')) throw unavailable();
 
   function readIdentity() {
     const registered = readRegisteredIdentity();
@@ -105,9 +107,22 @@ export function createProviderSetupCoordinator({
   }
 
   if (!directoryStamp || !PROVIDER_RELEASE_CATALOG.some(permits)) throw unavailable();
-  const observations = observeRechecks && createProviderObservationStore({
+  const observations = readRegisteredTarget && createProviderObservationStore({
     readRegisteredIdentity: currentIdentity, evaluateGrant,
   }, { clock });
+
+  async function registrationCurrent() {
+    try {
+      const target = await readRegisteredTarget();
+      if (target && ['runnerId', 'endpointId', 'profileId', 'certificateFingerprint'].every(
+        field => target[field] === identity[field],
+      )) return true;
+    } catch {
+      // An unavailable binding cannot confirm the target.
+    }
+    for (const provider of releases.keys()) observations.discard(provider);
+    return false;
+  }
 
   function discardRecheck(provider) {
     const release = releases.get(provider);
@@ -120,7 +135,10 @@ export function createProviderSetupCoordinator({
 
   async function resolve(provider) {
     const release = releases.get(provider);
-    if (!release || !permits(release)) return;
+    if (!release || (observations && !await registrationCurrent()) || !permits(release)) return;
+    const { version, digest } = release;
+    const grantScope = { ...identity, provider, version, digest };
+    const accountScope = { ...grantScope, operation: 'provider-account-consent' };
     const issuedAtMs = observations ? clock() : undefined;
     const observationId = observations ? randomUUID() : undefined;
     const scope = { provider, identity };
@@ -155,9 +173,12 @@ export function createProviderSetupCoordinator({
       },
       verifyExistingExecutable, verifySigner,
       async probeAccount(request) {
+        if (observations && (!await registrationCurrent() || request.signal.aborted ||
+            !permits(release) || evaluateGrant(accountScope) !== true)) throw unavailable();
         const { executablePath } = request;
         const stamp = fileVersion(inspectPath(executablePath, 'isFile'));
-        if (!stamp || (approved !== null && (executablePath !== approved || stamp !== approvedStamp))) {
+        if (!stamp || (observations && stamp !== verifiedStamp) ||
+            (approved !== null && (executablePath !== approved || stamp !== approvedStamp))) {
           throw unavailable();
         }
         const state = await probeAccount(request);
@@ -175,7 +196,8 @@ export function createProviderSetupCoordinator({
       identity,
       cli: installed ? 'installed' : 'missing',
       ...(observations && {
-        recordRecheck(state) {
+        async recordRecheck(state, isActive) {
+          if (!await registrationCurrent() || !isActive()) return false;
           const accountState = accountStates.get(state);
           const missing = !installed && state === 'cli-required';
           if (!missing && !(installed && accountState &&
@@ -183,11 +205,9 @@ export function createProviderSetupCoordinator({
             discardRecheck(provider);
             return;
           }
-          const scope = { ...identity, provider, version: release.version, digest: release.digest };
-          const accountScope = { ...scope, operation: 'provider-account-consent' };
-          if (!evaluateGrant(accountScope)) return;
+          if (!permits(release) || evaluateGrant(accountScope) !== true) return false;
           const stamp = { id: observationId, issuedAtMs, expiresAtMs: issuedAtMs + PROVIDER_OBSERVATION_MAX_AGE_MS };
-          if (observations.record({ ...stamp, scope: { ...scope, operation: 'provider-setup' },
+          if (observations.record({ ...stamp, scope: { ...grantScope, operation: 'provider-setup' },
             state: missing ? 'missing' : 'installed' }) && !missing) {
             observations.record({ ...stamp, scope: accountScope, state: accountState });
           }
@@ -205,7 +225,11 @@ export function createProviderSetupCoordinator({
   return Object.freeze({ resolve, runnerId, close() { closed = true; },
     ...(observations && {
       providerStateTarget: Object.freeze({ runnerId, endpointId, profileId }),
-      discardRecheck, readProviderObservation: observations.read,
+      discardRecheck,
+      async readProviderObservation(target) {
+        if (!publicFields.every(field => target?.[field] === identity[field]) || !await registrationCurrent()) return null;
+        return observations.read(target);
+      },
     }),
   });
 }

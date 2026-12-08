@@ -30,18 +30,19 @@ function enrolledProviderTargets(targets) {
   return [...enrolled.values()];
 }
 
-function readProviderResults(target, read) {
+async function readProviderResults(target, read) {
   if (typeof read !== 'function') return [];
-  return providerIds.flatMap(provider => {
+  const results = await Promise.all(providerIds.map(async provider => {
     try {
       const scope = Object.freeze({ ...target, provider });
-      const result = read(scope);
-      if (!result || !Object.keys(scope).every(key => Object.hasOwn(result, key) && result[key] === scope[key])) return [];
-      return [{ provider, installation: result.installation, account: result.account }];
+      const result = await read(scope);
+      if (!result || !Object.keys(scope).every(key => Object.hasOwn(result, key) && result[key] === scope[key])) return null;
+      return { provider, installation: result.installation, account: result.account };
     } catch {
-      return [];
+      return null;
     }
-  });
+  }));
+  return results.filter(Boolean);
 }
 
 function localSourceCatalog(tasks) {
@@ -190,10 +191,13 @@ export function createServer(dataPath = defaultDataPath, {
         if (url.pathname === '/management') res.setHeader('X-Hub-Local-Management', 'available');
         if (req.method === 'HEAD') return reply(200, '', `${type}; charset=utf-8`);
         const asset = await readFile(resolve(publicPath, filename), 'utf8');
-        const body = url.pathname === '/management' ? asset.replace('<!-- provider-onboarding-status -->', () =>
-          renderProviderOnboarding(providerTargets.map(target => ({
-            target, results: readProviderResults(target, readProviderObservation),
-          })))) : asset;
+        let body = asset;
+        if (url.pathname === '/management') {
+          const groups = await Promise.all(providerTargets.map(async target => ({
+            target, results: await readProviderResults(target, readProviderObservation),
+          })));
+          body = asset.replace('<!-- provider-onboarding-status -->', () => renderProviderOnboarding(groups));
+        }
         return reply(200, body, `${type}; charset=utf-8`);
       }
       if (url.pathname === '/api/tasks' && req.method === 'GET') {

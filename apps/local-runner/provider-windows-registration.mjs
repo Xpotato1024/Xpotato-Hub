@@ -7,7 +7,7 @@ import { createProviderRegistrationReader } from './provider-registration-reader
 // The second argument is for synthetic reader fixtures.
 export async function assembleWindowsProviderRegistration({
   applicationRoot, expectedOwnerSid, enrolledTarget, dbPath, certificate,
-} = {}, { windowsOptions, registrationReader = createProviderRegistrationReader } = {}) {
+} = {}, { windowsOptions, registrationReader = createProviderRegistrationReader, clock = Date.now } = {}) {
   if (!enrolledTarget) return null;
   const { runnerId, endpointId, profileId, certificateFingerprint } = enrolledTarget;
   const target = Object.freeze({ runnerId, endpointId, profileId, certificateFingerprint });
@@ -15,18 +15,19 @@ export async function assembleWindowsProviderRegistration({
   if (!await readWindowsProviderOwnerBinding(bindingOptions, windowsOptions)) return null;
 
   const key = Object.freeze({ runner: runnerId, fingerprint: certificateFingerprint });
-  const readRegistration = registrationReader({ dbPath, ...key, certificate });
-  if (!readRegistration) return null;
+  const readRegistrationStatus = registrationReader({ dbPath, ...key, certificate }, { clock });
+  if (!readRegistrationStatus) return null;
 
   function readActiveTarget() {
-    const status = readRegistration(key);
+    const status = readRegistrationStatus(key);
     return status?.state === 'active' && status.runner === key.runner && status.fingerprint === key.fingerprint
       ? target : null;
   }
 
   if (!readActiveTarget()) return null;
-  return async function readRegisteredTarget() {
+  async function readRegisteredTarget() {
     if (!await readWindowsProviderOwnerBinding(bindingOptions, windowsOptions)) return null;
     return readActiveTarget();
-  };
+  }
+  return Object.freeze({ readRegisteredTarget, readRegistrationStatus });
 }

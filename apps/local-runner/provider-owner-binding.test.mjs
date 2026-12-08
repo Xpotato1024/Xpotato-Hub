@@ -154,7 +154,7 @@ test('Windows startup join requires the owner binding and the same live registra
     assert.equal(await assemble(input, readers), null);
   }
   registration = active;
-  const readRegisteredTarget = await assemble(input, readers);
+  const { readRegisteredTarget } = await assemble(input, readers);
   const selected = await readRegisteredTarget();
   assert.deepEqual(selected, enrolledTarget);
   assert.ok(Object.isFrozen(selected));

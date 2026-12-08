@@ -86,7 +86,7 @@ async function fixture(t, disk = false) {
   const grantPath = join(directory, 'provider-setup-grants.json');
   const ownerId = 'fixture-owner';
   const execution = {
-    executionIdentity: 'S-1-5-21-1000', profileId: 'fixture-profile',
+    executionIdentity: 'S-1-5-21-10-20-30-1000', profileId: 'fixture-profile',
     installMode: 'user', userDataDirectory: join(directory, 'data'),
   };
   const identity = {
@@ -117,6 +117,7 @@ async function fixture(t, disk = false) {
   const config = {
     enabled: true, origin: 'https://fixture.example.ts.net', owner: 'fixture@example.invalid', key: 's'.repeat(43), port: 0,
     expectedIdentity: identity, expectedExecution: execution, runnerTls, dbPath, protectedDirectory: directory,
+    applicationRoot: 'C:\\fixture-apps\\hub', expectedOwnerSid: execution.executionIdentity,
     grantOwnerId: ownerId, windowsDirectory: 'C:\\Windows', codexHome: join(directory, 'codex-home'),
     userProfile: join(directory, 'profile'), appData: join(directory, 'roaming'), localAppData: join(directory, 'local'),
     // Intentional fixture attestations. These paths and fake CLI carry no real OS trust.
@@ -129,7 +130,10 @@ async function fixture(t, disk = false) {
       sideEffects.executableReads++;
       return executable;
     },
-    verifyExistingExecutable: input => !state.cliUnverified && input.executablePath === executable && input.release === release,
+    verifyExistingExecutable(input) {
+      state.afterExecutableVerification?.();
+      return !state.cliUnverified && input.executablePath === executable && input.release === release;
+    },
   };
   const approval = operation => ({
     scope: { ...identity, provider: release.provider, version: release.version, digest: release.digest, operation },
@@ -142,6 +146,25 @@ async function fixture(t, disk = false) {
 
   const options = {
     runnerAgent, clock,
+    ownerBindingWindowsOptions: {
+      async run(_executable, _args, input) {
+        if (state.bindingUnavailable) throw new Error('Fixture owner binding unavailable');
+        const [sid, ...paths] = Buffer.from(input.trim(), 'base64').toString('utf8').split('\n');
+        assert.equal(sid, config.expectedOwnerSid);
+        assert.equal(paths.at(-1), join(config.applicationRoot, 'provider-owner-binding.json'));
+        const binding = { schemaVersion: 1, runnerId: identity.runnerId, endpointId: identity.endpointId,
+          profileId: state.bindingProfile ?? identity.profileId };
+        const entries = paths.map((path, index) => {
+          const leaf = index === paths.length - 1;
+          const daclProtected = index >= paths.length - 2;
+          const ownerSid = daclProtected ? sid : 'S-1-5-18';
+          return { path, kind: leaf ? 'file' : 'directory', ownerSid, reparsePoint: false,
+            daclProtected, daclCanonical: true, aces: [{ type: 'allow', sid: ownerSid, mask: 0x001f01ff, flags: 0 }],
+            ...(leaf && { payload: Buffer.from(JSON.stringify(binding)).toString('base64') }) };
+        });
+        return Buffer.from(JSON.stringify({ fixedLocalVolume: true, entries }));
+      },
+    },
     windowsOptions: {
       run(path, args, options) {
         assert.equal(path, join(config.windowsDirectory, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
@@ -171,6 +194,7 @@ async function fixture(t, disk = false) {
         return child;
       }
       queueMicrotask(() => {
+        state.beforeProbeResult?.();
         child.stderr.end('Logged in using ChatGPT\n');
         child.emit('close', 0, null);
       });
@@ -182,7 +206,7 @@ async function fixture(t, disk = false) {
     // The optional disk fixture uses the production SQLite and grant file readers.
     registrationReader(input) {
       assert.deepEqual(input, { dbPath, runner: identity.runnerId, fingerprint, certificate: client.cert });
-      return () => hub.status({ fingerprint, validFrom, validTo });
+      return () => state.replacementRegistration ?? hub.status({ fingerprint, validFrom, validTo });
     },
     grantLookup: ({ verifyOwnerDirectory }) => scope => verifyOwnerDirectory(directory) ? approval(scope.operation) : null,
     inspectPath: () => ({ dev: 1n, ino: 3n, size: 7n, mtimeNs: 1n, ctimeNs: 1n }),
@@ -285,7 +309,7 @@ test('exact active Runner starts on loopback with explicit in-memory fixtures', 
     assert.equal((await send(route, undefined, cookie)).status, 404);
   }
   assert.equal(sideEffects.probes, 0);
-  assert.equal(readProviderObservation(target), null);
+  assert.equal(await readProviderObservation(target), null);
   state.time = options.clock();
   const checkedAt = state.time;
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
@@ -293,34 +317,34 @@ test('exact active Runner starts on loopback with explicit in-memory fixtures', 
     ...target, version, installation: 'installed', installationObservedAtMs: checkedAt,
     account: 'account-verified', accountObservedAtMs: checkedAt,
   };
-  assert.deepEqual(readProviderObservation(target), expectedObservation);
+  assert.deepEqual(await readProviderObservation(target), expectedObservation);
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
-  assert.deepEqual(readProviderObservation(target), expectedObservation);
-  state.sid = 'S-1-5-21-2000';
-  assert.equal(readProviderObservation(target), null);
+  assert.deepEqual(await readProviderObservation(target), expectedObservation);
+  state.sid = 'S-1-5-21-10-20-30-2000';
+  assert.equal(await readProviderObservation(target), null);
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
   state.sid = config.expectedExecution.executionIdentity;
   state.trusted = false;
-  assert.equal(readProviderObservation(target), null);
+  assert.equal(await readProviderObservation(target), null);
   assert.equal((await send(setupPath + 'recheck', undefined, cookie)).status, 403);
   state.trusted = true;
   state.grantTrusted = false;
-  assert.equal(readProviderObservation(target), null);
+  assert.equal(await readProviderObservation(target), null);
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
   state.grantTrusted = true;
-  assert.deepEqual(readProviderObservation(target), expectedObservation);
+  assert.deepEqual(await readProviderObservation(target), expectedObservation);
   state.cliUnverified = true;
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'setup-denied' });
-  assert.equal(readProviderObservation(target), null);
+  assert.equal(await readProviderObservation(target), null);
   state.cliUnverified = false;
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
-  assert.deepEqual(readProviderObservation(target), expectedObservation);
+  assert.deepEqual(await readProviderObservation(target), expectedObservation);
   state.time += PROVIDER_OBSERVATION_MAX_AGE_MS;
-  assert.equal(readProviderObservation(target), null);
+  assert.equal(await readProviderObservation(target), null);
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
-  assert.equal(readProviderObservation(target).account, 'account-verified');
+  assert.equal((await readProviderObservation(target)).account, 'account-verified');
   hub.revoke(config.expectedIdentity.runnerId);
-  assert.equal(readProviderObservation(target), null);
+  assert.equal(await readProviderObservation(target), null);
   assert.deepEqual((await send(setupPath + 'plan', undefined, cookie)).body, { state: 'setup-unavailable' });
   assert.equal(sideEffects.probes, 4);
 });
@@ -332,9 +356,8 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
   approve();
   const { preview, send, sendOnLoopback } = await start(t, config, options);
   const { runnerId, endpointId, profileId } = config.expectedIdentity;
-  const target = { runnerId, endpointId, profileId };
   const management = createServer(undefined, {
-    providerStateTargets: [target, { ...target, profileId: 'other-profile' }],
+    providerStateTargets: [preview.providerStateTarget, { runnerId, endpointId, profileId: 'other-profile' }],
     readProviderObservation: preview.readProviderObservation,
   });
   t.after(() => new Promise(resolve => management.close(resolve)));
@@ -399,14 +422,46 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
 
   state.revokedGrant = 'provider-account-consent';
   await assertManagement(['導入済み', '未確認'], 1);
+  assert.equal((await recheck()).body.state, 'setup-denied');
+  assert.equal(sideEffects.probes, 1);
   state.revokedGrant = 'provider-setup';
   await assertManagement(unknown, 1);
+  assert.equal((await recheck()).body.state, 'setup-denied');
+  assert.equal(sideEffects.probes, 1);
 
   state.revokedGrant = undefined;
+  let executableVerifications = 0;
+  state.afterExecutableVerification = () => {
+    if (++executableVerifications === 2) state.bindingProfile = 'replacement-profile';
+  };
+  assert.equal((await recheck()).body.state, 'setup-denied');
+  assert.equal(executableVerifications, 2);
+  await assertManagement(unknown, 1);
+  state.afterExecutableVerification = undefined;
+  state.bindingProfile = undefined;
+  await assertManagement(unknown, 1);
+
   assert.equal((await recheck()).body.state, 'account-verified');
   await assertManagement(['導入済み', '不要'], 2);
+  state.beforeProbeResult = () => { state.bindingProfile = 'replacement-profile'; };
+  assert.equal((await recheck()).body.state, 'setup-denied');
+  await assertManagement(unknown, 3);
+  state.beforeProbeResult = undefined;
+  state.bindingProfile = undefined;
+  assert.equal((await recheck()).body.state, 'account-verified');
+  await assertManagement(['導入済み', '不要'], 4);
+
+  state.replacementRegistration = { runner: runnerId, fingerprint: 'AA:'.repeat(31) + 'AA', state: 'active' };
+  await assertManagement(unknown, 4);
+  assert.equal((await recheck()).body.state, 'setup-denied');
+  state.replacementRegistration = undefined;
+  assert.equal((await recheck()).body.state, 'account-verified');
+  await assertManagement(['導入済み', '不要'], 5);
+
   hub.revoke(runnerId);
-  await assertManagement(unknown, 2);
+  await assertManagement(unknown, 5);
+  assert.equal((await recheck()).body.state, 'setup-denied');
+  assert.equal(sideEffects.probes, 5);
 });
 
 test('registered preview smoke-checks real disk readers', {
@@ -420,10 +475,10 @@ test('registered preview smoke-checks real disk readers', {
   const session = await send('/api/session', { key: config.key });
   assert.equal(session.status, 200);
   assert.deepEqual((await send(setupPath + 'recheck', undefined, session.cookie)).body, { state: 'account-verified' });
-  const { installation, account } = preview.readProviderObservation(target);
+  const { installation, account } = await preview.readProviderObservation(target);
   assert.deepEqual({ installation, account }, { installation: 'installed', account: 'account-verified' });
   hub.revoke(runnerId);
-  assert.equal(preview.readProviderObservation(target), null);
+  assert.equal(await preview.readProviderObservation(target), null);
   assert.equal(sideEffects.probes, 1);
 });
 
@@ -435,6 +490,11 @@ test('pending, mismatched, and untrusted fixtures never bind the preview or insp
   const reject = overrides => assert.rejects(startRegisteredProviderPreview({ ...config, ...overrides }, options), launchError);
   await reject({});
   approve();
+  await reject({ applicationRoot: undefined });
+  await reject({ expectedOwnerSid: 'S-1-5-21-10-20-30-2000' });
+  state.bindingUnavailable = true;
+  await reject({});
+  state.bindingUnavailable = false;
   await reject({ enabled: false });
   await reject({ verifyLaunchBoundary: undefined });
   await reject({ verifyLaunchBoundary: () => Promise.resolve(true) });
@@ -446,7 +506,7 @@ test('pending, mismatched, and untrusted fixtures never bind the preview or insp
   await reject({ expectedIdentity: { ...config.expectedIdentity, runnerId: 'other-runner' } });
   await reject({ expectedExecution: { ...config.expectedExecution, profileId: 'other-profile' } });
   await reject({ expectedIdentity: { ...config.expectedIdentity, userDataDirectory: 'C:\\other-data' } });
-  state.sid = 'S-1-5-21-2000';
+  state.sid = 'S-1-5-21-10-20-30-2000';
   await reject({});
   state.sid = config.expectedExecution.executionIdentity;
   state.grantedBy = 'different-owner';
@@ -481,7 +541,7 @@ test('registered preview stop waits for the native status probe to close', {
   const result = await recheck;
   assert.notEqual(result.body?.state, 'account-verified');
   const { runnerId, endpointId, profileId } = config.expectedIdentity;
-  assert.equal(preview.readProviderObservation({ runnerId, endpointId, profileId, provider: release.provider }), null);
+  assert.equal(await preview.readProviderObservation({ runnerId, endpointId, profileId, provider: release.provider }), null);
 });
 
 for (const phase of ['before', 'during']) {
