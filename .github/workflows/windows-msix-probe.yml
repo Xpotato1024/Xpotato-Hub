@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   msix-probe:
-    name: Build and verify unsigned MSIX probe
+    name: Verify and cold-install the Windows MSIX probe
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
@@ -28,12 +28,14 @@ jobs:
           package-manager-cache: false
       - name: Run probe source unit tests
         run: node --test scripts/distribution/windows/msix-probe/build.test.mjs
-      - name: Compile both x64 probes, check exit codes, and pack with MakeAppx
+      - name: Verify unsigned MSIX, then sign, install, and activate the fixture
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           $source = Join-Path $env:GITHUB_WORKSPACE 'scripts/distribution/windows/msix-probe'
           $runnerTemp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).ProviderPath
           $root = Join-Path $runnerTemp "msix-probe-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $publisher = "CN=Xpotato MSIX CI Fixture $env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
           try {
             $env:TEMP = $env:TMP = $root
@@ -61,9 +63,28 @@ jobs:
               Write-Host "$name returned 10 outside the package."
             }
 
+            $eventName = "Local\XpotatoMsixProbe-$([guid]::NewGuid())"
+            $event = [Threading.EventWaitHandle]::new($false, 'ManualReset', $eventName)
+            try {
+              $hub = Start-Process -FilePath (Join-Path $root 'HubProbe.exe') -ArgumentList $eventName -NoNewWindow -PassThru
+              try {
+                if ($hub.WaitForExit(100)) { throw "Hub did not wait for the activation event (exit $($hub.ExitCode))." }
+                if (!$event.Set() -or !$hub.WaitForExit(5000)) { throw 'Hub did not exit after the activation event.' }
+                if ($hub.ExitCode -ne 10) { throw "Expected gated Hub exit 10 outside the package, got $($hub.ExitCode)." }
+              } finally {
+                if (!$hub.HasExited) {
+                  $hub.Kill()
+                  $hub.WaitForExit()
+                }
+                $hub.Dispose()
+              }
+            } finally {
+              $event.Dispose()
+            }
+
             $packArgs = @(
               (Join-Path $source 'build.mjs')
-              '--publisher', 'CN=Xpotato MSIX CI Fixture'
+              '--publisher', $publisher
               '--hub', (Join-Path $root 'HubProbe.exe'), '--hub-sha256', $pins['HubProbe.exe']
               '--runner', (Join-Path $root 'RunnerProbe.exe'), '--runner-sha256', $pins['RunnerProbe.exe']
               '--out-dir', $root
@@ -87,10 +108,16 @@ jobs:
                   $stream.Dispose()
                 }
               }
-              Write-Host 'Unsigned MSIX contains both same-run probe binaries at the package root.'
+              Write-Host 'MSIX_UNSIGNED=PASS both same-run probe binaries verified at the package root'
             } finally {
               $archive.Dispose()
             }
+
+            & cl.exe /nologo /W4 /O2 /MT /EHsc /FoActivateHubProbe.obj /FeActivateHubProbe.exe (Join-Path $source 'activate.cpp') ole32.lib uuid.lib advapi32.lib
+            if ($LASTEXITCODE -ne 0) { throw 'MSIX activation helper compilation failed.' }
+            # Use the OS-native Appx and PKI modules in Windows PowerShell.
+            & powershell.exe -NoLogo -NoProfile -NonInteractive -File (Join-Path $source 'install-ci.ps1') -Publisher $publisher
+            if ($LASTEXITCODE -ne 0) { throw "Signed MSIX probe exited $LASTEXITCODE." }
           } finally {
             Set-Location -LiteralPath $runnerTemp
             $ownedRoot = Get-Item -LiteralPath $root
@@ -101,4 +128,5 @@ jobs:
             }
             Remove-Item -LiteralPath $ownedRoot.FullName -Recurse -Force -ErrorAction Stop
             if (Test-Path -LiteralPath $root) { throw "MSIX probe temporary root still exists: $root" }
+            Write-Host 'MSIX_TEMP_CLEANUP=PASS'
           }

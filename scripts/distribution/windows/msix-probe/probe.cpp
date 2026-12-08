@@ -3,7 +3,26 @@
 #include <appmodel.h>
 #include <string>
 
+#ifdef HUB_PROBE
+int wmain(int argc, wchar_t** argv) {
+    // CI holds this event until it can wait on the PID returned by activation.
+    if (argc != 1) {
+        if (argc != 2 || std::wstring(argv[1]).find(L"Local\\XpotatoMsixProbe-") != 0) {
+            return 15;
+        }
+        const HANDLE ready = OpenEventW(SYNCHRONIZE, FALSE, argv[1]);
+        if (!ready) {
+            return 15;
+        }
+        const DWORD wait = WaitForSingleObject(ready, 30000);
+        CloseHandle(ready);
+        if (wait != WAIT_OBJECT_0) {
+            return 15;
+        }
+    }
+#else
 int wmain() {
+#endif
     wchar_t fullName[PACKAGE_FULL_NAME_MAX_LENGTH + 1];
     UINT32 fullNameSize = ARRAYSIZE(fullName);
     if (GetCurrentPackageFullName(&fullNameSize, fullName) != ERROR_SUCCESS ||
@@ -42,6 +61,9 @@ int wmain() {
     const DWORD wait = WaitForSingleObject(process.hProcess, 15000);
     DWORD runnerExit = 0;
     const BOOL gotExit = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &runnerExit);
+    if (wait != WAIT_OBJECT_0 && TerminateProcess(process.hProcess, 14)) {
+        WaitForSingleObject(process.hProcess, 1000);
+    }
     CloseHandle(process.hProcess);
     if (!gotExit) {
         return 14;
