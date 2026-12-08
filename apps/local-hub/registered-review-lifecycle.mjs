@@ -5,7 +5,7 @@ import { createServer, loadLocalReviewOptions } from './server.mjs';
 /**
  * @typedef {object} HubStartupSettings
  * @property {import('./registered-review-listener.mjs').RegisteredListenerSettings | null} registration
- * @property {NonNullable<Parameters<typeof createServer>[1]> & Partial<Pick<Awaited<ReturnType<typeof loadLocalReviewOptions>>, 'openRegisteredQueue' | 'providerRegistration'>>} webOptions
+ * @property {NonNullable<Parameters<typeof createServer>[1]> & Partial<Pick<Awaited<ReturnType<typeof loadLocalReviewOptions>>, 'openRegisteredQueue' | 'providerRegistration'>> & {readBoundProviderObservations?: Parameters<typeof createRegisteredReviewListener>[1]['readBoundProviderObservations']}} webOptions
  */
 
 export function createInstalledHubStartup(signal, {

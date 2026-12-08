@@ -14,7 +14,9 @@ export function readRegisteredListenerSettings(env) {
 }
 
 /** @param {RegisteredListenerSettings} settings */
-export function createRegisteredReviewListener(dataPath, { reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner }, settings) {
+export function createRegisteredReviewListener(dataPath, {
+  reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner, readBoundProviderObservations,
+}, settings) {
   const { port, key, cert } = settings;
   if (!Number.isInteger(port) || (port !== 0 && (port < 1024 || port > 65535)) ||
       ![key, cert].every(path => /^[a-z]:[\\/][^:]+$/iu.test(path ?? '')) ||
@@ -71,18 +73,27 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
     });
     const readRegisteredProviderTarget = providerRegistration && (async () => {
       const enrollment = await readEnrollment();
-      if (enrollment?.registration !== 'active' || !providerRegistration.readSetupDeadline) return enrollment;
+      if (enrollment?.registration !== 'active' ||
+          (!providerRegistration.readSetupDeadline && !readBoundProviderObservations)) return enrollment;
       const provider = 'google-antigravity';
       const record = await readProviderLaunchRecord?.();
       if (!record) return readEnrollment();
-      const deadline = await providerRegistration.readSetupDeadline(provider, record).catch(() => undefined);
+      const deadline = await providerRegistration.readSetupDeadline?.(provider, record).catch(() => undefined);
+      let observations;
+      try {
+        observations = await readBoundProviderObservations?.(record, providerRegistration.protectedDirectory);
+      } catch {
+        // Unavailable observations leave the provider rows unverified.
+      }
       const current = await readProviderLaunchRecord();
       if (!current || !Object.keys(record).every(field => current[field] === record[field]) ||
           !['runnerId', 'endpointId', 'profileId'].every(field => current[field] === enrollment.target[field])) {
         return readEnrollment();
       }
-      return Number.isSafeInteger(deadline) && deadline > Date.now()
-        ? { ...enrollment, setupApprovedProvider: provider } : enrollment;
+      return {
+        ...enrollment, observations,
+        setupApprovedProvider: Number.isSafeInteger(deadline) && deadline > Date.now() ? provider : undefined,
+      };
     });
     const startCodexLogin = providerRegistration?.readLoginDeadline && (async () => {
       if (codexLogin) return codexLogin;

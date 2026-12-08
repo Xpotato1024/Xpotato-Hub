@@ -168,6 +168,16 @@ export async function startRegisteredProviderPreview({
     return Object.freeze({ address: Object.freeze(server.address()), stop,
       providerStateTarget: coordinator.providerStateTarget,
       readProviderObservations: coordinator.readProviderObservations,
+      // Installed Hub supplies its live, protected launch record. Keep the
+      // execution and grant binding internal to the existing preview reader.
+      async readBoundProviderObservations(record, protectedDirectory) {
+        if (!record || record.queuePath !== boundary.dbPath || record.ownerSid !== boundary.expectedOwnerSid ||
+            record.grantOwnerId !== boundary.grantOwnerId || protectedDirectory !== boundary.protectedDirectory ||
+            protectedDirectory !== identity.userDataDirectory ||
+            !['runnerId', 'endpointId', 'profileId', 'certificateFingerprint'].every(field =>
+              record[field] === identity[field])) return [];
+        return coordinator.readProviderObservations(coordinator.providerStateTarget);
+      },
     });
   } catch {
     await stop();

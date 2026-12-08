@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
+import fs from 'node:fs';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { Agent } from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import { Server } from 'node:net';
 import { isAbsolute, join, parse } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 import test from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
+import { createInstalledHubStartup } from '../local-hub/registered-review-lifecycle.mjs';
 import { createServer } from '../local-hub/server.mjs';
 import { NativeProbeCleanupError } from '../local-runner/provider-native-account-probes.mjs';
 import { PROVIDER_OBSERVATION_MAX_AGE_MS } from '../local-runner/provider-observations.mjs';
@@ -73,7 +76,7 @@ function memoryConnection(server) {
   return client;
 }
 
-async function fixture(t, disk = false) {
+async function fixture(t, disk = false, installed = false) {
   const client = certificate();
   const serverTls = certificate();
   const x509 = new X509Certificate(client.cert);
@@ -81,14 +84,16 @@ async function fixture(t, disk = false) {
   const validFrom = Date.parse(x509.validFrom);
   const validTo = Date.parse(x509.validTo);
   if (disk) assert.ok(isAbsolute(root));
-  const directory = disk ? mkdtempSync(join(realpathSync.native(root), 'registered-provider-')) : 'C:\\r1-fixture';
+  const applicationRoot = 'C:\\fixture-apps\\hub';
+  const directory = disk ? mkdtempSync(join(realpathSync.native(root), 'registered-provider-'))
+    : installed ? join(applicationRoot, 'provider-authority') : 'C:\\r1-fixture';
   const dbPath = join(directory, 'queue.sqlite');
   const executable = join(directory, 'codex.exe');
   const grantPath = join(directory, 'provider-setup-grants.json');
   const ownerId = 'fixture-owner';
   const execution = {
     executionIdentity: 'S-1-5-21-10-20-30-1000', profileId: 'fixture-profile',
-    installMode: 'user', userDataDirectory: join(directory, 'data'),
+    installMode: 'user', userDataDirectory: installed ? directory : join(directory, 'data'),
   };
   const identity = {
     ...execution, runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', certificateFingerprint: fingerprint,
@@ -119,7 +124,7 @@ async function fixture(t, disk = false) {
   const config = {
     enabled: true, origin: 'https://fixture.example.ts.net', owner: 'fixture@example.invalid', key: 's'.repeat(43), port: 0,
     expectedIdentity: identity, expectedExecution: execution, runnerTls, dbPath, protectedDirectory: directory,
-    applicationRoot: 'C:\\fixture-apps\\hub', expectedOwnerSid: execution.executionIdentity,
+    applicationRoot, expectedOwnerSid: execution.executionIdentity,
     grantOwnerId: ownerId, windowsDirectory: 'C:\\Windows', codexHome: join(directory, 'codex-home'),
     userProfile: join(directory, 'profile'), appData: join(directory, 'roaming'), localAppData: join(directory, 'local'),
     // Intentional fixture attestations. These paths and fake CLI carry no real OS trust.
@@ -130,11 +135,12 @@ async function fixture(t, disk = false) {
     },
     readApprovedExecutable({ provider }) {
       sideEffects.executableReads++;
-      return provider === release.provider ? executable : null;
+      if (provider === release.provider) return executable;
+      return installed ? join(directory, provider === 'anthropic' ? 'claude.exe' : 'agy.exe') : null;
     },
     verifyExistingExecutable(input) {
       state.afterExecutableVerification?.();
-      return !state.cliUnverified && input.executablePath === executable && input.release === release;
+      return !state.cliUnverified && (installed || (input.executablePath === executable && input.release === release));
     },
   };
   const approval = (operation, { provider, version, digest } = release) => ({
@@ -181,6 +187,20 @@ async function fixture(t, disk = false) {
     },
     spawnImpl(path, args, options) {
       sideEffects.probes++;
+      if (installed && path !== executable) {
+        const claude = path === join(directory, 'claude.exe');
+        assert.equal(path, join(directory, claude ? 'claude.exe' : 'agy.exe'));
+        assert.deepEqual(args, claude ? ['auth', 'status'] : ['usage', '--json']);
+        assert.equal(options.shell, false);
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+        queueMicrotask(() => {
+          if (claude) child.stdout.end(JSON.stringify({ loggedIn: true, authMethod: state.claudeAuth ?? 'claude.ai',
+            apiProvider: 'firstParty', subscriptionType: 'pro', email: 'fixture-private@example.invalid' }));
+          else child.stderr.end('Authentication required\n');
+          child.emit('close', claude ? 0 : 1, null);
+        });
+        return child;
+      }
       assert.equal(path, executable);
       assert.deepEqual(args, ['login', 'status']);
       assert.equal(options.shell, false);
@@ -215,8 +235,8 @@ async function fixture(t, disk = false) {
       };
     },
     grantLookup: ({ verifyOwnerDirectory }) => scope => {
-      const approved = state.approveOtherProvider && scope.provider === 'anthropic'
-        ? PROVIDER_RELEASE_CATALOG.find(entry => entry.provider === 'anthropic') : release;
+      const approved = installed || (state.approveOtherProvider && scope.provider === 'anthropic')
+        ? PROVIDER_RELEASE_CATALOG.find(entry => entry.provider === scope.provider) : release;
       return verifyOwnerDirectory(directory) ? approval(scope.operation, approved) : null;
     },
     inspectPath: (_path, _kind, { optional } = {}) => optional ? null
@@ -572,6 +592,113 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
   await assertManagement(unknown, 5, unknown, 1);
   assert.equal((await recheck()).body.state, 'setup-denied');
   assert.equal(sideEffects.probes, 5);
+});
+
+test('installed Hub startup reads bound Antigravity and Claude observations through ordinary Management', {
+  skip: !fixtureSupported, timeout: 15_000,
+}, async t => {
+  const { config, options, approve, state, sideEffects, hub } = await fixture(t, false, true);
+  approve();
+  const { runnerId, endpointId, profileId, certificateFingerprint } = config.expectedIdentity;
+  const target = { runnerId, endpointId, profileId };
+  hub.bindWindowsProviderTarget(runnerId, certificateFingerprint, endpointId, profileId);
+  const { preview, send } = await start(t, config, options);
+  const launch = { schemaVersion: 1, ...target, certificateFingerprint, queuePath: config.dbPath,
+    queueId: hub.correctionQueueId(), ownerSid: config.expectedOwnerSid, grantOwnerId: config.grantOwnerId };
+  let record = launch;
+  let afterObservationRead;
+  const key = join(config.protectedDirectory, 'fixture.key');
+  const cert = join(config.protectedDirectory, 'fixture.crt');
+  const readFileSync = fs.readFileSync;
+  const files = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === key) return config.runnerTls.key;
+    if (path === cert) return config.runnerTls.cert;
+    return readFileSync(path, ...args);
+  });
+  syncBuiltinESMExports();
+  const startup = createInstalledHubStartup(new AbortController().signal);
+  t.after(() => startup.stop());
+  let server;
+  try {
+    ({ server } = await startup.start({ port: 0 }, {
+      registration: { port: 0, key, cert },
+      webOptions: {
+        openRegisteredQueue: () => ({ ...hub, close() {} }), // fixture owns the queue
+        reviewIntake: { checkReviewBridge() {}, startRegisteredReconciliation() {} },
+        providerRegistration: {
+          runner: runnerId, fingerprint: certificateFingerprint, protectedDirectory: config.protectedDirectory,
+          readSelector: async () => target,
+          readLaunchRecord: async () => record,
+        },
+        async readBoundProviderObservations(...args) {
+          const observations = await preview.readBoundProviderObservations(...args);
+          afterObservationRead?.(observations);
+          return observations;
+        },
+      },
+    }));
+  } finally {
+    files.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const row = (name, cells) => `<th scope="row">${name}</th>${cells.map(cell => `<td>${cell}</td>`).join('')}`;
+  const unknown = ['未確認', '未確認'];
+  async function expectRows(google, claude, codex = unknown) {
+    const before = { ...sideEffects };
+    const { status, text, headers } = await httpResponse(server.address().port, server, '/management');
+    assert.equal(status, 200);
+    assert.equal(headers['cache-control'], 'no-store');
+    assert.ok(text.includes(row('Google Antigravity CLI', google)));
+    assert.ok(text.includes(row('Claude Code', claude)));
+    assert.ok(text.includes(row('Codex', codex)));
+    assert.deepEqual(sideEffects, before);
+    for (const privateValue of [certificateFingerprint, config.expectedOwnerSid, config.key, config.dbPath,
+      'fixture-private@example.invalid', 'Authentication required', 'Logged in using ChatGPT']) {
+      assert.ok(!text.includes(privateValue));
+    }
+  }
+
+  await expectRows(unknown, unknown);
+  const session = await send('/api/session', { key: config.key });
+  assert.equal(session.status, 200);
+  const recheck = async provider => (await send(`/api/provider-setup/${provider}/recheck`, undefined, session.cookie)).body.state;
+  state.time = options.clock();
+  assert.equal(await recheck('google-antigravity'), 'auth-required');
+  assert.equal(await recheck('anthropic'), 'account-verified');
+  assert.equal(await recheck('codex'), 'account-verified');
+  const needsLogin = ['導入済み', '必要'];
+  const verified = ['導入済み', '不要'];
+  const unknownLogin = ['導入済み', '未確認'];
+  await expectRows(needsLogin, verified, verified);
+
+  record = null;
+  await expectRows(unknown, unknown);
+  for (const mismatch of [{ profileId: 'another-profile' }, { queueId: 'another-queue' },
+    { certificateFingerprint: 'AA:'.repeat(31) + 'AA' },
+    { queuePath: join(config.protectedDirectory, 'another.sqlite') }, { grantOwnerId: 'another-owner' }]) {
+    record = { ...launch, ...mismatch };
+    await expectRows(unknown, unknown);
+  }
+  record = launch;
+  state.revokedOtherGrant = 'provider-account-consent';
+  await expectRows(unknownLogin, unknownLogin, verified);
+  state.revokedOtherGrant = 'provider-setup';
+  await expectRows(unknown, unknown, verified);
+  state.revokedOtherGrant = undefined;
+  state.claudeAuth = 'api_key';
+  assert.equal(await recheck('anthropic'), 'account-denied');
+  await expectRows(needsLogin, unknownLogin, verified);
+  state.time += PROVIDER_OBSERVATION_MAX_AGE_MS;
+  await expectRows(unknown, unknown);
+  assert.equal(await recheck('anthropic'), 'account-denied');
+  afterObservationRead = observations => {
+    assert.equal(observations.find(({ provider }) => provider === 'anthropic')?.account, 'auth-rejected');
+    hub.revoke(runnerId);
+  };
+  const revoked = await httpResponse(server.address().port, server, '/management');
+  assert.match(revoked.text, /class="management-registration">失効</u);
+  assert.doesNotMatch(revoked.text, /導入済み|<td>(必要|不要)<\/td>/u);
+  assert.deepEqual(sideEffects.probes, 5);
 });
 
 test('registered preview smoke-checks real disk readers', {

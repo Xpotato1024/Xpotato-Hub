@@ -39,14 +39,17 @@ function enrolledProviderTargets(targets) {
 async function readProviderResults(target, read) {
   if (typeof read !== 'function') return [];
   try {
-    const results = await read(Object.freeze({ ...target }));
-    if (!Array.isArray(results)) return [];
-    return results.filter(result => result && Object.hasOwn(result, 'provider') && providerIds.includes(result.provider) &&
-      Object.keys(target).every(key => Object.hasOwn(result, key) && result[key] === target[key]),
-    ).map(({ provider, installation, account }) => ({ provider, installation, account }));
+    return projectProviderResults(target, await read(Object.freeze({ ...target })));
   } catch {
     return [];
   }
+}
+
+function projectProviderResults(target, results) {
+  if (!Array.isArray(results)) return [];
+  return results.filter(result => result && Object.hasOwn(result, 'provider') && providerIds.includes(result.provider) &&
+    Object.keys(target).every(key => Object.hasOwn(result, key) && result[key] === target[key]),
+  ).map(({ provider, installation, account }) => ({ provider, installation, account }));
 }
 
 async function readRegisteredProviderGroups(read) {
@@ -55,7 +58,8 @@ async function readRegisteredProviderGroups(read) {
     const enrollment = await read();
     if (!['active', 'revoked', 'expired'].includes(enrollment?.registration)) return [];
     const targets = enrolledProviderTargets([enrollment.target]);
-    return targets.map(target => ({ target, registration: enrollment.registration, results: [],
+    return targets.map(target => ({ target, registration: enrollment.registration,
+      results: enrollment.registration === 'active' ? projectProviderResults(target, enrollment.observations) : [],
       setupApprovedProvider: enrollment.setupApprovedProvider }));
   } catch {
     return [];
