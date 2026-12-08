@@ -8,6 +8,8 @@ import { browserAssets } from '../../project-overview/browser-assets.mjs';
 
 export const hubAssets = [
   'apps/local-hub/server.mjs',
+  'apps/local-hub/provider-launch-record.mjs',
+  'apps/local-hub/provider-codex-login.mjs',
   'apps/local-hub/correction-revision.mjs',
   'apps/local-hub/intake-cli.mjs',
   'apps/local-hub/intake-core.mjs',
@@ -20,6 +22,12 @@ export const hubAssets = [
   'apps/local-hub/schedule-management.mjs',
   'apps/local-hub/device-profiles.mjs',
   'apps/local-runner/protocol.mjs',
+  'apps/local-runner/codex-app-server.mjs',
+  'apps/local-runner/codex-device-login.mjs',
+  'apps/local-runner/provider-codex-login-contract.mjs',
+  'apps/local-runner/provider-release-catalog.mjs',
+  'apps/local-runner/provider-setup-grants.mjs',
+  'apps/local-runner/workspace-paths.mjs',
   'apps/local-runner/provider-owner-binding-windows.mjs',
   'apps/local-runner/provider-owner-binding.mjs',
   'apps/local-runner/provider-grant-directory-policy.mjs',
@@ -50,6 +58,7 @@ export const hubAssets = [
   'project-overview/browser-assets.mjs',
   ...Array.from(browserAssets.values(), ([filename]) => 'project-overview/' + filename),
   'project-overview/ui/provider-onboarding-status.mjs',
+  'project-overview/ui/codex-login.mjs',
   // Local review request handler and its optional GitHub adapter.
   'project-overview/server.mjs',
   'project-overview/github-canary.mjs',

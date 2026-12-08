@@ -3,6 +3,7 @@ import { createServer, request } from 'node:https';
 import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE } from './git-contract.mjs';
+import { codexLoginAction } from './provider-codex-login-contract.mjs';
 
 async function readJson(stream, limit) {
   const chunks = [];
@@ -25,20 +26,31 @@ function getIdentity(socket) {
   return { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
 }
 
-async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProviderRegistration, correctionOnly }) {
+async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProviderRegistration, correctionOnly,
+  syntheticCodexLoginTarget, codexLogin }) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
   const providerStatus = action === 'provider-registration-status';
-  if (!providerStatus && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
+  const codexLoginClaim = action === 'codex-login-claim';
+  const login = action === codexLoginAction;
+  if (!providerStatus && !codexLoginClaim && !login && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
   const loopback = req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
   if (providerStatus && (!loopback || typeof checkProviderRegistration !== 'function')) fail(404, 'Runner route not found');
+  if (codexLoginClaim && (!loopback || !syntheticCodexLoginTarget)) fail(404, 'Runner route not found');
+  if (login && (!loopback || typeof codexLogin !== 'function')) fail(404, 'Runner route not found');
   const identity = getIdentity(req.socket);
   const correctionEnabled = loopback && typeof checkCorrection === 'function';
   const bridgeEnabled = loopback && typeof checkReviewBridge === 'function';
   if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
+  if (login) return codexLogin(identity, await readJson(req, 512));
   if (providerStatus) {
     fields(await readJson(req, MAX_BODY), []);
     return { registered: (await checkProviderRegistration(identity)) === true };
+  }
+  if (codexLoginClaim) {
+    fields(await readJson(req, MAX_BODY), []);
+    if (!hub.claimCodexLoginIntent(identity, syntheticCodexLoginTarget)) fail(403, 'Codex login intent unavailable');
+    return { authorized: true };
   }
   if (action !== 'join') {
     const enrollment = hub.status(identity);
@@ -119,7 +131,7 @@ export function httpsEndpoint(value) {
   return url;
 }
 
-export function runnerRequest(config, action, body = {}, agent = false) {
+export function runnerRequest(config, action, body = {}, agent = false, signal) {
   if (!config.ca) fail(400, 'A pinned CA or server certificate is required');
   const endpoint = httpsEndpoint(config.url);
   const payload = Buffer.from(JSON.stringify(body));
@@ -128,7 +140,7 @@ export function runnerRequest(config, action, body = {}, agent = false) {
       method: 'POST', agent, minVersion: 'TLSv1.3', rejectUnauthorized: true,
       ca: config.ca, cert: config.cert, key: config.key,
       headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length },
-      signal: AbortSignal.timeout(20000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
     }, async (res) => {
       try {
         const limit = action === 'claim' && body.reviewProfile === REVIEW_PROFILE ? MAX_TEXT_BYTES * 2 + 4096 : 4096;

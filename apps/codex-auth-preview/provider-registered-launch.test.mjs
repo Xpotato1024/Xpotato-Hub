@@ -17,6 +17,7 @@ import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catal
 import { openHub } from '../local-runner/storage.mjs';
 import { createRunnerServer, runnerRequest } from '../local-runner/transport.mjs';
 import { startRegisteredProviderPreview } from './provider-registered-launch.mjs';
+import { authPreview } from './server.mjs';
 
 const openssl = process.env.HUB_PILOT_OPENSSL ?? 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe';
 const fixtureSupported = process.platform === 'win32' && process.arch === 'x64' &&
@@ -262,6 +263,92 @@ async function post(port, socketServer, config, path, body, cookie, headers) {
   return { status: response.status, body: response.text ? JSON.parse(response.text) : undefined,
     cookie: response.headers['set-cookie']?.[0].split(';')[0] };
 }
+
+test('verified owner issues one local Codex login authorization for the pinned Runner and profile', {
+  skip: !fixtureSupported, timeout: 15_000,
+}, async t => {
+  const tls = certificate();
+  const client = certificate();
+  const replacement = certificate();
+  let now = Date.now();
+  const hub = openHub(':memory:', () => now);
+  t.after(() => hub.close());
+  const enroll = (runner, credentials, approve) => {
+    const cert = new X509Certificate(credentials.cert);
+    const identity = { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
+    hub.join(identity, hub.invite(runner).token);
+    if (approve) hub.approve(runner, identity.fingerprint);
+    return identity.fingerprint;
+  };
+  const target = { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile',
+    certificateFingerprint: enroll('fixture-runner', client, false) };
+  const runner = (options, remoteAddress = '127.0.0.1') => {
+    const server = createRunnerServer(hub, tls, options);
+    // Duplex sockets have no native address for TLS to report.
+    server.prependListener('secureConnection', socket => Object.defineProperties(socket, {
+      localAddress: { value: '127.0.0.1' }, remoteAddress: { value: remoteAddress },
+    }));
+    const agent = new Agent({ maxCachedSessions: 0 });
+    agent.createConnection = args => tlsConnect({ ...args, socket: memoryConnection(server) });
+    t.after(async () => {
+      agent.destroy();
+      await new Promise(resolve => server.close(resolve));
+    });
+    return (action, credentials = client, body = {}) => runnerRequest({ ...credentials, ca: tls.cert,
+      url: 'https://127.0.0.1:4187' }, action, body, agent);
+  };
+  const claimAction = 'codex-login-claim';
+  const call = runner({ correctionOnly: true, syntheticCodexLoginTarget: target });
+  const claim = () => call(claimAction);
+  const denied = promise => assert.rejects(promise, { status: 403 });
+  const path = '/api/codex-login-intent';
+  const config = { origin: 'https://fixture.example.ts.net', owner: 'fixture@example.invalid', key: 's'.repeat(43),
+    target: target.runnerId, spawnChild: t.mock.fn(() => { throw new Error('Unexpected provider launch'); }) };
+  const preview = authPreview({ ...config,
+    issueSyntheticCodexLoginIntent: deadline => hub.issueCodexLoginIntent(target, deadline) });
+  const defaultPreview = authPreview(config);
+  t.after(() => Promise.all([preview.stop(), defaultPreview.stop()]));
+  const send = (route, body, cookie, headers) => post(4186, preview.server, config, route, body, cookie, headers);
+
+  assert.equal((await post(4186, defaultPreview.server, config, path)).status, 404);
+  await assert.rejects(runner({ correctionOnly: true })(claimAction), { status: 404 });
+  assert.equal((await send(path)).status, 401);
+  const { status, cookie } = await send('/api/session', { key: config.key });
+  assert.equal(status, 200);
+  assert.ok(cookie);
+  const issue = async () => (await send(path, undefined, cookie)).status;
+  assert.equal((await send(path, undefined, cookie, { 'Tailscale-User-Login': 'other@example.invalid' })).status, 403);
+  assert.equal((await send(path, undefined, cookie, { Origin: 'https://other.example.invalid' })).status, 403);
+  assert.equal((await send(path, { profileId: target.profileId }, cookie)).status, 400);
+  assert.equal(await issue(), 409); // Pending enrollment.
+  hub.approve(target.runnerId, target.certificateFingerprint);
+  assert.equal(await issue(), 409); // No profile binding yet.
+  hub.bindWindowsProviderTarget(target.runnerId, target.certificateFingerprint, target.endpointId, target.profileId);
+  await denied(claim()); // No intent yet.
+  assert.deepEqual(await send(path, undefined, cookie), { status: 202, body: { accepted: true }, cookie: undefined });
+  assert.equal(await issue(), 409); // A duplicate POST does not extend the window.
+  await assert.rejects(runner({ syntheticCodexLoginTarget: target }, '192.0.2.1')(claimAction), { status: 404 });
+  await assert.rejects(call(claimAction, {}), { status: 401 });
+  await denied(call(claimAction, replacement)); // Same subject, different certificate.
+  enroll('other-runner', replacement, true);
+  await denied(call(claimAction, replacement)); // Another active registration.
+  await denied(runner({ correctionOnly: true, syntheticCodexLoginTarget: { ...target, profileId: 'replacement-profile' } })(claimAction));
+  await assert.rejects(call(claimAction, client, { profileId: target.profileId }), { status: 400 });
+  await denied(call('claim')); // The auth operation grants no generic work.
+  const results = await Promise.allSettled([claim(), claim()]);
+  assert.deepEqual(results.filter(result => result.status === 'fulfilled').map(result => result.value), [{ authorized: true }]);
+  assert.deepEqual(results.filter(result => result.status === 'rejected').map(result => result.reason.status), [403]);
+  await denied(claim());
+
+  assert.equal(await issue(), 202);
+  now += 60_000;
+  await denied(claim());
+  assert.equal(await issue(), 202);
+  hub.revoke(target.runnerId);
+  await denied(claim());
+  assert.equal(await issue(), 409);
+  assert.equal(config.spawnChild.mock.callCount(), 0);
+});
 
 async function start(t, config, options, stopError) {
   let server;

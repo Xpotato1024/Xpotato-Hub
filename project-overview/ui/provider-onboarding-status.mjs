@@ -31,7 +31,23 @@ export function providerOnboardingRows(results = []) {
   });
 }
 
-export function renderProviderOnboarding(targets) {
+// Called with IDs validated by the Hub.
+export function renderCodexLoginForm(target, { authenticatedIngress = false } = {}) {
+  return `<div id="management-codex-login" data-runner-id="${target.runnerId}" data-endpoint-id="${target.endpointId}" data-profile-id="${target.profileId}">
+  ${authenticatedIngress ? '' : `<form id="management-codex-owner">
+    <label>所有者キー <input type="password" required pattern="[a-f0-9]{64}" maxlength="64" autocomplete="off"></label>
+    <button type="submit">所有者を確認</button>
+  </form>`}
+  <form id="management-codex-start" hidden>
+    <button type="submit" disabled>この Runner で Codex にログイン</button>
+  </form>
+  <p role="status"></p>
+  <p hidden><a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">Codex の公式確認ページ</a>
+    コード <code></code></p>
+</div>`;
+}
+
+export function renderProviderOnboarding(targets, codexLoginTarget) {
   const groups = targets.length ? targets : [{ results: [] }];
   return groups.map(({ target, registration, results }) => {
     // Hub が登録 ID の文字種を検証してから呼び出す。
@@ -47,6 +63,9 @@ export function renderProviderOnboarding(targets) {
     }
     const rows = providerOnboardingRows(results).map(({ name, installation, officialLogin }) =>
       `<tr><th scope="row">${name}</th><td>${installation}</td><td>${officialLogin}</td></tr>`).join('');
-    return `${heading}<table><thead><tr><th scope="col">プロバイダー</th><th scope="col">CLI の導入</th><th scope="col">公式ログイン</th></tr></thead><tbody>${rows}</tbody></table>`;
+    const login = target && registration === 'active' && codexLoginTarget && ['runnerId', 'endpointId', 'profileId'].every(
+      field => target[field] === codexLoginTarget[field],
+    ) ? renderCodexLoginForm(target) : '';
+    return `${heading}<table><thead><tr><th scope="col">プロバイダー</th><th scope="col">CLI の導入</th><th scope="col">公式ログイン</th></tr></thead><tbody>${rows}</tbody></table>${login}`;
   }).join('');
 }

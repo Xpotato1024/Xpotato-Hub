@@ -8,6 +8,8 @@ export const runnerAssets = [
   'cli.mjs', 'runner.mjs', 'transport.mjs', 'sqlite.mjs', 'protocol.mjs',
   'watch.mjs', 'document-review.mjs', 'git-preflight.mjs', 'git-contract.mjs',
   'workspace-inventory.mjs', 'workspace-paths.mjs', 'workspace-allocation.mjs', 'registered-correction.mjs',
+  'codex-app-server.mjs', 'codex-device-login.mjs', 'provider-codex-login.mjs',
+  'provider-codex-login-contract.mjs', 'provider-release-catalog.mjs', 'provider-windows-execution.mjs',
 ].map(name => 'local-runner/' + name).concat('local-hub/supervised-correction.mjs');
 
 export const runnerSource = new URL('../../../apps/', import.meta.url);

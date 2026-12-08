@@ -4,19 +4,25 @@ import { X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
 import { Agent } from 'node:https';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { basename, delimiter, resolve, win32 } from 'node:path';
-import { Duplex } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import test from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
 import { runInNewContext } from 'node:vm';
 import { createServer, loadLocalReviewOptions } from '../apps/local-hub/server.mjs';
+import { readProviderLaunchRecord } from '../apps/local-hub/provider-launch-record.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 import { runnerRequest } from '../apps/local-runner/transport.mjs';
+import { normalizeWindowsFileAccessMask } from '../apps/local-runner/windows-file-access-mask.mjs';
 import { CORRECTION_PROFILE } from '../apps/local-runner/git-contract.mjs';
+import { createCodexLoginPoll, prepareCodexLogin } from '../apps/local-runner/provider-codex-login.mjs';
+import { codexLoginAction } from '../apps/local-runner/provider-codex-login-contract.mjs';
+import { PROVIDER_RELEASE_CATALOG } from '../apps/local-runner/provider-release-catalog.mjs';
 import { hubAssets } from '../scripts/distribution/build.mjs';
 import { certificate, fixtureEnvironment } from '../scripts/distribution/runner/runner-fixture.mjs';
 
@@ -28,15 +34,46 @@ const sid = 'S-1-5-21-10-20-30-1000';
 const system = 'S-1-5-18';
 const selector = { schemaVersion: 1, runnerId: 'fixture-runner', endpointId: 'fixture-device', profileId: 'fixture-profile' };
 const providerStatus = 'provider-registration-status';
+const fixtureQueuePath = win32.join(localAppData, 'Xpotato', 'data', 'runner.sqlite');
+const fixtureQueueId = '10000000-0000-4000-8000-000000000001';
+
+function launchRecord(fingerprint, queueId = fixtureQueueId) {
+  return { ...selector, ownerSid: sid, certificateFingerprint: fingerprint,
+    queuePath: fixtureQueuePath, queueId, grantOwnerId: 'fixture-owner' };
+}
+
+function connectStreams(server, properties = {}) {
+  const side = () => new Duplex({
+    read() {},
+    write(chunk, _encoding, callback) { this.peer.push(chunk); callback(); },
+    final(callback) { this.peer.push(null); callback(); },
+    destroy(error, callback) { this.peer?.push(null); callback(error); },
+  });
+  const client = side();
+  const peer = Object.assign(side(), properties);
+  client.peer = peer;
+  peer.peer = client;
+  server.emit('connection', peer);
+  return client;
+}
 
 function selectorSnapshot(paths, binding, scenario) {
   return Buffer.from(JSON.stringify({ fixedLocalVolume: true, entries: paths.map((path, index) => {
     const isLeaf = index === paths.length - 1;
     const owned = index >= paths.length - 2;
-    const ownerSid = owned && scenario !== 'wrong SID' ? sid : system;
+    let ownerSid = owned && scenario !== 'wrong SID' ? sid : system;
+    const aces = [{ type: 'allow', sid: ownerSid, mask: 0x001f01ff, flags: 0 }];
+    // Reproduce the access masks and inheritance scope observed on the hosted drive root.
+    if (index === 0 && scenario === 'untrusted volume owner') ownerSid = 'S-1-5-21-10-20-30-1001';
+    if (index === 0 && scenario === 'untrusted volume add-subdirectory') {
+      aces.push({ type: 'allow', sid: 'S-1-5-32-545', mask: 0x04, flags: 0 });
+    }
+    if (index === 0 && scenario === 'untrusted volume inheritable write') {
+      aces.push({ type: 'allow', sid: 'S-1-5-32-545', mask: normalizeWindowsFileAccessMask(0xe0010000), flags: 0x0b });
+    }
     return { path, kind: isLeaf ? 'file' : 'directory', ownerSid, reparsePoint: false,
       daclProtected: owned && scenario !== 'unprotected binding', daclCanonical: true,
-      aces: [{ type: 'allow', sid: ownerSid, mask: 0x001f01ff, flags: 0 }],
+      aces,
       ...(isLeaf && { payload: Buffer.from(JSON.stringify(binding)).toString('base64') }) };
   }) }));
 }
@@ -135,6 +172,32 @@ test('validated review settings are reported separately from provider verificati
   } }, { run: async () => Buffer.from(`${sid}\r\n${localAppData}\r\n`) }), /Expected a local review repository/u);
 });
 
+test('the protected launch reader accepts only a current, protected synthetic record', async () => {
+  const fingerprint = Array(32).fill('AB').join(':');
+  const expected = launchRecord(fingerprint);
+  const context = { applicationRoot, expectedOwnerSid: sid, binding: selector, fingerprint, queuePath: fixtureQueuePath };
+  for (const [scenario, record, accepted] of [
+    ['protected launch record', expected, true],
+    ['unavailable', null, false],
+    ['stale selector', { ...expected, profileId: 'previous-profile' }, false],
+    ['stale queue path', { ...expected, queuePath: win32.join(applicationRoot, 'previous.sqlite') }, false],
+    ['unprotected binding', expected, false],
+    ['untrusted volume inheritable write', expected, false],
+  ]) {
+    const requests = [];
+    const actual = await readProviderLaunchRecord(context, {
+      async run(_executable, _args, input) {
+        const [owner, ...paths] = Buffer.from(input.trim(), 'base64').toString('utf8').split('\n');
+        requests.push([owner, paths.at(-1)]);
+        return record ? selectorSnapshot(paths, record, scenario) : null;
+      },
+    });
+    assert.deepEqual(requests, [[sid, win32.join(applicationRoot, 'provider-authority', 'provider-launch.json')]], scenario);
+    assert.deepEqual(actual, accepted ? expected : null, scenario);
+    if (accepted) assert.ok(Object.isFrozen(actual));
+  }
+});
+
 test('stock Windows shortcut reaches the protected selector check through the SEA launcher', { timeout: 5000 }, async t => {
   const [installer, launcher] = await Promise.all([
     readFile(new URL('../scripts/distribution/windows/hub.iss', import.meta.url), 'utf8'),
@@ -148,8 +211,10 @@ test('stock Windows shortcut reaches the protected selector check through the SE
   const dataPath = tasks.replace('{localappdata}', localAppData);
   const leaf = win32.join(applicationRoot, 'provider-owner-binding.json');
   const assetNames = hubAssets.filter(name => name.includes('/provider-owner-binding') || name.includes('/provider-grant-directory') ||
+    name === 'apps/local-hub/provider-launch-record.mjs' ||
     name === 'apps/local-runner/windows-file-access-mask.mjs');
   assert.deepEqual(assetNames.sort(), [
+    'apps/local-hub/provider-launch-record.mjs',
     'apps/local-runner/provider-grant-directory-policy.mjs',
     'apps/local-runner/provider-grant-directory-reader.mjs',
     'apps/local-runner/provider-owner-binding-windows.mjs',
@@ -165,6 +230,9 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     ['registered bridge', 'selector-validated', 2],
     ['other profile', 'unverified', 1],
     ['wrong SID', 'unverified', 2],
+    ['untrusted volume owner', 'unverified', 2],
+    ['untrusted volume add-subdirectory', 'unverified', 2],
+    ['untrusted volume inheritable write', 'unverified', 2],
     ['missing binding', 'unverified', 2],
     ['unprotected binding', 'unverified', 2],
     ['unavailable profile', 'unverified', 1],
@@ -204,6 +272,7 @@ test('stock Windows shortcut reaches the protected selector check through the SE
         if (entry === './registered-review-listener.mjs') return { createRegisteredReviewListener(path, options) {
           assert.equal(path, dataPath);
           assert.equal(options.providerRegistration.runner, selector.runnerId);
+          assert.equal(typeof options.providerRegistration.readLaunchRecord, 'function');
           const bridge = new EventEmitter();
           bridge.listen = address => {
             assert.deepEqual({ ...address }, { host: '127.0.0.1', port: 4319 });
@@ -283,8 +352,11 @@ test('the existing registered review listener serves redacted provider status to
     const env = process.env;
     const tlsKey = 'C:\\Fixture\\tls.key';
     const tlsCert = 'C:\\Fixture\\tls.crt';
+    const ownerKey = 'c'.repeat(64);
     process.env = { ...registeredReviewEnv(fingerprint), HUB_REVIEW_REGISTERED_PORT: '0',
-      HUB_REVIEW_REGISTERED_TLS_KEY: tlsKey, HUB_REVIEW_REGISTERED_TLS_CERT: tlsCert };
+      HUB_REVIEW_REGISTERED_TLS_KEY: tlsKey, HUB_REVIEW_REGISTERED_TLS_CERT: tlsCert,
+      HUB_CODEX_LOGIN_OWNER_KEY: ownerKey };
+    if (process.platform === 'win32') process.env.HUB_REVIEW_REGISTERED_QUEUE_DB = fixtureQueuePath;
     t.after(() => { process.env = env; });
 
     let now = Date.now();
@@ -298,18 +370,43 @@ test('the existing registered review listener serves redacted provider status to
     });
     let currentSelector = selector;
     let duringSelectorRead;
+    let currentLaunch = launchRecord(fingerprint, queue.correctionQueueId());
+    const readLaunchRecord = t.mock.fn(() => currentLaunch);
     const dataPath = win32.join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json');
+    const protectedDirectory = win32.join(applicationRoot, 'provider-authority');
+    const { provider, version, digest } = PROVIDER_RELEASE_CATALOG.find(release => release.provider === 'codex');
+    const target = { runnerId: selector.runnerId, endpointId: selector.endpointId, profileId: selector.profileId };
+    let accountConsent = true;
+    let grantDeadline = Date.now() + 120_000;
     const options = await loadLocalReviewOptions({ requireRegistered: true,
       installedLaunch: { executable: win32.join(applicationRoot, 'xpotato-hub.exe'), dataPath },
     }, { async run(_executable, _args, input) {
       if (!input) return Buffer.from(`${sid}\r\n${localAppData}\r\n`);
       const [expectedSid, ...paths] = Buffer.from(input.trim(), 'base64').toString().split('\n');
       assert.equal(expectedSid, sid);
+      if (paths.at(-1) === win32.join(applicationRoot, 'provider-authority', 'provider-launch.json')) {
+        const record = readLaunchRecord();
+        return record && selectorSnapshot(paths, record);
+      }
+      if (paths.at(-1) === win32.join(protectedDirectory, 'provider-setup-grants.json')) {
+        const grants = ['provider-setup', 'provider-account-consent'].map(operation => ({
+          scope: { ...target, executionIdentity: sid, certificateFingerprint: fingerprint, provider, version, digest,
+            installMode: 'user', userDataDirectory: protectedDirectory, operation },
+          grantedBy: currentLaunch.grantOwnerId, expiresAtMs: grantDeadline,
+          state: operation === 'provider-setup' || accountConsent ? 'active' : 'revoked',
+        }));
+        return selectorSnapshot(paths, { schemaVersion: 1, grants });
+      }
       assert.equal(paths.at(-1), win32.join(applicationRoot, 'provider-owner-binding.json'));
       await duringSelectorRead?.();
       return selectorSnapshot(paths, currentSelector);
     } });
     assert.equal(typeof options.openRegisteredQueue, 'function');
+    // The loader validates queue settings using host path conventions.
+    if (process.platform !== 'win32') {
+      options.providerRegistration.readLaunchRecord = readLaunchRecord;
+      options.providerRegistration.readLoginDeadline = () => accountConsent ? grantDeadline : undefined;
+    }
     const readFileSync = fs.readFileSync;
     let queueOpens = 0;
     const mockRead = t.mock.method(fs, 'readFileSync', (path, ...args) => {
@@ -321,7 +418,9 @@ test('the existing registered review listener serves redacted provider status to
     try {
       // Only fixture inputs differ from the launcher: TLS material and backing
       // storage are in memory. The server checks the presented TLS identity.
-      bridge = createRegisteredReviewListener(dataPath, { ...options, openRegisteredQueue() { queueOpens++; return queue; } });
+      bridge = createRegisteredReviewListener(dataPath, {
+        ...options, verifyCodexOwner: undefined, openRegisteredQueue() { queueOpens++; return queue; },
+      });
     } finally {
       mockRead.mock.restore();
       syncBuiltinESMExports();
@@ -380,6 +479,14 @@ test('the existing registered review listener serves redacted provider status to
     queue.bindWindowsProviderTarget(selector.runnerId, fingerprint, selector.endpointId, selector.profileId);
     assert.deepEqual(await send(providerStatus), { registered: true });
     await expectManagementTarget('active');
+    assert.equal(readLaunchRecord.mock.callCount(), 0);
+    const validLaunch = currentLaunch;
+    assert.deepEqual(await bridge.readProviderLaunchRecord(), validLaunch);
+    currentLaunch = { ...validLaunch, queueId: fixtureQueueId };
+    assert.equal(await bridge.readProviderLaunchRecord(), null);
+    currentLaunch = null;
+    assert.equal(await bridge.readProviderLaunchRecord(), null);
+    currentLaunch = validLaunch;
     assert.deepEqual(await send('status'), active);
     await assert.rejects(send('claim'), { status: 403 });
     assert.equal(await send('claim', { correctionProfile: CORRECTION_PROFILE }), null);
@@ -391,6 +498,146 @@ test('the existing registered review listener serves redacted provider status to
     queue.approve(otherRunner, otherFingerprint);
     assert.equal((await send('status', {}, another)).state, 'active');
     await assert.rejects(send(providerStatus, {}, another), { status: 403 });
+    await t.test('ordinary Management and registered mTLS complete a one-use App Server challenge', async t => {
+      await assert.rejects(send(codexLoginAction, { state: 'probe' }), { status: 404 });
+      const codexLogin = await bridge.startCodexLogin();
+      assert.ok(codexLogin);
+      const server = createServer(dataPath, { ...options, readRegisteredProviderTarget: bridge.readRegisteredProviderTarget, codexLogin });
+      const agent = new HttpAgent();
+      t.after(() => agent.destroy());
+      agent.createConnection = () => connectStreams(server, { localPort: 4317, remoteAddress: '127.0.0.1',
+        destroySoon() { this.end(); } });
+      const origin = 'http://127.0.0.1:4317';
+      const call = (path, options, body) => new Promise((resolve, reject) => {
+        const req = httpRequest(origin + path, { agent, ...options }, async res => {
+          try {
+            const chunks = [];
+            for await (const chunk of res) chunks.push(chunk);
+            assert.equal(res.headers['cache-control'], 'no-store');
+            resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString() });
+          } catch (error) {
+            reject(error);
+          }
+        });
+        req.on('error', reject);
+        req.end(body);
+      });
+      const management = async () => (await call('/management')).text;
+      const api = async (action, body = target, overrides = {}) => {
+        const response = await call('/api/local/provider-login/codex/' + action, {
+          method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + ownerKey, ...overrides },
+        }, JSON.stringify(body));
+        return { status: response.status, body: JSON.parse(response.text) };
+      };
+      assert.doesNotMatch(await management(), /management-codex-login/u);
+      assert.equal((await api('start')).status, 403);
+      await assert.rejects(send(codexLoginAction, { state: 'probe' }, {}), { status: 401 });
+      await assert.rejects(send(codexLoginAction, { state: 'probe' }, another), { status: 403 });
+      remoteAddress = '100.64.0.5';
+      try {
+        await assert.rejects(send(codexLoginAction, { state: 'probe' }), { status: 404 });
+      } finally {
+        remoteAddress = '127.0.0.1';
+      }
+      const profile = await send(codexLoginAction, { state: 'probe' });
+      const runnerReady = { state: 'ready', profileToken: profile.profileToken };
+      await assert.rejects(send(codexLoginAction, { ...runnerReady, executable: 'C:\\other.exe' }), { status: 400 });
+      await assert.rejects(send(codexLoginAction, { ...runnerReady, profileToken: 'wrong-profile' }), { status: 409 });
+      const unavailable = createCodexLoginPoll(send, execution => prepareCodexLogin({
+        codexHome: win32.join(protectedDirectory, 'different-profile'),
+      }, execution));
+      await unavailable();
+      assert.doesNotMatch(await management(), /management-codex-login/u);
+      assert.equal((await api('start')).status, 403);
+
+      const calls = [];
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), pid: 1, exitCode: null, signalCode: null,
+        kill() { this.emit('close'); },
+      });
+      let signedIn = false;
+      let confirmed;
+      const completionRead = new Promise(resolve => { confirmed = resolve; });
+      const sendRpc = message => child.stdout.write(JSON.stringify(message) + '\n');
+      child.stdin.on('data', data => {
+        const { id, method, params } = JSON.parse(data);
+        calls.push(method);
+        if (method === 'initialize') sendRpc({ id, result: { userAgent: 'fixture' } });
+        if (method === 'account/read') {
+          assert.deepEqual(params, { refreshToken: false });
+          if (signedIn) {
+            confirmed(() => sendRpc({ id, result: { requiresOpenaiAuth: true, account: { type: 'chatgpt' } } }));
+          } else sendRpc({ id, result: { requiresOpenaiAuth: true, account: null } });
+        }
+        if (method === 'account/login/start') {
+          assert.deepEqual(params, { type: 'chatgptDeviceCode' });
+          sendRpc({ id, result: { type: 'chatgptDeviceCode', loginId: 'fixture-login',
+            verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'FIXTURE-123' } });
+        }
+        if (method === 'account/login/cancel') sendRpc({ id, result: {} });
+      });
+      let spawnCount = 0;
+      const poll = createCodexLoginPoll(send, prepared => {
+        assert.equal(prepared.codexHome, win32.join(protectedDirectory, 'codex-home'));
+        assert.equal(prepared.executionIdentity, sid);
+        return { isCurrent: () => true, spawnChild() { spawnCount++; return child; } };
+      }, { wait: () => new Promise(resolve => setTimeout(resolve, 5)) });
+      await poll();
+      assert.match(await management(), /management-codex-login/u);
+      assert.equal(spawnCount, 0);
+      for (const action of ['start', 'status']) {
+        assert.equal((await api(action, target, { Authorization: 'Bearer wrong', 'Tailscale-User-Login': 'fixture-owner' })).status, 401);
+        assert.equal((await api(action, target, { Origin: 'https://fixture.invalid' })).status, 403);
+        assert.equal((await api(action, { ...target, profileId: 'other-profile' })).status, 403);
+        assert.equal((await api(action, { ...target, codexHome: 'C:\\other' })).status, 400);
+      }
+      assert.deepEqual(await api('start'), { status: 200, body: { state: 'queued' } });
+      assert.deepEqual(await api('start'), { status: 200, body: { state: 'queued' } });
+      const active = poll();
+      async function expectState(state) {
+        for (let i = 0; i < 100; i++) {
+          const { body } = await api('status');
+          if (body.state === state) return body;
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        assert.fail(`Missing status ${state}`);
+      }
+      try {
+        const waiting = await expectState('waiting');
+        assert.equal(waiting.code, 'FIXTURE-123');
+        assert.equal(waiting.verificationUrl, 'https://auth.openai.com/codex/device');
+        assert.equal((await api('status', target, { Authorization: 'Bearer wrong' })).body.code, undefined);
+        await assert.rejects(send(codexLoginAction, runnerReady, another), { status: 403 });
+        assert.equal(queue.claimCodexLoginIntent({ fingerprint, validFrom: Date.parse(cert.validFrom),
+          validTo: Date.parse(cert.validTo) }, currentLaunch), false);
+        assert.deepEqual(await send(codexLoginAction, runnerReady), {});
+        assert.doesNotMatch(await management(), /FIXTURE-123/u);
+        signedIn = true;
+        sendRpc({ method: 'account/login/completed', params: { success: true, loginId: 'wrong-login' } });
+        assert.equal((await api('status')).body.state, 'waiting');
+        sendRpc({ method: 'account/login/completed', params: { success: true, loginId: 'fixture-login' } });
+        const finishRead = await completionRead;
+        assert.deepEqual(await expectState('confirming'), { state: 'confirming' });
+        finishRead();
+        await active;
+        assert.deepEqual(await api('status'), { status: 200, body: { state: 'completed' } });
+        assert.equal(spawnCount, 1);
+        assert.deepEqual(calls, ['initialize', 'initialized', 'account/read', 'account/login/start', 'account/read']);
+        accountConsent = false;
+        assert.equal((await api('start')).status, 403);
+        assert.equal((await api('status')).status, 403);
+        assert.doesNotMatch(await management(), /management-codex-login/u);
+        accountConsent = true;
+        grantDeadline = Date.now() - 1;
+        await assert.rejects(send(codexLoginAction, runnerReady), { status: 403 });
+        assert.equal((await api('start')).status, 403);
+      } finally {
+        accountConsent = true;
+        grantDeadline = Date.now() - 1;
+        await active;
+      }
+    });
     for (const field of ['runnerId', 'endpointId', 'profileId']) {
       currentSelector = { ...selector, [field]: 'changed' };
       assert.deepEqual(await send(providerStatus), { registered: false });
@@ -433,6 +680,7 @@ test('the existing registered review listener serves redacted provider status to
     await assert.rejects(send(providerStatus), { status: 403 });
     duringSelectorRead = undefined;
     await expectManagementTarget('revoked');
+    assert.equal(await bridge.readProviderLaunchRecord(), null);
     now = Date.parse(cert.validTo);
     await expectManagementTarget('revoked');
     now = priorTime;

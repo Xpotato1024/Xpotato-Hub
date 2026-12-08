@@ -10,6 +10,7 @@ export async function watchRunner(step, {
   signal = new AbortController().signal,
   sleep = (delay) => setTimeout(delay, undefined, { signal }),
   report = () => {},
+  pollCodexLogin,
 } = {}) {
   let idleDelay = MIN_POLL_MS;
   let workspaceDelay = MIN_POLL_MS;
@@ -25,6 +26,7 @@ export async function watchRunner(step, {
       idleDelay = outcome.state === 'idle' ? Math.min(idleDelay * 2, MAX_IDLE_MS) : MIN_POLL_MS;
       errorDelay = FIRST_ERROR_MS;
       if (outcome.state !== 'idle' || outcome.replayed) report(waiting ? { ...outcome, delayMs: delay } : outcome);
+      if (outcome.state === 'idle' && !signal.aborted) await pollCodexLogin?.();
     } catch (error) {
       if (error.startUncertain) return { state: 'start-uncertain', workId: error.startUncertain };
       if (error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) throw error;

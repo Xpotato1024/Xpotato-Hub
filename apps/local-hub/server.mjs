@@ -2,7 +2,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve, win32 } from 'node:path';
 import { loadData, mutate, execute } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
@@ -12,6 +12,9 @@ import { projectIds } from '../../project-overview/application/project-selection
 import { providerIds, renderProviderOnboarding } from '../../project-overview/ui/provider-onboarding-status.mjs';
 import { validId } from '../local-runner/protocol.mjs';
 import { readInstalledProviderSelector, readWindowsProviderOwnerBinding } from '../local-runner/provider-owner-binding-windows.mjs';
+import { readProviderLaunchRecord } from './provider-launch-record.mjs';
+import { codexLoginPath, createCodexOwnerVerifier, handleCodexLogin } from './provider-codex-login.mjs';
+import { readProtectedCodexLoginDeadline } from '../local-runner/provider-setup-grants.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -80,6 +83,7 @@ export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
   providerStartupDiagnostic,
   readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations, readRegisteredProviderTarget,
+  codexLogin, verifyCodexOwner,
 } = {}) {
   // 起動側だけが対象を指定する。reader は対象ごとに現行の登録と各プロバイダーの承認を照合する。
   const providerTargets = enrolledProviderTargets(providerStateTargets);
@@ -98,6 +102,18 @@ export function createServer(dataPath = defaultDataPath, {
       return reply(404, '{"error":"見つかりません"}');
     }
     try {
+      if (req.url.startsWith(codexLoginPath)) {
+        try {
+          const action = req.url.slice(codexLoginPath.length);
+          return reply(200, JSON.stringify(await handleCodexLogin(req, action, codexLogin, `http://${host}`, verifyCodexOwner)));
+        } catch (error) {
+          return reply(error.status || 503, '{"error":"Codex ログインを利用できません"}');
+        }
+      }
+      if (req.url === '/management/codex-login.mjs' && ['GET', 'HEAD'].includes(req.method)) {
+        const body = req.method === 'HEAD' ? '' : await readFile(new URL('project-overview/ui/codex-login.mjs', repositoryRoot));
+        return reply(200, body, 'text/javascript; charset=utf-8');
+      }
       if (req.url === '/project/ui-source.json') {
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');
@@ -213,7 +229,8 @@ export function createServer(dataPath = defaultDataPath, {
           const groups = providerTargets.length ? await Promise.all(providerTargets.map(async target => ({
             target, results: await readProviderResults(target, readProviderObservations),
           }))) : await readRegisteredProviderGroups(readRegisteredProviderTarget);
-          body = asset.replace('<!-- provider-onboarding-status -->', () => renderProviderOnboarding(groups));
+          const loginTarget = verifyCodexOwner && await codexLogin?.available().catch(() => false) ? codexLogin.target : undefined;
+          body = asset.replace('<!-- provider-onboarding-status -->', () => renderProviderOnboarding(groups, loginTarget));
         }
         return reply(200, body, `${type}; charset=utf-8`);
       }
@@ -293,14 +310,19 @@ export async function loadLocalReviewOptions({ requireRegistered = false, instal
     registered = { runner, fingerprint, repoId, expectedSha256, expectedBytes: Number(approvedBytes),
       openQueue: () => openExistingCorrectionQueue(queuePath) };
   }
-  const providerRegistration = registered && installed?.binding.runnerId === runner ? {
+  const providerRegistration = registered && installed && installed.binding.runnerId === runner ? {
     runner, fingerprint,
+    protectedDirectory: win32.join(installed.applicationRoot, 'provider-authority'),
+    readLoginDeadline: record => readProtectedCodexLoginDeadline(record,
+      win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
+    readLaunchRecord: () => readProviderLaunchRecord({ ...installed, fingerprint, queuePath }, windowsOptions),
     readSelector: () => readWindowsProviderOwnerBinding({
       applicationRoot: installed.applicationRoot, expectedOwnerSid: installed.expectedOwnerSid,
       enrolledTargets: [installed.binding],
     }, windowsOptions),
   } : undefined;
   return { reviewHandler, reviewRepo, providerRegistration,
+    verifyCodexOwner: providerRegistration && createCodexOwnerVerifier(process.env.HUB_CODEX_LOGIN_OWNER_KEY),
     providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated', selectorValidated) : providerStartupDiagnostic,
     openRegisteredQueue: registered?.openQueue,
     reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered }) };

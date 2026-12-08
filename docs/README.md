@@ -6,6 +6,7 @@
 | 通勤中の PR レビューに向けた実装順序と完了条件 | [実装ロードマップ](roadmap.md) |
 | ローカル Hub の構成と接続の境界 | [構成と接続状況](architecture/overview.md) |
 | ローカル Hub の初回準備、起動・停止、稼働確認 | [ローカル Hub の運用](runbooks/local-operations.md) |
+| LLM-01 の非公開 HTTPS 入口の事前確認と有効化条件 | [非公開 Hub 入口](runbooks/private-tailnet-ingress.md) |
 | Runner 実証の端末登録と作業履歴 | [端末・作業管理](runbooks/runner-management.md) |
 | Runner の初回準備とスマホからのプロバイダー認証の提案 | [Runner の初回準備とモバイル認証](architecture/runner-onboarding.md) |
 | 授業・業務の起票、準備、成果物レビューをつなぐ提案 | [要件・受入条件](requirements/task-intake.md)・[詳細設計](architecture/task-intake.md) |

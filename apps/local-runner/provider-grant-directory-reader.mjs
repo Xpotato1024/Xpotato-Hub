@@ -8,6 +8,8 @@ const systemRoot = 'C:\\Windows';
 const powershellHome = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
 const powershell = win32.join(powershellHome, 'powershell.exe');
 const grantFilename = 'provider-setup-grants.json';
+const maxProviderGrantBytes = 64 * 1024;
+export const providerLaunchFilename = 'provider-launch.json';
 const timeout = 5_000;
 const maxBuffer = 512 * 1024;
 const maxEntries = 32;
@@ -103,7 +105,7 @@ function Read-DriveMapping($root, $buffer) {
 function Read-Payload($handle, $buffer) {
     # Read at most one byte beyond the document limit, including on short reads.
     [uint32]$size = 0
-    $limit = ${maxOwnerBindingBytes} + 1
+    $limit = if ($readGrants) { ${maxProviderGrantBytes} + 1 } else { ${maxOwnerBindingBytes} + 1 }
     while ($size -lt $limit) {
         [uint32]$count = 0
         if ($native::ReadFile($handle, [IntPtr]::Add($buffer, $size), $limit - $size,
@@ -264,6 +266,10 @@ const bindingArgs = Object.freeze([
   ...args.slice(0, -1),
   Buffer.from('$readBinding = $true\n' + script, 'utf16le').toString('base64'),
 ]);
+const grantPayloadArgs = Object.freeze([
+  ...args.slice(0, -1),
+  Buffer.from('$readBinding = $true\n$readGrants = $true\n' + script, 'utf16le').toString('base64'),
+]);
 const profileArgs = Object.freeze([
   ...args.slice(0, -1),
   Buffer.from(String.raw`
@@ -372,13 +378,22 @@ export async function readProviderGrantDirectorySnapshot(protectedDirectory, { r
   return readSnapshot(paths, args, run);
 }
 
-// Only the fixed binding filename under the independently pinned application
-// root is readable. The binding mode keeps the checked chain open until it
-// finishes reading. This is a point-in-time read, not a lease on the path or ACL.
+// Payload readers use fixed filenames and keep the checked path chain open
+// until they finish reading. The caller must verify the returned ACL snapshot.
 export async function readProviderOwnerBindingSnapshot(applicationRoot, expectedOwnerSid, { run = runPowerShell } = {}) {
   if (!validSid(expectedOwnerSid)) return null;
   const paths = approvedPaths(applicationRoot, ownerBindingFilename);
   return readSnapshot(paths, bindingArgs, run, expectedOwnerSid);
+}
+
+export async function readProtectedProviderLaunchSnapshot(protectedDirectory, expectedOwnerSid, { run = runPowerShell } = {}) {
+  if (!validSid(expectedOwnerSid)) return null;
+  return readSnapshot(approvedPaths(protectedDirectory, providerLaunchFilename), bindingArgs, run, expectedOwnerSid);
+}
+
+export async function readProtectedProviderGrantSnapshot(protectedDirectory, expectedOwnerSid, { run = runPowerShell } = {}) {
+  if (!validSid(expectedOwnerSid)) return null;
+  return readSnapshot(approvedPaths(protectedDirectory, grantFilename), grantPayloadArgs, run, expectedOwnerSid, maxProviderGrantBytes);
 }
 
 const fixtureSnapshotStages = new Map([
@@ -438,7 +453,7 @@ export async function readWindowsInstallProfile({ run = runPowerShell } = {}) {
   }
 }
 
-async function readSnapshot(paths, command, run, expectedOwnerSid) {
+async function readSnapshot(paths, command, run, expectedOwnerSid, maxPayloadBytes = maxOwnerBindingBytes) {
   if (!paths || (run === runPowerShell && process.platform !== 'win32')) return null;
 
   try {
@@ -453,11 +468,11 @@ async function readSnapshot(paths, command, run, expectedOwnerSid) {
     let bytes;
     if (expectedOwnerSid !== undefined) {
       const leaf = snapshot.entries.at(-1);
-      if (!leaf || typeof leaf.payload !== 'string' || leaf.payload.length > Math.ceil(maxOwnerBindingBytes / 3) * 4) {
+      if (!leaf || typeof leaf.payload !== 'string' || leaf.payload.length > Math.ceil(maxPayloadBytes / 3) * 4) {
         return null;
       }
       bytes = Buffer.from(leaf.payload, 'base64');
-      if (bytes.length === 0 || bytes.length > maxOwnerBindingBytes || bytes.toString('base64') !== leaf.payload) return null;
+      if (bytes.length === 0 || bytes.length > maxPayloadBytes || bytes.toString('base64') !== leaf.payload) return null;
       delete leaf.payload;
     }
     if (!snapshot.entries.every((entry, index) => validEntry(entry, paths[index], index === paths.length - 1))) return null;

@@ -3,6 +3,8 @@ import { join, parse } from 'node:path';
 import { validId } from './protocol.mjs';
 import { PROVIDER_RELEASE_CATALOG } from './provider-release-catalog.mjs';
 import { identity, inspect, localPath, rejectGitAncestors, version } from './workspace-paths.mjs';
+import { readProtectedProviderGrantSnapshot } from './provider-grant-directory-reader.mjs';
+import { verifyProviderGrantDirectoryPolicy } from './provider-grant-directory-policy.mjs';
 
 const releases = new Map(PROVIDER_RELEASE_CATALOG.map(release => [release.provider, release]));
 const operations = new Set(['provider-setup', 'provider-account-consent']);
@@ -53,6 +55,26 @@ function findGrant(text, key) {
     if (colon) keys++;
   }
   return keys === 2 + store.grants.length * (grantFields.length + scopeFields.length) ? match : null;
+}
+
+export async function readProtectedCodexLoginDeadline(record, protectedDirectory, windowsOptions, clock = Date.now) {
+  const { runnerId, endpointId, profileId, ownerSid, certificateFingerprint, grantOwnerId } = record;
+  const { provider, version, digest } = releases.get('codex');
+  const policy = { protectedDirectory, expectedOwnerSid: ownerSid, trustedSids: ['S-1-5-18', 'S-1-5-32-544'] };
+  const scope = { runnerId, endpointId, profileId, executionIdentity: ownerSid, certificateFingerprint,
+    installMode: 'user', userDataDirectory: protectedDirectory, provider, version, digest };
+  const result = await readProtectedProviderGrantSnapshot(protectedDirectory, ownerSid, windowsOptions);
+  if (!result || !verifyProviderGrantDirectoryPolicy(policy, result.snapshot)) return;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(result.bytes);
+    const now = clock();
+    const grants = [...operations].map(operation => findGrant(text, scopeKey({ ...scope, operation })));
+    if (grants.every(grant => grant?.state === 'active' && grant.grantedBy === grantOwnerId && grant.expiresAtMs > now)) {
+      return Math.min(...grants.map(grant => grant.expiresAtMs));
+    }
+  } catch {
+    // Invalid authority data leaves login unavailable.
+  }
 }
 
 function readGrants(path) {

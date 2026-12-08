@@ -12,6 +12,7 @@ import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrect
   GIT_PROFILE, gitInput, gitScope, isReviewBridgeRelease } from './git-contract.mjs';
 
 const INVITE_TTL_MS = 10 * 60 * 1000;
+const CODEX_LOGIN_INTENT_TTL_MS = 60_000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
 const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL AND expired_at_ms IS NULL';
 const SCHEDULE_BRIEF = sumBrief('17, 25');
@@ -47,6 +48,10 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       fingerprint TEXT UNIQUE NOT NULL, cert_until INTEGER NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'revoked')),
       windows_provider_target TEXT
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS codex_login_intents (
+      runner TEXT PRIMARY KEY REFERENCES runners(runner),
+      binding TEXT NOT NULL, expires INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS tasks (
       work_id TEXT PRIMARY KEY, runner TEXT NOT NULL REFERENCES runners(runner),
@@ -357,6 +362,31 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       if (row.runner !== runner || now >= identity.validTo) fail(403, 'Runner is not authorized');
       const binding = encodeWindowsProviderTarget(identity.fingerprint, selector?.endpointId, selector?.profileId);
       return selector?.runnerId === runner && binding !== null && row.windows_provider_target === binding;
+    },
+    issueCodexLoginIntent(target, ownerDeadline) {
+      const { runnerId, certificateFingerprint, endpointId, profileId } = target;
+      const binding = encodeWindowsProviderTarget(certificateFingerprint, endpointId, profileId);
+      return tx(now => {
+        const row = byRunner(runnerId);
+        if (!binding || row?.state !== 'active' || row.fingerprint !== certificateFingerprint ||
+            row.windows_provider_target !== binding || now >= row.cert_until ||
+            !Number.isSafeInteger(ownerDeadline) || now >= ownerDeadline) return false;
+        const expires = Math.min(now + CODEX_LOGIN_INTENT_TTL_MS, row.cert_until, ownerDeadline);
+        return run(`INSERT INTO codex_login_intents (runner, binding, expires) VALUES (?, ?, ?)
+          ON CONFLICT(runner) DO UPDATE SET binding = excluded.binding, expires = excluded.expires
+          WHERE codex_login_intents.expires <= ?`, runnerId, binding, expires, now).changes === 1;
+      });
+    },
+    claimCodexLoginIntent(identity, target) {
+      return tx(now => {
+        const row = authorized(identity, now);
+        const { runnerId, certificateFingerprint, endpointId, profileId } = target;
+        const binding = encodeWindowsProviderTarget(certificateFingerprint, endpointId, profileId);
+        if (row.runner !== runnerId || identity.fingerprint !== certificateFingerprint || now >= identity.validTo ||
+            !binding || row.windows_provider_target !== binding) return false;
+        return run('DELETE FROM codex_login_intents WHERE runner = ? AND binding = ? AND expires > ?',
+          runnerId, binding, now).changes === 1;
+      });
     },
     dispatch(runner, workId, brief) {
       expectedAnswer(brief);

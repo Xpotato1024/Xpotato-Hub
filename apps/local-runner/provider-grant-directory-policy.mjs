@@ -1,5 +1,6 @@
 import { win32 } from 'node:path';
 import { ownerBindingFilename } from './provider-owner-binding.mjs';
+import { providerLaunchFilename } from './provider-grant-directory-reader.mjs';
 
 const grantFilename = 'provider-setup-grants.json';
 const sidPattern = /^S-1-(?:0|[1-9][0-9]{0,14})(?:-(?:0|[1-9][0-9]{0,9})){1,15}$/u;
@@ -76,6 +77,10 @@ export function verifyProviderGrantDirectoryPolicy(policy, snapshot) {
 
 export function verifyProviderOwnerBindingPolicy(policy, snapshot) {
   return verifyDirectoryPolicy(policy, snapshot, ownerBindingFilename);
+}
+
+export function verifyProviderLaunchPolicy(policy, snapshot) {
+  return verifyDirectoryPolicy(policy, snapshot, providerLaunchFilename);
 }
 
 function verifyDirectoryPolicy(policy, snapshot, filename) {

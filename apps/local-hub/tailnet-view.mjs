@@ -26,6 +26,9 @@ export function viewRejection(req, c) {
   if (countHeader(req, 'host') !== 1 || req.headers.host !== host) return [403, '正確なTailscale IPとportで開いてください'];
   if (countHeader(req, 'origin') > 1 || (req.headers.origin !== undefined && req.headers.origin !== origin)) return [403, '別originからの読取は拒否します'];
   if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return [403, '別siteからの読取は拒否します'];
+  return readOnlyViewRejection(req);
+}
+function readOnlyViewRejection(req) {
   if (!['GET', 'HEAD'].includes(req.method)) return [403, 'この入口は閲覧専用です。更新はlocalhostから行ってください'];
   if (!paths.has(req.url) && !projectAsset(req.url)) return [404, '見つかりません'];
   if (req.headers['transfer-encoding'] || (req.headers['content-length'] && req.headers['content-length'] !== '0')) return [400, '読取requestにbodyは不要です'];
@@ -33,16 +36,15 @@ export function viewRejection(req, c) {
 }
 // Account authorization is intentionally delegated to the existing tailnet ACL.
 // Identity/forwarding headers are ignored and never forwarded to the localhost app.
-export function createView(input) {
-  const c = validateViewConfig(input);
-  return http.createServer(async (req, res) => {
+export function createReadOnlyViewHandler(backendPort, reject = readOnlyViewRejection) {
+  return (req, res) => {
     const reply = (status, error) => { res.writeHead(status, { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error })); };
-    const rejection = viewRejection(req, c); if (rejection) return reply(...rejection);
+    const rejection = reject(req); if (rejection) return reply(...rejection);
     if (req.url === '/') {
       res.writeHead(302, { ...securityHeaders, Location: '/project/' });
       return res.end();
     }
-    const upstream = http.request({ hostname: '127.0.0.1', port: c.backendPort, path: req.url, method: req.url === '/api/tasks' ? 'GET' : req.method, headers: { Host: `127.0.0.1:${c.backendPort}` } }, result => {
+    const upstream = http.request({ hostname: '127.0.0.1', port: backendPort, path: req.url, method: req.url === '/api/tasks' ? 'GET' : req.method, headers: { Host: `127.0.0.1:${backendPort}` } }, result => {
       res.writeHead(result.statusCode, { ...securityHeaders, 'Content-Type': result.headers['content-type'] || 'application/octet-stream' });
       result.on('error', () => { if (!res.writableEnded) res.destroy(); });
       if (req.method === 'HEAD') { result.resume(); res.end(); } else result.pipe(res);
@@ -50,7 +52,12 @@ export function createView(input) {
     upstream.setTimeout(15000, () => upstream.destroy(new Error('timeout')));
     upstream.on('error', () => { if (!res.headersSent) reply(502, 'localhostの原本serverに接続できません'); else res.destroy(); });
     res.on('close', () => upstream.destroy()); upstream.end();
-  });
+  };
+}
+
+export function createView(input) {
+  const c = validateViewConfig(input);
+  return http.createServer(createReadOnlyViewHandler(c.backendPort, req => viewRejection(req, c)));
 }
 
 export async function startView() {

@@ -12,6 +12,7 @@ import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs
 import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
 import { createConfiguredCorrection } from './registered-correction.mjs';
+import { createCodexLoginPoll, prepareCodexLogin } from './provider-codex-login.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
   node cli.mjs <absolute Runner config JSON> provider-registration-status
@@ -117,20 +118,27 @@ async function main([configPath, command, ...extra]) {
     const outbox = prepareOutbox(config);
     const controller = new AbortController();
     const stop = () => controller.abort();
-    if (command === 'watch') process.on('SIGINT', stop);
+    const watch = command === 'watch';
+    const signals = watch ? ['SIGINT', 'SIGTERM', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])] : [];
+    for (const signal of signals) process.on(signal, stop);
     try {
       const { signal } = controller;
       const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
         launchGit, signal, beforeCodexStart: allocation.checkAttempt, selectCorrection,
       });
       const report = (outcome) => console.log(JSON.stringify(outcome));
-      const outcome = command === 'watch' ? await watchRunner(step, { signal, report }) : await step();
+      const pollCodexLogin = watch && process.platform === 'win32' && process.arch === 'x64' &&
+        httpsEndpoint(config.url).hostname === '127.0.0.1'
+        ? createCodexLoginPoll((action, body) => runnerRequest(config, action, body, false, signal),
+          profile => prepareCodexLogin(settings, profile, signal), { signal, report })
+        : undefined;
+      const outcome = watch ? await watchRunner(step, { signal, report, pollCodexLogin }) : await step();
       report(outcome);
       if (command === 'watch' && outcome.state === 'start-uncertain') process.exitCode = 2;
       if (command === 'run' && outcome.state === 'waiting-for-workspace-capacity') process.exitCode = 1;
     } finally {
       outbox.close();
-      if (command === 'watch') process.off('SIGINT', stop);
+      for (const signal of signals) process.off(signal, stop);
     }
     return;
   }

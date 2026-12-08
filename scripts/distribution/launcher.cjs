@@ -134,6 +134,7 @@ async function main(args) {
     const server = createServer(dataPath, {
       ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
       readRegisteredProviderTarget: bridge?.readRegisteredProviderTarget,
+      codexLogin: reviewOptions.verifyCodexOwner ? await bridge?.startCodexLogin?.() : undefined,
       runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
       deviceProfilesPath: options.deviceProfilesPath,
     });

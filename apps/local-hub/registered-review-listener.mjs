@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
+import { win32 } from 'node:path';
 import { fail } from '../local-runner/protocol.mjs';
 import { createRunnerServer } from '../local-runner/transport.mjs';
 import { loadData } from './storage/store.mjs';
+import { createCodexLogin } from './provider-codex-login.mjs';
 
-export function createRegisteredReviewListener(dataPath, { reviewIntake, openRegisteredQueue, providerRegistration }) {
+export function createRegisteredReviewListener(dataPath, { reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner }) {
   const { HUB_REVIEW_REGISTERED_PORT: port, HUB_REVIEW_REGISTERED_TLS_KEY: key,
     HUB_REVIEW_REGISTERED_TLS_CERT: cert } = process.env;
   if (!/^(?:0|[1-9][0-9]{3,4})$/u.test(port ?? '') || (+port !== 0 && +port < 1024) ||
@@ -14,9 +16,17 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
   }
   const queue = openRegisteredQueue();
   try {
+    let codexLogin;
+    const runnerCodexLogin = (identity, body) => {
+      if (!codexLogin) fail(404, 'Runner route not found');
+      return codexLogin.runner(identity, body);
+    };
     const readTasks = () => loadData(dataPath);
     const server = createRunnerServer(queue, { key: readFileSync(key), cert: readFileSync(cert) }, {
       correctionOnly: true,
+      get codexLogin() {
+        if (providerRegistration && (verifyCodexOwner || codexLogin)) return runnerCodexLogin;
+      },
       checkReviewBridge: (...args) => reviewIntake.checkReviewBridge(...args, readTasks),
       checkProviderRegistration: providerRegistration && (async identity => {
         const { runner, fingerprint, readSelector } = providerRegistration;
@@ -35,7 +45,51 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
       const registration = queue.readWindowsProviderEnrollmentForDisplay(runner, fingerprint, selector);
       return registration === null ? null : { target: selector, registration };
     });
-    return { port: Number(port), server, readRegisteredProviderTarget, closeQueue: () => queue.close(),
+    // Bind the protected record to the live enrollment and the queue already
+    // opened by this listener.
+    const readProviderLaunchRecord = providerRegistration?.readLaunchRecord && (async () => {
+      try {
+        const record = await providerRegistration.readLaunchRecord();
+        if (!record) return null;
+        const target = await providerRegistration.readSelector();
+        const { runner, fingerprint } = providerRegistration;
+        if (!target || target.runnerId !== record.runnerId || target.endpointId !== record.endpointId ||
+            target.profileId !== record.profileId || record.certificateFingerprint !== fingerprint ||
+            record.queueId !== queue.correctionQueueId()) return null;
+        return queue.readWindowsProviderEnrollmentForDisplay(runner, fingerprint, target) === 'active' ? record : null;
+      } catch {
+        return null;
+      }
+    });
+    const startCodexLogin = providerRegistration?.readLoginDeadline && (async () => {
+      if (codexLogin) return codexLogin;
+      const record = await readProviderLaunchRecord?.();
+      if (!record || codexLogin) return codexLogin;
+      const { runnerId, endpointId, profileId, ownerSid, certificateFingerprint, queueId } = record;
+      const target = Object.freeze({ runnerId, endpointId, profileId });
+      const intent = { ...target, certificateFingerprint };
+      codexLogin = createCodexLogin({
+        target, executionIdentity: ownerSid, codexHome: win32.join(providerRegistration.protectedDirectory, 'codex-home'),
+        async authorize() {
+          const deadline = await providerRegistration.readLoginDeadline(record);
+          const current = await readProviderLaunchRecord();
+          if (current && Object.keys(record).every(field => current[field] === record[field])) return deadline;
+        },
+        isRegistered(identity) {
+          if (identity.fingerprint !== certificateFingerprint || queue.correctionQueueId() !== queueId) return false;
+          try {
+            return queue.isWindowsProviderRegistered(identity, runnerId, target);
+          } catch {
+            return false;
+          }
+        },
+        issueIntent: deadline => queue.issueCodexLoginIntent(intent, deadline),
+        claimIntent: identity => queue.claimCodexLoginIntent(identity, intent),
+      });
+      return codexLogin;
+    });
+    return { port: Number(port), server, readRegisteredProviderTarget, readProviderLaunchRecord, startCodexLogin,
+      closeQueue() { codexLogin?.close(); queue.close(); },
       startReconciliation: () => reviewIntake.startRegisteredReconciliation(readTasks) };
   } catch (error) {
     queue.close();
