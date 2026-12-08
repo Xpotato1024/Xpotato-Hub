@@ -167,7 +167,7 @@ export async function startRegisteredProviderPreview({
     await listening;
     return Object.freeze({ address: Object.freeze(server.address()), stop,
       providerStateTarget: coordinator.providerStateTarget,
-      readProviderObservation: coordinator.readProviderObservation,
+      readProviderObservations: coordinator.readProviderObservations,
     });
   } catch {
     await stop();

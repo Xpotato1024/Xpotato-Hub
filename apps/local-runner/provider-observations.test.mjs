@@ -37,7 +37,11 @@ function fixture() {
       }
     },
   }, { clock });
-  return { live, ...createProviderObservationStore(context, { clock }) };
+  const store = createProviderObservationStore(context, { clock });
+  return {
+    live, ...store, readSnapshot: store.read,
+    read: ({ provider, ...target }) => store.read(target).find(result => result.provider === provider) ?? null,
+  };
 }
 
 test('matches a live registered target and returns only approved, normalized evidence', () => {
@@ -98,7 +102,7 @@ test('keeps missing distinct from unknown and does not pair account evidence wit
 });
 
 test('expires account evidence independently and accumulates other providers in separate slots', () => {
-  const { record, read, live } = fixture();
+  const { record, read, readSnapshot, live } = fixture();
   const other = PROVIDER_RELEASE_CATALOG.find(release => release.provider === 'anthropic');
   const otherTarget = { ...target, provider: other.provider };
   const missing = observation(setup, 'missing');
@@ -109,12 +113,11 @@ test('expires account evidence independently and accumulates other providers in 
   assert.equal(record(observation(account, 'auth-rejected', { expiresAtMs: 120 })), true);
   assert.equal(read(target).account, 'auth-rejected');
   live.now = 120;
-  assert.deepEqual(read(target), {
-    ...target, version, installation: 'installed',
-    installationObservedAtMs: 100, account: 'unknown',
-  });
-  assert.equal(read(otherTarget).installation, 'missing');
-  assert.equal(read(otherTarget).version, other.version);
+  const { runnerId, endpointId, profileId } = target;
+  assert.deepEqual(readSnapshot({ runnerId, endpointId, profileId }), [
+    { ...target, version, installation: 'installed', installationObservedAtMs: 100, account: 'unknown' },
+    { ...otherTarget, version: other.version, installation: 'missing', installationObservedAtMs: 100, account: 'unknown' },
+  ]);
 });
 
 test('an exact replay is harmless, including after a newer recheck', () => {

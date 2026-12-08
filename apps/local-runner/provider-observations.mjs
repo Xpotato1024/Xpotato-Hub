@@ -7,7 +7,7 @@ const states = new Map([
   [setup, new Set(['installed', 'missing'])],
   [account, new Set(['account-verified', 'auth-required', 'auth-rejected', 'unknown'])],
 ]);
-const targetFields = ['runnerId', 'endpointId', 'profileId', 'provider'];
+const targetFields = ['runnerId', 'endpointId', 'profileId'];
 const observationFields = ['id', 'scope', 'state', 'issuedAtMs', 'expiresAtMs'];
 const observationId = /^[A-Za-z0-9_-]{1,100}$/u;
 const maxRecentObservations = 256;
@@ -87,15 +87,9 @@ export function createProviderObservationStore({ readRegisteredIdentity, evaluat
     }
   }
 
-  function read(target) {
+  function approvedObservations(identity, release) {
     try {
-      if (!exactFields(target, targetFields)) return null;
-      const { provider } = target;
-      const release = releases.get(provider);
-      const identity = currentIdentity();
-      if (!release || !identity) return null;
-      const expected = { runnerId: identity.runnerId, endpointId: identity.endpointId, profileId: identity.profileId, provider };
-      if (!matches(target, expected, targetFields)) return null;
+      const { provider } = release;
       const installation = records.get(`${provider}:${setup}`)?.latest;
       if (!installation || installation.conflict || installation.discarded ||
           evaluateGrant(scopeFor(identity, release, setup)) !== true) return null;
@@ -103,20 +97,26 @@ export function createProviderObservationStore({ readRegisteredIdentity, evaluat
       const approvedAccount = installation.state === 'installed' && auth && !auth.conflict && !auth.discarded &&
         auth.id === installation.id && auth.issuedAtMs >= installation.issuedAtMs &&
         evaluateGrant(scopeFor(identity, release, account)) === true;
-      const now = clock();
-      if (!isCurrent(installation, now)) return null;
-
-      const result = {
-        ...expected, version: release.version, installation: installation.state,
-        installationObservedAtMs: installation.issuedAtMs, account: 'unknown',
-      };
-      if (approvedAccount && isCurrent(auth, now)) {
-        result.account = auth.state;
-        result.accountObservedAtMs = auth.issuedAtMs;
-      }
-      return result;
+      return { release, installation, auth: approvedAccount ? auth : null };
     } catch {
       return null;
+    }
+  }
+
+  function read(target) {
+    try {
+      if (!exactFields(target, targetFields)) return [];
+      const identity = currentIdentity();
+      if (!identity || !matches(target, identity, targetFields)) return [];
+      const approved = PROVIDER_RELEASE_CATALOG.map(release => approvedObservations(identity, release)).filter(Boolean);
+      const now = clock();
+      return approved.filter(({ installation }) => isCurrent(installation, now)).map(({ release, installation, auth }) => ({
+        ...target, provider: release.provider, version: release.version,
+        installation: installation.state, installationObservedAtMs: installation.issuedAtMs,
+        ...(auth && isCurrent(auth, now) ? { account: auth.state, accountObservedAtMs: auth.issuedAtMs } : { account: 'unknown' }),
+      }));
+    } catch {
+      return [];
     }
   }
 

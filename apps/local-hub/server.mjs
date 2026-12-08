@@ -32,17 +32,15 @@ function enrolledProviderTargets(targets) {
 
 async function readProviderResults(target, read) {
   if (typeof read !== 'function') return [];
-  const results = await Promise.all(providerIds.map(async provider => {
-    try {
-      const scope = Object.freeze({ ...target, provider });
-      const result = await read(scope);
-      if (!result || !Object.keys(scope).every(key => Object.hasOwn(result, key) && result[key] === scope[key])) return null;
-      return { provider, installation: result.installation, account: result.account };
-    } catch {
-      return null;
-    }
-  }));
-  return results.filter(Boolean);
+  try {
+    const results = await read(Object.freeze({ ...target }));
+    if (!Array.isArray(results)) return [];
+    return results.filter(result => result && Object.hasOwn(result, 'provider') && providerIds.includes(result.provider) &&
+      Object.keys(target).every(key => Object.hasOwn(result, key) && result[key] === target[key]),
+    ).map(({ provider, installation, account }) => ({ provider, installation, account }));
+  } catch {
+    return [];
+  }
 }
 
 function localSourceCatalog(tasks) {
@@ -65,9 +63,9 @@ function localSourceCatalog(tasks) {
 
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservation,
+  readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations,
 } = {}) {
-  // 起動側だけが対象を指定する。同期 reader が現行の登録・承認と観測の有効期限を照合する。
+  // 起動側だけが対象を指定する。reader は対象ごとに現行の登録と各プロバイダーの承認を照合する。
   const providerTargets = enrolledProviderTargets(providerStateTargets);
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
@@ -194,7 +192,7 @@ export function createServer(dataPath = defaultDataPath, {
         let body = asset;
         if (url.pathname === '/management') {
           const groups = await Promise.all(providerTargets.map(async target => ({
-            target, results: await readProviderResults(target, readProviderObservation),
+            target, results: await readProviderResults(target, readProviderObservations),
           })));
           body = asset.replace('<!-- provider-onboarding-status -->', () => renderProviderOnboarding(groups));
         }

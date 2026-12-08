@@ -93,7 +93,8 @@ async function fixture(t, disk = false) {
     ...execution, runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', certificateFingerprint: fingerprint,
   };
   const sideEffects = { probes: 0, executableReads: 0 };
-  const state = { trusted: true, grantTrusted: true, sid: execution.executionIdentity, grantedBy: ownerId };
+  const state = { trusted: true, grantTrusted: true, sid: execution.executionIdentity, grantedBy: ownerId,
+    bindingReads: 0, registrationReads: 0 };
   if (disk) {
     mkdirSync(execution.userDataDirectory);
     writeFileSync(executable, 'fixture text, never executed');
@@ -126,18 +127,18 @@ async function fixture(t, disk = false) {
       assert.deepEqual([path, file, owner], [directory, grantPath, ownerId]);
       return state.grantTrusted;
     },
-    readApprovedExecutable() {
+    readApprovedExecutable({ provider }) {
       sideEffects.executableReads++;
-      return executable;
+      return provider === release.provider ? executable : null;
     },
     verifyExistingExecutable(input) {
       state.afterExecutableVerification?.();
       return !state.cliUnverified && input.executablePath === executable && input.release === release;
     },
   };
-  const approval = operation => ({
-    scope: { ...identity, provider: release.provider, version: release.version, digest: release.digest, operation },
-    state: state.revokedGrant === operation ? 'revoked' : 'active',
+  const approval = (operation, { provider, version, digest } = release) => ({
+    scope: { ...identity, provider, version, digest, operation },
+    state: (provider === release.provider ? state.revokedGrant : state.revokedOtherGrant) === operation ? 'revoked' : 'active',
     grantedBy: state.grantedBy, expiresAtMs: clock() + 60_000,
   });
   if (disk) writeFileSync(grantPath, JSON.stringify({
@@ -148,6 +149,7 @@ async function fixture(t, disk = false) {
     runnerAgent, clock,
     ownerBindingWindowsOptions: {
       async run(_executable, _args, input) {
+        state.bindingReads++;
         if (state.bindingUnavailable) throw new Error('Fixture owner binding unavailable');
         const [sid, ...paths] = Buffer.from(input.trim(), 'base64').toString('utf8').split('\n');
         assert.equal(sid, config.expectedOwnerSid);
@@ -206,10 +208,18 @@ async function fixture(t, disk = false) {
     // The optional disk fixture uses the production SQLite and grant file readers.
     registrationReader(input) {
       assert.deepEqual(input, { dbPath, runner: identity.runnerId, fingerprint, certificate: client.cert });
-      return () => state.replacementRegistration ?? hub.status({ fingerprint, validFrom, validTo });
+      return () => {
+        state.registrationReads++;
+        return state.replacementRegistration ?? hub.status({ fingerprint, validFrom, validTo });
+      };
     },
-    grantLookup: ({ verifyOwnerDirectory }) => scope => verifyOwnerDirectory(directory) ? approval(scope.operation) : null,
-    inspectPath: () => ({ dev: 1n, ino: 3n, size: 7n, mtimeNs: 1n, ctimeNs: 1n }),
+    grantLookup: ({ verifyOwnerDirectory }) => scope => {
+      const approved = state.approveOtherProvider && scope.provider === 'anthropic'
+        ? PROVIDER_RELEASE_CATALOG.find(entry => entry.provider === 'anthropic') : release;
+      return verifyOwnerDirectory(directory) ? approval(scope.operation, approved) : null;
+    },
+    inspectPath: (_path, _kind, { optional } = {}) => optional ? null
+      : { dev: 1n, ino: 3n, size: 7n, mtimeNs: 1n, ctimeNs: 1n },
   });
 
   const invite = hub.invite(identity.runnerId);
@@ -282,9 +292,8 @@ test('exact active Runner starts on loopback with explicit in-memory fixtures', 
   const { config, options, approve, state, sideEffects, hub } = await fixture(t);
   approve();
   const { preview, send } = await start(t, config, options);
-  const { readProviderObservation } = preview;
-  const target = { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile',
-    provider: release.provider };
+  const target = { runnerId: 'fixture-runner', endpointId: 'fixture-endpoint', profileId: 'fixture-profile' };
+  const readProviderObservation = async target => (await preview.readProviderObservations(target))[0] ?? null;
   assert.deepEqual((await send(setupPath + 'plan')).body, { error: 'owner-session-required' });
   assert.equal((await send('/api/session', { key: config.key }, undefined,
     { 'Tailscale-User-Login': 'other@example.invalid' })).status, 403);
@@ -314,7 +323,7 @@ test('exact active Runner starts on loopback with explicit in-memory fixtures', 
   const checkedAt = state.time;
   assert.deepEqual((await send(setupPath + 'recheck', undefined, cookie)).body, { state: 'account-verified' });
   const expectedObservation = {
-    ...target, version, installation: 'installed', installationObservedAtMs: checkedAt,
+    ...target, provider, version, installation: 'installed', installationObservedAtMs: checkedAt,
     account: 'account-verified', accountObservedAtMs: checkedAt,
   };
   assert.deepEqual(await readProviderObservation(target), expectedObservation);
@@ -358,7 +367,7 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
   const { runnerId, endpointId, profileId } = config.expectedIdentity;
   const management = createServer(undefined, {
     providerStateTargets: [preview.providerStateTarget, { runnerId, endpointId, profileId: 'other-profile' }],
-    readProviderObservation: preview.readProviderObservation,
+    readProviderObservations: preview.readProviderObservations,
   });
   t.after(() => new Promise(resolve => management.close(resolve)));
   management.listen({ host: '127.0.0.1', port: 0 });
@@ -371,8 +380,9 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
   const requestManagement = (path, options) => httpResponse(port, socketServer, path, options);
 
   const unknown = ['未確認', '未確認'];
-  async function assertManagement(expected, probes) {
+  async function assertManagement(expected, probes, claude = unknown, registrationChecks) {
     const executableReads = sideEffects.executableReads;
+    const { bindingReads, registrationReads } = state;
     const { status, headers, text } = await requestManagement('/management');
     assert.equal(status, 200);
     assert.match(headers['content-type'], /^text\/html\b/u);
@@ -383,11 +393,13 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
     const groups = [...section.matchAll(/<h3>(.*?)<\/h3><table>[\s\S]*?<tbody>(.*?)<\/tbody>/gu)];
     const row = (name, [installation, login]) =>
       `<tr><th scope="row">${name}</th><td>${installation}</td><td>${login}</td></tr>`;
-    const otherProviders = row('Google Antigravity CLI', unknown) + row('Claude Code', unknown);
+    const google = row('Google Antigravity CLI', unknown);
     assert.deepEqual(groups.map(([, heading, rows]) => [heading, rows]), [
-      [`端末 ${endpointId} / プロファイル ${profileId} / Runner ${runnerId}`, row('Codex', expected) + otherProviders],
-      [`端末 ${endpointId} / プロファイル other-profile / Runner ${runnerId}`, row('Codex', unknown) + otherProviders],
+      [`端末 ${endpointId} / プロファイル ${profileId} / Runner ${runnerId}`, row('Codex', expected) + google + row('Claude Code', claude)],
+      [`端末 ${endpointId} / プロファイル other-profile / Runner ${runnerId}`, row('Codex', unknown) + google + row('Claude Code', unknown)],
     ]);
+    assert.equal(state.bindingReads - bindingReads, 1);
+    if (registrationChecks !== undefined) assert.equal(state.registrationReads - registrationReads, registrationChecks);
     assert.deepEqual(sideEffects, { probes, executableReads });
     return text;
   }
@@ -420,12 +432,22 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
   const snapshot = await requestManagement('/api/local/runner-management');
   assert.deepEqual(JSON.parse(snapshot.text), { status: 'not-configured' });
 
+  const recheckClaude = () => sendPreview('/api/provider-setup/anthropic/recheck', undefined, session.cookie);
+  assert.equal((await recheckClaude()).body.state, 'setup-denied');
+  state.approveOtherProvider = true;
+  assert.equal((await recheckClaude()).body.state, 'cli-required');
+  const missing = ['利用可能な CLI なし', '未確認'];
+  await assertManagement(['導入済み', '不要'], 1, missing, 5);
+
+  state.revokedOtherGrant = 'provider-setup';
+  await assertManagement(['導入済み', '不要'], 1);
+  state.revokedOtherGrant = undefined;
   state.revokedGrant = 'provider-account-consent';
-  await assertManagement(['導入済み', '未確認'], 1);
+  await assertManagement(['導入済み', '未確認'], 1, missing);
   assert.equal((await recheck()).body.state, 'setup-denied');
   assert.equal(sideEffects.probes, 1);
   state.revokedGrant = 'provider-setup';
-  await assertManagement(unknown, 1);
+  await assertManagement(unknown, 1, missing);
   assert.equal((await recheck()).body.state, 'setup-denied');
   assert.equal(sideEffects.probes, 1);
 
@@ -456,10 +478,11 @@ test('registered recheck appears in normal localhost HTML and live revocation hi
   assert.equal((await recheck()).body.state, 'setup-denied');
   state.replacementRegistration = undefined;
   assert.equal((await recheck()).body.state, 'account-verified');
-  await assertManagement(['導入済み', '不要'], 5);
+  assert.equal((await recheckClaude()).body.state, 'cli-required');
+  await assertManagement(['導入済み', '不要'], 5, missing);
 
   hub.revoke(runnerId);
-  await assertManagement(unknown, 5);
+  await assertManagement(unknown, 5, unknown, 1);
   assert.equal((await recheck()).body.state, 'setup-denied');
   assert.equal(sideEffects.probes, 5);
 });
@@ -471,14 +494,14 @@ test('registered preview smoke-checks real disk readers', {
   approve();
   const { preview, send } = await start(t, config, options);
   const { runnerId, endpointId, profileId } = config.expectedIdentity;
-  const target = { runnerId, endpointId, profileId, provider: release.provider };
+  const target = { runnerId, endpointId, profileId };
   const session = await send('/api/session', { key: config.key });
   assert.equal(session.status, 200);
   assert.deepEqual((await send(setupPath + 'recheck', undefined, session.cookie)).body, { state: 'account-verified' });
-  const { installation, account } = await preview.readProviderObservation(target);
+  const [{ installation, account }] = await preview.readProviderObservations(target);
   assert.deepEqual({ installation, account }, { installation: 'installed', account: 'account-verified' });
   hub.revoke(runnerId);
-  assert.equal(await preview.readProviderObservation(target), null);
+  assert.deepEqual(await preview.readProviderObservations(target), []);
   assert.equal(sideEffects.probes, 1);
 });
 
@@ -541,7 +564,7 @@ test('registered preview stop waits for the native status probe to close', {
   const result = await recheck;
   assert.notEqual(result.body?.state, 'account-verified');
   const { runnerId, endpointId, profileId } = config.expectedIdentity;
-  assert.equal(await preview.readProviderObservation({ runnerId, endpointId, profileId, provider: release.provider }), null);
+  assert.deepEqual(await preview.readProviderObservations({ runnerId, endpointId, profileId }), []);
 });
 
 for (const phase of ['before', 'during']) {

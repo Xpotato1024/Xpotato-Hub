@@ -174,7 +174,7 @@ const providerSection = html => html.match(/<section id="management-providers"[\
 test('management keeps provider status unknown without a trusted observation', async () => {
   for (const options of [{}, { providerStateTargets: [providerTarget] }, {
     providerStateTargets: [providerTarget],
-    readProviderObservation() { throw new Error('private reader failure'); },
+    readProviderObservations() { throw new Error('private reader failure'); },
   }]) {
     const response = await localHandler(options)('/management');
     assert.equal(response.status, 200);
@@ -194,20 +194,22 @@ test('management binds trusted provider observations to each exact configured ta
   let observationCurrent = true;
   const request = localHandler({
     providerStateTargets: [providerTarget, other, { ...other, endpointId: '<invalid>' }],
-    readProviderObservation(scope) {
-      calls.push(scope);
-      if (!observationCurrent) return null;
-      if (scope.provider === 'codex') return { ...scope, ...fields, ...providerTarget };
-      if (scope.provider === 'google-antigravity') return { ...scope, ...fields, provider: 'codex' };
-      if (scope.profileId === providerTarget.profileId) return { ...scope, installation: 'missing', account: 'unknown' };
-      return null;
+    readProviderObservations(target) {
+      calls.push(target);
+      if (!observationCurrent) return [];
+      const codex = { ...providerTarget, ...fields, provider: 'codex' };
+      if (target.profileId !== providerTarget.profileId) return [codex];
+      return [
+        codex,
+        { ...other, ...fields, provider: 'google-antigravity' },
+        { ...target, provider: 'anthropic', installation: 'missing', account: 'unknown' },
+      ];
     },
   });
   const response = await request('/management');
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(calls, [providerTarget, other].flatMap(target =>
-    ['codex', 'google-antigravity', 'anthropic'].map(provider => ({ ...target, provider }))));
+  assert.deepEqual(calls, [providerTarget, other]);
   const html = await response.text();
   assert.doesNotMatch(html, /private-sid|private-code|private-output|<invalid>/);
   const [matching, mismatching] = providerSection(html).split('<h3>').slice(1);
@@ -220,15 +222,16 @@ test('management binds trusted provider observations to each exact configured ta
   observationCurrent = false;
   const refreshed = providerSection(await (await request('/management')).text());
   assert.equal(refreshed.match(/<td>未確認<\/td>/g).length, 12);
+  assert.deepEqual(calls, [providerTarget, other, providerTarget, other]);
 });
 
 test('provider reader is unreachable outside the authorized management GET', async () => {
   let calls = 0;
   const options = {
     providerStateTargets: [providerTarget],
-    readProviderObservation(scope) {
+    readProviderObservations(target) {
       calls++;
-      return { ...scope, installation: 'installed', account: 'account-verified' };
+      return [{ ...target, provider: 'codex', installation: 'installed', account: 'account-verified' }];
     },
   };
   const request = localHandler(options);

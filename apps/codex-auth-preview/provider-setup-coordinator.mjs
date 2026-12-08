@@ -226,8 +226,8 @@ export function createProviderSetupCoordinator({
     ...(observations && {
       providerStateTarget: Object.freeze({ runnerId, endpointId, profileId }),
       discardRecheck,
-      async readProviderObservation(target) {
-        if (!publicFields.every(field => target?.[field] === identity[field]) || !await registrationCurrent()) return null;
+      async readProviderObservations(target) {
+        if (!publicFields.every(field => target?.[field] === identity[field]) || !await registrationCurrent()) return [];
         return observations.read(target);
       },
     }),
