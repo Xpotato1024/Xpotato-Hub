@@ -13,6 +13,10 @@ const runnerDefinition = 'scripts/distribution/runner/assets.mjs';
 const browserDefinition = 'project-overview/browser-assets.mjs';
 const definitions = [hubDefinition, runnerDefinition, browserDefinition];
 const runnerEntry = 'apps/local-runner/cli.mjs';
+const runnerProviderPaths = new Set([
+  'apps/codex-auth-preview/provider-registered-launch.mjs',
+  'apps/codex-auth-preview/provider-setup-coordinator.mjs',
+]);
 const hubEntry = 'hub-entry.mjs';
 const hubEntrySource = 'scripts/distribution/windows/msix-payload/' + hubEntry;
 const hubServer = 'apps/local-hub/server.mjs';
@@ -112,7 +116,8 @@ export function payloadPaths(hub, runner) {
   const folded = new Set();
   for (const path of paths) {
     checkedPath(path);
-    if (!/^(?:apps\/(?:local-hub|local-runner|review-acceptance-fixture)\/|packages\/hub-contracts\/|public\/|project-overview\/|third_party\/dads\/|LICENSE$|NOTICE$|THIRD_PARTY_NOTICES\.md$)/u.test(path) ||
+    const runnerProvider = runnerProviderPaths.has(path) && !hub.includes(path);
+    if ((!runnerProvider && !/^(?:apps\/(?:local-hub|local-runner|review-acceptance-fixture)\/|packages\/hub-contracts\/|public\/|project-overview\/|third_party\/dads\/|LICENSE$|NOTICE$|THIRD_PARTY_NOTICES\.md$)/u.test(path)) ||
         folded.has(path.toLowerCase())) throw new Error(`UNEXPECTED_PAYLOAD_PATH: ${path}`);
     folded.add(path.toLowerCase());
   }

@@ -15,6 +15,10 @@ import { composePayload, createManifest, payloadPaths, readSnapshot, verifyNodeE
 const repo = realpathSync.native(fileURLToPath(new URL('../../../../', import.meta.url)));
 const hub = ['apps/local-hub/server.mjs', 'apps/local-hub/storage/store.mjs', 'public/style.css'];
 const runner = ['local-runner/cli.mjs', 'local-hub/server.mjs'];
+const runnerProviderAssets = [
+  'codex-auth-preview/provider-registered-launch.mjs',
+  'codex-auth-preview/provider-setup-coordinator.mjs',
+];
 const installScript = new URL('./install-ci.ps1', import.meta.url);
 
 test('runtime installer requires enabled built-in Administrator membership before signing or trust edits', () => {
@@ -62,6 +66,20 @@ test('layout uses exact asset paths, coalesces shared files, and rejects private
   assert.throws(() => payloadPaths([...hub, 'public/STYLE.css'], runner), /UNEXPECTED_PAYLOAD_PATH/u);
   assert.throws(() => payloadPaths([...hub, 'public/../runtime/settings.json'], runner), /INVALID_PAYLOAD_PATH/u);
   assert.throws(() => payloadPaths(hub, []), /MISSING_RUNTIME_ENTRY/u);
+});
+
+test('layout admits only the two exact provider modules from the Runner asset list', () => {
+  const paths = payloadPaths(hub, [...runner, ...runnerProviderAssets]);
+  assert.deepEqual(paths.filter(path => path.startsWith('apps/codex-auth-preview/')),
+    runnerProviderAssets.map(path => 'apps/' + path));
+  for (const path of [
+    'codex-auth-preview/provider-registered-launch.test.mjs',
+    'codex-auth-preview/provider-registered-launch.mjs/other.mjs',
+    'codex-auth-preview/Provider-setup-coordinator.mjs',
+  ]) {
+    assert.throws(() => payloadPaths(hub, [...runner, path]), /UNEXPECTED_PAYLOAD_PATH/u);
+  }
+  assert.throws(() => payloadPaths([...hub, 'apps/' + runnerProviderAssets[0]], runner), /UNEXPECTED_PAYLOAD_PATH/u);
 });
 
 testWithVmModules('module fixture requires exact import targets under the layout', () => {
@@ -116,7 +134,11 @@ testWithVmModules('composes real Hub static files and the existing Runner CLI fr
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
   assert.throws(() => readSnapshot(repo, revision, ['public/absent-msix-fixture.mjs'], false), /MISSING_OR_UNTRACKED/u);
   const files = await composePayload(repo, revision, false);
-  for (const path of [...hub, 'project-overview/index.html', 'project-overview/styles.css', 'apps/local-runner/cli.mjs']) {
+  const runnerProviderPaths = runnerProviderAssets.map(path => 'apps/' + path);
+  assert.deepEqual([...files.keys()].filter(path => path.startsWith('apps/codex-auth-preview/')), runnerProviderPaths);
+  for (const path of [
+    ...hub, 'project-overview/index.html', 'project-overview/styles.css', 'apps/local-runner/cli.mjs', ...runnerProviderPaths,
+  ]) {
     const original = execFileSync('git', ['show', `${revision}:${path}`], { cwd: repo });
     assert.deepEqual(files.get(path), original, path);
   }

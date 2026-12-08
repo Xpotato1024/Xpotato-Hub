@@ -71,6 +71,21 @@ test('mutable fixture inputs have fixed positions and Runner allows only read-on
   assert.match(source, /if \(args\.empty\(\)\) \{[\s\S]*?return 12;\n    \}/u);
 });
 
+test('Runner observation requires exactly a command and a supported selector and forwards fixed literals', () => {
+  const smoke = between('std::wstring smokeArguments(', 'std::wstring childEnvironment()');
+  const runner = smoke.slice(smoke.indexOf('#else'));
+  const observation = runner.match(/    if \([^\n]+L"provider-observe"[^\n]*\n[\s\S]*?\n    \}/u)?.[0];
+  assert.deepEqual(observation?.split('\n').map(line => line.trim()), [
+    'if (argc == 3 && std::wstring_view(argv[1]) == L"provider-observe") {',
+    'const std::wstring_view provider = argv[2];',
+    'if (provider == L"google-antigravity") return L" provider-observe google-antigravity";',
+    'if (provider == L"anthropic") return L" provider-observe anthropic";',
+    'return {};',
+    '}',
+  ]);
+  assert.equal([...smoke.matchAll(/" ?provider-observe\b/gu)].length, 3);
+});
+
 test('the file-object comparison argument is confined to the CI Hub launcher', () => {
   const smoke = between('std::wstring smokeArguments(', 'std::wstring childEnvironment()');
   assert.match(smoke, /#ifdef XPOTATO_MSIX_HUB\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    if \(argc != 4\) return \{\};\n    --argc;[^\n]*\n#endif/u);

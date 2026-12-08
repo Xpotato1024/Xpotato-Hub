@@ -67,13 +67,14 @@ function Invoke-Cleanup($label, [scriptblock]$action) {
     }
 }
 
-function Start-Activation($app, $applicationArgs, $stopEvent = '-', $receipt = '-') {
+function Start-Activation($app, $applicationArgs, $stopEvent = '-', $receipt = '-', [switch]$CaptureExitReport) {
     $exe = Join-Path $installedRoot ($app + 'Boot.exe')
     # Preserve the inner quotes around the fixture path through the helper's wmain.
     $arguments = @("$Family!$app", $applicationArgs, $fullName, $exe, $sid, $stopEvent, $receipt) |
         ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }
     $start = [Diagnostics.ProcessStartInfo]::new($activator, ($arguments -join ' '))
     $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $CaptureExitReport.IsPresent
     $start.WorkingDirectory = $root.FullName
     [Diagnostics.Process]::Start($start)
 }
@@ -245,11 +246,19 @@ function Invoke-HubSmoke {
 }
 
 function Invoke-OneShotSmoke($app, $arguments, [int]$expectedExit = 0) {
-    $helper = Start-Activation $app $arguments
+    $helper = Start-Activation $app $arguments -CaptureExitReport
     try {
+        $report = $helper.StandardOutput.ReadToEndAsync()
         if (!$helper.WaitForExit(16000)) { throw "$app activation helper timed out after 16 seconds." }
+        if (!$report.Wait(1000)) { throw "$app activation helper did not close its exit report." }
+        $output = $report.GetAwaiter().GetResult()
+        Write-Host $output.TrimEnd()
         if ($helper.ExitCode -ne $expectedExit) {
             throw "$app activation helper exited $($helper.ExitCode), expected $expectedExit."
+        }
+        # The helper itself also exits 1 on activation failure. Require a verified installed-process exit.
+        if ($output -cnotmatch "(?m)^MSIX_RUNTIME_APP_EXIT pid=[1-9]\d* exit=$expectedExit\r?$") {
+            throw "$app activation helper did not report the installed process exit $expectedExit."
         }
     } finally {
         Stop-Activation $helper
@@ -410,6 +419,25 @@ try {
     } catch {
         $failures.Add('RUNNER_FINGERPRINT')
         Write-Warning "MSIX_RUNTIME_RUNNER_FINGERPRINT=FAIL $($_.Exception.Message)"
+    }
+    try {
+        if ('ACTIVATOR_CLEANUP' -in $failures) { throw 'A prior activation helper could not be stopped.' }
+        if ('RUNNER_FINGERPRINT' -in $failures) { Stop-InstalledProcesses }
+        $localAppData = [Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')
+        if (!$localAppData -or (Test-Path -LiteralPath (Join-Path $localAppData 'Xpotato\hub\provider-owner-binding.json'))) {
+            throw 'Expected a hosted profile without a provisioned provider owner binding.'
+        }
+        foreach ($arguments in @('provider-observe', 'provider-observe codex', 'provider-observe Anthropic',
+                                 'provider-observe anthropic --help')) {
+            Invoke-OneShotSmoke Runner $arguments 12 # RunnerBoot rejects malformed requests.
+        }
+        foreach ($provider in @('google-antigravity', 'anthropic')) {
+            Invoke-OneShotSmoke Runner "provider-observe $provider" 1 # The real CLI refuses without authority.
+            Write-Host "MSIX_RUNTIME_RUNNER_PROVIDER_OBSERVE=PASS provider=$provider evidence=installed-process-exit-1"
+        }
+    } catch {
+        $failures.Add('RUNNER_PROVIDER_OBSERVE')
+        Write-Warning "MSIX_RUNTIME_RUNNER_PROVIDER_OBSERVE=FAIL $($_.Exception.Message)"
     }
     Write-Host 'MSIX_RUNTIME_RUNNER_STDOUT=UNVERIFIED'
 } catch {

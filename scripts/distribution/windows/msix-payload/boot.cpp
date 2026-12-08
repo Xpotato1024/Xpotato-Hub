@@ -109,6 +109,12 @@ std::wstring smokeArguments(int argc, wchar_t** argv, const std::wstring& root) 
     }
 #else
     if (argc == 1 || (argc == 2 && std::wstring_view(argv[1]) == L"--help")) return L" --help";
+    if (argc == 3 && std::wstring_view(argv[1]) == L"provider-observe") {
+        const std::wstring_view provider = argv[2];
+        if (provider == L"google-antigravity") return L" provider-observe google-antigravity";
+        if (provider == L"anthropic") return L" provider-observe anthropic";
+        return {};
+    }
     if (argc == 3 && std::wstring_view(argv[2]) == L"fingerprint" && externalJson(argv[1], root)) {
         return L" " + quote(argv[1]) + L" fingerprint";
     }
@@ -193,7 +199,8 @@ int wmain(int argc, wchar_t** argv) {
 #ifdef XPOTATO_MSIX_HUB
         std::fputs("HubBoot: expected --data <absolute synthetic JSON path>.\n", stderr);
 #else
-        std::fputs("RunnerBoot: expected --help or <absolute synthetic JSON path> fingerprint.\n", stderr);
+        std::fputs("RunnerBoot: expected --help, <absolute synthetic JSON path> fingerprint, "
+                   "or provider-observe <google-antigravity|anthropic>.\n", stderr);
 #endif
         return 12;
     }
