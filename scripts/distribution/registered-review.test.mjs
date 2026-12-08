@@ -221,6 +221,10 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
     cleanups.push(hub.stop);
     const [, origin] = await hub.wait(/Xpotato Hub: (http:\/\/127\.0\.0\.1:\d+)\/project\//u);
     const [, url] = await hub.wait(/Registered Runner HTTPS: (https:\/\/127\.0\.0\.1:\d+)\/runner\/v1\//u);
+    const startup = await fetch(origin + '/management', { method: 'HEAD', signal: AbortSignal.timeout(5_000) });
+    assert.equal(startup.status, 200);
+    assert.equal(startup.headers.get('X-Hub-Provider-Startup'),
+      'v1; runner-review=settings-validated; owner-binding=unverified; provider-grants=unverified; observations=unavailable');
     const config = { url, caFile, certFile, keyFile, executable, codexHome, workspaceRoot, stateDir };
     const configPath = file('runner.json', JSON.stringify(config));
     const send = (action, body, identity = client) => runnerRequest({ url, ca: tls.cert, ...identity }, action, body);

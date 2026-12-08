@@ -165,6 +165,10 @@ async function withServed(work, env, dataPath, check, extraArgs = []) {
 
 async function assertServed(work, env, dataPath, expectedTasks) {
   await withServed(work, env, dataPath, async request => {
+    const startup = await request('/management', { method: 'HEAD' });
+    assert.equal(startup.status, 200);
+    assert.equal(startup.headers.get('X-Hub-Provider-Startup'),
+      'v1; runner-review=not-configured; owner-binding=unverified; provider-grants=unverified; observations=unavailable');
     for (const method of ['GET', 'HEAD']) {
       const root = await request('/', { method, redirect: 'manual' });
       assert.equal(root.status, 302);

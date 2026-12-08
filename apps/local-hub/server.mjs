@@ -17,6 +17,8 @@ const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
 const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', repositoryRoot));
 
 const reviewMount = '/local-review';
+const providerStartupCheck = runnerReview =>
+  `v1; runner-review=${runnerReview}; owner-binding=unverified; provider-grants=unverified; observations=unavailable`;
 const providerTargetId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u;
 
 function enrolledProviderTargets(targets) {
@@ -63,6 +65,7 @@ function localSourceCatalog(tasks) {
 
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
+  providerStartupDiagnostic,
   readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations,
 } = {}) {
   // 起動側だけが対象を指定する。reader は対象ごとに現行の登録と各プロバイダーの承認を照合する。
@@ -186,7 +189,10 @@ export function createServer(dataPath = defaultDataPath, {
         }
         const [filename, type] = url.pathname === '/management'
           ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];
-        if (url.pathname === '/management') res.setHeader('X-Hub-Local-Management', 'available');
+        if (url.pathname === '/management') {
+          res.setHeader('X-Hub-Local-Management', 'available');
+          if (providerStartupDiagnostic) res.setHeader('X-Hub-Provider-Startup', providerStartupDiagnostic);
+        }
         if (req.method === 'HEAD') return reply(200, '', `${type}; charset=utf-8`);
         const asset = await readFile(resolve(publicPath, filename), 'utf8');
         let body = asset;
@@ -228,8 +234,9 @@ export function createServer(dataPath = defaultDataPath, {
 
 export async function loadLocalReviewOptions({ requireRegistered = false } = {}) {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
+  const providerStartupDiagnostic = providerStartupCheck('not-configured');
   if (requireRegistered && reviewRepo === undefined) throw new Error('Expected a local review repository');
-  if (reviewRepo === undefined) return {};
+  if (reviewRepo === undefined) return { providerStartupDiagnostic };
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
   const { createOverviewRequestHandler, createGitHubReviewReader } =
     await import(new URL('project-overview/server.mjs', repositoryRoot).href);
@@ -257,7 +264,7 @@ export async function loadLocalReviewOptions({ requireRegistered = false } = {})
   }
   const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
   const reviewHandler = createOverviewRequestHandler({ reviewRepo, readReview });
-  if (!intakeEnabled) return { reviewHandler, reviewRepo };
+  if (!intakeEnabled) return { reviewHandler, reviewRepo, providerStartupDiagnostic };
   const { createReviewIntake } = await import('./review-intake.mjs');
   let correction;
   let registered;
@@ -272,6 +279,7 @@ export async function loadLocalReviewOptions({ requireRegistered = false } = {})
       openQueue: () => openExistingCorrectionQueue(queuePath) };
   }
   return { reviewHandler, reviewRepo,
+    providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated') : providerStartupDiagnostic,
     openRegisteredQueue: registered?.openQueue,
     reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered }) };
 }
