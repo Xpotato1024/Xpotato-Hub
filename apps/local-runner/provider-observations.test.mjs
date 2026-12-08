@@ -15,7 +15,9 @@ const identity = {
 };
 const registration = { runner: identity.runnerId, fingerprint: identity.certificateFingerprint, state: 'active' };
 const { provider, version, digest } = PROVIDER_RELEASE_CATALOG.find(release => release.provider === 'codex');
-const target = { runnerId: identity.runnerId, endpointId: identity.endpointId, profileId: identity.profileId, provider };
+const publicTarget = { runnerId: identity.runnerId, endpointId: identity.endpointId, profileId: identity.profileId };
+const registeredTarget = { ...publicTarget, certificateFingerprint: identity.certificateFingerprint };
+const target = { ...publicTarget, provider };
 const setup = 'provider-setup';
 const account = 'provider-account-consent';
 
@@ -25,14 +27,15 @@ function observation(operation = setup, state = 'installed', time = {}) {
 }
 
 function fixture() {
-  const live = { registration, execution, now: 100, grants: new Set([setup, account]), grantUntil: 170 };
+  const live = { registration, execution, now: 100, grants: new Set([setup, account]), grantUntil: 170,
+    revoked: new Set() };
   const clock = () => live.now;
   const context = createProviderRegisteredContext({
     enabled: true, expectedIdentity: identity, startupStatus: registration,
     readRegistrationStatus: () => live.registration,
     readLocalExecution: () => live.execution,
     lookupGrant(scope) {
-      if (live.grants.has(scope.operation)) {
+      if (live.grants.has(scope.operation) && !live.revoked.has(`${scope.provider}:${scope.operation}`)) {
         return { scope, state: 'active', grantedBy: 'fixture-owner', expiresAtMs: live.grantUntil };
       }
     },
@@ -43,6 +46,89 @@ function fixture() {
     read: ({ provider, ...target }) => store.read(target).find(result => result.provider === provider) ?? null,
   };
 }
+
+test('the registered reader projects existing observations across all pinned releases and rechecks operation grants', async () => {
+  const { createRegisteredReader, record, live } = fixture();
+  let registrationReads = 0;
+  const reader = createRegisteredReader(async () => {
+    registrationReads++;
+    return registeredTarget;
+  });
+  const { providerStateTarget, readProviderObservations } = reader;
+  assert.deepEqual(Object.keys(reader).sort(), ['providerStateTarget', 'readProviderObservations']);
+  assert.deepEqual(providerStateTarget, publicTarget);
+  assert.ok(Object.isFrozen(providerStateTarget));
+  for (const changed of [null, { ...publicTarget, runnerId: 'other-runner' },
+    { ...publicTarget, endpointId: 'other-endpoint' }, { ...publicTarget, profileId: 'other-profile' }, registeredTarget]) {
+    assert.deepEqual(await readProviderObservations(changed), []);
+  }
+  assert.equal(registrationReads, 0);
+  assert.deepEqual(await readProviderObservations(providerStateTarget), []);
+  live.grantUntil = 300;
+  const accountStates = { codex: 'account-verified', 'google-antigravity': 'auth-required', anthropic: 'auth-rejected' };
+  const expected = PROVIDER_RELEASE_CATALOG.map(({ provider, version, digest }) => {
+    const scope = { ...identity, provider, version, digest };
+    assert.equal(record({ ...observation(), scope: { ...scope, operation: setup } }), true);
+    assert.equal(record({ ...observation(account, accountStates[provider], { expiresAtMs: 130 }),
+      scope: { ...scope, operation: account } }), true);
+    return { ...publicTarget, provider, version, installation: 'installed', installationObservedAtMs: 100,
+      account: accountStates[provider], accountObservedAtMs: 100 };
+  });
+  assert.equal(expected.length, 3);
+  assert.deepEqual(await readProviderObservations(providerStateTarget), expected);
+  assert.equal(registrationReads, 2);
+
+  const withoutAccount = ({ accountObservedAtMs, ...result }) => {
+    assert.equal(accountObservedAtMs, 100);
+    return { ...result, account: 'unknown' };
+  };
+  for (const release of PROVIDER_RELEASE_CATALOG) {
+    live.revoked.add(`${release.provider}:${account}`);
+    assert.deepEqual(await readProviderObservations(providerStateTarget), expected.map(result =>
+      result.provider === release.provider ? withoutAccount(result) : result));
+    live.revoked.add(`${release.provider}:${setup}`);
+    assert.deepEqual(await readProviderObservations(providerStateTarget), expected.filter(result =>
+      result.provider !== release.provider));
+    live.revoked.clear();
+  }
+
+  live.now = 130;
+  assert.deepEqual(await readProviderObservations(providerStateTarget), expected.map(withoutAccount));
+  live.now = 200;
+  assert.deepEqual(await readProviderObservations(providerStateTarget), []);
+});
+
+test('the registered reader fails closed on owner selection, registration, or same-user execution changes', async () => {
+  const { createRegisteredReader, record, live } = fixture();
+  live.execution = null;
+  assert.equal(createRegisteredReader(async () => registeredTarget), null);
+  live.execution = execution;
+  let selected = registeredTarget;
+  const { readProviderObservations } = createRegisteredReader(async () => {
+    if (selected instanceof Error) throw selected;
+    return selected;
+  });
+  assert.equal(record(observation()), true);
+  assert.equal((await readProviderObservations(publicTarget)).length, 1);
+  for (const changed of [null, new Error('fixture selection unavailable'),
+    { ...registeredTarget, profileId: 'other-profile' },
+    { ...registeredTarget, certificateFingerprint: Array(32).fill('BC').join(':') }]) {
+    selected = changed;
+    assert.deepEqual(await readProviderObservations(publicTarget), []);
+  }
+  selected = registeredTarget;
+  for (const snapshot of [
+    { execution: { ...execution, executionIdentity: 'S-1-5-21-100-200-300-1002' } },
+    { execution: { ...execution, userDataDirectory: resolve('other-user-data') } },
+    { registration: { ...registration, state: 'revoked' } },
+  ]) {
+    // Change the live authority while the asynchronous selection check is pending.
+    const reading = readProviderObservations(publicTarget);
+    Object.assign(live, snapshot);
+    assert.deepEqual(await reading, []);
+    Object.assign(live, { execution, registration });
+  }
+});
 
 test('matches a live registered target and returns only approved, normalized evidence', () => {
   const { record, read, live } = fixture();

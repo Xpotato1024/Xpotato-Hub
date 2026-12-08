@@ -8,6 +8,7 @@ const states = new Map([
   [account, new Set(['account-verified', 'auth-required', 'auth-rejected', 'unknown'])],
 ]);
 const targetFields = ['runnerId', 'endpointId', 'profileId'];
+const registeredTargetFields = [...targetFields, 'certificateFingerprint'];
 const observationFields = ['id', 'scope', 'state', 'issuedAtMs', 'expiresAtMs'];
 const observationId = /^[A-Za-z0-9_-]{1,100}$/u;
 const maxRecentObservations = 256;
@@ -103,11 +104,12 @@ export function createProviderObservationStore({ readRegisteredIdentity, evaluat
     }
   }
 
-  function read(target) {
+  function project(target, pinnedIdentity) {
     try {
       if (!exactFields(target, targetFields)) return [];
       const identity = currentIdentity();
-      if (!identity || !matches(target, identity, targetFields)) return [];
+      if (!identity || !matches(target, identity, targetFields) ||
+          (pinnedIdentity && !matches(identity, pinnedIdentity, Object.keys(pinnedIdentity)))) return [];
       const approved = PROVIDER_RELEASE_CATALOG.map(release => approvedObservations(identity, release)).filter(Boolean);
       const now = clock();
       return approved.filter(({ installation }) => isCurrent(installation, now)).map(({ release, installation, auth }) => ({
@@ -120,6 +122,38 @@ export function createProviderObservationStore({ readRegisteredIdentity, evaluat
     }
   }
 
+  function read(target) {
+    return project(target);
+  }
+
+  // Read-only view over this store. The trusted launcher supplies the live
+  // owner-selected registration reader, backed by the same registration authority.
+  function createRegisteredReader(readRegisteredTarget) {
+    try {
+      if (typeof readRegisteredTarget !== 'function') return null;
+      const identity = currentIdentity();
+      if (!identity) return null;
+      const pinnedIdentity = Object.freeze({ ...identity });
+      const { runnerId, endpointId, profileId } = pinnedIdentity;
+      const providerStateTarget = Object.freeze({ runnerId, endpointId, profileId });
+
+      async function readProviderObservations(target) {
+        try {
+          if (!exactFields(target, targetFields) || !matches(target, providerStateTarget, targetFields)) return [];
+          const registered = await readRegisteredTarget();
+          if (!matches(registered, pinnedIdentity, registeredTargetFields)) return [];
+          return project(providerStateTarget, pinnedIdentity);
+        } catch {
+          return [];
+        }
+      }
+
+      return Object.freeze({ providerStateTarget, readProviderObservations });
+    } catch {
+      return null;
+    }
+  }
+
   function discard(provider) {
     for (const operation of states.keys()) {
       const latest = records.get(`${provider}:${operation}`)?.latest;
@@ -127,5 +161,5 @@ export function createProviderObservationStore({ readRegisteredIdentity, evaluat
     }
   }
 
-  return Object.freeze({ record, read, discard });
+  return Object.freeze({ record, read, discard, createRegisteredReader });
 }
