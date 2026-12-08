@@ -47,7 +47,7 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
         return queue.isWindowsProviderRegistered(identity, runner, selector);
       }),
     });
-    const readRegisteredProviderTarget = providerRegistration && (async () => {
+    const readEnrollment = providerRegistration && (async () => {
       const { runner, fingerprint, readSelector } = providerRegistration;
       const selector = await readSelector();
       const registration = queue.readWindowsProviderEnrollmentForDisplay(runner, fingerprint, selector);
@@ -68,6 +68,21 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
       } catch {
         return null;
       }
+    });
+    const readRegisteredProviderTarget = providerRegistration && (async () => {
+      const enrollment = await readEnrollment();
+      if (enrollment?.registration !== 'active' || !providerRegistration.readSetupDeadline) return enrollment;
+      const provider = 'google-antigravity';
+      const record = await readProviderLaunchRecord?.();
+      if (!record) return readEnrollment();
+      const deadline = await providerRegistration.readSetupDeadline(provider, record).catch(() => undefined);
+      const current = await readProviderLaunchRecord();
+      if (!current || !Object.keys(record).every(field => current[field] === record[field]) ||
+          !['runnerId', 'endpointId', 'profileId'].every(field => current[field] === enrollment.target[field])) {
+        return readEnrollment();
+      }
+      return Number.isSafeInteger(deadline) && deadline > Date.now()
+        ? { ...enrollment, setupApprovedProvider: provider } : enrollment;
     });
     const startCodexLogin = providerRegistration?.readLoginDeadline && (async () => {
       if (codexLogin) return codexLogin;

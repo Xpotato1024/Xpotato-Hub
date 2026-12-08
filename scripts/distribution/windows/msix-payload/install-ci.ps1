@@ -124,8 +124,8 @@ function Stop-InstalledProcesses {
 function Get-UnpackagedFileObject($data) {
     $summary = & (Join-Path $root.FullName 'FileObject.exe') $data
     if ($LASTEXITCODE -ne 0 -or $summary -isnot [string] -or
-        $summary -cnotmatch '^[0-9a-f]{16}:[0-9a-f]{32}:O:[A-Za-z0-9:;()\-]+$') {
-        throw 'Unpackaged fixture read did not produce a valid file identity and protection summary.'
+        $summary -cnotmatch '^S-1(?:-[0-9]+)+:[0-9a-f]{64}:[0-9a-f]{16}:[0-9a-f]{32}:O:[A-Za-z0-9:;()\-]+$') {
+        throw 'Unpackaged fixture read did not produce a valid token, payload, file identity and protection summary.'
     }
     return $summary
 }
@@ -240,9 +240,8 @@ function Invoke-HubSmoke {
         }
     }
     $after = Get-UnpackagedFileObject $data
-    if ($after -cne $before) { throw 'Fixture identity or protection changed after the installed Hub read.' }
-    $volume, $fileId, $protection = $after -csplit ':', 3
-    Write-Host "MSIX_RUNTIME_FILE_OBJECT=PASS caller=HOSTED_ELEVATED revision=$env:GITHUB_SHA volume=$volume file_id=$fileId owner_dacl=$protection"
+    if ($after -cne $before) { throw 'Fixture token SID, payload SHA-256, file identity or protection changed after the installed Hub read.' }
+    Write-Host 'MSIX_RUNTIME_FILE_OBJECT=PASS caller=HOSTED_ELEVATED token_sid_match=true payload_sha256_match=true file_identity_match=true owner_dacl_match=true'
 }
 
 function Invoke-RunnerSmoke($arguments) {

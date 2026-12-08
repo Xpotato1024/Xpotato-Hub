@@ -49,7 +49,7 @@ export function renderCodexLoginForm(target, { authenticatedIngress = false } = 
 
 export function renderProviderOnboarding(targets, codexLoginTarget) {
   const groups = targets.length ? targets : [{ results: [] }];
-  return groups.map(({ target, registration, results }) => {
+  return groups.map(({ target, registration, results, setupApprovedProvider }) => {
     // Hub が登録 ID の文字種を検証してから呼び出す。
     const heading = target
       ? `<h3>端末 ${target.endpointId} / プロファイル ${target.profileId} / Runner ${target.runnerId}</h3>`
@@ -61,8 +61,11 @@ export function renderProviderOnboarding(targets, codexLoginTarget) {
   <div class="management-details-body">${heading}<span class="management-registration">${label}</span></div>
 </details>`;
     }
-    const rows = providerOnboardingRows(results).map(({ name, installation, officialLogin }) =>
-      `<tr><th scope="row">${name}</th><td>${installation}</td><td>${officialLogin}</td></tr>`).join('');
+    const rows = providerOnboardingRows(results).map(({ id, name, installation, officialLogin }) => {
+      const approval = registration === 'active' && setupApprovedProvider === id
+        ? '<br><small>セットアップと認証確認の承認あり</small>' : '';
+      return `<tr><th scope="row">${name}${approval}</th><td>${installation}</td><td>${officialLogin}</td></tr>`;
+    }).join('');
     const login = target && registration === 'active' && codexLoginTarget && ['runnerId', 'endpointId', 'profileId'].every(
       field => target[field] === codexLoginTarget[field],
     ) ? renderCodexLoginForm(target) : '';

@@ -34,3 +34,5 @@ Hub と Runner は、承認済みの同じパッケージファミリー・Windo
 GitHub ホストの Windows CI では、既存の署名済み Hub スモークが使う外部の合成タスク JSON 1 件を対象にする。非パッケージの診断と、パッケージ ID・配置を照合した CI 専用 HubBoot が、それぞれ同じハンドルで読取りの前後に正規パス、ボリュームシリアルと 128 ビットのファイル ID、所有者と DACL の SDDL を確認する。HubBoot は非パッケージ側の結果と一致してから Node を起動する。既存の HTTP 照合と停止を終えた後、非パッケージ側が開き直して同じ結果を得た場合に `MSIX_RUNTIME_FILE_OBJECT=PASS caller=HOSTED_ELEVATED` を記録する。[診断](../../scripts/distribution/windows/msix-payload/file-object-ci.cpp) · [インストール検証](../../scripts/distribution/windows/msix-payload/install-ci.ps1)
 
 この結果の適用範囲は、昇格済みのホスト CI 呼び出し元と、CI の一時ルートにある合成 JSON に限る。標準ユーザーによる対話起動での外部ファイル共有は未検証であり、通常版の配置先、Runner、SQLite ジャーナルの作成・再オープンも引き続き受入条件に残る。
+
+照合には各プロセスの Windows トークンから取得したユーザー SID と、同じファイルハンドルで読んだバイト列の SHA-256 も含める。署名やインストールの前に、非パッケージ診断で合成ファイルの欠落、内容変更による照合値の変化、パスの別表記、空ファイル、サイズ上限超過を検査する。照合結果の用途は合成ファイルの読取り検証に限る。実起動に必要な配備元と登録の期限・失効の照合は未接続のままとする。

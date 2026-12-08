@@ -540,9 +540,12 @@ test('the existing registered review listener serves redacted provider status to
     const dataPath = win32.join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json');
     const protectedDirectory = win32.join(applicationRoot, 'provider-authority');
     const { provider, version, digest } = PROVIDER_RELEASE_CATALOG.find(release => release.provider === 'codex');
+    const antigravity = PROVIDER_RELEASE_CATALOG.find(release => release.provider === 'google-antigravity');
     const target = { runnerId: selector.runnerId, endpointId: selector.endpointId, profileId: selector.profileId };
     let accountConsent = true;
     let grantDeadline = Date.now() + 120_000;
+    let antigravityGrants = [];
+    let duringGrantRead;
     const options = await loadLocalReviewOptions({ requireRegistered: true,
       installedLaunch: { executable: win32.join(applicationRoot, 'xpotato-hub.exe'), dataPath },
     }, { async run(_executable, _args, input) {
@@ -554,13 +557,14 @@ test('the existing registered review listener serves redacted provider status to
         return record && selectorSnapshot(paths, record);
       }
       if (paths.at(-1) === win32.join(protectedDirectory, 'provider-setup-grants.json')) {
+        duringGrantRead?.();
         const grants = ['provider-setup', 'provider-account-consent'].map(operation => ({
           scope: { ...target, executionIdentity: sid, certificateFingerprint: fingerprint, provider, version, digest,
             installMode: 'user', userDataDirectory: protectedDirectory, operation },
           grantedBy: currentLaunch.grantOwnerId, expiresAtMs: grantDeadline,
           state: operation === 'provider-setup' || accountConsent ? 'active' : 'revoked',
         }));
-        return selectorSnapshot(paths, { schemaVersion: 1, grants });
+        return selectorSnapshot(paths, { schemaVersion: 1, grants: [...grants, ...antigravityGrants] });
       }
       assert.equal(paths.at(-1), win32.join(applicationRoot, 'provider-owner-binding.json'));
       await duringSelectorRead?.();
@@ -618,7 +622,7 @@ test('the existing registered review listener serves redacted provider status to
       readRegisteredProviderTarget: bridge.readRegisteredProviderTarget,
       readProviderObservations: readObservations,
     });
-    const expectManagementTarget = async (registration = null) => {
+    const expectManagementTarget = async (registration = null, setupApproved = false) => {
       const result = await request(managementServer, { method: 'GET' });
       assert.equal(result.status, 200);
       assert.equal(result.body.includes('端末 fixture-device / プロファイル fixture-profile / Runner fixture-runner'), registration !== null);
@@ -629,6 +633,11 @@ test('the existing registered review listener serves redacted provider status to
       assert.equal((result.body.match(/<td>未確認<\/td>/gu) ?? []).length, inactive ? 0 : 6);
       if (registration === null) assert.doesNotMatch(result.body, /fixture-(device|profile|runner)|changed/u);
       assert.doesNotMatch(result.body, /導入済み|利用可能な CLI なし|<td>(必要|不要)<\/td>/u);
+      assert.equal(result.body.includes('セットアップと認証確認の承認あり'), setupApproved);
+      if (setupApproved) assert.match(result.body, /Google Antigravity CLI<br><small>セットアップと認証確認の承認あり<\/small>/u);
+      for (const privateValue of [sid, fingerprint, antigravity.digest, protectedDirectory]) {
+        assert.ok(!result.body.includes(privateValue));
+      }
     };
 
     await expectManagementTarget();
@@ -641,11 +650,40 @@ test('the existing registered review listener serves redacted provider status to
     const active = queue.approve(selector.runnerId, fingerprint);
     assert.deepEqual(await send(providerStatus), { registered: false });
     await expectManagementTarget();
+    assert.equal(readLaunchRecord.mock.callCount(), 0);
     queue.bindWindowsProviderTarget(selector.runnerId, fingerprint, selector.endpointId, selector.profileId);
     assert.deepEqual(await send(providerStatus), { registered: true });
     await expectManagementTarget('active');
-    assert.equal(readLaunchRecord.mock.callCount(), 0);
     const validLaunch = currentLaunch;
+    if (process.platform === 'win32') {
+      const grants = ['provider-setup', 'provider-account-consent'].map(operation => ({
+        scope: { ...target, executionIdentity: sid, certificateFingerprint: fingerprint, provider: antigravity.provider,
+          version: antigravity.version, digest: antigravity.digest, installMode: 'user',
+          userDataDirectory: protectedDirectory, operation },
+        grantedBy: validLaunch.grantOwnerId, expiresAtMs: grantDeadline, state: 'active',
+      }));
+      const [setupGrant, accountGrant] = grants;
+      antigravityGrants = [setupGrant];
+      await expectManagementTarget('active');
+      for (const invalidAccountGrant of [
+        { ...accountGrant, state: 'revoked' },
+        { ...accountGrant, expiresAtMs: Date.now() - 1 },
+        { ...accountGrant, grantedBy: 'another-owner' },
+        { ...accountGrant, scope: { ...accountGrant.scope, digest } },
+      ]) {
+        antigravityGrants = [setupGrant, invalidAccountGrant];
+        await expectManagementTarget('active');
+      }
+      antigravityGrants = grants;
+      await expectManagementTarget('active', true);
+      const priorTime = now;
+      duringGrantRead = () => { now = Date.parse(cert.validTo); };
+      await expectManagementTarget('expired');
+      duringGrantRead = undefined;
+      now = priorTime;
+      antigravityGrants = [];
+      await expectManagementTarget('active');
+    }
     assert.deepEqual(await bridge.readProviderLaunchRecord(), validLaunch);
     currentLaunch = { ...validLaunch, queueId: fixtureQueueId };
     assert.equal(await bridge.readProviderLaunchRecord(), null);

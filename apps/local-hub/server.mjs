@@ -14,7 +14,7 @@ import { validId } from '../local-runner/protocol.mjs';
 import { readInstalledProviderSelector, readWindowsProviderOwnerBinding } from '../local-runner/provider-owner-binding-windows.mjs';
 import { readProviderLaunchRecord } from './provider-launch-record.mjs';
 import { codexLoginPath, createCodexOwnerVerifier, handleCodexLogin } from './provider-codex-login.mjs';
-import { readProtectedCodexLoginDeadline } from '../local-runner/provider-setup-grants.mjs';
+import { readProtectedCodexLoginDeadline, readProtectedProviderSetupDeadline } from '../local-runner/provider-setup-grants.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -55,7 +55,8 @@ async function readRegisteredProviderGroups(read) {
     const enrollment = await read();
     if (!['active', 'revoked', 'expired'].includes(enrollment?.registration)) return [];
     const targets = enrolledProviderTargets([enrollment.target]);
-    return targets.map(target => ({ target, registration: enrollment.registration, results: [] }));
+    return targets.map(target => ({ target, registration: enrollment.registration, results: [],
+      setupApprovedProvider: enrollment.setupApprovedProvider }));
   } catch {
     return [];
   }
@@ -315,6 +316,8 @@ export async function loadLocalReviewOptions({ requireRegistered = false, instal
     runner, fingerprint,
     protectedDirectory: win32.join(installed.applicationRoot, 'provider-authority'),
     readLoginDeadline: record => readProtectedCodexLoginDeadline(record,
+      win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
+    readSetupDeadline: (provider, record) => readProtectedProviderSetupDeadline(provider, record,
       win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
     readLaunchRecord: () => readProviderLaunchRecord({ ...installed, fingerprint, queuePath }, windowsOptions),
     readSelector: () => readWindowsProviderOwnerBinding({

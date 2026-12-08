@@ -57,9 +57,15 @@ function findGrant(text, key) {
   return keys === 2 + store.grants.length * (grantFields.length + scopeFields.length) ? match : null;
 }
 
-export async function readProtectedCodexLoginDeadline(record, protectedDirectory, windowsOptions, clock = Date.now) {
+export function readProtectedCodexLoginDeadline(record, protectedDirectory, windowsOptions, clock = Date.now) {
+  return readProtectedProviderSetupDeadline('codex', record, protectedDirectory, windowsOptions, clock);
+}
+
+export async function readProtectedProviderSetupDeadline(provider, record, protectedDirectory, windowsOptions, clock = Date.now) {
+  const release = releases.get(provider);
+  if (!release) return;
   const { runnerId, endpointId, profileId, ownerSid, certificateFingerprint, grantOwnerId } = record;
-  const { provider, version, digest } = releases.get('codex');
+  const { version, digest } = release;
   const policy = { protectedDirectory, expectedOwnerSid: ownerSid, trustedSids: ['S-1-5-18', 'S-1-5-32-544'] };
   const scope = { runnerId, endpointId, profileId, executionIdentity: ownerSid, certificateFingerprint,
     installMode: 'user', userDataDirectory: protectedDirectory, provider, version, digest };
@@ -73,7 +79,7 @@ export async function readProtectedCodexLoginDeadline(record, protectedDirectory
       return Math.min(...grants.map(grant => grant.expiresAtMs));
     }
   } catch {
-    // Invalid authority data leaves login unavailable.
+    // Invalid authority data cannot confirm approval.
   }
 }
 

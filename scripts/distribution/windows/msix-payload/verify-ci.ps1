@@ -215,7 +215,7 @@ try {
         $exe = Join-Path $layout "$name.exe"
         $flags = $runtimeCompilerFlags + @("/DXPOTATO_MSIX_PUBLISHER_ID=$publisherId", "/Fo$root\$name.obj", "/Fe$exe")
         if ($app -ceq 'Hub') {
-            & $cl @flags /DXPOTATO_MSIX_HUB /DXPOTATO_MSIX_FILE_OBJECT_CI $cpp $packagedFileObject advapi32.lib
+            & $cl @flags /DXPOTATO_MSIX_HUB /DXPOTATO_MSIX_FILE_OBJECT_CI $cpp $packagedFileObject advapi32.lib bcrypt.lib
         } else {
             & $cl @flags $cpp
         }
@@ -263,7 +263,40 @@ try {
     $activator = Join-Path $root 'ActivateRuntime.exe'
     & $cl /nologo /W4 /WX /O2 /MT /EHsc "/Fo$root\ActivateRuntime.obj" "/Fe$activator" `
         (Join-Path $source 'activate-ci.cpp') ole32.lib uuid.lib advapi32.lib
-    & $cl @runtimeCompilerFlags "/Fo$root\FileObject.obj" "/Fe$root\FileObject.exe" $fileObject advapi32.lib
+    $fileObjectExe = Join-Path $root 'FileObject.exe'
+    & $cl @runtimeCompilerFlags "/Fo$root\FileObject.obj" "/Fe$fileObjectExe" $fileObject advapi32.lib bcrypt.lib
+
+    # Exercise the same native reader before installing the package or changing trust.
+    & {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $fixture = Join-Path $root 'fixture tasks.json'
+        function Assert-FixtureReadRejected($path) {
+            $proof = & $fileObjectExe $path
+            if ($LASTEXITCODE -ne 1 -or $null -ne $proof) { throw 'Expected the native fixture read to fail closed.' }
+        }
+        Assert-FixtureReadRejected $fixture
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $sid = $identity.User.Value } finally { $identity.Dispose() }
+        $proofs = foreach ($fixtureRevision in 1, 2) {
+            [IO.File]::WriteAllText($fixture, ('{"revision":' + $fixtureRevision + '}'))
+            $digest = (Get-FileHash -LiteralPath $fixture).Hash.ToLowerInvariant()
+            $proof = & $fileObjectExe $fixture
+            if ($LASTEXITCODE -ne 0 -or $proof -isnot [string] -or
+                !$proof.StartsWith("${sid}:${digest}:", [StringComparison]::Ordinal)) {
+                throw 'Native fixture proof differs from the caller SID or payload digest.'
+            }
+            $proof
+        }
+        if ($proofs[0] -ceq $proofs[1]) { throw 'The old fixture proof survived a payload change.' }
+        Assert-FixtureReadRejected "$root\.\fixture tasks.json"
+        Assert-FixtureReadRejected "$($fixture):stream"
+        foreach ($length in 0, 4097) {
+            [IO.File]::WriteAllBytes($fixture, [byte[]]::new($length))
+            Assert-FixtureReadRejected $fixture
+        }
+        Remove-Item -LiteralPath $fixture
+    }
+    Write-Host 'MSIX_RUNTIME_NATIVE_FIXTURE_READ=PASS'
     $signTool = Join-Path $env:WindowsSdkVerBinPath 'x64/SignTool.exe'
     # Use the native Appx and PKI modules in Windows PowerShell.
     & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoLogo -NoProfile -NonInteractive `
