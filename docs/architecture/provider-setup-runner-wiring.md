@@ -54,7 +54,15 @@
 
 **登録済みプレビューの起動。** 明示起動の `startRegisteredProviderPreview` で、独立に固定したアプリケーションルート・所有者 SID・登録対象を使い、所有者設定とキューの照合を組み立てる。所有者 SID は Runner の実行 SID と一致させ、プロセストークンも別に照合する。起動時の mTLS `status` と、同じキュー・証明書を使う現行登録の確認を両方要求する。再照会の受付、CLI 照会の直前、結果の取込と返却、通常設定での表示前に所有者設定と登録を読み直す。`provider-setup` と `provider-account-consent` の現行承認は、独立して検証した保護ディレクトリの承認原本で操作ごとに判定する。[登録済みプレビューの起動](../../apps/codex-auth-preview/provider-registered-launch.mjs) · [登録・実行環境・承認の契約](../../apps/local-runner/provider-registered-context.mjs)
 
-**通常の Hub 起動に必要な入力。** `loadLocalReviewOptions` の登録連携から得られるのは、差し戻し用のキュー設定、Runner ID、証明書指紋とリポジトリの承認情報。通常の Hub 起動と SEA の起動には、その登録へ固定した端末・プロファイルと Runner 側の mTLS `status` に必要な固定 TLS 設定、検証済みのアプリケーションルート・所有者 SID・実行プロファイルの組、承認原本の所在・付与者 ID・読取境界を検証する入力がそろっていない。承認版 CLI を同じユーザー領域で検証する起動側アダプターも渡していない。このため通常起動では観測を有効にせず、登録済みプレビューを信頼済みの入力付きで起動した同一プロセスからだけ表示へ接続する。[通常の Hub 起動](../../apps/local-hub/server.mjs) · [配布版 Hub の起動](../../scripts/distribution/launcher.cjs)
+### 通常の Windows 起動で確認する前提
+
+通常版 Inno Setup はユーザー単位で Hub を配置し、`init --data` で台帳がない場合だけ初期化する。スタートメニューのショートカットは `{localappdata}\Xpotato\hub\xpotato-hub.exe` に `{localappdata}\Xpotato\data\hub\tasks.json` とポート `4317` を渡す。インストーラーは所有者設定、Runner 登録、プロバイダー承認を作成しない。[Hub インストーラー](../../scripts/distribution/windows/hub.iss)
+
+SEA は展開前の実行ファイルパスと実体を解決した台帳パスを `loadLocalReviewOptions` に渡す。そこで固定の Windows PowerShell から継承トークンの SID と Windows が解決した `LocalApplicationData` を取得し、両パスが通常版の配置と一致する場合だけ、固定の `provider-owner-binding.json` を既存の保護付き reader で読む。SID、固定ローカルボリューム、正規パス、再解析ポイント・ハードリンク、所有者と DACL、同じハンドルから読んだ JSON を検査する。成功時は localhost の `GET/HEAD /management` に `owner-binding=selector-validated` を返す。欠落、別 SID、別 Windows プロファイル、ACL やパスの不一致、読取失敗では `owner-binding=unverified`。ソース起動も同じ診断を返すが、配布 exe の配置を使わないため `unverified` となる。診断は起動時点のもので、SID、パス、選択された ID は応答に含めない。[通常の Hub 起動](../../apps/local-hub/server.mjs) · [配布版 Hub の起動](../../scripts/distribution/launcher.cjs) · [所有者設定の読取](../../apps/local-runner/provider-owner-binding-windows.mjs)
+
+`selector-validated` が示すのは選択ファイルの保護と形式まで。差し戻し用の設定はキュー、Runner ID、証明書指紋、リポジトリ承認を持つ。登録原本の reader は固定の公開証明書と同じキューを使い、現行の `active` と期限を検証するが、端末 ID と実行プロファイルは別の信頼済み入力を必要とする。次に必要なのは、所有者が承認した単一の Runner・端末・論理プロファイルを、実行 SID とデータルート、同じ登録キューと Runner 側の固定 mTLS 設定へ結び付ける配備元。照会にはさらに承認原本の固定ディレクトリと付与者 ID、現行の `provider-setup` と `provider-account-consent`、承認版 CLI の検証が必要。差し戻しの承認はこの二つの承認に使わない。[登録 reader](../../apps/local-runner/provider-registration-reader.mjs) · [承認 reader](../../apps/local-runner/provider-setup-grants.mjs)
+
+**この段階の受入。** [通常起動 fixture](../../test/provider-startup.test.mjs) は Inno のショートカット引数で SEA ランチャーを実行し、SEA 展開、ファイル、Windows の観測、ソケットを合成入力で置き換える。通常の `/management` で、正しい保護付きファイルだけが `selector-validated` になり、別 SID・別 Windows プロファイル・ファイルなし・継承を切っていない DACL・読取不能では `unverified` になることを確認する。全ケースで `provider-grants=unverified`、`observations=unavailable` とし、三社の CLI 照会とログイン開始は 0 回。論理プロファイル不一致や期限切れ・失効済みの登録と承認では、既存の登録済み照会で実行を拒否する。有効な照会で公式 CLI が未ログインを明示した場合にだけ「必要」とし、証拠不足の「未確認」と区別する。合成試験は実インストール、Windows ACL の実機読取、CLI による公式ログイン状態の再照会を証明しない。[登録済み照会の試験](../../apps/codex-auth-preview/provider-registered-launch.test.mjs) · [三社の照会試験](../../apps/local-runner/provider-native-account-probes.test.mjs)
 
 | 確認対象 | 完了判定に使う証跡 |
 | --- | --- |

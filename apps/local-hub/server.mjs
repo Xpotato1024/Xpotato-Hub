@@ -11,14 +11,15 @@ import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
 import { providerIds, renderProviderOnboarding } from '../../project-overview/ui/provider-onboarding-status.mjs';
 import { validId } from '../local-runner/protocol.mjs';
+import { hasInstalledProviderSelector } from '../local-runner/provider-owner-binding-windows.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
 const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', repositoryRoot));
 
 const reviewMount = '/local-review';
-const providerStartupCheck = runnerReview =>
-  `v1; runner-review=${runnerReview}; owner-binding=unverified; provider-grants=unverified; observations=unavailable`;
+const providerStartupCheck = (runnerReview, selectorValidated) =>
+  `v1; runner-review=${runnerReview}; owner-binding=${selectorValidated ? 'selector-validated' : 'unverified'}; provider-grants=unverified; observations=unavailable`;
 const providerTargetId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u;
 
 function enrolledProviderTargets(targets) {
@@ -232,9 +233,10 @@ export function createServer(dataPath = defaultDataPath, {
   });
 }
 
-export async function loadLocalReviewOptions({ requireRegistered = false } = {}) {
+export async function loadLocalReviewOptions({ requireRegistered = false, installedLaunch } = {}, windowsOptions) {
+  const selectorValidated = installedLaunch && await hasInstalledProviderSelector(installedLaunch, windowsOptions);
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
-  const providerStartupDiagnostic = providerStartupCheck('not-configured');
+  const providerStartupDiagnostic = providerStartupCheck('not-configured', selectorValidated);
   if (requireRegistered && reviewRepo === undefined) throw new Error('Expected a local review repository');
   if (reviewRepo === undefined) return { providerStartupDiagnostic };
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
@@ -279,7 +281,7 @@ export async function loadLocalReviewOptions({ requireRegistered = false } = {})
       openQueue: () => openExistingCorrectionQueue(queuePath) };
   }
   return { reviewHandler, reviewRepo,
-    providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated') : providerStartupDiagnostic,
+    providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated', selectorValidated) : providerStartupDiagnostic,
     openRegisteredQueue: registered?.openQueue,
     reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered }) };
 }

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { maxOwnerBindingBytes, ownerBindingFilename } from './provider-owner-binding.mjs';
 
@@ -236,6 +237,20 @@ const bindingArgs = Object.freeze([
   ...args.slice(0, -1),
   Buffer.from('$readBinding = $true\n' + script, 'utf16le').toString('base64'),
 ]);
+const profileArgs = Object.freeze([
+  ...args.slice(0, -1),
+  Buffer.from(String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        [Console]::WriteLine($identity.User.Value)
+        [Console]::WriteLine([Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify'))
+    } finally { $identity.Dispose() }
+} catch { exit 1 }
+`, 'utf16le').toString('base64'),
+]);
 
 function approvedPaths(directory, filename) {
   if (typeof directory !== 'string' || !directory.isWellFormed() || !/^[A-Za-z]:\\[^\\]/u.test(directory) ||
@@ -333,6 +348,30 @@ export async function readProviderOwnerBindingSnapshot(applicationRoot, expected
   if (!validSid(expectedOwnerSid)) return null;
   const paths = approvedPaths(applicationRoot, ownerBindingFilename);
   return readSnapshot(paths, bindingArgs, run, expectedOwnerSid);
+}
+
+// Read only the inherited token SID and OS-resolved per-user install base.
+// No process environment profile, working directory or binding file is an input.
+export async function readWindowsInstallProfile({ run = runPowerShell } = {}) {
+  if (run === runPowerShell && process.platform !== 'win32') return null;
+  try {
+    // The existing collector uses C:\\Windows. Confirm that path denotes the
+    // OS system directory before using it from an ordinary application launch.
+    if (run === runPowerShell &&
+        realpathSync.native(String.raw`\\?\GLOBALROOT\SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`) !== powershell) {
+      return null;
+    }
+    const output = await run(powershell, profileArgs, '');
+    if (!Buffer.isBuffer(output) || output.length > 2048) return null;
+    const [ownerSid, localAppData, end, ...extra] =
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output).split(/\r?\n/u);
+    if (end !== '' || extra.length || !validSid(ownerSid) || !approvedPaths(localAppData, ownerBindingFilename)) {
+      return null;
+    }
+    return { ownerSid, localAppData };
+  } catch {
+    return null;
+  }
 }
 
 async function readSnapshot(paths, command, run, expectedOwnerSid) {

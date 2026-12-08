@@ -118,7 +118,10 @@ async function main(args) {
     error = registered
       ? 'Could not configure registered Runner review. Check the complete local bridge configuration.'
       : 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
-    const reviewOptions = await loadLocalReviewOptions({ requireRegistered: registered });
+    const reviewOptions = await loadLocalReviewOptions({
+      requireRegistered: registered,
+      installedLaunch: { executable: process.execPath, dataPath },
+    });
     if (shutdown.signal.aborted) return;
     if (registered) {
       const { createRegisteredReviewListener } = fromApp('./registered-review-listener.mjs');
