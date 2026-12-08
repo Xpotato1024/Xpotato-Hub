@@ -8,11 +8,10 @@ if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     throw 'Expected a GitHub-hosted Windows pull_request run.'
 }
 
-# Same official Windows x64 archive as the installer check. Pin both inputs consumed by build.mjs.
+# Same official Windows x64 archive as the installer check. Pin the archive and node.exe.
 $nodeVersion = '26.14.0'
 $archiveSha = '3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c'
 $nodeSha = '14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623'
-$licenseSha = '8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c'
 $sourcePath = 'scripts/distribution/windows/msix-payload'
 $repo = (Get-Item -LiteralPath $env:GITHUB_WORKSPACE).FullName
 $revision = $env:GITHUB_SHA
@@ -29,6 +28,20 @@ foreach ($name in 'build.mjs', 'boot.cpp', 'AppxManifest.xml') {
 function Assert-Hash($Path, $Expected) {
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Expected) {
         throw "SHA-256 mismatch: $(Split-Path -Leaf $Path)"
+    }
+}
+
+function Get-ArchiveLicenseHash($Archive, $NodeDist) {
+    # Bundled packages can have their own LICENSE files below the distribution root.
+    $entries = @($Archive.Entries | Where-Object { $_.FullName -match '^(?:[^/\\]+[/\\])?LICENSE[. ]*[/\\]*$' })
+    if ($entries.Count -ne 1 -or $entries[0].FullName -cne "$NodeDist/LICENSE") {
+        throw "Expected exactly one distribution LICENSE archive entry at $NodeDist/LICENSE."
+    }
+    $stream = $entries[0].Open()
+    try {
+        return (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
     }
 }
 
@@ -87,6 +100,12 @@ try {
     $download = Join-Path $root "$nodeDist.zip"
     Invoke-WebRequest -Uri "https://nodejs.org/dist/v$nodeVersion/$nodeDist.zip" -OutFile $download -TimeoutSec 90
     Assert-Hash $download $archiveSha
+    $nodeArchive = [IO.Compression.ZipFile]::OpenRead($download)
+    try {
+        $licenseSha = Get-ArchiveLicenseHash $nodeArchive $nodeDist
+    } finally {
+        $nodeArchive.Dispose()
+    }
     Expand-Archive -LiteralPath $download -DestinationPath $root
     $node = Join-Path $root "$nodeDist/node.exe"
     $license = Join-Path $root "$nodeDist/LICENSE"
