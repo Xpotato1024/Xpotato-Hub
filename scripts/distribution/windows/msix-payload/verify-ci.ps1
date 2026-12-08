@@ -18,7 +18,7 @@ $revision = $env:GITHUB_SHA
 if ((git -C $repo --no-replace-objects rev-parse HEAD) -cne $revision) {
     throw 'The checkout HEAD does not match GITHUB_SHA.'
 }
-foreach ($name in 'build.mjs', 'boot.cpp', 'AppxManifest.xml') {
+foreach ($name in 'build.mjs', 'boot.cpp', 'AppxManifest.xml', 'activate-ci.cpp', 'install-ci.ps1') {
     $path = "$sourcePath/$name"
     $committed = git -C $repo --no-replace-objects rev-parse "${revision}:$path"
     $onDisk = git -C $repo hash-object --no-filters -- $path
@@ -92,6 +92,18 @@ $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 Push-Location -LiteralPath $root
 try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $acl = Get-Acl -LiteralPath $root
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($sid in @($identity.User, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+        }
+        Set-Acl -LiteralPath $root -AclObject $acl
+    } finally {
+        $identity.Dispose()
+    }
     $env:TEMP = $env:TMP = $root
     $env:NODE_DISABLE_COMPILE_CACHE = '1'
     $env:NODE_OPTIONS = $null
@@ -239,6 +251,17 @@ try {
     } finally {
         $archive.Dispose()
     }
+    $unsignedSha = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+    Write-Host "MSIX_RUNTIME_UNSIGNED=PASS revision=$revision family=$family sha256=$unsignedSha"
+
+    $activator = Join-Path $root 'ActivateRuntime.exe'
+    & $cl /nologo /W4 /WX /O2 /MT /EHsc "/Fo$root\ActivateRuntime.obj" "/Fe$activator" `
+        (Join-Path $source 'activate-ci.cpp') ole32.lib uuid.lib advapi32.lib
+    $signTool = Join-Path $env:WindowsSdkVerBinPath 'x64/SignTool.exe'
+    # Use the native Appx and PKI modules in Windows PowerShell.
+    & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoLogo -NoProfile -NonInteractive `
+        -File (Join-Path $source 'install-ci.ps1') -Publisher $publisher -Family $family `
+        -UnsignedSha $unsignedSha -HubSha $hubSha -RunnerSha $runnerSha -NodeSha $nodeSha -SignTool $signTool
 } finally {
     Pop-Location
     $env:TEMP = $previousTemp
@@ -250,5 +273,5 @@ try {
     }
     Remove-Item -LiteralPath $owned.FullName -Recurse -Force
     if (Test-Path -LiteralPath $root) { throw "MSIX runtime temporary root still exists: $root" }
+    Write-Host 'MSIX_RUNTIME_TEMP_CLEANUP=PASS'
 }
-Write-Host "MSIX_RUNTIME_UNSIGNED=PASS revision=$revision family=$family"

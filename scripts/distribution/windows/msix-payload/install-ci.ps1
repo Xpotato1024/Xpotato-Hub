@@ -1,0 +1,387 @@
+param(
+    [Parameter(Mandatory)][string]$Publisher,
+    [Parameter(Mandatory)][string]$Family,
+    [Parameter(Mandatory)][string]$UnsignedSha,
+    [Parameter(Mandatory)][string]$HubSha,
+    [Parameter(Mandatory)][string]$RunnerSha,
+    [Parameter(Mandatory)][string]$NodeSha,
+    [Parameter(Mandatory)][string]$SignTool
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+    $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or
+    $env:GITHUB_RUN_ID -notmatch '^\d+$' -or $env:GITHUB_RUN_ATTEMPT -notmatch '^\d+$' -or
+    $Publisher -cne "CN=Xpotato MSIX CI Fixture $env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -or
+    $Family -cnotmatch '^Xpotato\.HubRunner\.Runtime_([0-9a-hjkmnp-tv-z]{13})$') {
+    throw 'Expected the GitHub-hosted Windows PR runner and exact synthetic publisher and family.'
+}
+$publisherId = $Matches[1]
+$runnerTemp = (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName
+$root = Get-Item -LiteralPath (Get-Location).ProviderPath
+if ($root.Parent.FullName -cne $runnerTemp -or $root.Name -cnotmatch '^msix-runtime-[a-f0-9]{32}$' -or
+    ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Expected the owned runtime build directory.'
+}
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $sid = $identity.User.Value
+    if (!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole('Administrator')) {
+        throw 'Expected an elevated CI caller.'
+    }
+} finally {
+    $identity.Dispose()
+}
+Write-Host "MSIX_RUNTIME_CALLER=HOSTED_ELEVATED sid=$sid revision=$env:GITHUB_SHA"
+
+$name = 'Xpotato.HubRunner.Runtime'
+$fullName = '{0}_0.1.0.0_x64__{1}' -f $name, $publisherId
+$unsigned = Join-Path $root.FullName 'hub-runner-runtime.unsigned.msix'
+$signed = Join-Path $root.FullName 'hub-runner-runtime.signed.msix'
+$activator = Join-Path $root.FullName 'ActivateRuntime.exe'
+$installedRoot = $null
+
+function Get-Registration {
+    Get-AppxPackage -Name $name | Where-Object { $_.PackageFullName -ceq $fullName }
+}
+
+function Assert-Hash($path, $pin) {
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $pin) {
+        throw "SHA-256 mismatch: $path"
+    }
+}
+
+function Invoke-Cleanup($label, [scriptblock]$action) {
+    try {
+        & $action
+        Write-Host "MSIX_RUNTIME_$($label)=PASS"
+    } catch {
+        $failures.Add($label)
+        Write-Warning "MSIX_RUNTIME_$($label)=FAIL $($_.Exception.Message)"
+    }
+}
+
+function Start-Activation($app, $applicationArgs, $stopEvent = '-', $receipt = '-') {
+    $exe = Join-Path $installedRoot ($app + 'Boot.exe')
+    # Preserve the inner quotes around the fixture path through the helper's wmain.
+    $arguments = @("$Family!$app", $applicationArgs, $fullName, $exe, $sid, $stopEvent, $receipt) |
+        ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }
+    $start = [Diagnostics.ProcessStartInfo]::new($activator, ($arguments -join ' '))
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = $root.FullName
+    [Diagnostics.Process]::Start($start)
+}
+
+function Stop-Activation($helper) {
+    try {
+        if (!$helper.HasExited) {
+            $helper.Kill()
+            if (!$helper.WaitForExit(5000)) { throw "Activation helper $($helper.Id) did not stop." }
+        }
+    } catch {
+        $failures.Add('ACTIVATOR_CLEANUP')
+        throw
+    } finally {
+        $helper.Dispose()
+    }
+}
+
+function Stop-InstalledProcesses {
+    if (!$installedRoot) { return }
+    # Recover if activation did not return a usable PID. Stop launchers before their job-owned Node.
+    $paths = @('HubBoot.exe', 'RunnerBoot.exe', 'bin\node.exe') |
+        ForEach-Object { Join-Path $installedRoot $_ }
+    $candidates = Get-CimInstance Win32_Process -Filter "Name='HubBoot.exe' OR Name='RunnerBoot.exe' OR Name='node.exe'" -OperationTimeoutSec 5
+    foreach ($path in $paths) {
+        foreach ($candidate in $candidates | Where-Object { $_.ExecutablePath -ieq $path }) {
+            $process = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
+            if (!$process) { continue }
+            try {
+                $null = $process.Handle
+                if ($process.HasExited -or $process.MainModule.FileName -ine $path) { continue }
+                if ((Invoke-CimMethod -InputObject $candidate -MethodName GetOwnerSid -OperationTimeoutSec 5).Sid -cne $sid) {
+                    throw "Cannot confirm ownership of pid=$($candidate.ProcessId) at $path."
+                }
+                if (!$process.HasExited) {
+                    $process.Kill()
+                    if (!$process.WaitForExit(5000)) { throw "Owned process $($process.Id) did not stop." }
+                }
+            } catch {
+                if (!$process.HasExited) { throw }
+            } finally {
+                $process.Dispose()
+            }
+        }
+    }
+}
+
+function Invoke-HubSmoke {
+    $data = Join-Path $root.FullName 'fixture tasks.json'
+    $receipt = Join-Path $root.FullName 'hub-activation.pid'
+    $id = 'msix-runtime-' + [guid]::NewGuid().ToString('N')
+    $timestamp = '2026-12-05T00:00:00.000Z'
+    $fixture = @{
+        schemaVersion = 1; revision = 1; seededAt = $timestamp; updatedAt = $timestamp
+        sourceNote = 'synthetic'; sourceThread = 'https://example.invalid/'; history = @()
+        tasks = @(@{
+            id = $id; title = 'Installed Hub fixture'; owner = 'fixture'; project = 'fixture'
+            status = (-join [char[]]@(0x6e96, 0x5099, 0x6e08)); nextAction = 'fixture'; updatedAt = $timestamp
+            deadline = $null; sourceUrl = $null; progressThread = $null; progressRef = $null
+            verifiedAt = $null; completionNote = ''; notes = ''
+        })
+    }
+    [IO.File]::WriteAllText($data, ($fixture | ConvertTo-Json -Depth 5))
+    $eventName = "Local\XpotatoMsixRuntime-$id"
+    $event = [Threading.EventWaitHandle]::new($false, 'ManualReset', $eventName)
+    $helper = $null
+    $httpPassed = $false
+    try {
+        Add-Type -AssemblyName System.Net.Http
+        $handler = [Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect = $false
+        $handler.UseProxy = $false
+        $http = [Net.Http.HttpClient]::new($handler)
+        $http.Timeout = [TimeSpan]::FromSeconds(2)
+        try {
+            $helper = Start-Activation Hub ('--data "' + $data + '"') $eventName $receipt
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $origin = $null
+            do {
+                if ($helper.HasExited) { throw "Hub activation helper exited $($helper.ExitCode) before HTTP checks." }
+                if (Test-Path -LiteralPath $receipt) {
+                    $hubPid = ''
+                    try { $hubPid = [IO.File]::ReadAllText($receipt).Trim() } catch [IO.IOException] {
+                        # The helper may still be closing its receipt.
+                    }
+                    if ($hubPid -match '^[1-9]\d*$') {
+                        $node = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$hubPid AND Name='node.exe'" -OperationTimeoutSec 3 |
+                            Where-Object { $_.ExecutablePath -ieq (Join-Path $installedRoot 'bin\node.exe') })
+                        if ($node.Count -eq 1) {
+                            $listen = @(Get-NetTCPConnection -OwningProcess $node[0].ProcessId -State Listen -ErrorAction SilentlyContinue)
+                            if ($listen.Count -gt 1 -or ($listen.Count -eq 1 -and $listen[0].LocalAddress -cne '127.0.0.1')) {
+                                throw 'Installed Hub Node process has unexpected listeners.'
+                            }
+                            if ($listen.Count -eq 1) { $origin = "http://127.0.0.1:$($listen[0].LocalPort)" }
+                        }
+                    }
+                }
+                if (!$origin) { Start-Sleep -Milliseconds 200 }
+            } while (!$origin -and $clock.Elapsed.TotalSeconds -lt 16)
+            if (!$origin) { throw 'No loopback listener from the installed Hub process within 16 seconds.' }
+
+            foreach ($asset in @(
+                @{ route = '/project/'; file = 'project-overview/index.html'; type = 'text/html' }
+                @{ route = '/project/styles.css'; file = 'project-overview/styles.css'; type = 'text/css' }
+                @{ route = '/api/tasks'; file = $null; type = 'application/json' }
+            )) {
+                $response = $http.GetAsync($origin + $asset.route).GetAwaiter().GetResult()
+                try {
+                    if ([int]$response.StatusCode -ne 200 -or $response.Content.Headers.ContentType.MediaType -cne $asset.type) {
+                        throw "Unexpected installed Hub response for $($asset.route): $($response.StatusCode)."
+                    }
+                    if ($asset.file) {
+                        $verified = Join-Path $root.FullName "layout/$($asset.file)"
+                        $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                        $stream = [IO.MemoryStream]::new($bytes)
+                        try {
+                            if ((Get-FileHash -InputStream $stream).Hash -cne (Get-FileHash -LiteralPath $verified).Hash) {
+                                throw "Installed Hub served unexpected bytes for $($asset.route)."
+                            }
+                        } finally {
+                            $stream.Dispose()
+                        }
+                    } else {
+                        $tasks = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+                        if ($tasks.revision -ne 1 -or @($tasks.tasks).Count -ne 1 -or $tasks.tasks[0].id -cne $id -or
+                            $tasks.tasks[0].title -cne 'Installed Hub fixture') {
+                            throw 'Installed Hub did not return the owned task fixture.'
+                        }
+                    }
+                    Write-Host "MSIX_RUNTIME_HUB_HTTP=PASS route=$($asset.route)"
+                } finally {
+                    $response.Dispose()
+                }
+            }
+            $httpPassed = $true
+        } finally {
+            $http.Dispose()
+        }
+    } finally {
+        try {
+            if ($helper) {
+                try {
+                    if (($httpPassed -or !$helper.HasExited) -and
+                        (!$event.Set() -or !$helper.WaitForExit(7000) -or $helper.ExitCode -ne 0)) {
+                        throw 'Hub activation helper did not confirm owned HubBoot termination.'
+                    }
+                } finally {
+                    Stop-Activation $helper
+                }
+            }
+        } finally {
+            $event.Dispose()
+        }
+    }
+}
+
+function Invoke-RunnerSmoke($arguments) {
+    $helper = Start-Activation Runner $arguments
+    try {
+        if (!$helper.WaitForExit(16000)) { throw 'Runner activation helper timed out after 16 seconds.' }
+        if ($helper.ExitCode -ne 0) { throw "Runner activation helper exited $($helper.ExitCode)." }
+    } finally {
+        Stop-Activation $helper
+    }
+}
+
+$failures = [Collections.Generic.List[string]]::new()
+$signingPath = $trustPath = $keyName = $null
+$cert = $null
+$installStarted = $false
+$stage = 'PREFLIGHT'
+try {
+    if (Get-Registration) { throw "Fixture package is already registered: $fullName." }
+    Assert-Hash $unsigned $UnsignedSha
+    [IO.File]::Copy($unsigned, $signed, $false)
+    Assert-Hash $signed $UnsignedSha
+
+    $stage = 'SIGN'
+    $certOptions = @{
+        Type = 'Custom'; Subject = $Publisher; CertStoreLocation = 'Cert:\CurrentUser\My'
+        Provider = 'Microsoft Software Key Storage Provider'; KeyAlgorithm = 'RSA'; KeyUsage = 'DigitalSignature'
+        KeyExportPolicy = 'NonExportable'; HashAlgorithm = 'SHA256'; NotAfter = (Get-Date).AddHours(1)
+        TextExtension = @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+    }
+    $cert = New-SelfSignedCertificate @certOptions
+    $thumbprint = $cert.Thumbprint
+    $signingPath = "Cert:\CurrentUser\My\$thumbprint"
+    $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+    try {
+        $keyName = $key.Key.KeyName
+        if (!$keyName -or $cert.Subject -cne $Publisher) { throw 'Unexpected fixture signing identity.' }
+    } finally {
+        $key.Dispose()
+    }
+    & $SignTool sign /fd SHA256 /s My /sha1 $thumbprint $signed
+    if ($LASTEXITCODE -ne 0) { throw "SignTool sign exited $LASTEXITCODE." }
+    Assert-Hash $unsigned $UnsignedSha
+    $signedSha = (Get-FileHash -LiteralPath $signed -Algorithm SHA256).Hash
+    if ($signedSha -ceq $UnsignedSha) { throw 'Signing did not change the copy.' }
+    Write-Host "MSIX_RUNTIME_SIGN=PASS unsigned_sha256=$UnsignedSha signed_sha256=$signedSha thumbprint=$thumbprint subject=$Publisher"
+
+    $stage = 'VERIFY'
+    $candidateTrustPath = "Cert:\LocalMachine\TrustedPeople\$thumbprint"
+    if (Test-Path -LiteralPath $candidateTrustPath) { throw 'Fixture thumbprint is already trusted.' }
+    $publicCert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData)
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople', 'LocalMachine')
+    try {
+        $store.Open('ReadWrite, OpenExistingOnly')
+        $trustPath = $candidateTrustPath
+        $store.Add($publicCert)
+    } finally {
+        $store.Close()
+        $publicCert.Dispose()
+    }
+    $trusted = Get-Item -LiteralPath $trustPath
+    try {
+        if ($trusted.Subject -cne $Publisher -or $trusted.HasPrivateKey) { throw 'Unexpected trusted fixture certificate.' }
+    } finally {
+        $trusted.Dispose()
+    }
+    & $SignTool verify /pa /v $signed
+    if ($LASTEXITCODE -ne 0) { throw "SignTool verify exited $LASTEXITCODE." }
+    Assert-Hash $signed $signedSha
+    Write-Host "MSIX_RUNTIME_SIGNATURE=PASS sha256=$signedSha thumbprint=$thumbprint"
+
+    $stage = 'INSTALL'
+    $installStarted = $true
+    Add-AppxPackage -Path $signed
+    $package = @(Get-Registration)
+    if ($package.Count -ne 1 -or $package[0].Publisher -cne $Publisher -or
+        $package[0].PackageFamilyName -cne $Family -or $package[0].Status -ne 'Ok' -or
+        !$package[0].InstallLocation) { throw "Unexpected installed registration for $fullName." }
+    $installed = Get-Item -LiteralPath $package[0].InstallLocation
+    if ($installed.Name -cne $fullName -or ($installed.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected OS install root: $installed."
+    }
+    $installedRoot = $installed.FullName
+    Assert-Hash (Join-Path $installedRoot 'HubBoot.exe') $HubSha
+    Assert-Hash (Join-Path $installedRoot 'RunnerBoot.exe') $RunnerSha
+    Assert-Hash (Join-Path $installedRoot 'bin\node.exe') $NodeSha
+    Write-Host "MSIX_RUNTIME_INSTALL=PASS sid=$sid package=$fullName sha256=$signedSha"
+
+    try {
+        Invoke-HubSmoke
+        Write-Host 'MSIX_RUNTIME_HUB=PASS'
+    } catch {
+        $failures.Add('HUB')
+        Write-Warning "MSIX_RUNTIME_HUB=FAIL $($_.Exception.Message)"
+    }
+    try {
+        if ('ACTIVATOR_CLEANUP' -in $failures) { throw 'A prior activation helper could not be stopped.' }
+        Invoke-RunnerSmoke '--help'
+        Write-Host 'MSIX_RUNTIME_RUNNER_HELP=PASS evidence=exit-code'
+    } catch {
+        $failures.Add('RUNNER_HELP')
+        Write-Warning "MSIX_RUNTIME_RUNNER_HELP=FAIL $($_.Exception.Message)"
+    }
+    try {
+        if ('ACTIVATOR_CLEANUP' -in $failures) { throw 'A prior activation helper could not be stopped.' }
+        if ('RUNNER_HELP' -in $failures) { Stop-InstalledProcesses }
+        $publicFile = Join-Path $root.FullName 'fixture-public.cer'
+        $keyFile = Join-Path $root.FullName 'fixture-key-placeholder.txt'
+        $config = Join-Path $root.FullName 'fixture runner.json'
+        [IO.File]::WriteAllBytes($publicFile, $cert.RawData)
+        # fingerprint only parses the public certificate. No private credential is used.
+        [IO.File]::WriteAllText($keyFile, 'synthetic key placeholder')
+        $settings = @{
+            url = 'https://127.0.0.1:9'; caFile = $publicFile; certFile = $publicFile; keyFile = $keyFile
+            executable = (Join-Path $root.FullName 'unused.exe'); codexHome = $root.FullName
+            workspaceRoot = $root.FullName; stateDir = $root.FullName
+        }
+        [IO.File]::WriteAllText($config, ($settings | ConvertTo-Json))
+        Invoke-RunnerSmoke ('"' + $config + '" fingerprint')
+        Write-Host 'MSIX_RUNTIME_RUNNER_FINGERPRINT=PASS evidence=exit-code'
+    } catch {
+        $failures.Add('RUNNER_FINGERPRINT')
+        Write-Warning "MSIX_RUNTIME_RUNNER_FINGERPRINT=FAIL $($_.Exception.Message)"
+    }
+    Write-Host 'MSIX_RUNTIME_RUNNER_STDOUT=UNVERIFIED'
+} catch {
+    $failures.Add($stage)
+    Write-Warning "MSIX_RUNTIME_$($stage)=FAIL $($_.Exception.Message)"
+} finally {
+    if ($installStarted) {
+        Invoke-Cleanup 'PROCESS_CLEANUP' { Stop-InstalledProcesses }
+        if ('PROCESS_CLEANUP' -notin $failures -and 'ACTIVATOR_CLEANUP' -notin $failures) {
+            Invoke-Cleanup 'PACKAGE_CLEANUP' {
+                if (Get-Registration) { Remove-AppxPackage -Package $fullName }
+                if (Get-Registration) { throw "Registration remains: $fullName." }
+                Write-Host "MSIX_RUNTIME_PACKAGE_REMOVED sid=$sid package=$fullName"
+            }
+        } else {
+            Write-Warning 'MSIX_RUNTIME_PACKAGE_CLEANUP=BLOCKED by process cleanup'
+        }
+    }
+    if ($trustPath) {
+        Invoke-Cleanup 'TRUST_CLEANUP' {
+            if (Test-Path -LiteralPath $trustPath) { Remove-Item -LiteralPath $trustPath }
+            if (Test-Path -LiteralPath $trustPath) { throw "Fixture trust remains: $trustPath." }
+        }
+    }
+    if ($cert) { $cert.Dispose() }
+    if ($signingPath) {
+        Invoke-Cleanup 'SIGNING_CERT_KEY_CLEANUP' {
+            Remove-Item -LiteralPath $signingPath -DeleteKey
+            if (Test-Path -LiteralPath $signingPath) { throw "Fixture signing certificate remains: $signingPath." }
+            if (!$keyName -or [Security.Cryptography.CngKey]::Exists(
+                    $keyName, [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider)) {
+                throw 'Could not verify deletion of the owned CNG signing key.'
+            }
+        }
+    }
+}
+if ($failures.Count) { throw "Runtime MSIX checkout proof failed: $($failures -join ', ')." }
+Write-Host "MSIX_RUNTIME_HOSTED_SMOKE=PASS revision=$env:GITHUB_SHA package=$fullName"

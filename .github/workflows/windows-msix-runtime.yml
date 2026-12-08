@@ -30,12 +30,21 @@ jobs:
   msix-runtime:
     name: Verify unsigned Hub and Runner runtime MSIX
     runs-on: windows-2025
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Compile and verify the unsigned runtime package
+      - name: Verify the unsigned package and smoke-test an installed signed copy
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         run: ./scripts/distribution/windows/msix-payload/verify-ci.ps1
+      - name: Record standard-user activation scope
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          $status = 'Standard-user real runtime activation UNVERIFIED'
+          $reason = 'The headless standard-user probe received CoCreateInstance HRESULT 0x80070005 in run 48059056098 (job 147452054606). This job uses the hosted CI account with an elevated caller.'
+          Write-Host "::notice title=${status}::${reason}"
+          @("### $status", '', $reason) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
