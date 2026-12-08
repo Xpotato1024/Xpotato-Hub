@@ -16,6 +16,7 @@ import { createServer, loadLocalReviewOptions } from '../apps/local-hub/server.m
 import { readProviderLaunchRecord } from '../apps/local-hub/provider-launch-record.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
+import { createInstalledHubStartup } from '../apps/local-hub/registered-review-lifecycle.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 import { runnerRequest } from '../apps/local-runner/transport.mjs';
 import { normalizeWindowsFileAccessMask } from '../apps/local-runner/windows-file-access-mask.mjs';
@@ -37,10 +38,10 @@ const providerStatus = 'provider-registration-status';
 const fixtureQueuePath = win32.join(localAppData, 'Xpotato', 'data', 'runner.sqlite');
 const fixtureQueueId = '10000000-0000-4000-8000-000000000001';
 
-test('Hub SEA includes the registered review lifecycle and its listener', () => {
+test('Hub SEA includes the installed Hub startup and its registered listener', () => {
   const require = createRequire(import.meta.url);
   for (const [name, exported] of [
-    ['registered-review-lifecycle', 'createRegisteredReviewLifecycle'],
+    ['registered-review-lifecycle', 'createInstalledHubStartup'],
     ['registered-review-listener', 'createRegisteredReviewListener'],
   ]) {
     const asset = 'apps/local-hub/' + name + '.mjs';
@@ -236,10 +237,12 @@ test('stock Windows shortcut reaches the protected selector check through the SE
   const env = process.env;
   t.after(() => { process.env = env; });
   const realRequire = createRequire(import.meta.url);
+  const ownerKey = 'c'.repeat(64);
 
   for (const [scenario, expected, expectedReads] of [
     ['protected selector', 'selector-validated', 2],
     ['registered bridge', 'selector-validated', 2],
+    ['registered bridge with owner', 'selector-validated', 2],
     ['other profile', 'unverified', 1],
     ['wrong SID', 'unverified', 2],
     ['untrusted volume owner', 'unverified', 2],
@@ -249,8 +252,10 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     ['unprotected binding', 'unverified', 2],
     ['unavailable profile', 'unverified', 1],
   ]) {
-    const registered = scenario === 'registered bridge';
+    const registered = scenario.startsWith('registered bridge');
+    const owner = scenario === 'registered bridge with owner';
     process.env = registered ? registeredReviewEnv(Array(32).fill('1A').join(':')) : {};
+    if (owner) process.env.HUB_CODEX_LOGIN_OWNER_KEY = ownerKey;
     Object.assign(process.env, { LOCALAPPDATA: 'D:\\Wrong-Profile', USERPROFILE: 'D:\\Wrong-Profile' });
     const runtime = Object.assign(new EventEmitter(), { argv: [executable, executable, '--data', dataPath, '--port', port],
       execPath: executable, env: process.env });
@@ -258,6 +263,8 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     let server;
     let reads = 0;
     const readTarget = t.mock.fn(async () => ({ target: selector, registration: 'active' }));
+    const login = { target: selector, available: async () => true, owner: t.mock.fn(async () => ({ state: 'idle' })) };
+    const startLogin = t.mock.fn(async () => login);
     let requestedPaths;
     const windowsOptions = {
       async run(_executable, _args, input) {
@@ -274,32 +281,31 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     };
 
     // Run the real launcher with synthetic SEA extraction and filesystem inputs.
-    // The normal Hub constructs the real request handler. Only socket binding is simulated.
+    // Use the real options loader and Web routes with a synthetic review bridge.
     const seaRequire = name => {
       if (name === 'node:sea') return { isSea: () => true, getAssetKeys: () => [] };
       if (name === 'node:fs') return { mkdtempSync: () => 'embedded-fixture', rmSync() {},
         realpathSync: path => path, statSync: () => ({ isFile: () => true }) };
       if (name === 'node:module') return { createRequire: () => entry => {
         if (entry === './storage/store.mjs') return { async loadData(path) { assert.equal(path, dataPath); } };
-        if (entry === './registered-review-lifecycle.mjs') return realRequire('../apps/local-hub/registered-review-lifecycle.mjs');
-        if (entry === './registered-review-listener.mjs') return { createRegisteredReviewListener(path, options) {
-          assert.equal(path, dataPath);
-          assert.equal(options.providerRegistration.runner, selector.runnerId);
-          assert.equal(typeof options.providerRegistration.readLaunchRecord, 'function');
-          const bridge = new EventEmitter();
-          bridge.listen = address => {
-            assert.deepEqual({ ...address }, { host: '127.0.0.1', port: 4319 });
-            queueMicrotask(() => bridge.emit('listening'));
-            return bridge;
-          };
-          bridge.address = () => ({ port: 4319 });
-          return { server: bridge, port: 4319, readRegisteredProviderTarget: readTarget,
-            startCodexLogin() { assert.fail('Codex login requires an owner verifier'); },
-            closeQueue() {}, startReconciliation() {} };
-        } };
-        assert.equal(entry, './server.mjs');
-        return { loadLocalReviewOptions: options => loadLocalReviewOptions(options, windowsOptions),
-          createServer(path, options) {
+        assert.equal(entry, './registered-review-lifecycle.mjs');
+        return { createInstalledHubStartup: signal => createInstalledHubStartup(signal, {
+          loadReviewOptions: options => loadLocalReviewOptions(options, windowsOptions),
+          createListener(path, options) {
+            assert.equal(path, dataPath);
+            assert.equal(options.providerRegistration.runner, selector.runnerId);
+            assert.equal(typeof options.providerRegistration.readLaunchRecord, 'function');
+            const bridge = new EventEmitter();
+            bridge.listen = address => {
+              assert.deepEqual({ ...address }, { host: '127.0.0.1', port: 4319 });
+              queueMicrotask(() => bridge.emit('listening'));
+              return bridge;
+            };
+            bridge.address = () => ({ port: 4319 });
+            return { server: bridge, port: 4319, readRegisteredProviderTarget: readTarget,
+              startCodexLogin: startLogin, closeQueue() {}, startReconciliation() {} };
+          },
+          createWebServer(path, options) {
             assert.equal(path, dataPath);
             server = createServer(path, options);
             server.listen = address => {
@@ -310,7 +316,8 @@ test('stock Windows shortcut reaches the protected selector check through the SE
             };
             server.address = () => ({ port: 4317 });
             return server;
-          } };
+          },
+        }) };
       } };
       return realRequire(name);
     };
@@ -324,9 +331,29 @@ test('stock Windows shortcut reaches the protected selector check through the SE
         const reviewDiagnostic = registered ? 'settings-validated' : 'not-configured';
         assert.equal(result.headers[header], `v1; runner-review=${reviewDiagnostic}; ${missing.replace('unverified', expected)}`, scenario);
         assert.equal(result.body.includes('端末 fixture-device'), registered && method === 'GET');
+        assert.equal(result.body.includes('management-codex-login'), owner && method === 'GET');
         assert.doesNotMatch(result.body, /導入済み|ログインが必要/u);
       }
       assert.equal(readTarget.mock.callCount(), registered ? 1 : 0);
+      assert.equal(startLogin.mock.callCount(), owner ? 1 : 0);
+      if (registered) {
+        const localOrigin = 'http://127.0.0.1:4317';
+        const auth = (authorization, origin = localOrigin) => request(server, {
+          method: 'POST', url: '/api/local/provider-login/codex/status',
+          headersDistinct: { authorization: ['Bearer ' + authorization], origin: [origin], 'content-type': ['application/json'] },
+          async *iterator() {
+            const { runnerId, endpointId, profileId } = selector;
+            yield Buffer.from(JSON.stringify({ runnerId, endpointId, profileId }));
+          },
+        });
+        assert.equal((await auth(ownerKey, 'https://fixture.invalid')).status, owner ? 403 : 404);
+        assert.equal((await auth('wrong')).status, owner ? 401 : 404);
+        assert.equal(login.owner.mock.callCount(), 0);
+        const result = await auth(ownerKey);
+        assert.equal(result.status, owner ? 200 : 404);
+        if (owner) assert.deepEqual(JSON.parse(result.body), { state: 'idle' });
+        assert.equal(login.owner.mock.callCount(), owner ? 1 : 0);
+      }
       assert.equal((await request(server, { method: 'POST', url: '/api/provider-setup/codex/recheck' })).status, 405);
       assert.equal(reads, expectedReads, scenario);
       if (expectedReads === 2 && scenario !== 'missing binding') assert.deepEqual(requestedPaths, [sid, leaf]);
@@ -338,7 +365,7 @@ test('stock Windows shortcut reaches the protected selector check through the SE
   }
 });
 
-test('SEA Web orders registered review startup and cleans up on shutdown and startup errors', { timeout: 5000 }, async () => {
+test('SEA Web orders registered review startup and cleans up on shutdown and startup errors', { timeout: 5000 }, async t => {
   const launcher = await readFile(new URL('../scripts/distribution/launcher.cjs', import.meta.url), 'utf8');
   const realRequire = createRequire(import.meta.url);
   const dataPath = win32.join(localAppData, 'tasks.json');
@@ -347,20 +374,26 @@ test('SEA Web orders registered review startup and cleans up on shutdown and sta
   const serveError = 'Could not serve the application on the requested loopback port.';
   const registeredStartup = ['load registered review options', 'create bridge', 'bind bridge'];
   const configuredWeb = [...registeredStartup, 'start Codex login', 'create Web', 'bind Web'];
+  const env = process.env;
+  t.after(() => { process.env = env; });
   for (const [scenario, expected] of [
     ['no bridge', ['load local review options', 'create Web', 'bind Web', 'ready', 'close Web', 'closed Web', 'remove assets']],
     ['incomplete registration', ['load registered review options', configurationError, 'remove assets']],
+    ['missing listener settings', ['load registered review options', 'create bridge', configurationError, 'remove assets']],
     ['bridge bind error', [...registeredStartup, configurationError, 'close queue', 'remove assets']],
     ['shutdown during bridge bind', [...registeredStartup, 'close bridge', 'closed bridge', 'close queue', 'remove assets']],
+    ['shutdown during login setup', [...registeredStartup, 'start Codex login', 'close bridge', 'closed bridge', 'close queue', 'remove assets']],
     ['Web bind error', [...configuredWeb, serveError, 'close bridge', 'closed bridge', 'close queue', 'remove assets']],
     ['registered', [...configuredWeb, 'start reconciliation', 'ready', 'stop reconciliation',
       'close bridge', 'close Web', 'reconciliation stopped', 'closed bridge', 'closed Web', 'close queue', 'remove assets']],
   ]) {
     const events = [];
     const registered = scenario !== 'no bridge';
+    const missingListenerSettings = scenario === 'missing listener settings';
+    process.env = missingListenerSettings ? registeredReviewEnv(Array(32).fill('1A').join(':'))
+      : registered ? { hub_review_registered_fixture: '' } : {};
     const runtime = Object.assign(new EventEmitter(), {
       argv: [executable, executable, '--data', dataPath], execPath: executable,
-      env: registered ? { hub_review_registered_fixture: '' } : {},
     });
     const readTarget = () => {};
     const login = {};
@@ -389,34 +422,41 @@ test('SEA Web orders registered review startup and cleans up on shutdown and sta
     });
     const fromApp = entry => {
       if (entry === './storage/store.mjs') return { async loadData(path) { assert.equal(path, dataPath); } };
-      if (entry === './registered-review-lifecycle.mjs') return realRequire('../apps/local-hub/registered-review-lifecycle.mjs');
-      if (entry === './registered-review-listener.mjs') return { createRegisteredReviewListener(path, options) {
-        events.push('create bridge');
-        assert.equal(path, dataPath);
-        assert.equal(options, reviewOptions);
-        return {
-          server: makeServer('bridge', 4319), port: 4319, readRegisteredProviderTarget: readTarget,
-          async startCodexLogin() { events.push('start Codex login'); return login; },
-          startReconciliation() {
-            events.push('start reconciliation');
-            return async () => {
-              events.push('stop reconciliation');
-              await Promise.resolve();
-              events.push('reconciliation stopped');
-            };
-          },
-          closeQueue() { events.push('close queue'); },
-        };
-      } };
-      if (entry === './server.mjs') return {
-        async loadLocalReviewOptions(options) {
+      assert.equal(entry, './registered-review-lifecycle.mjs');
+      return { createInstalledHubStartup: signal => createInstalledHubStartup(signal, {
+        createListener(path, options) {
+          events.push('create bridge');
+          assert.equal(path, dataPath);
+          if (missingListenerSettings) return createRegisteredReviewListener(path, options);
+          assert.equal(options, reviewOptions);
+          return {
+            server: makeServer('bridge', 4319), port: 4319, readRegisteredProviderTarget: readTarget,
+            async startCodexLogin() {
+              events.push('start Codex login');
+              if (scenario === 'shutdown during login setup') runtime.emit('SIGINT');
+              return login;
+            },
+            startReconciliation() {
+              events.push('start reconciliation');
+              return async () => {
+                events.push('stop reconciliation');
+                await Promise.resolve();
+                events.push('reconciliation stopped');
+              };
+            },
+            closeQueue() { events.push('close queue'); },
+          };
+        },
+        async loadReviewOptions(options) {
           events.push(options.requireRegistered ? 'load registered review options' : 'load local review options');
           assert.equal(options.requireRegistered, registered);
           assert.deepEqual({ ...options.installedLaunch }, { executable, dataPath });
-          if (scenario === 'incomplete registration') throw new Error('fixture bridge configuration incomplete');
+          if (scenario === 'incomplete registration' || missingListenerSettings) {
+            return loadLocalReviewOptions(options, { async run() { throw new Error('fixture profile unavailable'); } });
+          }
           return reviewOptions;
         },
-        createServer(path, options) {
+        createWebServer(path, options) {
           events.push('create Web');
           assert.equal(path, dataPath);
           assert.equal(options.providerRegistration, reviewOptions.providerRegistration);
@@ -425,8 +465,7 @@ test('SEA Web orders registered review startup and cleans up on shutdown and sta
           assert.equal(options.codexLogin, registered ? login : undefined);
           return makeServer('Web', 4317);
         },
-      };
-      throw new Error('Unexpected app module ' + entry);
+      }) };
     };
     const require = name => {
       if (name === 'node:sea') return { isSea: () => true, getAssetKeys: () => [] };
@@ -465,11 +504,10 @@ function findOpenSsl() {
   return candidates.find(candidate => spawnSync(candidate, ['version'], { stdio: 'ignore' }).status === 0);
 }
 
-// Resolve the executable before certificate generation with the fixture's empty PATH.
-const openssl = findOpenSsl();
-
 test('the existing registered review listener serves redacted provider status to the same active Runner',
-  { skip: !openssl && 'OpenSSL is required for synthetic TLS', timeout: 15000 }, async t => {
+  { timeout: 15000 }, async t => {
+    const openssl = findOpenSsl();
+    if (!openssl) return t.skip('OpenSSL is required for synthetic TLS');
     const tlsEnv = { ...fixtureEnvironment(process.env.TEMP), RANDFILE: '' };
     const tls = certificate(openssl, tlsEnv);
     const enrolled = certificate(openssl, tlsEnv);

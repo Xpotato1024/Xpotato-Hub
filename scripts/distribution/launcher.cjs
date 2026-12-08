@@ -72,7 +72,7 @@ async function main(args) {
   const signals = mcp || intake ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
   let work;
-  let reviewLifecycle;
+  let startup;
   let error = 'Could not unpack or load the embedded application.';
   try {
     work = mkdtempSync(join(tmpdir(), 'hub-sea-run-'));
@@ -98,56 +98,29 @@ async function main(args) {
       return;
     }
 
-    const { createServer, loadLocalReviewOptions } = fromApp('./server.mjs');
     const { loadData } = fromApp('./storage/store.mjs');
-    const { createRegisteredReviewLifecycle } = fromApp('./registered-review-lifecycle.mjs');
-    reviewLifecycle = createRegisteredReviewLifecycle(shutdown.signal);
+    const { createInstalledHubStartup } = fromApp('./registered-review-lifecycle.mjs');
 
     error = 'The --data file must exist and contain valid Hub data.';
     const dataPath = realpathSync(options.data);
     if (!statSync(dataPath).isFile()) throw new Error();
     await loadData(dataPath);
-    if (shutdown.signal.aborted) return;
-
-    const registered = Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name));
-    error = registered
-      ? 'Could not configure registered Runner review. Check the complete local bridge configuration.'
-      : 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
-    const reviewOptions = await loadLocalReviewOptions({
-      requireRegistered: registered,
-      installedLaunch: { executable: process.execPath, dataPath },
-    });
-    if (shutdown.signal.aborted) return;
-    if (registered) {
-      const { createRegisteredReviewListener } = fromApp('./registered-review-listener.mjs');
-      await reviewLifecycle.start(createRegisteredReviewListener, dataPath, reviewOptions);
-      if (shutdown.signal.aborted) return;
-    }
-
-    const bridge = reviewLifecycle.listener;
-    error = 'Could not serve the application on the requested loopback port.';
-    const server = createServer(dataPath, {
-      ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
-      readRegisteredProviderTarget: bridge?.readRegisteredProviderTarget,
-      codexLogin: reviewOptions.verifyCodexOwner ? await bridge?.startCodexLogin?.() : undefined,
-      runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
-      deviceProfilesPath: options.deviceProfilesPath,
-    });
-    await reviewLifecycle.listen(server, options.port);
-    reviewLifecycle.startReconciliation();
-    const lifetime = reviewLifecycle.waitForClose();
+    startup = createInstalledHubStartup(shutdown.signal);
+    const started = await startup.start({ dataPath, executable: process.execPath, port: options.port,
+      deviceProfilesPath: options.deviceProfilesPath });
+    if (!started) return;
+    const { server, bridge, lifetime } = started;
     if (!shutdown.signal.aborted) {
       console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
       if (bridge) console.log(`Registered Runner HTTPS: https://127.0.0.1:${bridge.server.address().port}/runner/v1/`);
     }
     await lifetime.catch(error => { if (error.name !== 'AbortError') throw error; });
   } catch {
-    fail(error);
+    fail(startup?.failureMessage ?? error);
   } finally {
     try {
       // Preserve the cleanup wait for modes that do not create a Web lifecycle.
-      await (reviewLifecycle?.stop() ?? Promise.all([undefined]));
-      reviewLifecycle?.closeQueue();
+      await (startup?.stop() ?? Promise.all([undefined]));
       if (work) rmSync(work, { recursive: true, force: true });
     } catch {
       fail('Could not remove the temporary application files.');
