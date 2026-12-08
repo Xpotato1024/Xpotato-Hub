@@ -2,6 +2,7 @@ import { isAbsolute, parse, relative, sep } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createInstalledHubStartup } from './apps/local-hub/registered-review-lifecycle.mjs';
+import { parseProviderLaunchRecord } from './apps/local-hub/provider-launch-record.mjs';
 import { loadData } from './apps/local-hub/storage/store.mjs';
 
 async function main(args) {
@@ -46,9 +47,27 @@ async function main(args) {
   }
 }
 
-try {
-  await main(process.argv.slice(2));
-} catch {
-  console.error('Hub startup failed. Use --data <existing absolute JSON outside the package> [--port <0 or 1024-65535>].');
-  process.exitCode = 1;
+// Only CI HubBoot emits this internal invocation. It never enables Hub or Runner operations.
+function verifyAuthorityFixture(args) {
+  const [, expectedOwnerSid, queuePath, payload] = args;
+  if (args.length !== 4 || !/^S-1(?:-[0-9]+)+$/u.test(expectedOwnerSid) ||
+      !/^(?:[0-9a-f]{2}){1,4096}$/u.test(payload)) return false;
+  const record = parseProviderLaunchRecord(Buffer.from(payload, 'hex'), {
+    expectedOwnerSid, queuePath,
+    binding: { runnerId: 'runner-fixture', endpointId: 'endpoint:fixture', profileId: 'profile-fixture' },
+    fingerprint: Array(32).fill('AB').join(':'),
+  });
+  return record?.queueId === '12345678-1234-4234-8234-123456789abc' && record.grantOwnerId === 'owner:fixture';
+}
+
+const args = process.argv.slice(2);
+if (args[0] === '--verify-authority-fixture') {
+  if (!verifyAuthorityFixture(args)) process.exitCode = 18;
+} else {
+  try {
+    await main(args);
+  } catch {
+    console.error('Hub startup failed. Use --data <existing absolute JSON outside the package> [--port <0 or 1024-65535>].');
+    process.exitCode = 1;
+  }
 }

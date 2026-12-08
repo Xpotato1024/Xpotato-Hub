@@ -225,3 +225,42 @@ testWithVmModules('MSIX Hub entry serves the read-only fixture and closes its lo
     }
   }
 });
+
+testWithVmModules('MSIX Hub entry validates the provisioned authority bytes against independent fixture pins', async () => {
+  const entryUrl = new URL('./hub-entry.mjs', import.meta.url);
+  const source = readFileSync(entryUrl, 'utf8');
+  const parser = await import('../../../../apps/local-hub/provider-launch-record.mjs');
+  const sid = 'S-1-5-21-10-20-30-1000';
+  const queuePath = String.raw`C:\Fixture\fixture-queue.sqlite`;
+  const record = {
+    schemaVersion: 1, runnerId: 'runner-fixture', endpointId: 'endpoint:fixture', profileId: 'profile-fixture',
+    ownerSid: sid, certificateFingerprint: Array(32).fill('AB').join(':'), queuePath,
+    queueId: '12345678-1234-4234-8234-123456789abc', grantOwnerId: 'owner:fixture',
+  };
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('hex');
+  for (const [payload, extras, exitCode] of [
+    [encode(record), [], undefined],
+    [encode({ ...record, queuePath: String.raw`C:\Fixture\other.sqlite` }), [], 18],
+    [encode({ ...record, ownerSid: 'S-1-5-18' }), [], 18],
+    [encode({ ...record, grantOwnerId: 'owner:other' }), [], 18],
+    [encode({ ...record, provider: 'anthropic' }), [], 18],
+    [encode(record) + 'zz', [], 18],
+    [encode(record), ['google-antigravity'], 18],
+  ]) {
+    const runtime = { argv: ['', '', '--verify-authority-fixture', sid, queuePath, payload, ...extras] };
+    const context = vm.createContext({ process: runtime, Buffer });
+    const entry = new vm.SourceTextModule(source, { context });
+    await entry.link(async specifier => {
+      const rejectCall = () => assert.fail(`Unexpected call to ${specifier}`);
+      const exports = specifier.endsWith('/provider-launch-record.mjs') ? parser :
+        specifier.startsWith('node:') ? await import(specifier) : {
+          loadData: rejectCall, createInstalledHubStartup: rejectCall,
+        };
+      return new vm.SyntheticModule(Object.keys(exports), function () {
+        for (const name of Object.keys(exports)) this.setExport(name, exports[name]);
+      }, { context });
+    });
+    await entry.evaluate();
+    assert.equal(runtime.exitCode, exitCode);
+  }
+});

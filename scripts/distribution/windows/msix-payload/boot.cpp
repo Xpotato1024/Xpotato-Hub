@@ -17,6 +17,7 @@
 #error The file-object diagnostic is for the hosted Hub fixture only.
 #endif
 std::wstring readFixtureFileObject(const wchar_t* path);
+std::wstring fixtureAuthorityArguments();
 #endif
 
 namespace {
@@ -181,7 +182,13 @@ int wmain(int argc, wchar_t** argv) {
     if (!expectedPackage()) return 10;
     const std::wstring root = installedRoot();
     if (root.empty()) return 11;
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+    const bool verifyAuthority = argc == 2 && std::wstring_view(argv[1]) == L"--verify-authority-fixture";
+    const std::wstring args = verifyAuthority ? fixtureAuthorityArguments() : smokeArguments(argc, argv, root);
+    if (verifyAuthority && args.empty()) return 17;
+#else
     const std::wstring args = smokeArguments(argc, argv, root);
+#endif
     if (args.empty()) {
 #ifdef XPOTATO_MSIX_HUB
         std::fputs("HubBoot: expected --data <absolute synthetic JSON path>.\n", stderr);
@@ -195,10 +202,12 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring entry = root + L"\\" + entryPath;
     if (!isCanonical(node) || !isCanonical(entry)) return 13;
 #ifdef XPOTATO_MSIX_FILE_OBJECT_CI
-    const std::wstring summary = readFixtureFileObject(argv[2]);
-    if (summary.empty() || summary != argv[3]) {
-        std::fputs("HubBoot: CI fixture file identity or protection check failed.\n", stderr);
-        return 17;
+    if (!verifyAuthority) {
+        const std::wstring summary = readFixtureFileObject(argv[2]);
+        if (summary.empty() || summary != argv[3]) {
+            std::fputs("HubBoot: CI fixture file identity or protection check failed.\n", stderr);
+            return 17;
+        }
     }
 #endif
     std::wstring environment = childEnvironment();

@@ -75,5 +75,11 @@ test('the file-object comparison argument is confined to the CI Hub launcher', (
   const smoke = between('std::wstring smokeArguments(', 'std::wstring childEnvironment()');
   assert.match(smoke, /#ifdef XPOTATO_MSIX_HUB\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    if \(argc != 4\) return \{\};\n    --argc;[^\n]*\n#endif/u);
   const main = source.slice(source.indexOf('int wmain('));
-  assert.match(main, /return 13;\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const std::wstring summary = readFixtureFileObject\(argv\[2\]\);\n    if \(summary\.empty\(\) \|\| summary != argv\[3\]\) \{[\s\S]*?return 17;\n    \}\n#endif/u);
+  assert.match(main, /return 13;\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    if \(!verifyAuthority\) \{\n        const std::wstring summary = readFixtureFileObject\(argv\[2\]\);\n        if \(summary\.empty\(\) \|\| summary != argv\[3\]\) \{[\s\S]*?return 17;\n        \}\n    \}\n#endif/u);
+});
+
+test('authority fixture activation has no caller-supplied path or provider selector', () => {
+  const main = source.slice(source.indexOf('int wmain('));
+  assert.match(main, /root\.empty\(\)\) return 11;\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const bool verifyAuthority = argc == 2 && std::wstring_view\(argv\[1\]\) == L"--verify-authority-fixture";/u);
+  assert.match(main, /verifyAuthority \? fixtureAuthorityArguments\(\) : smokeArguments\(argc, argv, root\);\n    if \(verifyAuthority && args\.empty\(\)\) return 17;\n#else\n    const std::wstring args = smokeArguments\(argc, argv, root\);\n#endif/u);
 });

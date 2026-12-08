@@ -88,14 +88,15 @@ int activate(wchar_t** argv) {
             return wait == WAIT_OBJECT_0 + 1 ? 0 : 1;
         }
     } else if (WaitForSingleObject(process.get(), 12000) != WAIT_OBJECT_0) {
-        std::fwprintf(stderr, L"RunnerBoot did not exit within 12 seconds pid=%lu\n", pid);
+        std::fwprintf(stderr, L"One-shot activation did not exit within 12 seconds pid=%lu\n", pid);
         if (TerminateProcess(process.get(), 1)) WaitForSingleObject(process.get(), 2500);
         return 1;
     }
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(process.get(), &exitCode)) return 1;
     std::wprintf(L"MSIX_RUNTIME_APP_EXIT pid=%lu exit=%lu\n", pid, exitCode);
-    return !hub && exitCode == 0 ? 0 : 1;
+    // Return the installed executable's exit code for one-shot smoke invocations.
+    return !hub && exitCode <= 255 ? static_cast<int>(exitCode) : 1;
 }
 }
 

@@ -244,14 +244,51 @@ function Invoke-HubSmoke {
     Write-Host 'MSIX_RUNTIME_FILE_OBJECT=PASS caller=HOSTED_ELEVATED token_sid_match=true payload_sha256_match=true file_identity_match=true owner_dacl_match=true'
 }
 
-function Invoke-RunnerSmoke($arguments) {
-    $helper = Start-Activation Runner $arguments
+function Invoke-OneShotSmoke($app, $arguments, [int]$expectedExit = 0) {
+    $helper = Start-Activation $app $arguments
     try {
-        if (!$helper.WaitForExit(16000)) { throw 'Runner activation helper timed out after 16 seconds.' }
-        if ($helper.ExitCode -ne 0) { throw "Runner activation helper exited $($helper.ExitCode)." }
+        if (!$helper.WaitForExit(16000)) { throw "$app activation helper timed out after 16 seconds." }
+        if ($helper.ExitCode -ne $expectedExit) {
+            throw "$app activation helper exited $($helper.ExitCode), expected $expectedExit."
+        }
     } finally {
         Stop-Activation $helper
     }
+}
+
+function Protect-AuthorityFixture($path, [Security.AccessControl.FileSystemSecurity]$acl) {
+    $user = [Security.Principal.SecurityIdentifier]::new($sid)
+    $acl.SetOwner($user)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
+
+function Invoke-AuthoritySmoke {
+    $directory = Join-Path $root.FullName 'provider-authority'
+    $path = Join-Path $directory 'provider-launch.json'
+    $command = '--verify-authority-fixture'
+    if (Test-Path -LiteralPath $directory) { throw 'Authority fixture directory already exists.' }
+    Invoke-OneShotSmoke Hub "$command anthropic" 12
+    Invoke-OneShotSmoke Hub $command 17 # Missing fixed authority directory.
+
+    New-Item -ItemType Directory -Path $directory | Out-Null
+    Protect-AuthorityFixture $directory ([Security.AccessControl.DirectorySecurity]::new())
+    $record = @{
+        schemaVersion = 1; runnerId = 'runner-fixture'; endpointId = 'endpoint:fixture'; profileId = 'profile-fixture'
+        ownerSid = $sid; certificateFingerprint = ((@('AB') * 32) -join ':')
+        queuePath = (Join-Path $root.FullName 'fixture-queue.sqlite'); queueId = '12345678-1234-4234-8234-123456789abc'
+        grantOwnerId = 'owner:fixture'
+    }
+    [IO.File]::WriteAllText($path, ($record | ConvertTo-Json -Compress))
+    Invoke-OneShotSmoke Hub $command 17 # The file may not inherit its DACL.
+    Protect-AuthorityFixture $path ([Security.AccessControl.FileSecurity]::new())
+    Invoke-OneShotSmoke Hub $command
+
+    $record.queuePath = Join-Path $root.FullName 'other-queue.sqlite'
+    [IO.File]::WriteAllText($path, ($record | ConvertTo-Json -Compress))
+    Invoke-OneShotSmoke Hub $command 18 # Native protection passed, but the real Hub parser rejected the queue pin.
+    Write-Host 'MSIX_RUNTIME_AUTHORITY_FIXTURE=PASS caller=HOSTED_ELEVATED'
 }
 
 $failures = [Collections.Generic.List[string]]::new()
@@ -339,7 +376,15 @@ try {
     }
     try {
         if ('ACTIVATOR_CLEANUP' -in $failures) { throw 'A prior activation helper could not be stopped.' }
-        Invoke-RunnerSmoke '--help'
+        if ('HUB' -in $failures) { Stop-InstalledProcesses }
+        Invoke-AuthoritySmoke
+    } catch {
+        $failures.Add('AUTHORITY_FIXTURE')
+        Write-Warning "MSIX_RUNTIME_AUTHORITY_FIXTURE=FAIL $($_.Exception.Message)"
+    }
+    try {
+        if ('ACTIVATOR_CLEANUP' -in $failures) { throw 'A prior activation helper could not be stopped.' }
+        Invoke-OneShotSmoke Runner '--help'
         Write-Host 'MSIX_RUNTIME_RUNNER_HELP=PASS evidence=exit-code'
     } catch {
         $failures.Add('RUNNER_HELP')
@@ -360,7 +405,7 @@ try {
             workspaceRoot = $root.FullName; stateDir = $root.FullName
         }
         [IO.File]::WriteAllText($config, ($settings | ConvertTo-Json))
-        Invoke-RunnerSmoke ('"' + $config + '" fingerprint')
+        Invoke-OneShotSmoke Runner ('"' + $config + '" fingerprint')
         Write-Host 'MSIX_RUNTIME_RUNNER_FINGERPRINT=PASS evidence=exit-code'
     } catch {
         $failures.Add('RUNNER_FINGERPRINT')

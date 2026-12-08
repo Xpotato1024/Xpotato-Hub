@@ -208,8 +208,12 @@ try {
     $cpp = Join-Path $source 'boot.cpp'
     $fileObject = Join-Path $source 'file-object-ci.cpp'
     $runtimeCompilerFlags = @('/nologo', '/std:c++17', '/W4', '/WX', '/O2', '/MT', '/EHsc')
+    # Pin the owned fixture root in the CI binary. Activation arguments cannot select it.
+    $header = Join-Path $root 'authority-fixture-root.h'
+    $literal = $root.Replace('\', '\\')
+    [IO.File]::WriteAllText($header, ('constexpr wchar_t authorityFixtureRoot[] = L"' + $literal + '";'))
     $packagedFileObject = Join-Path $root 'FileObjectPackaged.obj'
-    & $cl @runtimeCompilerFlags /c /DXPOTATO_MSIX_FILE_OBJECT_CI "/Fo$packagedFileObject" $fileObject
+    & $cl @runtimeCompilerFlags /utf-8 /c /DXPOTATO_MSIX_FILE_OBJECT_CI "/I$root" "/Fo$packagedFileObject" $fileObject
     foreach ($app in 'Hub', 'Runner') {
         $name = "${app}Boot"
         $exe = Join-Path $layout "$name.exe"

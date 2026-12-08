@@ -11,6 +11,10 @@
 #include <string_view>
 #include <vector>
 
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+#include "authority-fixture-root.h"
+#endif
+
 namespace {
 constexpr SECURITY_INFORMATION protection = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
 
@@ -64,7 +68,23 @@ std::wstring hexBytes(const BYTE* bytes, size_t count) {
     return result;
 }
 
-std::wstring snapshot(HANDLE file, const std::wstring& expectedPath) {
+bool fixtureProtection(PSECURITY_DESCRIPTOR descriptor, PSID owner, PACL dacl, const std::wstring& sid) {
+    SECURITY_DESCRIPTOR_CONTROL control{};
+    DWORD revision = 0;
+    void* rawAce = nullptr;
+    if (!GetSecurityDescriptorControl(descriptor, &control, &revision) || !(control & SE_DACL_PROTECTED) ||
+        dacl->AceCount != 1 || !GetAce(dacl, 0, &rawAce)) return false;
+    const auto ace = static_cast<ACCESS_ALLOWED_ACE*>(rawAce);
+    if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || ace->Header.AceFlags != 0 ||
+        ace->Mask != FILE_ALL_ACCESS || !EqualSid(owner, &ace->SidStart)) return false;
+    LPWSTR text = nullptr;
+    if (!ConvertSidToStringSidW(owner, &text)) return false;
+    const std::unique_ptr<wchar_t, decltype(&LocalFree)> ownerText(text, LocalFree);
+    return sid == ownerText.get();
+}
+
+std::wstring snapshot(HANDLE file, const std::wstring& expectedPath, const std::wstring& sid = {},
+                      bool directory = false) {
     FILE_ID_INFO id{};
     FILE_ATTRIBUTE_TAG_INFO attributes{};
     FILE_STANDARD_INFO standard{};
@@ -76,8 +96,9 @@ std::wstring snapshot(HANDLE file, const std::wstring& expectedPath) {
         !GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id)) ||
         !GetFileInformationByHandleEx(file, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
         !GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard)) ||
-        standard.NumberOfLinks != 1 || standard.DeletePending ||
-        (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return {};
+        (!directory && standard.NumberOfLinks != 1) || standard.DeletePending ||
+        (attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (((attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory)) return {};
 
     PSID owner = nullptr;
     PACL dacl = nullptr;
@@ -86,6 +107,7 @@ std::wstring snapshot(HANDLE file, const std::wstring& expectedPath) {
     const std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
     LPWSTR sddl = nullptr;
     if (status != ERROR_SUCCESS || !owner || !dacl || !dacl->AceCount ||
+        (!sid.empty() && !fixtureProtection(descriptor.get(), owner, dacl, sid)) ||
         !ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor.get(), SDDL_REVISION_1, protection,
                                                                &sddl, nullptr)) return {};
     const std::unique_ptr<wchar_t, decltype(&LocalFree)> protectionText(sddl, LocalFree);
@@ -94,6 +116,13 @@ std::wstring snapshot(HANDLE file, const std::wstring& expectedPath) {
     if (swprintf_s(serial, ARRAYSIZE(serial), L"%016llx", id.VolumeSerialNumber) != 16) return {};
     return std::wstring(serial) + L":" + hexBytes(id.FileId.Identifier, sizeof(id.FileId.Identifier)) +
         L":" + protectionText.get();
+}
+
+bool readFixturePayload(HANDLE file, BYTE (&bytes)[4097], DWORD& read) {
+    LARGE_INTEGER size{};
+    return GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 4096 &&
+        ReadFile(file, bytes, static_cast<DWORD>(ARRAYSIZE(bytes)), &read, nullptr) &&
+        read == static_cast<DWORD>(size.QuadPart);
 }
 }
 
@@ -111,18 +140,45 @@ std::wstring readFixtureFileObject(const wchar_t* path) {
     // One extra byte ensures a larger payload cannot be accepted as a prefix.
     BYTE bytes[4097];
     BYTE digest[32];
-    LARGE_INTEGER size{};
     DWORD read = 0;
-    if (before.empty() || !GetFileSizeEx(file.get(), &size) || size.QuadPart < 1 ||
-        size.QuadPart >= static_cast<LONGLONG>(ARRAYSIZE(bytes))) return {};
-    const auto expectedBytes = static_cast<DWORD>(size.QuadPart);
-    if (!ReadFile(file.get(), bytes, static_cast<DWORD>(ARRAYSIZE(bytes)), &read, nullptr) || read != expectedBytes ||
+    if (before.empty() || !readFixturePayload(file.get(), bytes, read) ||
         BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, bytes, read, digest, sizeof(digest)) != 0 ||
         snapshot(file.get(), extended) != before) return {};
     return sid + L":" + hexBytes(digest, sizeof(digest)) + L":" + before;
 }
 
-#ifndef XPOTATO_MSIX_FILE_OBJECT_CI
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+std::wstring fixtureAuthorityArguments() {
+    const std::wstring root = authorityFixtureRoot;
+    if (!fixturePath(root + L"\\fixture tasks.json") || GetDriveTypeW(root.substr(0, 3).c_str()) != DRIVE_FIXED) return {};
+    const std::wstring sid = currentUserSid();
+    if (sid.empty()) return {};
+
+    const std::wstring directory = L"\\\\?\\" + root + L"\\provider-authority";
+    const std::wstring path = directory + L"\\provider-launch.json";
+    const auto open = [](const std::wstring& name, DWORD flags) {
+        return CreateFileW(name.c_str(), FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL,
+            FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | flags, nullptr);
+    };
+    const HANDLE rawDirectory = open(directory, FILE_FLAG_BACKUP_SEMANTICS);
+    if (rawDirectory == INVALID_HANDLE_VALUE) return {};
+    const std::unique_ptr<void, decltype(&CloseHandle)> authority(rawDirectory, CloseHandle);
+    const std::wstring directoryBefore = snapshot(authority.get(), directory, sid, true);
+    if (directoryBefore.empty()) return {};
+
+    const HANDLE rawFile = open(path, 0);
+    if (rawFile == INVALID_HANDLE_VALUE) return {};
+    const std::unique_ptr<void, decltype(&CloseHandle)> file(rawFile, CloseHandle);
+    const std::wstring before = snapshot(file.get(), path, sid);
+    BYTE bytes[4097];
+    DWORD read = 0;
+    if (before.empty() || !readFixturePayload(file.get(), bytes, read) || snapshot(file.get(), path, sid) != before ||
+        snapshot(authority.get(), directory, sid, true) != directoryBefore) return {};
+
+    // Only synthetic, bounded bytes cross the process boundary, never a path to reopen.
+    return L" --verify-authority-fixture " + sid + L" \"" + root + L"\\fixture-queue.sqlite\" " + hexBytes(bytes, read);
+}
+#else
 int wmain(int argc, wchar_t** argv) {
     UINT32 length = 0;
     if (argc != 2 || GetCurrentPackageFullName(&length, nullptr) != APPMODEL_ERROR_NO_PACKAGE) return 1;
