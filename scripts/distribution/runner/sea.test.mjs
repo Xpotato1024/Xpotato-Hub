@@ -19,13 +19,29 @@ test('Runner SEA assets exactly cover CLI static imports', () => {
 
 test('the embedded CLI rejects configuration, identity and command overrides before authority lookup', () => {
   const entry = fileURLToPath(new URL('local-runner/cli.mjs', runnerSource));
+  // Node 24 emits an uncoded experimental warning on the first SQLite import.
+  const preload = `data:text/javascript,${encodeURIComponent(`
+    const emitWarning = process.emitWarning;
+    process.emitWarning = function (message, type, ...args) {
+      if (type === 'ExperimentalWarning' &&
+          message === 'SQLite is an experimental feature and might change at any time') return;
+      return emitWarning.call(this, message, type, ...args);
+    };
+    try {
+      await import('node:sqlite');
+    } finally {
+      process.emitWarning = emitWarning;
+    }
+  `)}`;
   for (const args of [
     ['provider-observe', 'codex'],
     ['provider-observe', 'anthropic', '--cert', 'foreign.pem'],
     ['provider-observe', 'google-antigravity', '--runner', 'other-runner'],
     ['provider-observe', 'google-antigravity', '--executable', 'foreign.exe'],
   ]) {
-    const denied = spawnSync(process.execPath, [entry, ...args], { encoding: 'utf8', timeout: 10_000 });
+    const denied = spawnSync(process.execPath, ['--import', preload, entry, ...args], {
+      encoding: 'utf8', timeout: 10_000,
+    });
     assert.ifError(denied.error);
     assert.equal(denied.status, 1);
     assert.equal(denied.stdout, '');
