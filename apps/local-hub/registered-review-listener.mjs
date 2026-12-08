@@ -32,7 +32,8 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
     const readRegisteredProviderTarget = providerRegistration && (async () => {
       const { runner, fingerprint, readSelector } = providerRegistration;
       const selector = await readSelector();
-      return queue.matchesWindowsProviderEnrollment(runner, fingerprint, selector) ? selector : null;
+      const registration = queue.readWindowsProviderEnrollmentForDisplay(runner, fingerprint, selector);
+      return registration === null ? null : { target: selector, registration };
     });
     return { port: Number(port), server, readRegisteredProviderTarget, closeQueue: () => queue.close(),
       startReconciliation: () => reviewIntake.startRegisteredReconciliation(readTasks) };

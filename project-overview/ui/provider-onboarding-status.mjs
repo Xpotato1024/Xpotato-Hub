@@ -33,11 +33,18 @@ export function providerOnboardingRows(results = []) {
 
 export function renderProviderOnboarding(targets) {
   const groups = targets.length ? targets : [{ results: [] }];
-  return groups.map(({ target, results }) => {
+  return groups.map(({ target, registration, results }) => {
     // Hub が登録 ID の文字種を検証してから呼び出す。
     const heading = target
       ? `<h3>端末 ${target.endpointId} / プロファイル ${target.profileId} / Runner ${target.runnerId}</h3>`
       : '<p>照会対象の登録情報を確認できません。</p>';
+    if (target && (registration === 'revoked' || registration === 'expired')) {
+      const label = registration === 'revoked' ? '失効' : '期限切れ';
+      return `<details class="management-details management-provider-inactive" open>
+  <summary><span class="management-provider-hide">${label}の Runner を隠す</span><span class="management-provider-show">非表示の Runner を表示</span></summary>
+  <div class="management-details-body">${heading}<span class="management-registration">${label}</span></div>
+</details>`;
+    }
     const rows = providerOnboardingRows(results).map(({ name, installation, officialLogin }) =>
       `<tr><th scope="row">${name}</th><td>${installation}</td><td>${officialLogin}</td></tr>`).join('');
     return `${heading}<table><thead><tr><th scope="col">プロバイダー</th><th scope="col">CLI の導入</th><th scope="col">公式ログイン</th></tr></thead><tbody>${rows}</tbody></table>`;

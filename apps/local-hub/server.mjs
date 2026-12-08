@@ -49,8 +49,10 @@ async function readProviderResults(target, read) {
 async function readRegisteredProviderGroups(read) {
   if (!read) return [];
   try {
-    const targets = enrolledProviderTargets([await read()]);
-    return targets.map(target => ({ target, results: [] }));
+    const enrollment = await read();
+    if (!['active', 'revoked', 'expired'].includes(enrollment?.registration)) return [];
+    const targets = enrolledProviderTargets([enrollment.target]);
+    return targets.map(target => ({ target, registration: enrollment.registration, results: [] }));
   } catch {
     return [];
   }

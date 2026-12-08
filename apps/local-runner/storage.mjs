@@ -338,15 +338,18 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     status(identity) {
       return view(authorized(identity, clock(), false));
     },
-    matchesWindowsProviderEnrollment(runner, fingerprint, selector) {
-      // Local display prerequisite. It does not authenticate a Runner or grant an operation.
-      if (!selector || selector.runnerId !== runner) return false;
+    readWindowsProviderEnrollmentForDisplay(runner, fingerprint, selector) {
+      // Require the same pinned binding for historical and current registrations.
+      if (!selector || selector.runnerId !== runner) return null;
       const binding = encodeWindowsProviderTarget(fingerprint, selector.endpointId, selector.profileId);
-      if (binding === null) return false;
+      if (binding === null) return null;
       const row = byRunner(runner);
+      if (!row || row.fingerprint !== fingerprint || row.windows_provider_target !== binding) return null;
+      if (row.state === 'revoked') return 'revoked';
       const now = clock();
-      return row?.state === 'active' && row.fingerprint === fingerprint && row.windows_provider_target === binding &&
-        Number.isSafeInteger(now) && now >= 0 && Number.isSafeInteger(row.cert_until) && now < row.cert_until;
+      if (row.state !== 'active' || !Number.isSafeInteger(now) || now < 0 ||
+          !Number.isSafeInteger(row.cert_until) || row.cert_until <= 0) return null;
+      return now >= row.cert_until ? 'expired' : 'active';
     },
     isWindowsProviderRegistered(identity, runner, selector) {
       const now = clock();

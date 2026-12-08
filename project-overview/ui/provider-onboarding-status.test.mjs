@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { providerOnboardingRows } from './provider-onboarding-status.mjs';
+import { providerOnboardingRows, renderProviderOnboarding } from './provider-onboarding-status.mjs';
 
 test('照会結果がなければ全社の導入状態と公式ログインの要否を未確認と表示する', () => {
   assert.deepEqual(providerOnboardingRows(), [
@@ -41,4 +42,32 @@ test('拒否、照会失敗、導入計画、根拠の不足や重複を確定�
   ]) {
     assert.deepEqual(providerOnboardingRows(results), providerOnboardingRows());
   }
+});
+
+test('失効・期限切れの登録は既定で開いた disclosure に表示し、以前の観測を描画しない', () => {
+  const target = { runnerId: 'runner-fixture', endpointId: 'device-fixture', profileId: 'profile-fixture' };
+  const results = [{ provider: 'codex', installation: 'installed', account: 'account-verified' }];
+  for (const [registration, label] of [['revoked', '失効'], ['expired', '期限切れ']]) {
+    const html = renderProviderOnboarding([{ target, registration, results }]);
+    // Native summary toggles this details element. Its two captions stay outside
+    // the collapsible content, while the identity and badge are inside it.
+    assert.match(html, /^<details class="management-details management-provider-inactive" open>\s*<summary>/u);
+    const [, summary, body] = html.match(/<summary>(.+)<\/summary>\s*(.+)\s*<\/details>$/u);
+    assert.ok(summary.includes(`class="management-provider-hide">${label}の Runner を隠す</span>`));
+    assert.ok(summary.includes('class="management-provider-show">非表示の Runner を表示</span>'));
+    assert.match(body, /端末 device-fixture \/ プロファイル profile-fixture \/ Runner runner-fixture/u);
+    assert.ok(body.includes(`class="management-registration">${label}</span>`));
+    assert.doesNotMatch(html, /公式ログイン|導入済み|不要/u);
+  }
+  const active = renderProviderOnboarding([{ target, registration: 'active', results }]);
+  assert.match(active, /<td>導入済み<\/td><td>不要<\/td>/u);
+  assert.doesNotMatch(active, /<details|失効|期限切れ/u);
+  const unknown = renderProviderOnboarding([]);
+  assert.match(unknown, /照会対象の登録情報を確認できません。/u);
+  assert.doesNotMatch(unknown, /<details|失効|期限切れ|runner-fixture/u);
+});
+
+test('折りたたむと再表示、開くと非表示の操作名を表示する', async () => {
+  const css = await readFile(new URL('../../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.management-provider-inactive\[open\] \.management-provider-show,\s*\.management-provider-inactive:not\(\[open\]\) \.management-provider-hide\s*\{\s*display: none;\s*\}/u);
 });

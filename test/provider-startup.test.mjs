@@ -175,7 +175,7 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     const ready = Promise.withResolvers();
     let server;
     let reads = 0;
-    const readTarget = t.mock.fn(async () => selector);
+    const readTarget = t.mock.fn(async () => ({ target: selector, registration: 'active' }));
     let requestedPaths;
     const windowsOptions = {
       async run(_executable, _args, input) {
@@ -352,28 +352,32 @@ test('the existing registered review listener serves redacted provider status to
       readRegisteredProviderTarget: bridge.readRegisteredProviderTarget,
       readProviderObservations: readObservations,
     });
-    const expectManagementTarget = async expected => {
+    const expectManagementTarget = async (registration = null) => {
       const result = await request(managementServer, { method: 'GET' });
       assert.equal(result.status, 200);
-      assert.equal(result.body.includes('端末 fixture-device / プロファイル fixture-profile / Runner fixture-runner'), expected);
-      assert.equal(result.body.includes('照会対象の登録情報を確認できません。'), !expected);
-      assert.equal((result.body.match(/<td>未確認<\/td>/gu) ?? []).length, 6);
-      assert.doesNotMatch(result.body, /導入済み|利用可能な CLI なし/);
+      assert.equal(result.body.includes('端末 fixture-device / プロファイル fixture-profile / Runner fixture-runner'), registration !== null);
+      assert.equal(result.body.includes('照会対象の登録情報を確認できません。'), registration === null);
+      assert.equal(result.body.includes('class="management-registration">失効<'), registration === 'revoked');
+      assert.equal(result.body.includes('class="management-registration">期限切れ<'), registration === 'expired');
+      const inactive = registration === 'revoked' || registration === 'expired';
+      assert.equal((result.body.match(/<td>未確認<\/td>/gu) ?? []).length, inactive ? 0 : 6);
+      if (registration === null) assert.doesNotMatch(result.body, /fixture-(device|profile|runner)|changed/u);
+      assert.doesNotMatch(result.body, /導入済み|利用可能な CLI なし|<td>(必要|不要)<\/td>/u);
     };
 
-    await expectManagementTarget(false);
+    await expectManagementTarget();
     await assert.rejects(send(providerStatus, {}, {}), { status: 401 });
     const pending = await send('join', { token: queue.invite(selector.runnerId).token });
     assert.equal(pending.state, 'pending');
     await assert.rejects(send(providerStatus), { status: 403 });
-    await expectManagementTarget(false);
+    await expectManagementTarget();
     assert.deepEqual(await send('status'), pending);
     const active = queue.approve(selector.runnerId, fingerprint);
     assert.deepEqual(await send(providerStatus), { registered: false });
-    await expectManagementTarget(false);
+    await expectManagementTarget();
     queue.bindWindowsProviderTarget(selector.runnerId, fingerprint, selector.endpointId, selector.profileId);
     assert.deepEqual(await send(providerStatus), { registered: true });
-    await expectManagementTarget(true);
+    await expectManagementTarget('active');
     assert.deepEqual(await send('status'), active);
     await assert.rejects(send('claim'), { status: 403 });
     assert.equal(await send('claim', { correctionProfile: CORRECTION_PROFILE }), null);
@@ -388,13 +392,13 @@ test('the existing registered review listener serves redacted provider status to
     for (const field of ['runnerId', 'endpointId', 'profileId']) {
       currentSelector = { ...selector, [field]: 'changed' };
       assert.deepEqual(await send(providerStatus), { registered: false });
-      await expectManagementTarget(false);
+      await expectManagementTarget();
     }
     currentSelector = selector;
     duringSelectorRead = () => { throw new Error('fixture selector unavailable'); };
-    await expectManagementTarget(false);
+    await expectManagementTarget();
     duringSelectorRead = undefined;
-    await expectManagementTarget(true);
+    await expectManagementTarget('active');
     remoteAddress = '100.64.0.5';
     await assert.rejects(send(providerStatus), { status: 404 });
     remoteAddress = '127.0.0.1';
@@ -416,17 +420,33 @@ test('the existing registered review listener serves redacted provider status to
 
     const priorTime = now;
     duringSelectorRead = () => { now = Date.parse(cert.validTo); };
-    await expectManagementTarget(false);
+    await expectManagementTarget('expired');
     duringSelectorRead = undefined;
     await assert.rejects(send(providerStatus), { status: 403 });
+    await assert.rejects(send('status'), { status: 403 });
+    await assert.rejects(send('claim', { correctionProfile: CORRECTION_PROFILE }), { status: 403 });
     now = priorTime;
-    await expectManagementTarget(true);
+    await expectManagementTarget('active');
     duringSelectorRead = () => queue.revoke(selector.runnerId);
     await assert.rejects(send(providerStatus), { status: 403 });
     duringSelectorRead = undefined;
-    await expectManagementTarget(false);
+    await expectManagementTarget('revoked');
+    now = Date.parse(cert.validTo);
+    await expectManagementTarget('revoked');
+    now = priorTime;
     await assert.rejects(send(providerStatus), { status: 403 });
     await assert.rejects(send('status'), { status: 403 });
+    await assert.rejects(send('claim', { correctionProfile: CORRECTION_PROFILE }), { status: 403 });
+    options.providerRegistration.fingerprint = otherFingerprint;
+    await expectManagementTarget();
+    options.providerRegistration.fingerprint = fingerprint;
+    currentSelector = { ...selector, profileId: 'changed' };
+    await expectManagementTarget();
+    currentSelector = selector;
+    duringSelectorRead = () => { throw Object.assign(new Error('fixture connection lost'), { code: 'ECONNRESET' }); };
+    await expectManagementTarget();
+    duringSelectorRead = undefined;
+    await expectManagementTarget('revoked');
     assert.equal(queueOpens, 1);
     assert.equal(readObservations.mock.callCount(), 0);
   });
