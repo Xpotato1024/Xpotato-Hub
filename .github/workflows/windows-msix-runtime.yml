@@ -1,0 +1,41 @@
+name: Windows MSIX runtime
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-msix-runtime.yml'
+      - '.gitattributes'
+      - 'scripts/distribution/windows/msix-payload/**'
+      - 'scripts/distribution/build.mjs'
+      - 'scripts/distribution/runner/assets.mjs'
+      - 'apps/local-hub/**'
+      - 'apps/local-runner/**'
+      - 'apps/review-acceptance-fixture/**'
+      - 'packages/hub-contracts/**'
+      - 'public/**'
+      - 'project-overview/**'
+      - 'third_party/dads/**'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'THIRD_PARTY_NOTICES.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-msix-runtime-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  msix-runtime:
+    name: Verify unsigned Hub and Runner runtime MSIX
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Compile and verify the unsigned runtime package
+        shell: pwsh
+        run: ./scripts/distribution/windows/msix-payload/verify-ci.ps1

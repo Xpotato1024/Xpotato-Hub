@@ -1,0 +1,190 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <appmodel.h>
+#include <cstdio>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#ifndef XPOTATO_MSIX_PUBLISHER_ID
+#error Define XPOTATO_MSIX_PUBLISHER_ID as the approved MSIX publisher ID.
+#endif
+#define WIDE_TOKEN(value) WIDE_TOKEN_IMPL(value)
+#define WIDE_TOKEN_IMPL(value) L## #value
+
+namespace {
+constexpr wchar_t packageFamily[] = L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID);
+static_assert(ARRAYSIZE(packageFamily) == ARRAYSIZE(L"Xpotato.HubRunner.Runtime_") + 13);
+constexpr DWORD pathCapacity = 32768;
+#ifdef XPOTATO_MSIX_HUB
+constexpr wchar_t launcherName[] = L"HubBoot.exe";
+constexpr wchar_t entryPath[] = L"hub-entry.mjs";
+#else
+constexpr wchar_t launcherName[] = L"RunnerBoot.exe";
+constexpr wchar_t entryPath[] = L"apps\\local-runner\\cli.mjs";
+#endif
+
+bool samePath(std::wstring_view first, std::wstring_view second) {
+    return CompareStringOrdinal(first.data(), static_cast<int>(first.size()),
+                                second.data(), static_cast<int>(second.size()), TRUE) == CSTR_EQUAL;
+}
+
+bool localAbsolute(std::wstring_view path) {
+    return path.size() > 3 && path.size() < pathCapacity &&
+        ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+        path[1] == L':' && path[2] == L'\\' &&
+        path.find_first_of(L"/:\"<>|?*", 3) == std::wstring_view::npos &&
+        path.find_first_of(L"\r\n\t") == std::wstring_view::npos;
+}
+
+// Validate the opened object and compare the resolved DOS path to reject aliases and junction escapes.
+bool isCanonical(std::wstring_view path, bool directory = false) {
+    if (!localAbsolute(path)) return false;
+    const std::wstring extended = L"\\\\?\\" + std::wstring(path);
+    const HANDLE file = CreateFileW(extended.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+
+    BY_HANDLE_FILE_INFORMATION info{};
+    wchar_t finalPath[pathCapacity];
+    const DWORD length = GetFinalPathNameByHandleW(file, finalPath, ARRAYSIZE(finalPath),
+                                                   FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    const bool valid = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+        ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == directory &&
+        length != 0 && length < ARRAYSIZE(finalPath) &&
+        samePath(extended, std::wstring_view(finalPath, length));
+    CloseHandle(file);
+    return valid;
+}
+
+bool expectedPackage() {
+    wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+    UINT32 length = ARRAYSIZE(family);
+    return GetCurrentPackageFamilyName(&length, family) == ERROR_SUCCESS &&
+        std::wstring_view(family) == packageFamily;
+}
+
+std::wstring installedRoot() {
+    wchar_t root[pathCapacity];
+    UINT32 length = ARRAYSIZE(root);
+    if (GetCurrentPackagePath(&length, root) != ERROR_SUCCESS || !isCanonical(root, true)) return {};
+
+    const std::wstring expectedModule = std::wstring(root) + L"\\" + launcherName;
+    wchar_t module[pathCapacity];
+    const DWORD moduleLength = GetModuleFileNameW(nullptr, module, ARRAYSIZE(module));
+    if (moduleLength == 0 || moduleLength >= ARRAYSIZE(module) ||
+        !samePath(std::wstring_view(module, moduleLength), expectedModule) ||
+        !isCanonical(expectedModule)) return {};
+    return root;
+}
+
+bool externalJson(std::wstring_view path, const std::wstring& root) {
+    const std::wstring inside = root + L"\\";
+    return path.size() > 5 && samePath(path.substr(path.size() - 5), L".json") &&
+        !samePath(path.substr(0, inside.size()), inside) && isCanonical(path);
+}
+
+// Each quoted value is a validated absolute path, with no quotes or trailing backslash.
+std::wstring quote(const std::wstring& path) {
+    return L"\"" + path + L"\"";
+}
+
+std::wstring smokeArguments(int argc, wchar_t** argv, const std::wstring& root) {
+#ifdef XPOTATO_MSIX_HUB
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--data" && externalJson(argv[2], root)) {
+        return L" --data " + quote(argv[2]) + L" --port 0";
+    }
+#else
+    if (argc == 1 || (argc == 2 && std::wstring_view(argv[1]) == L"--help")) return L" --help";
+    if (argc == 3 && std::wstring_view(argv[2]) == L"fingerprint" && externalJson(argv[1], root)) {
+        return L" " + quote(argv[1]) + L" fingerprint";
+    }
+#endif
+    return {};
+}
+
+std::wstring childEnvironment() {
+    wchar_t windows[pathCapacity];
+    const UINT length = GetSystemWindowsDirectoryW(windows, ARRAYSIZE(windows));
+    if (!length || length >= ARRAYSIZE(windows) || !localAbsolute(windows)) return {};
+
+    // A fresh environment block excludes inherited code-loading, cache and coverage settings.
+    std::wstring block = L"NODE_DISABLE_COMPILE_CACHE=1";
+    block += L'\0';
+    block += L"SystemRoot=";
+    block += windows;
+    block += L'\0';
+    block += L"WINDIR=";
+    block += windows;
+    block += L'\0';
+    return block; // data() adds the second terminating NUL.
+}
+
+// Keep the child tied to the launcher, including when a smoke harness stops the launcher.
+DWORD runNode(const std::wstring& root, const std::wstring& node, std::wstring& command,
+              std::wstring& environment) {
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) return 15;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SIZE_T attributesSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attributesSize);
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
+        !attributesSize) {
+        CloseHandle(job);
+        return 15;
+    }
+
+    // Assign the job at process creation so there is no separate, uncontained startup window.
+    std::vector<BYTE> attributesStorage(attributesSize);
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributesStorage.data());
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attributesSize)) {
+        CloseHandle(job);
+        return 15;
+    }
+
+    PROCESS_INFORMATION process{};
+    const bool started = UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+        PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), nullptr, nullptr) &&
+        CreateProcessW(node.c_str(), command.data(), nullptr, nullptr, FALSE,
+                       CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, environment.data(),
+                       root.c_str(), &startup.StartupInfo, &process);
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+
+    DWORD exitCode = 15;
+    if (started) {
+        if (WaitForSingleObject(process.hProcess, INFINITE) != WAIT_OBJECT_0 ||
+            !GetExitCodeProcess(process.hProcess, &exitCode)) exitCode = 16;
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    CloseHandle(job);
+    return exitCode;
+}
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (!expectedPackage()) return 10;
+    const std::wstring root = installedRoot();
+    if (root.empty()) return 11;
+    const std::wstring args = smokeArguments(argc, argv, root);
+    if (args.empty()) {
+#ifdef XPOTATO_MSIX_HUB
+        std::fputs("HubBoot: expected --data <absolute synthetic JSON path>.\n", stderr);
+#else
+        std::fputs("RunnerBoot: expected --help or <absolute synthetic JSON path> fingerprint.\n", stderr);
+#endif
+        return 12;
+    }
+
+    const std::wstring node = root + L"\\bin\\node.exe";
+    const std::wstring entry = root + L"\\" + entryPath;
+    if (!isCanonical(node) || !isCanonical(entry)) return 13;
+    std::wstring environment = childEnvironment();
+    if (environment.empty()) return 14;
+    std::wstring command = quote(node) + L" --no-global-search-paths -- " + quote(entry) + args;
+    return static_cast<int>(runNode(root, node, command, environment));
+}

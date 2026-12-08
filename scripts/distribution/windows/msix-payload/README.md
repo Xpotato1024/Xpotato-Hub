@@ -10,24 +10,44 @@ Node.js 26 で、承認済みの完全なコミット ID を指定します。`-
 
 ```powershell
 node --experimental-vm-modules scripts/distribution/windows/msix-payload/build.mjs --revision <full-commit> --inspect
-node --test scripts/distribution/windows/msix-payload/build.test.mjs
+node --test scripts/distribution/windows/msix-payload/build.test.mjs scripts/distribution/windows/msix-payload/boot.test.mjs
 ```
 
 テストはルートの `node --test` でも検出されます。コミット済みビルド定義の評価と静的 import の検査を行うテストは、VM モジュールを有効にした子プロセスで実行します。
 
 未署名の配置 fixture を生成するには、`--inspect` を `--unsigned-fixture-dir <承認済み fixture ルート直下の未作成の絶対ディレクトリ>` に置き換えます。`--node`、`--node-sha256`、`--node-license`、`--node-license-sha256` に、同一の公式 Node.js 26 Windows x64 配布物から事前確認したファイルの絶対パスと SHA-256 を渡します。起動アダプターを含む全入力が指定コミット、Git インデックス、作業ツリーで一致してから出力します。生成物は `payload-manifest.json` を含むディレクトリです。Windows が保護するインストールルートになるのは MSIX に収録して登録した後です。
 
-起動アダプターが実行するコマンドの形は次のとおりです。実際には先頭の三つのパッケージ内パス（Node、Hub、Runner）をすべて同じパッケージルートから絶対パスに解決します。
+## ネイティブ起動アダプター
+
+候補の [AppxManifest.xml](AppxManifest.xml) は HubBoot.exe と RunnerBoot.exe を登録します。[boot.cpp](boot.cpp) を x64 の MSVC と Windows SDK で 2 回コンパイルし、両 exe を上記の配置ルートに置きます。コンパイル時の `XPOTATO_MSIX_PUBLISHER_ID` は承認済み発行元に対応する Windows の 13 文字の PublisherId です。マニフェストの `@PUBLISHER@` は同じ発行元の正確な発行者名を XML エスケープして置き換えます。マニフェストが指定するロゴ 3 ファイルを配置します。隔離試験には既存の [実行プローブの単色ロゴ](../msix-probe/build.mjs) を使えます。
+
+MSVC の x64 開発環境で、絶対パスの `$source`、`$layout`、`$buildDir` と承認済みの `$publisherId` を指定します。
+
+```powershell
+cl.exe /nologo /std:c++17 /W4 /WX /O2 /MT /EHsc "/DXPOTATO_MSIX_PUBLISHER_ID=$publisherId" /DXPOTATO_MSIX_HUB "/Fo$buildDir\HubBoot.obj" "/Fe$layout\HubBoot.exe" "$source\boot.cpp"
+cl.exe /nologo /std:c++17 /W4 /WX /O2 /MT /EHsc "/DXPOTATO_MSIX_PUBLISHER_ID=$publisherId" "/Fo$buildDir\RunnerBoot.obj" "/Fe$layout\RunnerBoot.exe" "$source\boot.cpp"
+```
+
+起動アダプターは OS が返すパッケージファミリー名を発行元まで照合し、OS が返すインストールルートと自身の配置を確認します。Node、エントリファイル、子プロセスの作業ディレクトリはその正規の配置ルートから求めます。子プロセスの環境は OS から取得した Windows ディレクトリと固定のコンパイルキャッシュ無効化設定で構成します。起動元の環境変数を引き継がず、Node のグローバルモジュール検索も無効にします。
+
+インストール済みアプリを起動する試験器に、次の引数を渡します。パスに空白がある場合も JSON ファイル名全体を一つの引数として渡します。
 
 ```text
-bin\node.exe hub-entry.mjs --data <fixture-tasks.json の絶対パス> --port 0
-bin\node.exe apps\local-runner\cli.mjs <fixture-runner.json の絶対パス> fingerprint
+Hub    --data "<fixture-tasks.json の絶対パス>"
+Runner --help
+Runner "<fixture-runner.json の絶対パス>" fingerprint
 ```
+
+Hub にはパッケージ外のローカルディスクにある合成タスク JSON を明示します。Hub はループバックの空きポートを使用し、コンソールに `/project/` の URL を表示します。Runner を引数なしで起動した場合は `--help` を表示します。`fingerprint` には合成設定と試験専用の証明書・鍵を使います。このコマンドは証明書の指紋を表示して終了します。
+
+## GitHub Actions の未署名パッケージ検証
+
+[Windows MSIX runtime](../../../../.github/workflows/windows-msix-runtime.yml) は対象の配布ファイルとランタイムソースを変更した PR を、GitHub ホストの Windows x64 で最大 6 分間検証します。チェックアウトした `GITHUB_SHA` を対象に、公式 Node.js 26.14.0 Windows x64 の ZIP、`node.exe`、同梱ライセンスを [CI スクリプト](verify-ci.ps1) の SHA-256 で照合します。同じ検証済みの Node で単体テストと配置ビルダーを実行し、その実行ファイルを MSIX に同梱します。ルート CI の単体テストは従来どおり Node.js 24 で実行します。
+
+CI 専用の合成発行者名を使い、Windows API が返すパッケージファミリーからコンパイル用の PublisherId を取得します。MSVC で 2 つの起動アダプターをコンパイルし、Windows SDK の MakeAppx で未署名の MSIX を作ります。合格条件は、実 Hub の HTML・CSS・JavaScript、Hub と Runner の入口、Node とライセンス、2 つの起動アダプターを含む全ファイルが検証済みの入力とバイト単位で一致することです。ZIP 内の余分な項目・重複項目、SEA 展開処理の参照、秘密鍵を含む入力は失敗にします。合格時は一時ディレクトリを削除して `MSIX_RUNTIME_UNSIGNED=PASS` と対象コミットを出力します。この合格結果の範囲は未署名パッケージの構造と内容です。
 
 ## 実インストールの次の検証
 
 既存の [ネイティブ MSIX プローブ](../msix-probe/README.md) で標準ユーザーのインストールと削除は確認済みです（CI 48060922688）。同じ標準ユーザーの対話セッションでの起動と、この実ランタイムのインストール後の実行は未確認です。
-
-次に、隔離 Windows x64 デスクトップ用に、パッケージルートを OS から取得する固定のネイティブ起動アダプターを追加します。AppxManifest の `Executable` はこのアダプターを指し、アダプターは同じルートの `bin\node.exe` に固定の Hub または Runner エントリを渡します。Node 起動前に子プロセスの環境を必要な OS 変数に絞り、`NODE_OPTIONS`、`NODE_PATH`、コンパイルキャッシュとカバレッジ指定を継承させません。ユーザー入力は fixture のデータ引数として別に渡します。既存 Inno Setup の導入・設定とプロバイダー権限はこの試験の対象外です。
 
 別途承認した試験では、同じ標準ユーザーでアプリを対話起動し、実 Hub の `/project/`、`/project/styles.css`、fixture の `/api/tasks` と、実 Runner の `--help` に続く合成設定での `fingerprint` を確認します。Node とアプリファイルの読取り元が OS 管理ルートであり、ユーザー一時領域からのアプリコード読込み・展開がなく、標準ユーザーがインストールルートを変更できないことを確認します。試験後は同じアカウントで登録を削除します。
