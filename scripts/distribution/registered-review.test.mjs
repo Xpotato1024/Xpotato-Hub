@@ -15,7 +15,7 @@ import { initReviewIntake } from '../../apps/local-hub/review-intake.mjs';
 import { CORRECTION_PROFILE } from '../../apps/local-runner/git-contract.mjs';
 import { sumBrief } from '../../apps/local-runner/protocol.mjs';
 import { verifyProviderOwnerBindingPolicy } from '../../apps/local-runner/provider-grant-directory-policy.mjs';
-import { readProviderOwnerBindingSnapshot, readWindowsInstallProfile } from '../../apps/local-runner/provider-grant-directory-reader.mjs';
+import { probeProviderOwnerBindingFixture, readWindowsInstallProfile } from '../../apps/local-runner/provider-grant-directory-reader.mjs';
 import { parseProviderOwnerBinding } from '../../apps/local-runner/provider-owner-binding.mjs';
 import { openHub } from '../../apps/local-runner/storage.mjs';
 import { runnerRequest } from '../../apps/local-runner/transport.mjs';
@@ -408,8 +408,8 @@ async function diagnoseInstalledSelector(executable, dataPath) {
   const applicationRoot = join(localAppData, 'Xpotato', 'hub');
   if (executable !== join(applicationRoot, 'xpotato-hub.exe') ||
       dataPath !== join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json')) return 'installed-path-mismatch';
-  const result = await readProviderOwnerBindingSnapshot(applicationRoot, ownerSid);
-  if (!result) return 'native-snapshot-unavailable';
+  const { result, stage } = await probeProviderOwnerBindingFixture(applicationRoot, ownerSid);
+  if (!result) return `native-snapshot-unavailable (${stage})`;
   if (!verifyProviderOwnerBindingPolicy({ protectedDirectory: applicationRoot, expectedOwnerSid: ownerSid,
     trustedSids: ['S-1-5-18', 'S-1-5-32-544'] }, result.snapshot)) return 'owner-acl-policy-rejected';
   const binding = parseProviderOwnerBinding(result.bytes);

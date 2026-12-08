@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { verifyProviderGrantDirectoryPolicy } from './provider-grant-directory-policy.mjs';
-import { readProviderGrantDirectorySnapshot as read } from './provider-grant-directory-reader.mjs';
+import { probeProviderOwnerBindingFixture, readProviderGrantDirectorySnapshot as read,
+  readProviderOwnerBindingSnapshot } from './provider-grant-directory-reader.mjs';
+import { ownerBindingFilename } from './provider-owner-binding.mjs';
 
 const system = 'S-1-5-18';
 const everyone = 'S-1-1-0';
@@ -107,11 +109,93 @@ test('rejects failed, over-limit, partial or non-UTF-8 process output', async ()
   }
 });
 
+test('the hosted fixture reports only allowlisted native failure stages', async () => {
+  const probe = (status, overrides) => probeProviderOwnerBindingFixture(directory, system, {
+    run: () => ({ status, signal: null, stderr: Buffer.alloc(0), stdout: Buffer.from('raw fixture output'), ...overrides }),
+  });
+  assert.deepEqual(await probe(14), { stage: 'handle-open' });
+  assert.deepEqual(await probe(25), { stage: 'descriptor-access-mask' });
+  assert.deepEqual(await probe(99), { stage: 'process-unavailable' });
+  assert.deepEqual(await probe(14, { stderr: Buffer.from('raw fixture error') }), { stage: 'process-unavailable' });
+  assert.deepEqual(await probe(14, { signal: 'SIGKILL' }), { stage: 'process-unavailable' });
+  assert.deepEqual(await probe(14, { error: new Error('raw fixture error') }), { stage: 'process-unavailable' });
+  assert.deepEqual(await probeProviderOwnerBindingFixture(directory, system, {
+    run: () => { throw new Error('raw fixture error'); },
+  }), { stage: 'process-unavailable' });
+  assert.deepEqual(await probe(0), { stage: 'snapshot-validation' });
+});
+
+test('the hosted fixture reuses the stock binding input and snapshot validation', async () => {
+  const sample = fixture();
+  const leaf = sample.entries.at(-1);
+  leaf.path = directory + '\\' + ownerBindingFilename;
+  const bytes = Buffer.from('synthetic binding');
+  leaf.payload = bytes.toString('base64');
+  let stockArgs;
+  let stockInput;
+  const stock = await readProviderOwnerBindingSnapshot(directory, system, {
+    run: async (_exe, args, input) => {
+      stockArgs = args;
+      stockInput = input;
+      return output(sample);
+    },
+  });
+  assert.deepEqual(stock?.bytes, bytes);
+
+  let command;
+  const probe = await probeProviderOwnerBindingFixture(directory, system, {
+    run: (executable, args, { input }) => {
+      command = { executable, args, input };
+      return { status: 0, signal: null, stderr: Buffer.alloc(0), stdout: output(sample) };
+    },
+  });
+  assert.deepEqual(probe, { result: stock });
+  assert.deepEqual(command.args.slice(0, -1), stockArgs.slice(0, -1));
+  assert.equal(Buffer.from(command.args.at(-1), 'base64').toString('utf16le'),
+    '$fixtureSnapshotStages = $true\n' + Buffer.from(stockArgs.at(-1), 'base64').toString('utf16le'));
+  assert.deepEqual(command.input, Buffer.from(stockInput, 'ascii'));
+  assert.ok(command.executable.length + command.args.join(' ').length + 4 < 32_767);
+
+  leaf.payload = 'invalid base64';
+  assert.equal(await readProviderOwnerBindingSnapshot(directory, system, { run: async () => output(sample) }), null);
+  assert.deepEqual(await probeProviderOwnerBindingFixture(directory, system, {
+    run: () => ({ status: 0, signal: null, stderr: Buffer.alloc(0), stdout: output(sample) }),
+  }), { stage: 'snapshot-validation' });
+});
+
+test('Windows PowerShell reports a probe stage for malformed input and keeps the stock exit code', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const input = Buffer.from('!\n');
+  let probeExit;
+  const probe = await probeProviderOwnerBindingFixture(directory, system, {
+    run: (executable, args, options) => {
+      const child = spawnSync(executable, args, { ...options, input });
+      probeExit = [child.status, child.stdout?.length, child.stderr?.length];
+      return child;
+    },
+  });
+  assert.deepEqual(probe, { stage: 'input' });
+  assert.deepEqual(probeExit, [11, 0, 0]);
+
+  let stockExit;
+  const stock = await readProviderOwnerBindingSnapshot(directory, system, {
+    run: async (executable, args) => {
+      const child = spawnSync(executable, args, { input, timeout: 5_000, windowsHide: true });
+      stockExit = [child.status, child.stdout?.length, child.stderr?.length];
+      if (child.status !== 0) throw new Error('Synthetic input rejected');
+      return child.stdout;
+    },
+  });
+  assert.equal(stock, null);
+  assert.deepEqual(stockExit, [1, 0, 0]);
+});
+
 test('Windows PowerShell validates binary ACLs and reads binding bytes through the same handle in memory', {
   skip: process.platform !== 'win32',
 }, async () => {
   let command;
-  await read(directory, {
+  await readProviderOwnerBindingSnapshot(directory, system, {
     run: async (executable, args) => { command = { executable, args }; },
   });
   const source = Buffer.from(command.args.at(-1), 'base64').toString('utf16le');
@@ -141,8 +225,7 @@ test('Windows PowerShell validates binary ACLs and reads binding bytes through t
         (Bytes-FromSddl 'O:SYD:NO_ACCESS_CONTROL'),
         (Bytes-FromSddl 'O:SYD:'),
         (Bytes-FromSddl 'O:SYD:(A;;0x1;;;SY)(D;;0x2;;;WD)'),
-        (Bytes-FromSddl 'O:SYD:(OA;;0x1;11111111-1111-1111-1111-111111111111;;SY)'),
-        (Bytes-FromSddl 'O:SYD:(A;;GA;;;SY)')
+        (Bytes-FromSddl 'O:SYD:(OA;;0x1;11111111-1111-1111-1111-111111111111;;SY)')
     )
     $offset = [BitConverter]::ToInt32($valid, 16) + 8
     $callback = $valid.Clone()
@@ -159,6 +242,13 @@ test('Windows PowerShell validates binary ACLs and reads binding bytes through t
         try { $null = Read-Descriptor $bytes $true } catch { $rejected = $true }
         if (-not $rejected) { throw 'Unexpected descriptor accepted' }
     }
+    $script:snapshotStage = 20
+    try {
+        $null = Read-Descriptor (Bytes-FromSddl 'O:SYD:(A;;GA;;;SY)') $true
+    } catch {
+        if ($script:snapshotStage -ne 25) { throw }
+    }
+    if ($script:snapshotStage -ne 25) { throw 'Unsupported access mask was not rejected at its stage' }
     class FixtureNative {
         static [int]$Attributes = 0
         static [int]$Links = 1
@@ -232,10 +322,10 @@ test('Windows PowerShell validates binary ACLs and reads binding bytes through t
         if ($entry.kind -ne 'file' -or $entry.path -cne $path -or $entry.reparsePoint -or
             $entry.aces.Count -ne 1 -or [FixtureNative]::Reads -ne 1) { throw 'Invalid file evidence' }
         foreach ($case in @(
-            @{ path = $resolved; links = 1; attributes = 0x400; volume = 8 },
-            @{ path = $resolved; links = 2; attributes = 0; volume = 8 },
-            @{ path = $mapping + '\Different\provider-setup-grants.json'; links = 1; attributes = 0; volume = 8 },
-            @{ path = $resolved; links = 1; attributes = 0; volume = 0 }
+            @{ path = $resolved; links = 1; attributes = 0x400; volume = 8; stage = 17 },
+            @{ path = $resolved; links = 2; attributes = 0; volume = 8; stage = 17 },
+            @{ path = $mapping + '\Different\provider-setup-grants.json'; links = 1; attributes = 0; volume = 8; stage = 16 },
+            @{ path = $resolved; links = 1; attributes = 0; volume = 0; stage = 18 }
         )) {
             [FixtureNative]::Path = $case.path
             [FixtureNative]::Links = $case.links
@@ -243,7 +333,9 @@ test('Windows PowerShell validates binary ACLs and reads binding bytes through t
             [FixtureNative]::VolumeFlags = $case.volume
             $rejected = $false
             try { $null = Read-Entry $path $false $mapping $buffer 131072 } catch { $rejected = $true }
-            if (-not $rejected -or [FixtureNative]::Reads -ne 1) { throw 'Read outside supported path evidence' }
+            if (-not $rejected -or $script:snapshotStage -ne $case.stage -or [FixtureNative]::Reads -ne 1) {
+                throw 'Unexpected native rejection stage'
+            }
         }
         if ([FixtureNative]::Closes -ne 5) { throw 'Handle left open' }
         [FixtureNative]::Binding = $true

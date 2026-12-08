@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { maxOwnerBindingBytes, ownerBindingFilename } from './provider-owner-binding.mjs';
@@ -75,7 +75,10 @@ function Read-Descriptor([byte[]]$bytes, [bool]$directory) {
             if ($rank -lt $previousRank) { throw 'Noncanonical DACL' }
             $previousRank = $rank
             $mask = $ace.AccessMask
-            if ($mask -eq 0 -or ($mask -band 0x001f01ff) -ne $mask) { throw 'Unsupported access mask' }
+            if ($mask -eq 0 -or ($mask -band 0x001f01ff) -ne $mask) {
+                $script:snapshotStage = 25
+                throw 'Unsupported access mask'
+            }
             @{ type = $type; sid = $ace.SecurityIdentifier.Value; mask = $mask; flags = $flags }
         }
     )
@@ -115,10 +118,12 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
     # share-access checks. A metadata-only handle cannot pin the path chain.
     $access = if ($binding) { 0x20081 } else { 0x20080 }
     $share = if ($binding) { 1 } else { 7 }
+    $script:snapshotStage = 14
     $handle = $native::CreateFileW($path, $access, $share, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
     if ($handle.ToInt64() -eq -1 -or $handle -eq [IntPtr]::Zero) { throw 'Open failed' }
     if ($binding) { $bindingHandles.Add($handle) }
     try {
+        $script:snapshotStage = 15
         if ($native::GetFileType($handle) -ne 1) { throw 'Unexpected handle type' }
         # FILE_NAME_NORMALIZED | VOLUME_NAME_NT ties this handle to the
         # previously observed fixed-volume mapping and the exact long name.
@@ -126,10 +131,12 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
         if ($length -eq 0 -or $length -ge 512) { throw 'Final path unavailable' }
         $resolved = [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer, $length)
         $ordinal = [StringComparison]::Ordinal
+        $script:snapshotStage = 16
         if (-not [string]::Equals($resolved, $mapping + $path.Substring(2), $ordinal) -and
             ($path.Length -ne 3 -or -not [string]::Equals($resolved, $mapping, $ordinal))) {
             throw 'Unexpected final path'
         }
+        $script:snapshotStage = 17
         if ($native::GetFileInformationByHandle($handle, $buffer) -eq 0) { throw 'File information unavailable' }
         $attributes = [Runtime.InteropServices.Marshal]::ReadInt32($buffer)
         # BY_HANDLE_FILE_INFORMATION.nNumberOfLinks.
@@ -138,6 +145,7 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
             (-not $directory -and $links -ne 1)) {
             throw 'Unexpected file attributes or links'
         }
+        $script:snapshotStage = 18
         [uint32]$volumeFlags = 0
         if ($native::GetVolumeInformationByHandleW($handle, [IntPtr]::Zero, 0, [IntPtr]::Zero,
             [IntPtr]::Zero, [ref]$volumeFlags, [IntPtr]::Zero, 0) -eq 0 -or ($volumeFlags -band 8) -eq 0) {
@@ -145,20 +153,24 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
         }
 
         # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
+        $script:snapshotStage = 19
         [uint32]$used = 0
         if ($native::GetKernelObjectSecurity($handle, 5, $buffer, $capacity, [ref]$used) -eq 0 -or
             $used -lt 20 -or $used -gt $capacity) { throw 'Descriptor unavailable' }
         $bytes = [byte[]]::new($used)
         [Runtime.InteropServices.Marshal]::Copy($buffer, $bytes, 0, $used)
+        $script:snapshotStage = 20
         $entry = Read-Descriptor $bytes $directory
         $entry.path = $path
         $entry.kind = if ($directory) { 'directory' } else { 'file' }
         $entry.reparsePoint = $false
+        $script:snapshotStage = 21
         if ($expectedOwner -and ($entry.ownerSid -cne $expectedOwner -or -not $entry.daclProtected)) {
             throw 'Unexpected binding owner or DACL'
         }
         if ($binding -and -not $directory) {
             # The payload comes from the same handle that supplied the metadata.
+            $script:snapshotStage = 22
             $entry.payload = Read-Payload $handle $buffer
         }
         $entry
@@ -168,6 +180,7 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
 }
 
 try {
+    $script:snapshotStage = 10
     $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly(
         [Reflection.AssemblyName]::new('HubGrantDirectoryReader'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
     $builder = $assembly.DefineDynamicModule('Native').DefineType('NativeMethods', 'Public')
@@ -184,12 +197,14 @@ try {
     Add-NativeMethod 'kernel32.dll' 'QueryDosDeviceW' ([uint32]) @([string], [IntPtr], [uint32])
     $native = $builder.CreateType()
 
+    $script:snapshotStage = 11
     $inputBytes = [Convert]::FromBase64String([Console]::ReadLine())
     $paths = [Text.UTF8Encoding]::new($false, $true).GetString($inputBytes).Split([char]10)
     $handles = $null
     if ($readBinding) {
         $ownerSid = $paths[0]
         $paths = $paths[1..($paths.Count - 1)]
+        $script:snapshotStage = 12
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         try {
             if ($identity.User.Value -cne $ownerSid) { throw 'Unexpected process token SID' }
@@ -198,10 +213,12 @@ try {
         }
         $handles = [Collections.Generic.List[IntPtr]]::new()
     }
+    $script:snapshotStage = 11
     if ($paths.Count -lt 3 -or $paths.Count -gt 32) { throw 'Unexpected path count' }
     $capacity = 131072
     $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal($capacity)
     try {
+        $script:snapshotStage = 13
         $mapping = Read-DriveMapping $paths[0] $buffer
         $entries = @(
             for ($index = 0; $index -lt $paths.Count; $index++) {
@@ -209,6 +226,7 @@ try {
                 Read-Entry $paths[$index] ($index -lt $paths.Count - 1) $mapping $buffer $capacity $handles $expectedOwner
             }
         )
+        $script:snapshotStage = 23
         if (-not [string]::Equals((Read-DriveMapping $paths[0] $buffer), $mapping, [StringComparison]::Ordinal)) {
             throw 'Drive mapping changed'
         }
@@ -220,11 +238,13 @@ try {
         }
         [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
     }
+    $script:snapshotStage = 24
     $snapshot = @{ fixedLocalVolume = $true; entries = $entries }
     Import-Module ([IO.Path]::Combine($PSHOME, 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1'))
     [Console]::WriteLine(($snapshot | Microsoft.PowerShell.Utility\ConvertTo-Json -Compress -Depth 6))
 } catch {
     # Do not expose host paths, SIDs or exception details in diagnostics.
+    if ($fixtureSnapshotStages) { exit $script:snapshotStage }
     exit 1
 }
 `;
@@ -268,22 +288,26 @@ function approvedPaths(directory, filename) {
   return paths.length <= maxEntries ? paths.reverse() : null;
 }
 
+function powershellOptions() {
+  return {
+    cwd: powershellHome,
+    env: {
+      SystemRoot: systemRoot,
+      WINDIR: systemRoot,
+      PATH: win32.join(systemRoot, 'System32'),
+      PSModulePath: win32.join(powershellHome, 'Modules'),
+    },
+    encoding: 'buffer',
+    timeout,
+    killSignal: 'SIGKILL',
+    maxBuffer,
+    windowsHide: true,
+  };
+}
+
 function runPowerShell(executable, arguments_, input) {
   return new Promise((resolve, reject) => {
-    const child = execFile(executable, arguments_, {
-      cwd: powershellHome,
-      env: {
-        SystemRoot: systemRoot,
-        WINDIR: systemRoot,
-        PATH: win32.join(systemRoot, 'System32'),
-        PSModulePath: win32.join(powershellHome, 'Modules'),
-      },
-      encoding: 'buffer',
-      timeout,
-      killSignal: 'SIGKILL',
-      maxBuffer,
-      windowsHide: true,
-    }, (error, stdout, stderr) => {
+    const child = execFile(executable, arguments_, powershellOptions(), (error, stdout, stderr) => {
       if (error || stderr.length !== 0) reject(new Error('Windows ACL observation failed'));
       else resolve(stdout);
     });
@@ -348,6 +372,39 @@ export async function readProviderOwnerBindingSnapshot(applicationRoot, expected
   if (!validSid(expectedOwnerSid)) return null;
   const paths = approvedPaths(applicationRoot, ownerBindingFilename);
   return readSnapshot(paths, bindingArgs, run, expectedOwnerSid);
+}
+
+const fixtureSnapshotStages = new Map([
+  [10, 'native-initialization'], [11, 'input'], [12, 'token-check'], [13, 'drive-mapping'],
+  [14, 'handle-open'], [15, 'handle-type-or-final-path-query'], [16, 'final-path-match'],
+  [17, 'file-information'], [18, 'volume-acl-support'], [19, 'descriptor-query'],
+  [20, 'descriptor-projection'], [21, 'binding-owner-or-protection'], [22, 'payload-read'],
+  [23, 'drive-recheck-or-cleanup'], [24, 'snapshot-serialization'], [25, 'descriptor-access-mask'],
+]);
+
+// Hosted smoke failure probe. The stock reader keeps its normal exit and
+// result contract. Only fixed stage names are returned on a probe failure.
+export async function probeProviderOwnerBindingFixture(applicationRoot, expectedOwnerSid, { run = spawnSync } = {}) {
+  const paths = approvedPaths(applicationRoot, ownerBindingFilename);
+  if (!paths || !validSid(expectedOwnerSid)) return { stage: 'input' };
+  let stage = 'process-unavailable';
+  if (run === spawnSync && process.platform !== 'win32') return { stage };
+
+  const command = Buffer.from(bindingArgs.at(-1), 'base64').toString('utf16le');
+  const encoded = Buffer.from('$fixtureSnapshotStages = $true\n' + command, 'utf16le').toString('base64');
+  const result = await readSnapshot(paths, [...bindingArgs.slice(0, -1), encoded], (executable, args, input) => {
+    const child = run(executable, args, { ...powershellOptions(), input: Buffer.from(input, 'ascii') });
+    if (child.error || child.signal !== null || !Buffer.isBuffer(child.stderr) || child.stderr.length !== 0) {
+      return null;
+    }
+    if (child.status !== 0) {
+      stage = fixtureSnapshotStages.get(child.status) ?? 'process-unavailable';
+      return null;
+    }
+    stage = 'snapshot-validation';
+    return child.stdout;
+  }, expectedOwnerSid);
+  return result ? { result } : { stage };
 }
 
 // Read only the inherited token SID and OS-resolved per-user install base.
