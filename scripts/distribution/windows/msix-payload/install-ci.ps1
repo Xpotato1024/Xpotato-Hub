@@ -27,14 +27,18 @@ if ($root.Parent.FullName -cne $runnerTemp -or $root.Name -cnotmatch '^msix-runt
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try {
-    $sid = $identity.User.Value
-    if (!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole('Administrator')) {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    $role = [Security.Principal.WindowsBuiltInRole]::Administrator
+    $isAdministrator = $principal.IsInRole($role)
+    Write-Host "MSIX_RUNTIME_CALLER_ROLE principal_type=$($principal.GetType().FullName) role_type=$($role.GetType().FullName) role=$role role_value=$([int]$role) enabled=$isAdministrator"
+    if (!$isAdministrator) {
         throw 'Expected an elevated CI caller.'
     }
+    $sid = $identity.User.Value
 } finally {
     $identity.Dispose()
 }
-Write-Host "MSIX_RUNTIME_CALLER=HOSTED_ELEVATED sid=$sid revision=$env:GITHUB_SHA"
+Write-Host "MSIX_RUNTIME_CALLER=HOSTED_ELEVATED revision=$env:GITHUB_SHA"
 
 $name = 'Xpotato.HubRunner.Runtime'
 $fullName = '{0}_0.1.0.0_x64__{1}' -f $name, $publisherId
@@ -310,7 +314,7 @@ try {
     Assert-Hash (Join-Path $installedRoot 'HubBoot.exe') $HubSha
     Assert-Hash (Join-Path $installedRoot 'RunnerBoot.exe') $RunnerSha
     Assert-Hash (Join-Path $installedRoot 'bin\node.exe') $NodeSha
-    Write-Host "MSIX_RUNTIME_INSTALL=PASS sid=$sid package=$fullName sha256=$signedSha"
+    Write-Host "MSIX_RUNTIME_INSTALL=PASS package=$fullName sha256=$signedSha"
 
     try {
         Invoke-HubSmoke
@@ -359,7 +363,7 @@ try {
             Invoke-Cleanup 'PACKAGE_CLEANUP' {
                 if (Get-Registration) { Remove-AppxPackage -Package $fullName }
                 if (Get-Registration) { throw "Registration remains: $fullName." }
-                Write-Host "MSIX_RUNTIME_PACKAGE_REMOVED sid=$sid package=$fullName"
+                Write-Host "MSIX_RUNTIME_PACKAGE_REMOVED package=$fullName"
             }
         } else {
             Write-Warning 'MSIX_RUNTIME_PACKAGE_CLEANUP=BLOCKED by process cleanup'

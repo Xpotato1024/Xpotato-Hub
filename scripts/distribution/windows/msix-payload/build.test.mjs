@@ -11,6 +11,29 @@ import { composePayload, createManifest, payloadPaths, readSnapshot, verifyNodeE
 const repo = realpathSync.native(fileURLToPath(new URL('../../../../', import.meta.url)));
 const hub = ['apps/local-hub/server.mjs', 'apps/local-hub/storage/store.mjs', 'public/style.css'];
 const runner = ['local-runner/cli.mjs', 'local-hub/server.mjs'];
+const installScript = new URL('./install-ci.ps1', import.meta.url);
+
+test('runtime installer requires enabled built-in Administrator membership before signing or trust edits', () => {
+  const script = readFileSync(installScript, 'utf8');
+  assert.match(script, /\$identity = \[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)/u);
+  assert.match(script, /\$principal = \[Security\.Principal\.WindowsPrincipal\]::new\(\$identity\)\s+\$role = \[Security\.Principal\.WindowsBuiltInRole\]::Administrator\s+\$isAdministrator = \$principal\.IsInRole\(\$role\)/u);
+  assert.match(script, /if \(!\$isAdministrator\) \{\s+throw 'Expected an elevated CI caller\.'/u);
+  const gate = script.indexOf("throw 'Expected an elevated CI caller.'");
+  for (const operation of ['New-SelfSignedCertificate', '$store.Add($publicCert)']) {
+    assert.ok(script.indexOf(operation) > gate, operation);
+  }
+  assert.match(script, /MSIX_RUNTIME_CALLER_ROLE principal_type=.*role_type=.*role=\$role role_value=\$\(\[int\]\$role\) enabled=\$isAdministrator/u);
+  assert.doesNotMatch(script, /Write-(?:Host|Warning)[^\r\n]*\$sid\b/iu);
+});
+
+test('PowerShell parses the runtime installer without executing it', { skip: process.platform !== 'win32' }, () => {
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $tokens = $errors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseFile($env:HUB_MSIX_INSTALL_SCRIPT, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+  `], { env: { ...process.env, HUB_MSIX_INSTALL_SCRIPT: fileURLToPath(installScript) } });
+});
 
 function testWithVmModules(name, run) {
   test(name, () => {
