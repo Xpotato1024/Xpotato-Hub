@@ -18,7 +18,8 @@ const runnerProviderPaths = new Set([
   'apps/codex-auth-preview/provider-setup-coordinator.mjs',
 ]);
 const hubEntry = 'hub-entry.mjs';
-const hubEntrySource = 'scripts/distribution/windows/msix-payload/' + hubEntry;
+const hubEntries = [hubEntry, 'hub-activation.mjs'];
+const hubEntrySources = hubEntries.map(path => 'scripts/distribution/windows/msix-payload/' + path);
 const hubServer = 'apps/local-hub/server.mjs';
 const hubStorage = 'apps/local-hub/storage/store.mjs';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -149,11 +150,11 @@ export async function composePayload(repo, revision, checkWorktree) {
   const sources = readSnapshot(repo, revision, definitions, checkWorktree);
   const [hub, runner] = await assetDefinitions(sources);
   const files = readSnapshot(repo, revision, payloadPaths(hub, runner), checkWorktree);
-  const entry = checkWorktree
-    ? readSnapshot(repo, revision, [hubEntrySource], true).get(hubEntrySource)
-    : readFileSync(new URL(hubEntry, import.meta.url));
-  files.set(hubEntry, entry);
-  verifyStaticImports(new Map([...hub, hubEntry].map(path => [path, files.get(path)])));
+  const entrySources = checkWorktree ? readSnapshot(repo, revision, hubEntrySources, true) : null;
+  for (const [index, path] of hubEntries.entries()) {
+    files.set(path, entrySources ? entrySources.get(hubEntrySources[index]) : readFileSync(new URL(path, import.meta.url)));
+  }
+  verifyStaticImports(new Map([...hub, ...hubEntries].map(path => [path, files.get(path)])));
   verifyStaticImports(new Map(runner.map(name => ['apps/' + name, files.get('apps/' + name)])));
   return files;
 }

@@ -195,9 +195,18 @@ int wmain(int argc, wchar_t** argv) {
 #else
     const std::wstring args = smokeArguments(argc, argv, root);
 #endif
-    if (args.empty()) {
+#if defined(XPOTATO_MSIX_HUB) && !defined(XPOTATO_MSIX_FILE_OBJECT_CI)
+    const bool installedHub = argc == 1;
+#else
+    constexpr bool installedHub = false;
+#endif
+    if (args.empty() && !installedHub) {
 #ifdef XPOTATO_MSIX_HUB
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
         std::fputs("HubBoot: expected --data <absolute synthetic JSON path>.\n", stderr);
+#else
+        std::fputs("HubBoot: expected no arguments or --data <absolute synthetic JSON path>.\n", stderr);
+#endif
 #else
         std::fputs("RunnerBoot: expected --help, <absolute synthetic JSON path> fingerprint, "
                    "or provider-observe <google-antigravity|anthropic>.\n", stderr);

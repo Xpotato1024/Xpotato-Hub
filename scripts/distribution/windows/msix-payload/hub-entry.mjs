@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { createInstalledHubStartup } from './apps/local-hub/registered-review-lifecycle.mjs';
 import { parseProviderLaunchRecord } from './apps/local-hub/provider-launch-record.mjs';
 import { loadData } from './apps/local-hub/storage/store.mjs';
+import { prepareMsixHub, msixHubFailureMessage } from './hub-activation.mjs';
 
-async function main(args) {
+async function prepareFixture(args) {
   const [flag, data, portFlag, port = '4317'] = args;
   const root = parse(data ?? '').root;
   const fullPath = isAbsolute(data ?? '') && (process.platform !== 'win32' || root.length > 1);
@@ -22,24 +23,30 @@ async function main(args) {
   }
   if (!(await stat(dataPath)).isFile()) throw new Error('Expected a Hub data file');
   await loadData(dataPath);
+  return { dataPath, port: Number(port), settings: { registration: null, webOptions: { readOnly: true } } };
+}
 
+async function main(args) {
+  const installed = args.length === 0;
   const shutdown = new AbortController();
-  const startup = createInstalledHubStartup(shutdown.signal);
+  let startup;
   const stop = () => shutdown.abort();
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   try {
-    const started = await startup.start({ dataPath, port: Number(port) }, {
-      registration: null,
-      webOptions: { readOnly: true },
-    });
+    const { dataPath, port, settings, createListener } = await (installed ? prepareMsixHub() : prepareFixture(args));
+    startup = createInstalledHubStartup(shutdown.signal, installed ? { createListener } : undefined);
+    const started = await startup.start({ dataPath, port }, settings);
     if (!started) return;
     const { server, lifetime } = started;
     if (!shutdown.signal.aborted) console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
     await lifetime.catch(error => { if (error.name !== 'AbortError') throw error; });
+  } catch (error) {
+    console.error(installed ? msixHubFailureMessage(error) : 'Hub startup failed. Use --data <existing absolute JSON outside the package> [--port <0 or 1024-65535>].');
+    process.exitCode = 1;
   } finally {
     try {
-      await startup.stop();
+      await startup?.stop();
     } finally {
       process.off('SIGINT', stop);
       process.off('SIGTERM', stop);
@@ -66,8 +73,8 @@ if (args[0] === '--verify-authority-fixture') {
 } else {
   try {
     await main(args);
-  } catch {
-    console.error('Hub startup failed. Use --data <existing absolute JSON outside the package> [--port <0 or 1024-65535>].');
+  } catch (error) {
+    console.error(args.length === 0 ? msixHubFailureMessage(error) : 'Hub fixture shutdown failed.');
     process.exitCode = 1;
   }
 }

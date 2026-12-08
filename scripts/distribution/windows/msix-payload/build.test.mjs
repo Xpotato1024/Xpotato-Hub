@@ -143,6 +143,8 @@ testWithVmModules('composes real Hub static files and the existing Runner CLI fr
     assert.deepEqual(files.get(path), original, path);
   }
   assert.ok(files.has('apps/local-hub/registered-review-lifecycle.mjs'));
+  assert.ok(files.has('hub-activation.mjs'));
+  assert.ok(!files.has('hub-activation.test.mjs'));
   assert.ok([...files.keys()].every(path => !path.startsWith('runtime/') && !path.endsWith('.cjs')));
 });
 
@@ -158,7 +160,25 @@ testWithVmModules('MSIX Hub entry serves the read-only fixture and closes its lo
     ? Promise.resolve(JSON.stringify(fixture)) : readFile(path, ...args));
   const createServer = http.createServer;
   let server;
-  const webServers = t.mock.method(http, 'createServer', (...args) => (server = createServer(...args)));
+  const webServers = t.mock.method(http, 'createServer', (...args) => {
+    server = createServer(...args);
+    let address = null;
+    Object.defineProperty(server, 'listening', { get: () => address !== null });
+    server.listen = options => {
+      assert.deepEqual(options, { host: '127.0.0.1', port: 0 });
+      address = { address: options.host, port: 54321 };
+      queueMicrotask(() => server.emit('listening'));
+      return server;
+    };
+    server.address = () => address;
+    server.close = callback => {
+      assert.ok(address);
+      address = null;
+      server.emit('close');
+      callback();
+    };
+    return server;
+  });
   const env = process.env;
   const ownerKey = '1a'.repeat(32);
   process.env = { ...env, HUB_REVIEW_REGISTERED_PORT: 'invalid', HUB_LOCAL_REVIEW_REPOSITORY: 'fixture/repo',
@@ -180,6 +200,9 @@ testWithVmModules('MSIX Hub entry serves the read-only fixture and closes its lo
       const source = specifier === 'node:fs/promises' ? {
         realpath: path => path === dataPath ? Promise.resolve(path) : realpath(path),
         stat: path => path === dataPath ? Promise.resolve({ isFile: () => true }) : stat(path),
+      } : specifier === './hub-activation.mjs' ? {
+        prepareMsixHub: () => assert.fail('Fixture entered installed activation'),
+        msixHubFailureMessage: () => assert.fail('Fixture used installed diagnostics'),
       } : await import(specifier.startsWith('./apps/') ? new URL('../../../../' + specifier.slice(2), entryUrl) : specifier);
       return new vm.SyntheticModule(Object.keys(source), function () {
         for (const name of Object.keys(source)) this.setExport(name, source[name]);
@@ -277,6 +300,7 @@ testWithVmModules('MSIX Hub entry validates the provisioned authority bytes agai
       const exports = specifier.endsWith('/provider-launch-record.mjs') ? parser :
         specifier.startsWith('node:') ? await import(specifier) : {
           loadData: rejectCall, createInstalledHubStartup: rejectCall,
+          prepareMsixHub: rejectCall, msixHubFailureMessage: rejectCall,
         };
       return new vm.SyntheticModule(Object.keys(exports), function () {
         for (const name of Object.keys(exports)) this.setExport(name, exports[name]);
@@ -284,5 +308,43 @@ testWithVmModules('MSIX Hub entry validates the provisioned authority bytes agai
     });
     await entry.evaluate();
     assert.equal(runtime.exitCode, exitCode);
+  }
+});
+
+testWithVmModules('zero arguments use only installed startup and errors have a fixed no-bind diagnostic', async () => {
+  const entryUrl = new URL('./hub-entry.mjs', import.meta.url);
+  const source = readFileSync(entryUrl, 'utf8');
+  for (const args of [[], ['--installed'], ['--data']]) {
+    const installed = args.length === 0;
+    const runtime = Object.assign(new EventEmitter(), { argv: ['', '', ...args], platform: 'win32',
+      env: { LOCALAPPDATA: 'ignored', HUB_REVIEW_REGISTERED_PORT: '12345' } });
+    const messages = [];
+    const context = vm.createContext({ process: runtime, URL, AbortController, console: { error: message => messages.push(message) } });
+    const entry = new vm.SourceTextModule(source, { context });
+    const expectedError = new Error('Details that must not reach stderr');
+    await entry.link(async specifier => {
+      const unexpected = () => assert.fail(`Unexpected call to ${specifier}`);
+      const exports = specifier.startsWith('node:') ? await import(specifier) : {
+        createInstalledHubStartup: unexpected, parseProviderLaunchRecord: unexpected, loadData: unexpected,
+        prepareMsixHub(...params) {
+          assert.ok(installed);
+          assert.deepEqual(params, []);
+          throw expectedError;
+        },
+        msixHubFailureMessage(error) {
+          assert.ok(installed);
+          assert.equal(error, expectedError);
+          return 'HubBoot: Provisioning fixture. No listeners started.';
+        },
+      };
+      return new vm.SyntheticModule(Object.keys(exports), function () {
+        for (const name of Object.keys(exports)) this.setExport(name, exports[name]);
+      }, { context });
+    });
+    await entry.evaluate();
+    assert.equal(runtime.exitCode, 1);
+    assert.equal(runtime.listenerCount('SIGINT') + runtime.listenerCount('SIGTERM'), 0);
+    assert.deepEqual(messages, [installed ? 'HubBoot: Provisioning fixture. No listeners started.' :
+      'Hub startup failed. Use --data <existing absolute JSON outside the package> [--port <0 or 1024-65535>].']);
   }
 });

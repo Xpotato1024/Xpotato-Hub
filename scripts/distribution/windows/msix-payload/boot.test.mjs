@@ -68,7 +68,15 @@ test('mutable fixture inputs have fixed positions and Runner allows only read-on
   assert.match(argumentsSource, /argc == 1 \|\| \(argc == 2 && std::wstring_view\(argv\[1\]\) == L"--help"\)/u);
   assert.match(argumentsSource, /argc == 3 && std::wstring_view\(argv\[2\]\) == L"fingerprint" && externalJson\(argv\[1\], root\)/u);
   assert.match(argumentsSource, /return L" " \+ quote\(argv\[1\]\) \+ L" fingerprint"/u);
-  assert.match(source, /if \(args\.empty\(\)\) \{[\s\S]*?return 12;\n    \}/u);
+  assert.match(source, /if \(args\.empty\(\) && !installedHub\) \{[\s\S]*?return 12;\n    \}/u);
+});
+
+test('only the product Hub launcher can forward zero arguments', () => {
+  const main = source.slice(source.indexOf('int wmain('));
+  assert.match(main, /#if defined\(XPOTATO_MSIX_HUB\) && !defined\(XPOTATO_MSIX_FILE_OBJECT_CI\)\n    const bool installedHub = argc == 1;\n#else\n    constexpr bool installedHub = false;\n#endif\n    if \(args\.empty\(\) && !installedHub\)/u);
+  const hub = between('std::wstring smokeArguments(', '    if (argc == 1 ||');
+  assert.match(hub, /return L" --data " \+ quote\(argv\[2\]\) \+ L" --port 0"/u);
+  assert.equal([...hub.matchAll(/\breturn L"/gu)].length, 1);
 });
 
 test('Runner observation requires exactly a command and a supported selector and forwards fixed literals', () => {
