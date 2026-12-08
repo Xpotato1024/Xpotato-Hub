@@ -50,6 +50,32 @@ function Protect-Fixture([string]$Path, [switch]$Directory) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
+function Write-FixtureAncestorAclSummary([string]$Path) {
+    # Read-only evidence for the hosted image. The stock collector remains
+    # the authority for native path, handle and security descriptor checks.
+    $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')
+    $writeAccess = 0x001f01ff -band (-bnot 0x001200a9)
+    $unreadable = $unsupportedMask = $untrustedOwner = $untrustedWrite = 0
+    for ($entry = $Path; $entry; $entry = [IO.Path]::GetDirectoryName($entry)) {
+        try {
+            $acl = Get-Acl -LiteralPath $entry
+            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+            if ($null -eq $raw.Owner -or $null -eq $raw.DiscretionaryAcl) { $unreadable++; continue }
+            if ($raw.Owner.Value -cnotin $trusted) { $untrustedOwner++ }
+            $access = @($raw.DiscretionaryAcl | Where-Object { $_ -is [Security.AccessControl.CommonAce] })
+            if ($access | Where-Object { ($_.AccessMask -band (-bnot 0x001f01ff)) -ne 0 } | Select-Object -First 1) {
+                $unsupportedMask++
+            }
+            if ($access | Where-Object { $_.AceQualifier -eq 'AccessAllowed' -and
+                    $_.SecurityIdentifier.Value -cnotin $trusted -and
+                    ($_.AccessMask -band $writeAccess) -ne 0 } | Select-Object -First 1) {
+                $untrustedWrite++
+            }
+        } catch { $unreadable++ }
+    }
+    Write-Host "[installed] Ancestor ACL counts: unreadable=$unreadable unsupported-mask=$unsupportedMask untrusted-owner=$untrustedOwner untrusted-write=$untrustedWrite"
+}
+
 function Write-FixtureDiagnostic([string]$Phase, [string]$Stream, [string]$Output) {
     if ([string]::IsNullOrWhiteSpace($Output)) { return }
     # Only the isolated fixture's output reaches this function. Remove even its
@@ -200,7 +226,12 @@ try {
     Write-FixtureFile (Join-Path $hubData 'tasks.json') ([Text.Encoding]::UTF8.GetBytes($ledger))
     $variables.HUB_PROVIDER_SEA_CASE = 'installed'
     $variables.HUB_PROVIDER_SEA_INSTALLED_EXE = $installedHub
-    Invoke-FixtureNode 'installed' $testArguments $variables
+    try {
+        Invoke-FixtureNode 'installed' $testArguments $variables
+    } catch {
+        Write-FixtureAncestorAclSummary $xpotato
+        throw
+    }
 } catch {
     $fixtureFailed = $true
     throw

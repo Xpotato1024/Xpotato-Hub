@@ -14,6 +14,9 @@ import test from 'node:test';
 import { initReviewIntake } from '../../apps/local-hub/review-intake.mjs';
 import { CORRECTION_PROFILE } from '../../apps/local-runner/git-contract.mjs';
 import { sumBrief } from '../../apps/local-runner/protocol.mjs';
+import { verifyProviderOwnerBindingPolicy } from '../../apps/local-runner/provider-grant-directory-policy.mjs';
+import { readProviderOwnerBindingSnapshot, readWindowsInstallProfile } from '../../apps/local-runner/provider-grant-directory-reader.mjs';
+import { parseProviderOwnerBinding } from '../../apps/local-runner/provider-owner-binding.mjs';
 import { openHub } from '../../apps/local-runner/storage.mjs';
 import { runnerRequest } from '../../apps/local-runner/transport.mjs';
 import { hubAssets } from './build.mjs';
@@ -398,6 +401,22 @@ async function fileHash(path) {
   return digest.digest('hex');
 }
 
+async function diagnoseInstalledSelector(executable, dataPath) {
+  const profile = await readWindowsInstallProfile();
+  if (!profile) return 'windows-profile-unavailable';
+  const { localAppData, ownerSid } = profile;
+  const applicationRoot = join(localAppData, 'Xpotato', 'hub');
+  if (executable !== join(applicationRoot, 'xpotato-hub.exe') ||
+      dataPath !== join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json')) return 'installed-path-mismatch';
+  const result = await readProviderOwnerBindingSnapshot(applicationRoot, ownerSid);
+  if (!result) return 'native-snapshot-unavailable';
+  if (!verifyProviderOwnerBindingPolicy({ protectedDirectory: applicationRoot, expectedOwnerSid: ownerSid,
+    trustedSids: ['S-1-5-18', 'S-1-5-32-544'] }, result.snapshot)) return 'owner-acl-policy-rejected';
+  const binding = parseProviderOwnerBinding(result.bytes);
+  return binding?.runnerId === runner && binding.endpointId === 'fixture-device' && binding.profileId === 'fixture-profile'
+    ? 'source-selector-validated' : 'fixture-selector-mismatch';
+}
+
 const providerCase = process.env.HUB_PROVIDER_SEA_CASE;
 test('Stock Windows Hub and Runner SEA diagnose live provider registration', {
   skip: !providerCase && 'Run the hosted Windows provider registration smoke step',
@@ -470,8 +489,12 @@ test('Stock Windows Hub and Runner SEA diagnose live provider registration', {
         const [, url] = await hub.wait(/Registered Runner HTTPS: (https:\/\/127\.0\.0\.1:\d+)\/runner\/v1\//u);
         const startup = await fetch(origin + '/management', { method: 'HEAD', signal: AbortSignal.timeout(5_000) });
         assert.equal(startup.status, 200);
-        assert.equal(startup.headers.get('X-Hub-Provider-Startup'),
-          `v1; runner-review=settings-validated; owner-binding=${selector}; provider-grants=unverified; observations=unavailable`,
+        const actual = startup.headers.get('X-Hub-Provider-Startup');
+        const expected = `v1; runner-review=settings-validated; owner-binding=${selector}; provider-grants=unverified; observations=unavailable`;
+        if (actual !== expected && providerCase === 'installed') {
+          console.log(`Installed selector source probe: ${await diagnoseInstalledSelector(exe, tasks)}`);
+        }
+        assert.equal(actual, expected,
           'The stock launcher must validate the installed selector, including the native path and ancestor ACL checks');
         const config = file(name, JSON.stringify({ url, caFile, certFile, keyFile,
           executable: join(dir, 'unused.exe'), codexHome: dir, workspaceRoot: dir, stateDir: dir }));
