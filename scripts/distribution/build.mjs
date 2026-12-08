@@ -14,6 +14,7 @@ export const hubAssets = [
   'apps/local-hub/intake-cli.mjs',
   'apps/local-hub/intake-core.mjs',
   'apps/local-hub/intake-store.mjs',
+  'apps/local-hub/registered-review-lifecycle.mjs',
   'apps/local-hub/registered-review-listener.mjs',
   'apps/local-hub/review-intake.mjs',
   'apps/local-hub/supervised-correction.mjs',

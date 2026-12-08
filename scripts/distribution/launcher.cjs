@@ -1,6 +1,5 @@
 'use strict';
 const { createRequire } = require('node:module');
-const { once } = require('node:events');
 const { getAsset, getAssetKeys, isSea } = require('node:sea');
 const { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -73,13 +72,7 @@ async function main(args) {
   const signals = mcp || intake ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
   let work;
-  let bridge;
-  let stopReconciliation;
-  const servers = [];
-  const listen = async (server, port) => {
-    servers.push(server);
-    await once(server.listen({ host: '127.0.0.1', port }), 'listening');
-  };
+  let reviewLifecycle;
   let error = 'Could not unpack or load the embedded application.';
   try {
     work = mkdtempSync(join(tmpdir(), 'hub-sea-run-'));
@@ -107,6 +100,8 @@ async function main(args) {
 
     const { createServer, loadLocalReviewOptions } = fromApp('./server.mjs');
     const { loadData } = fromApp('./storage/store.mjs');
+    const { createRegisteredReviewLifecycle } = fromApp('./registered-review-lifecycle.mjs');
+    reviewLifecycle = createRegisteredReviewLifecycle(shutdown.signal);
 
     error = 'The --data file must exist and contain valid Hub data.';
     const dataPath = realpathSync(options.data);
@@ -125,11 +120,11 @@ async function main(args) {
     if (shutdown.signal.aborted) return;
     if (registered) {
       const { createRegisteredReviewListener } = fromApp('./registered-review-listener.mjs');
-      bridge = createRegisteredReviewListener(dataPath, reviewOptions);
-      await listen(bridge.server, bridge.port);
+      await reviewLifecycle.start(createRegisteredReviewListener, dataPath, reviewOptions);
       if (shutdown.signal.aborted) return;
     }
 
+    const bridge = reviewLifecycle.listener;
     error = 'Could not serve the application on the requested loopback port.';
     const server = createServer(dataPath, {
       ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
@@ -138,9 +133,9 @@ async function main(args) {
       runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
       deviceProfilesPath: options.deviceProfilesPath,
     });
-    await listen(server, options.port);
-    if (!shutdown.signal.aborted) stopReconciliation = bridge?.startReconciliation();
-    const lifetime = Promise.race(servers.map(server => once(server, 'close', { signal: shutdown.signal })));
+    await reviewLifecycle.listen(server, options.port);
+    reviewLifecycle.startReconciliation();
+    const lifetime = reviewLifecycle.waitForClose();
     if (!shutdown.signal.aborted) {
       console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
       if (bridge) console.log(`Registered Runner HTTPS: https://127.0.0.1:${bridge.server.address().port}/runner/v1/`);
@@ -150,9 +145,9 @@ async function main(args) {
     fail(error);
   } finally {
     try {
-      await Promise.all([stopReconciliation?.(), ...servers.filter(server => server.listening).map(server =>
-        new Promise(resolve => server.close(resolve)))]);
-      bridge?.closeQueue();
+      // Preserve the cleanup wait for modes that do not create a Web lifecycle.
+      await (reviewLifecycle?.stop() ?? Promise.all([undefined]));
+      reviewLifecycle?.closeQueue();
       if (work) rmSync(work, { recursive: true, force: true });
     } catch {
       fail('Could not remove the temporary application files.');

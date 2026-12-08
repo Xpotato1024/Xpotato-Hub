@@ -37,6 +37,18 @@ const providerStatus = 'provider-registration-status';
 const fixtureQueuePath = win32.join(localAppData, 'Xpotato', 'data', 'runner.sqlite');
 const fixtureQueueId = '10000000-0000-4000-8000-000000000001';
 
+test('Hub SEA includes the registered review lifecycle and its listener', () => {
+  const require = createRequire(import.meta.url);
+  for (const [name, exported] of [
+    ['registered-review-lifecycle', 'createRegisteredReviewLifecycle'],
+    ['registered-review-listener', 'createRegisteredReviewListener'],
+  ]) {
+    const asset = 'apps/local-hub/' + name + '.mjs';
+    assert.equal(hubAssets.filter(path => path === asset).length, 1, asset);
+    assert.equal(typeof require('../' + asset)[exported], 'function', asset);
+  }
+});
+
 function launchRecord(fingerprint, queueId = fixtureQueueId) {
   return { ...selector, ownerSid: sid, certificateFingerprint: fingerprint,
     queuePath: fixtureQueuePath, queueId, grantOwnerId: 'fixture-owner' };
@@ -269,6 +281,7 @@ test('stock Windows shortcut reaches the protected selector check through the SE
         realpathSync: path => path, statSync: () => ({ isFile: () => true }) };
       if (name === 'node:module') return { createRequire: () => entry => {
         if (entry === './storage/store.mjs') return { async loadData(path) { assert.equal(path, dataPath); } };
+        if (entry === './registered-review-lifecycle.mjs') return realRequire('../apps/local-hub/registered-review-lifecycle.mjs');
         if (entry === './registered-review-listener.mjs') return { createRegisteredReviewListener(path, options) {
           assert.equal(path, dataPath);
           assert.equal(options.providerRegistration.runner, selector.runnerId);
@@ -281,6 +294,7 @@ test('stock Windows shortcut reaches the protected selector check through the SE
           };
           bridge.address = () => ({ port: 4319 });
           return { server: bridge, port: 4319, readRegisteredProviderTarget: readTarget,
+            startCodexLogin() { assert.fail('Codex login requires an owner verifier'); },
             closeQueue() {}, startReconciliation() {} };
         } };
         assert.equal(entry, './server.mjs');
@@ -321,6 +335,119 @@ test('stock Windows shortcut reaches the protected selector check through the SE
       await exited;
     }
     assert.equal(runtime.exitCode, undefined);
+  }
+});
+
+test('SEA Web orders registered review startup and cleans up on shutdown and startup errors', { timeout: 5000 }, async () => {
+  const launcher = await readFile(new URL('../scripts/distribution/launcher.cjs', import.meta.url), 'utf8');
+  const realRequire = createRequire(import.meta.url);
+  const dataPath = win32.join(localAppData, 'tasks.json');
+  const executable = win32.join(applicationRoot, 'xpotato-hub.exe');
+  const configurationError = 'Could not configure registered Runner review. Check the complete local bridge configuration.';
+  const serveError = 'Could not serve the application on the requested loopback port.';
+  const registeredStartup = ['load registered review options', 'create bridge', 'bind bridge'];
+  const configuredWeb = [...registeredStartup, 'start Codex login', 'create Web', 'bind Web'];
+  for (const [scenario, expected] of [
+    ['no bridge', ['load local review options', 'create Web', 'bind Web', 'ready', 'close Web', 'closed Web', 'remove assets']],
+    ['incomplete registration', ['load registered review options', configurationError, 'remove assets']],
+    ['bridge bind error', [...registeredStartup, configurationError, 'close queue', 'remove assets']],
+    ['shutdown during bridge bind', [...registeredStartup, 'close bridge', 'closed bridge', 'close queue', 'remove assets']],
+    ['Web bind error', [...configuredWeb, serveError, 'close bridge', 'closed bridge', 'close queue', 'remove assets']],
+    ['registered', [...configuredWeb, 'start reconciliation', 'ready', 'stop reconciliation',
+      'close bridge', 'close Web', 'reconciliation stopped', 'closed bridge', 'closed Web', 'close queue', 'remove assets']],
+  ]) {
+    const events = [];
+    const registered = scenario !== 'no bridge';
+    const runtime = Object.assign(new EventEmitter(), {
+      argv: [executable, executable, '--data', dataPath], execPath: executable,
+      env: registered ? { hub_review_registered_fixture: '' } : {},
+    });
+    const readTarget = () => {};
+    const login = {};
+    const reviewOptions = { verifyCodexOwner: () => {}, providerRegistration: {} };
+    const makeServer = (name, port) => Object.assign(new EventEmitter(), {
+      listen(address) {
+        events.push('bind ' + name);
+        assert.deepEqual({ ...address }, { host: '127.0.0.1', port });
+        queueMicrotask(() => {
+          if (scenario === name + ' bind error') return this.emit('error', new Error('fixture address unavailable'));
+          this.listening = true;
+          if (name === 'bridge' && scenario === 'shutdown during bridge bind') runtime.emit('SIGINT');
+          this.emit('listening');
+        });
+        return this;
+      },
+      close(done) {
+        events.push('close ' + name);
+        this.listening = false;
+        queueMicrotask(() => {
+          events.push('closed ' + name);
+          done();
+        });
+      },
+      address: () => ({ port }),
+    });
+    const fromApp = entry => {
+      if (entry === './storage/store.mjs') return { async loadData(path) { assert.equal(path, dataPath); } };
+      if (entry === './registered-review-lifecycle.mjs') return realRequire('../apps/local-hub/registered-review-lifecycle.mjs');
+      if (entry === './registered-review-listener.mjs') return { createRegisteredReviewListener(path, options) {
+        events.push('create bridge');
+        assert.equal(path, dataPath);
+        assert.equal(options, reviewOptions);
+        return {
+          server: makeServer('bridge', 4319), port: 4319, readRegisteredProviderTarget: readTarget,
+          async startCodexLogin() { events.push('start Codex login'); return login; },
+          startReconciliation() {
+            events.push('start reconciliation');
+            return async () => {
+              events.push('stop reconciliation');
+              await Promise.resolve();
+              events.push('reconciliation stopped');
+            };
+          },
+          closeQueue() { events.push('close queue'); },
+        };
+      } };
+      if (entry === './server.mjs') return {
+        async loadLocalReviewOptions(options) {
+          events.push(options.requireRegistered ? 'load registered review options' : 'load local review options');
+          assert.equal(options.requireRegistered, registered);
+          assert.deepEqual({ ...options.installedLaunch }, { executable, dataPath });
+          if (scenario === 'incomplete registration') throw new Error('fixture bridge configuration incomplete');
+          return reviewOptions;
+        },
+        createServer(path, options) {
+          events.push('create Web');
+          assert.equal(path, dataPath);
+          assert.equal(options.providerRegistration, reviewOptions.providerRegistration);
+          assert.equal(options.verifyCodexOwner, reviewOptions.verifyCodexOwner);
+          assert.equal(options.readRegisteredProviderTarget, registered ? readTarget : undefined);
+          assert.equal(options.codexLogin, registered ? login : undefined);
+          return makeServer('Web', 4317);
+        },
+      };
+      throw new Error('Unexpected app module ' + entry);
+    };
+    const require = name => {
+      if (name === 'node:sea') return { isSea: () => true, getAssetKeys: () => [] };
+      if (name === 'node:fs') return { mkdtempSync: () => 'embedded-fixture',
+        realpathSync: path => path, statSync: () => ({ isFile: () => true }),
+        rmSync() { events.push('remove assets'); } };
+      if (name === 'node:module') return { createRequire: () => fromApp };
+      return realRequire(name);
+    };
+    await runInNewContext(launcher, { require, process: runtime, AbortController, console: {
+      log(message) {
+        if (message.startsWith('Xpotato Hub:')) {
+          events.push('ready');
+          queueMicrotask(() => runtime.emit('SIGINT'));
+        }
+      },
+      error: message => events.push(message),
+    } });
+    assert.deepEqual(events, expected, scenario);
+    assert.equal(runtime.exitCode, expected.includes(configurationError) || expected.includes(serveError) ? 1 : undefined, scenario);
+    assert.deepEqual(runtime.eventNames(), [], scenario);
   }
 });
 
