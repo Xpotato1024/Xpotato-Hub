@@ -3,7 +3,7 @@ import { join, parse } from 'node:path';
 import { validId } from './protocol.mjs';
 import { PROVIDER_RELEASE_CATALOG } from './provider-release-catalog.mjs';
 import { identity, inspect, localPath, rejectGitAncestors, version } from './workspace-paths.mjs';
-import { readProtectedProviderGrantSnapshot } from './provider-grant-directory-reader.mjs';
+import { readCurrentProtectedProviderGrants, readProtectedProviderGrantSnapshot } from './provider-grant-directory-reader.mjs';
 import { verifyProviderGrantDirectoryPolicy } from './provider-grant-directory-policy.mjs';
 
 const releases = new Map(PROVIDER_RELEASE_CATALOG.map(release => [release.provider, release]));
@@ -87,6 +87,21 @@ export async function readProtectedProviderGrantDeadlines(provider, record, prot
   } catch {
     // Invalid authority data cannot confirm approval.
   }
+}
+
+export function createProtectedProviderGrantLookup(protectedDirectory, expectedOwnerSid, windowsOptions) {
+  const policy = { protectedDirectory, expectedOwnerSid, trustedSids: ['S-1-5-18', 'S-1-5-32-544'] };
+  return scope => {
+    try {
+      if (!validScope(scope)) return null;
+      const result = readCurrentProtectedProviderGrants(protectedDirectory, expectedOwnerSid, windowsOptions);
+      if (!result || !verifyProviderGrantDirectoryPolicy(policy, result.snapshot)) return null;
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(result.bytes);
+      return findGrant(text, scopeKey(scope));
+    } catch {
+      return null;
+    }
+  };
 }
 
 function readGrants(path) {

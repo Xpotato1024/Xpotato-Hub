@@ -41,6 +41,35 @@ Runner を停止し、状態 DB の更新が止まったことを確認してか
 
 Runner の作業領域は、端末で用意した設定 JSON を `& $Runner $Config workspace-config` に渡して検証します。Windows の Hub 用インストーラーは Runner の設定や保存先を作成しません。容量判定と出力の読み方は [作業領域と容量を確認する](../../../apps/local-runner/README.md#作業領域と容量を確認する) を参照してください。
 
+## 登録済みプロバイダーの状態を再照会する
+
+配備済みの Windows x64 ユーザーが、既存のプロバイダー用 Hub を起動した状態で対象を一つ指定します。
+
+```powershell
+& $Runner provider-observe google-antigravity
+& $Runner provider-observe anthropic
+```
+
+Runner は Windows の実行トークンと既知フォルダーを使い、`LocalApplicationData\Xpotato\hub` 内の既存の選択ファイル、`provider-authority\provider-launch.json`、`provider-authority\provider-runner.json` を保護付き reader で読み取ります。コマンドの入力はプロバイダー名だけです。同一の SQLite キュー ID、Runner・端末・論理プロファイル、証明書指紋と期限、ループバック mTLS の登録応答、現行の `provider-setup` と `provider-account-consent` がそろったときだけ照会に進みます。
+
+対象は `provider-authority\provider-bootstrap\<provider>\<version>` のカタログ固定版です。検証済みの `agy.exe` には `usage --json`、`claude.exe` には `auth status` を実行します。標準出力は Hub が観測を受領したときの `{"recorded":true}` だけです。管理画面には正規化した導入・認証状態が表示されます。承認・登録の欠落や失効、ACL・実行ファイルの検証失敗では照会を停止します。受領できなければ終了コードは `1` です。
+
+既存の配備に追加する手順は、承認済み配備元による **`provider-authority\provider-runner.json` の原子的な公開**です。対象 Windows ユーザーとして `node scripts/distribution/windows/write-provider-runner-references.mjs` に、次の形式の UTF-8 JSON を標準入力から渡します。
+
+```json
+{
+  "schemaVersion": 1,
+  "url": "https://127.0.0.1:4318",
+  "caFile": "C:\\Provisioned\\runner-tls\\ca.pem",
+  "certFile": "C:\\Provisioned\\runner-tls\\runner.pem",
+  "keyFile": "C:\\Provisioned\\runner-tls\\runner-key.pem"
+}
+```
+
+URL は既存のプロバイダー用 Hub mTLS オリジン、3 パスは既存の CA・Runner 証明書・秘密鍵を指します。ライターは固定ローカルパス、所有者・DACL、証明書と鍵の組、保護済み起動レコード、既存キューの有効な登録を確認し、成功時に参照だけを UTF-8 で返します。配備元は終了コード `0` の出力を、所有者 SID の保護 DACL が付いた固定ファイルとして公開します。親階層は既存の [Windows 配備条件](../README.md#配備元と起動側の境界) を満たし、キュー・TLS ファイルと直上ディレクトリは所有者 SID の保護 DACL を持ち、秘密鍵の許可 ACE は所有者・SYSTEM・Administrators に限ります。ライターと Runner は既存ファイルを読み取り、証明書や鍵を新規作成しません。
+
+登録済み一時領域で行う上記の `sea.test.mjs` は、製品 exe の不正引数拒否と、照会呼び出しを合成した SEA のディスパッチを確認します。合成 mTLS を通す照会経路と配備参照の検証は `node --test apps/codex-auth-preview/provider-registered-launch.test.mjs apps/local-runner/provider-observe-windows.test.mjs` で確認できます。
+
 同じ exe で Git 事前確認、算術タスク、作業フォルダーの点検を検証するには、ビルドした後に次を実行します。Git と OpenSSL は既存の実行ファイルの絶対パスを指定します。
 
 ```powershell

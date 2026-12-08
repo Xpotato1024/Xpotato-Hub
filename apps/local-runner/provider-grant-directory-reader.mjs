@@ -10,6 +10,7 @@ const powershell = win32.join(powershellHome, 'powershell.exe');
 const grantFilename = 'provider-setup-grants.json';
 const maxProviderGrantBytes = 64 * 1024;
 export const providerLaunchFilename = 'provider-launch.json';
+export const providerRunnerFilename = 'provider-runner.json';
 const timeout = 5_000;
 const maxBuffer = 512 * 1024;
 const maxEntries = 32;
@@ -44,7 +45,6 @@ function Read-Descriptor([byte[]]$bytes, [bool]$directory) {
         throw 'Unsupported descriptor'
     }
 
-    # Verify that RawAcl did not drop or change anything in the native ACL.
     $offset = [BitConverter]::ToUInt32($bytes, 16)
     $length = [BitConverter]::ToUInt16($bytes, $offset + 2)
     if ($offset -lt 20 -or $length -ne $acl.BinaryLength -or $offset + $length -gt $bytes.Length) {
@@ -66,7 +66,7 @@ function Read-Descriptor([byte[]]$bytes, [bool]$directory) {
                 ($flags -band 0x1f) -ne $flags -or
                 (($flags -band 0x0c) -ne 0 -and ($flags -band 3) -eq 0) -or
                 ($protected -and ($flags -band 0x10) -ne 0) -or
-                (-not $directory -and $flags -ne 0)) {
+                (-not $directory -and $flags -ne 0 -and -not ($readArtifact -and $flags -eq 0x10))) {
                 throw 'Unsupported ACE'
             }
             switch ([int]$ace.AceType) {
@@ -77,7 +77,6 @@ function Read-Descriptor([byte[]]$bytes, [bool]$directory) {
             if (($flags -band 0x10) -ne 0) { $rank = 2 }
             if ($rank -lt $previousRank) { throw 'Noncanonical DACL' }
             $previousRank = $rank
-            # CommonAce exposes a signed Int32. Preserve its DWORD bit pattern.
             $bits = [long]$ace.AccessMask -band 4294967295L
             if ($bits -eq 0 -or ($bits -band ${windowsFileSupportedAccess}L) -ne $bits) {
                 $script:snapshotStage = 25
@@ -103,7 +102,6 @@ function Read-DriveMapping($root, $buffer) {
 }
 
 function Read-Payload($handle, $buffer) {
-    # Read at most one byte beyond the document limit, including on short reads.
     [uint32]$size = 0
     $limit = if ($readGrants) { ${maxProviderGrantBytes} + 1 } else { ${maxOwnerBindingBytes} + 1 }
     while ($size -lt $limit) {
@@ -120,8 +118,6 @@ function Read-Payload($handle, $buffer) {
 }
 
 function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHandles, $expectedOwner) {
-    # READ_CONTROL | FILE_READ_ATTRIBUTES, OPEN_EXISTING,
-    # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
     $binding = $null -ne $bindingHandles
     # FILE_READ_DATA (FILE_LIST_DIRECTORY on ancestors) participates in
     # share-access checks. A metadata-only handle cannot pin the path chain.
@@ -134,8 +130,6 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
     try {
         $script:snapshotStage = 15
         if ($native::GetFileType($handle) -ne 1) { throw 'Unexpected handle type' }
-        # FILE_NAME_NORMALIZED | VOLUME_NAME_NT ties this handle to the
-        # previously observed fixed-volume mapping and the exact long name.
         $length = $native::GetFinalPathNameByHandleW($handle, $buffer, 512, 2)
         if ($length -eq 0 -or $length -ge 512) { throw 'Final path unavailable' }
         $resolved = [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer, $length)
@@ -148,7 +142,6 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
         $script:snapshotStage = 17
         if ($native::GetFileInformationByHandle($handle, $buffer) -eq 0) { throw 'File information unavailable' }
         $attributes = [Runtime.InteropServices.Marshal]::ReadInt32($buffer)
-        # BY_HANDLE_FILE_INFORMATION.nNumberOfLinks.
         $links = [Runtime.InteropServices.Marshal]::ReadInt32($buffer, 40)
         if (($attributes -band 0x440) -ne 0 -or ((($attributes -band 0x10) -ne 0) -ne $directory) -or
             (-not $directory -and $links -ne 1)) {
@@ -161,7 +154,6 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
             throw 'Persistent ACL support unavailable'
         }
 
-        # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
         $script:snapshotStage = 19
         [uint32]$used = 0
         if ($native::GetKernelObjectSecurity($handle, 5, $buffer, $capacity, [ref]$used) -eq 0 -or
@@ -178,7 +170,6 @@ function Read-Entry($path, $directory, $mapping, $buffer, $capacity, $bindingHan
             throw 'Unexpected binding owner or DACL'
         }
         if ($binding -and -not $directory) {
-            # The payload comes from the same handle that supplied the metadata.
             $script:snapshotStage = 22
             $entry.payload = Read-Payload $handle $buffer
         }
@@ -252,7 +243,6 @@ try {
     Import-Module ([IO.Path]::Combine($PSHOME, 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1'))
     [Console]::WriteLine(($snapshot | Microsoft.PowerShell.Utility\ConvertTo-Json -Compress -Depth 6))
 } catch {
-    # Do not expose host paths, SIDs or exception details in diagnostics.
     if ($fixtureSnapshotStages) { exit $script:snapshotStage }
     exit 1
 }
@@ -269,6 +259,26 @@ const bindingArgs = Object.freeze([
 const grantPayloadArgs = Object.freeze([
   ...args.slice(0, -1),
   Buffer.from('$readBinding = $true\n$readGrants = $true\n' + script, 'utf16le').toString('base64'),
+]);
+const artifactArgs = Object.freeze([
+  ...args.slice(0, -1),
+  Buffer.from('$readArtifact = $true\n' + script, 'utf16le').toString('base64'),
+]);
+const executionProfileArgs = Object.freeze([
+  ...args.slice(0, -1),
+  Buffer.from(String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        [Console]::WriteLine($identity.User.Value)
+        foreach ($folder in 'UserProfile', 'ApplicationData', 'LocalApplicationData') {
+            [Console]::WriteLine([Environment]::GetFolderPath($folder, 'DoNotVerify'))
+        }
+    } finally { $identity.Dispose() }
+} catch { exit 1 }
+`, 'utf16le').toString('base64'),
 ]);
 const profileArgs = Object.freeze([
   ...args.slice(0, -1),
@@ -289,7 +299,9 @@ function approvedPaths(directory, filename) {
   if (typeof directory !== 'string' || !directory.isWellFormed() || !/^[A-Za-z]:\\[^\\]/u.test(directory) ||
       directory.length >= 248 || win32.normalize(directory) !== directory ||
       /[\x00-\x1f\x7f/:"<>|?*]/u.test(directory.slice(2)) ||
-      directory.slice(3).split('\\').some(part => !part || /[ .]$/u.test(part) || deviceName.test(part))) return null;
+      directory.slice(3).split('\\').some(part => !part || /[ .]$/u.test(part) || deviceName.test(part)) ||
+      !filename || !filename.isWellFormed() || /[\\\x00-\x1f\x7f/:"<>|?*]|[ .]$/u.test(filename) ||
+      deviceName.test(filename)) return null;
 
   const file = win32.join(directory, filename);
   if (file.length >= 260) return null;
@@ -318,6 +330,17 @@ function powershellOptions() {
   };
 }
 
+export function verifiedWindowsDirectory() {
+  try {
+    if (process.platform === 'win32' &&
+        realpathSync.native(String.raw`\\?\GLOBALROOT\SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`) === powershell) {
+      return systemRoot;
+    }
+  } catch {
+    // An unsupported Windows installation cannot establish this boundary.
+  }
+}
+
 function runPowerShell(executable, arguments_, input) {
   return new Promise((resolve, reject) => {
     const child = execFile(executable, arguments_, powershellOptions(), (error, stdout, stderr) => {
@@ -340,16 +363,17 @@ function validSid(value) {
   return Number(authority) <= 0xffffffffffff && parts.every(part => Number(part) <= 0xffffffff);
 }
 
-function validAce(ace, isFile, protectedDacl) {
+function validAce(ace, isFile, protectedDacl, artifact) {
   return exactFields(ace, ['type', 'sid', 'mask', 'flags']) &&
     (ace.type === 'allow' || ace.type === 'deny') && validSid(ace.sid) &&
     Number.isInteger(ace.mask) && ace.mask > 0 && ace.mask <= windowsFileAllAccess && (ace.mask & ~windowsFileAllAccess) === 0 &&
     Number.isInteger(ace.flags) && ace.flags >= 0 && ace.flags <= 0x1f &&
     ((ace.flags & 0x0c) === 0 || (ace.flags & 3) !== 0) &&
-    (!protectedDacl || (ace.flags & 0x10) === 0) && (!isFile || ace.flags === 0);
+    (!protectedDacl || (ace.flags & 0x10) === 0) &&
+    (!isFile || ace.flags === 0 || (artifact && ace.flags === 0x10));
 }
 
-function validEntry(entry, path, isFile) {
+function validEntry(entry, path, isFile, artifact) {
   if (!exactFields(entry, ['path', 'kind', 'reparsePoint', 'ownerSid', 'daclProtected', 'daclCanonical', 'aces']) ||
       entry.path !== path || entry.kind !== (isFile ? 'file' : 'directory') || entry.reparsePoint !== false ||
       !validSid(entry.ownerSid) || typeof entry.daclProtected !== 'boolean' || entry.daclCanonical !== true ||
@@ -357,7 +381,7 @@ function validEntry(entry, path, isFile) {
 
   let previousRank = 0;
   for (const ace of entry.aces) {
-    if (!validAce(ace, isFile, entry.daclProtected)) return false;
+    if (!validAce(ace, isFile, entry.daclProtected, artifact)) return false;
     const rank = (ace.flags & 0x10) !== 0 ? 2 : ace.type === 'allow' ? 1 : 0;
     if (rank < previousRank) return false;
     previousRank = rank;
@@ -389,6 +413,36 @@ export async function readProviderOwnerBindingSnapshot(applicationRoot, expected
 export async function readProtectedProviderLaunchSnapshot(protectedDirectory, expectedOwnerSid, { run = runPowerShell } = {}) {
   if (!validSid(expectedOwnerSid)) return null;
   return readSnapshot(approvedPaths(protectedDirectory, providerLaunchFilename), bindingArgs, run, expectedOwnerSid);
+}
+
+export async function readProtectedRunnerReferences(protectedDirectory, expectedOwnerSid, { run = runPowerShell } = {}) {
+  if (!validSid(expectedOwnerSid)) return null;
+  return readSnapshot(approvedPaths(protectedDirectory, providerRunnerFilename), bindingArgs, run, expectedOwnerSid);
+}
+
+// Restricted to caller-selected local files. Payloads (including PEM bytes)
+// come from the handle whose metadata was checked and stay in-process.
+export async function readProviderArtifact(path, expectedOwnerSid, { run = runPowerShell } = {}, { payload = false } = {}) {
+  if (!validSid(expectedOwnerSid) || typeof path !== 'string') return null;
+  const paths = approvedPaths(win32.dirname(path), win32.basename(path));
+  if (paths?.at(-1) !== path) return null;
+  return payload ? readSnapshot(paths, grantPayloadArgs, run, expectedOwnerSid, maxProviderGrantBytes)
+    : readSnapshot(paths, artifactArgs, run);
+}
+
+export function readCurrentProtectedProviderGrants(protectedDirectory, expectedOwnerSid, { run = spawnSync } = {}) {
+  if (!validSid(expectedOwnerSid) || (run === spawnSync && !verifiedWindowsDirectory())) return null;
+  const paths = approvedPaths(protectedDirectory, grantFilename);
+  if (!paths) return null;
+  try {
+    const child = run(powershell, grantPayloadArgs, { ...powershellOptions(), shell: false,
+      input: snapshotInput(paths, expectedOwnerSid) });
+    if (child.error || child.status !== 0 || child.signal !== null ||
+        !Buffer.isBuffer(child.stderr) || child.stderr.length !== 0) return null;
+    return decodeSnapshot(child.stdout, paths, expectedOwnerSid, maxProviderGrantBytes);
+  } catch {
+    return null;
+  }
 }
 
 export async function readProtectedProviderGrantSnapshot(protectedDirectory, expectedOwnerSid, { run = runPowerShell } = {}) {
@@ -436,10 +490,7 @@ export async function readWindowsInstallProfile({ run = runPowerShell } = {}) {
   try {
     // The existing collector uses C:\\Windows. Confirm that path denotes the
     // OS system directory before using it from an ordinary application launch.
-    if (run === runPowerShell &&
-        realpathSync.native(String.raw`\\?\GLOBALROOT\SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`) !== powershell) {
-      return null;
-    }
+    if (run === runPowerShell && !verifiedWindowsDirectory()) return null;
     const output = await run(powershell, profileArgs, '');
     if (!Buffer.isBuffer(output) || output.length > 2048) return null;
     const [ownerSid, localAppData, end, ...extra] =
@@ -453,31 +504,54 @@ export async function readWindowsInstallProfile({ run = runPowerShell } = {}) {
   }
 }
 
+export async function readWindowsProviderExecutionProfile({ run = runPowerShell } = {}) {
+  const windowsDirectory = run === runPowerShell ? verifiedWindowsDirectory() : systemRoot;
+  if (!windowsDirectory) return null;
+  try {
+    const output = await run(powershell, executionProfileArgs, '');
+    if (!Buffer.isBuffer(output) || output.length > 4096) return null;
+    const [ownerSid, userProfile, appData, localAppData, end, ...extra] =
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output).split(/\r?\n/u);
+    if (end !== '' || extra.length || !validSid(ownerSid) ||
+        ![userProfile, appData, localAppData].every(path => approvedPaths(path, ownerBindingFilename))) return null;
+    return { ownerSid, userProfile, appData, localAppData, windowsDirectory };
+  } catch {
+    return null;
+  }
+}
+
+function snapshotInput(paths, expectedOwnerSid) {
+  const lines = expectedOwnerSid === undefined ? paths : [expectedOwnerSid, ...paths];
+  return Buffer.from(lines.join('\n'), 'utf8').toString('base64') + '\n';
+}
+
 async function readSnapshot(paths, command, run, expectedOwnerSid, maxPayloadBytes = maxOwnerBindingBytes) {
   if (!paths || (run === runPowerShell && process.platform !== 'win32')) return null;
 
   try {
-    const lines = expectedOwnerSid === undefined ? paths : [expectedOwnerSid, ...paths];
-    const input = Buffer.from(lines.join('\n'), 'utf8').toString('base64') + '\n';
-    const output = await run(powershell, command, input);
-    if (!Buffer.isBuffer(output) || output.length > maxBuffer) return null;
-    const snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output));
-    if (!exactFields(snapshot, ['fixedLocalVolume', 'entries']) || snapshot.fixedLocalVolume !== true ||
-        !Array.isArray(snapshot.entries) || snapshot.entries.length !== paths.length) return null;
-
-    let bytes;
-    if (expectedOwnerSid !== undefined) {
-      const leaf = snapshot.entries.at(-1);
-      if (!leaf || typeof leaf.payload !== 'string' || leaf.payload.length > Math.ceil(maxPayloadBytes / 3) * 4) {
-        return null;
-      }
-      bytes = Buffer.from(leaf.payload, 'base64');
-      if (bytes.length === 0 || bytes.length > maxPayloadBytes || bytes.toString('base64') !== leaf.payload) return null;
-      delete leaf.payload;
-    }
-    if (!snapshot.entries.every((entry, index) => validEntry(entry, paths[index], index === paths.length - 1))) return null;
-    return bytes ? { snapshot, bytes } : snapshot;
+    return decodeSnapshot(await run(powershell, command, snapshotInput(paths, expectedOwnerSid)),
+      paths, expectedOwnerSid, maxPayloadBytes, command === artifactArgs);
   } catch {
     return null;
   }
+}
+
+function decodeSnapshot(output, paths, expectedOwnerSid, maxPayloadBytes, artifact = false) {
+  if (!Buffer.isBuffer(output) || output.length > maxBuffer) return null;
+  const snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output));
+  if (!exactFields(snapshot, ['fixedLocalVolume', 'entries']) || snapshot.fixedLocalVolume !== true ||
+      !Array.isArray(snapshot.entries) || snapshot.entries.length !== paths.length) return null;
+
+  let bytes;
+  if (expectedOwnerSid !== undefined) {
+    const leaf = snapshot.entries.at(-1);
+    if (!leaf || typeof leaf.payload !== 'string' || leaf.payload.length > Math.ceil(maxPayloadBytes / 3) * 4) {
+      return null;
+    }
+    bytes = Buffer.from(leaf.payload, 'base64');
+    if (bytes.length === 0 || bytes.length > maxPayloadBytes || bytes.toString('base64') !== leaf.payload) return null;
+    delete leaf.payload;
+  }
+  if (!snapshot.entries.every((entry, index) => validEntry(entry, paths[index], index === paths.length - 1, artifact))) return null;
+  return bytes ? { snapshot, bytes } : snapshot;
 }

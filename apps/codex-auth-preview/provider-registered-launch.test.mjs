@@ -819,9 +819,41 @@ async function checkInstalledObservations(t, providerMode) {
   await assert.rejects(send(finish), { status: 403 });
   await expectRows(unknown, unknown);
 
+  const scopedProducer = {
+    ...producer,
+    verifyLaunchBoundary: undefined,
+    verifyOwnerDirectory: undefined,
+    lookupProtectedGrant: options.grantLookup({ verifyOwnerDirectory: () => state.grantTrusted }),
+    readObservationAuthority: async () => state.trusted,
+    async verifyProbeExecutable(path) {
+      assert.equal(path, join(config.protectedDirectory, 'agy.exe'));
+      state.afterProbeVerification?.();
+      return !state.binaryAclDenied;
+    },
+  };
+  state.trusted = false;
+  await assert.rejects(observeRegisteredProvider(scopedProducer, google.provider, options), launchError);
+  state.trusted = true;
+  for (const operation of ['provider-setup', 'provider-account-consent']) {
+    state.revokedOtherGrant = operation;
+    assert.deepEqual(await observeRegisteredProvider(scopedProducer, google.provider, options), { recorded: false });
+  }
+  state.revokedOtherGrant = undefined;
+  state.cliUnverified = true;
+  assert.deepEqual(await observeRegisteredProvider(scopedProducer, google.provider, options), { recorded: false });
+  state.cliUnverified = false;
+  state.binaryAclDenied = true;
+  assert.deepEqual(await observeRegisteredProvider(scopedProducer, google.provider, options), { recorded: false });
+  state.binaryAclDenied = false;
+  state.afterProbeVerification = () => { state.revokedOtherGrant = 'provider-account-consent'; };
+  assert.deepEqual(await observeRegisteredProvider(scopedProducer, google.provider, options), { recorded: false });
+  state.afterProbeVerification = state.revokedOtherGrant = undefined;
+  assert.equal(sideEffects.probes, 0);
+  await expectRows(unknown, unknown);
+
   const noPreview = t.mock.method(Server.prototype, 'listen', () => assert.fail('Unexpected listener'));
   try {
-    assert.deepEqual(await observeRegisteredProvider(producer, google.provider, options), { recorded: true });
+    assert.deepEqual(await observeRegisteredProvider(scopedProducer, google.provider, options), { recorded: true });
     assert.deepEqual(await observeRegisteredProvider(producer, 'anthropic', options), { recorded: true });
   } finally {
     noPreview.mock.restore();

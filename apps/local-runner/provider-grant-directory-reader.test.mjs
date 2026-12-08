@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { verifyProviderGrantDirectoryPolicy } from './provider-grant-directory-policy.mjs';
-import { probeProviderOwnerBindingFixture, readProviderGrantDirectorySnapshot as read,
-  readProviderOwnerBindingSnapshot } from './provider-grant-directory-reader.mjs';
+import { probeProviderOwnerBindingFixture, readCurrentProtectedProviderGrants, readProviderGrantDirectorySnapshot as read,
+  readProtectedRunnerReferences, readProviderOwnerBindingSnapshot } from './provider-grant-directory-reader.mjs';
 import { ownerBindingFilename } from './provider-owner-binding.mjs';
 import { normalizeWindowsFileAccessMask } from './windows-file-access-mask.mjs';
 
@@ -53,6 +53,35 @@ test('reads only the approved chain and fixed filename, with paths as stdin data
   assert.equal(verifyProviderGrantDirectoryPolicy(policy, snapshot), true);
   snapshot.entries[1].aces.at(-1).mask |= 2;
   assert.equal(verifyProviderGrantDirectoryPolicy(policy, snapshot), false);
+});
+
+test('Runner references and current approvals use fixed same-handle payload readers', async () => {
+  const bytes = Buffer.from('{"schemaVersion":1}');
+  const sample = fixture();
+  const leaf = sample.entries.at(-1);
+  leaf.payload = bytes.toString('base64');
+  const verifyCall = (exe, args, input) => {
+    assert.equal(exe, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    assert.ok(exe.length + args.join(' ').length + 4 < 32_767);
+    assert.deepEqual(Buffer.from(input.trim(), 'base64').toString('utf8').split('\n'),
+      [system, ...paths.slice(0, -1), leaf.path]);
+  };
+  const run = (exe, args, { input, shell }) => {
+    verifyCall(exe, args, input);
+    assert.equal(shell, false);
+    return { status: 0, signal: null, stdout: output(sample), stderr: Buffer.alloc(0) };
+  };
+  assert.deepEqual(readCurrentProtectedProviderGrants(directory, system, { run })?.bytes, bytes);
+  assert.equal(readCurrentProtectedProviderGrants(directory, system, {
+    run: (...args) => ({ ...run(...args), stderr: Buffer.from('failed') }),
+  }), null);
+
+  leaf.path = directory + '\\provider-runner.json';
+  const record = await readProtectedRunnerReferences(directory, system, {
+    run: async (...args) => { verifyCall(...args); return output(sample); },
+  });
+  assert.deepEqual(record?.bytes, bytes);
+  assert.equal(record.snapshot.entries.at(-1).path, leaf.path);
 });
 
 test('rejects ambiguous, remote, device, and out-of-bounds paths before launch', async () => {

@@ -6,16 +6,16 @@ import { identity, inspect, localPath } from './workspace-paths.mjs';
 
 const sidecars = ['-wal', '-shm', '-journal'];
 
-function queueIdentity(path) {
-  return identity(inspect(path, 'isFile'));
+function queueIdentity(path, inspectPath) {
+  return identity(inspectPath(path, 'isFile'));
 }
 
 function hasSidecar(path) {
   return sidecars.some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }));
 }
 
-function readActiveRow(path, fileId, runner, fingerprint, binding) {
-  if (queueIdentity(path) !== fileId || hasSidecar(path)) return null;
+function readActiveRow(path, fileId, runner, fingerprint, binding, queueId, inspectPath) {
+  if (queueIdentity(path, inspectPath) !== fileId || hasSidecar(path)) return null;
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = fstatSync(fd, { bigint: true });
@@ -40,11 +40,12 @@ function readActiveRow(path, fileId, runner, fingerprint, binding) {
         FROM runners JOIN invitations USING (runner)
         WHERE runner = ? AND fingerprint = ? AND state = 'active'
         ${binding === undefined ? '' : 'AND windows_provider_target = ?'}
-      `).get(runner, fingerprint, ...(binding === undefined ? [] : [binding]));
+        ${queueId === undefined ? '' : 'AND EXISTS (SELECT 1 FROM correction_queue_identity WHERE singleton = 1 AND id = ?)'}
+      `).get(runner, fingerprint, ...(binding === undefined ? [] : [binding]), ...(queueId === undefined ? [] : [queueId]));
     } finally {
       db.close();
     }
-    return queueIdentity(path) === fileId && !hasSidecar(path) ? row : null;
+    return queueIdentity(path, inspectPath) === fileId && !hasSidecar(path) ? row : null;
   } finally {
     closeSync(fd);
   }
@@ -54,7 +55,8 @@ function readActiveRow(path, fileId, runner, fingerprint, binding) {
 // the same certificate bytes used for startup mTLS. The queue directory must
 // be protected from untrusted writers. File identity checks detect observed
 // replacement and do not substitute for directory permissions.
-function createRegistrationReader({ dbPath, runner, fingerprint, certificate } = {}, { clock = Date.now } = {}, binding) {
+function createRegistrationReader({ dbPath, runner, fingerprint, certificate, queueId } = {},
+  { clock = Date.now, inspectPath = inspect } = {}, binding) {
   let path;
   let fileId;
   let validFrom;
@@ -68,7 +70,7 @@ function createRegistrationReader({ dbPath, runner, fingerprint, certificate } =
     if (cert.fingerprint256 !== fingerprint || !Number.isSafeInteger(validFrom) ||
         !Number.isSafeInteger(validTo) || validFrom >= validTo) return null;
     path = localPath(dbPath);
-    fileId = queueIdentity(path);
+    fileId = queueIdentity(path, inspectPath);
   } catch {
     return null;
   }
@@ -76,7 +78,7 @@ function createRegistrationReader({ dbPath, runner, fingerprint, certificate } =
   return function readRegistrationStatus(key) {
     try {
       if (key?.runner !== runner || key?.fingerprint !== fingerprint) return null;
-      const row = readActiveRow(path, fileId, runner, fingerprint, binding);
+      const row = readActiveRow(path, fileId, runner, fingerprint, binding, queueId, inspectPath);
       const now = clock();
       if (row?.runner === runner && row.fingerprint === fingerprint && row.state === 'active' &&
           Number.isSafeInteger(now) && now >= 0 && now >= validFrom && now < validTo &&
@@ -92,6 +94,13 @@ function createRegistrationReader({ dbPath, runner, fingerprint, certificate } =
 
 export function createProviderRegistrationReader(options, dependencies) {
   return createRegistrationReader(options, dependencies);
+}
+
+export function createRunnerObservationRegistrationReader(options, dependencies) {
+  const { endpointId, profileId, fingerprint, queueId } = options;
+  const binding = encodeWindowsProviderTarget(fingerprint, endpointId, profileId);
+  if (!binding || typeof queueId !== 'string' || !/^[a-f0-9-]{36}$/u.test(queueId)) return null;
+  return createRegistrationReader(options, dependencies, binding);
 }
 
 // Both IDs come from the trusted caller's expected target. The SQLite binding

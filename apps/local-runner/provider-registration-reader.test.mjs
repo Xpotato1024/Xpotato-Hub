@@ -7,7 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { sumBrief } from './protocol.mjs';
-import { createProviderRegistrationReader, createWindowsProviderTargetReader } from './provider-registration-reader.mjs';
+import { createProviderRegistrationReader, createRunnerObservationRegistrationReader,
+  createWindowsProviderTargetReader } from './provider-registration-reader.mjs';
 import { openHub } from './storage.mjs';
 
 // Public certificate from the synthetic workspace-inventory fixture.
@@ -167,6 +168,26 @@ test('the same reader sees approval and revocation from Hub storage and only exp
   assert.equal(read({ ...key, fingerprint: otherFingerprint }), null);
   assert.deepEqual(readFileSync(dbPath), before);
   assert.equal(existsSync(dbPath + '-journal'), false);
+  hub.revoke(runner);
+  assert.equal(read(key), null);
+});
+
+test('observation registration pins the exact live queue ID and Windows enrollment tuple', diskFixture, t => {
+  const { dbPath, options, clock, keepOpen } = fixture(t);
+  const hub = openHub(dbPath, clock);
+  keepOpen(hub);
+  const queueId = hub.correctionQueueId();
+  const pins = { ...options, queueId, endpointId, profileId };
+  const read = createRunnerObservationRegistrationReader(pins, { clock });
+  hub.join(peer, hub.invite(runner).token);
+  hub.approve(runner, peer.fingerprint);
+  assert.equal(read(key), null);
+  hub.bindWindowsProviderTarget(...bindingArgs);
+  assert.deepEqual(read(key), active);
+  for (const mismatch of [
+    { queueId: '12345678-1234-4234-8234-123456789abc' },
+    { endpointId: 'other-endpoint' }, { profileId: 'other-profile' },
+  ]) assert.equal(createRunnerObservationRegistrationReader({ ...pins, ...mismatch }, { clock })(key), null);
   hub.revoke(runner);
   assert.equal(read(key), null);
 });

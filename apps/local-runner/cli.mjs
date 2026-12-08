@@ -13,9 +13,11 @@ import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
 import { createConfiguredCorrection } from './registered-correction.mjs';
 import { createCodexLoginPoll, prepareCodexLogin } from './provider-codex-login.mjs';
+import { isRunnerObservationProvider, runWindowsProviderObservation } from './provider-observe-windows.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
   node cli.mjs <absolute Runner config JSON> provider-registration-status
+  node cli.mjs provider-observe <google-antigravity|anthropic>
   node cli.mjs <absolute Runner config JSON> workspace-config
   node cli.mjs <absolute Runner config JSON> workspace-inventory <attempt UUID>
   join reads the invitation token from stdin. run handles one assignment.
@@ -77,6 +79,15 @@ async function invitationFromStdin() {
 async function main([configPath, command, ...extra]) {
   if (configPath === '--help' || configPath === undefined) {
     console.log(usage);
+    return;
+  }
+  if (configPath === 'provider-observe') {
+    if (extra.length || !isRunnerObservationProvider(command)) {
+      throw new Error('Usage: provider-observe <google-antigravity|anthropic>');
+    }
+    const result = await runWindowsProviderObservation(command);
+    if (result.recorded !== true) throw new Error('Registered provider observation unavailable');
+    console.log(JSON.stringify({ recorded: true }));
     return;
   }
   if (command === 'workspace-inventory' && extra.length === 1) {

@@ -10,6 +10,7 @@ function main(args) {
   if (args.length === 0 || args[0] === '--help') {
     console.log('Usage: xpotato-runner.exe <absolute Runner config JSON> <fingerprint|join|status|run|watch>');
     console.log('  xpotato-runner.exe <absolute Runner config JSON> provider-registration-status');
+    console.log('  xpotato-runner.exe provider-observe <google-antigravity|anthropic>');
     console.log('  xpotato-runner.exe <absolute Runner config JSON> workspace-config');
     console.log('  xpotato-runner.exe <absolute Runner config JSON> workspace-inventory <attempt UUID>');
     console.log('  join reads the invitation from stdin. run handles one assignment. watch polls in the foreground.');

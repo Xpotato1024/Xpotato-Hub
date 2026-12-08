@@ -1,6 +1,6 @@
 import { win32 } from 'node:path';
 import { ownerBindingFilename } from './provider-owner-binding.mjs';
-import { providerLaunchFilename } from './provider-grant-directory-reader.mjs';
+import { providerLaunchFilename, providerRunnerFilename } from './provider-grant-directory-reader.mjs';
 
 const grantFilename = 'provider-setup-grants.json';
 const sidPattern = /^S-1-(?:0|[1-9][0-9]{0,14})(?:-(?:0|[1-9][0-9]{0,9})){1,15}$/u;
@@ -39,26 +39,27 @@ function validBits(value, allowed) {
   return Number.isInteger(value) && value >= 0 && value <= allowed && (value & ~allowed) === 0;
 }
 
-function safeAce(ace, trusted, { directory, daclProtected }) {
+function safeAce(ace, trusted, { directory, daclProtected, managed }) {
   if (!exactFields(ace, ['type', 'sid', 'mask', 'flags']) ||
       (ace.type !== 'allow' && ace.type !== 'deny') || !validSid(ace.sid) ||
       !validBits(ace.mask, fileAccess) || ace.mask === 0 || !validBits(ace.flags, inheritanceFlags) ||
       ((ace.flags & 0x0c) !== 0 && (ace.flags & 0x03) === 0) ||
-      (daclProtected && (ace.flags & inherited) !== 0) || (!directory && ace.flags !== 0)) return false;
+      (daclProtected && (ace.flags & inherited) !== 0) ||
+      (!directory && ace.flags !== 0 && !(managed && ace.flags === inherited))) return false;
 
   // Do not use deny ACEs or inheritance flags to discount an unsafe allow.
   return ace.type === 'deny' || trusted.has(ace.sid) || (ace.mask & ~readAndTraverse) === 0;
 }
 
-function safeEntry(entry, path, kind, trusted, expectedOwnerSid) {
+function safeEntry(entry, path, kind, trusted, expectedOwnerSid, managed) {
   const protectedEntry = expectedOwnerSid !== undefined;
   if (!exactFields(entry, ['path', 'kind', 'reparsePoint', 'ownerSid', 'daclProtected', 'daclCanonical', 'aces']) ||
       entry.path !== path || entry.kind !== kind || entry.reparsePoint !== false ||
       !trusted.has(entry.ownerSid) || (protectedEntry && entry.ownerSid !== expectedOwnerSid) ||
-      typeof entry.daclProtected !== 'boolean' || (protectedEntry && !entry.daclProtected) ||
+      typeof entry.daclProtected !== 'boolean' || (protectedEntry && !managed && !entry.daclProtected) ||
       entry.daclCanonical !== true || !Array.isArray(entry.aces) || entry.aces.length === 0) return false;
 
-  const inheritance = { directory: kind === 'directory', daclProtected: entry.daclProtected };
+  const inheritance = { directory: kind === 'directory', daclProtected: entry.daclProtected, managed };
   for (const ace of entry.aces) {
     if (!safeAce(ace, trusted, inheritance)) return false;
   }
@@ -83,7 +84,17 @@ export function verifyProviderLaunchPolicy(policy, snapshot) {
   return verifyDirectoryPolicy(policy, snapshot, providerLaunchFilename);
 }
 
-function verifyDirectoryPolicy(policy, snapshot, filename) {
+export function verifyProviderRunnerReferencesPolicy(policy, snapshot) {
+  return verifyDirectoryPolicy(policy, snapshot, providerRunnerFilename);
+}
+
+export function verifyProviderArtifactPolicy(policy, snapshot, filename, { privateFile = false, managed = false } = {}) {
+  if (!verifyDirectoryPolicy(policy, snapshot, filename, managed)) return false;
+  const trusted = new Set([policy.expectedOwnerSid, ...policy.trustedSids]);
+  return !privateFile || snapshot.entries.at(-1).aces.every(ace => ace.type === 'deny' || trusted.has(ace.sid));
+}
+
+function verifyDirectoryPolicy(policy, snapshot, filename, managed = false) {
   if (!exactFields(policy, ['protectedDirectory', 'expectedOwnerSid', 'trustedSids']) ||
       !exactFields(snapshot, ['fixedLocalVolume', 'entries']) || snapshot.fixedLocalVolume !== true ||
       !Array.isArray(snapshot.entries)) return false;
@@ -106,7 +117,7 @@ function verifyDirectoryPolicy(policy, snapshot, filename) {
   for (const [index, path] of paths.reverse().entries()) {
     const isFile = index === paths.length - 1;
     const owner = index >= paths.length - 2 ? expectedOwnerSid : undefined;
-    if (!safeEntry(snapshot.entries[index], path, isFile ? 'file' : 'directory', trusted, owner)) return false;
+    if (!safeEntry(snapshot.entries[index], path, isFile ? 'file' : 'directory', trusted, owner, managed)) return false;
   }
   return true;
 }

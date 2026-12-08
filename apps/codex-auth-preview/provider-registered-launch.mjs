@@ -8,9 +8,8 @@ import { createProviderSetupGrantLookup } from '../local-runner/provider-setup-g
 import { createWindowsExecutionReader } from '../local-runner/provider-windows-execution.mjs';
 import { assembleWindowsProviderRegistration } from '../local-runner/provider-windows-registration.mjs';
 import { httpsEndpoint, runnerRequest } from '../local-runner/transport.mjs';
-import { localPath } from '../local-runner/workspace-paths.mjs';
+import { inspect, localPath, version } from '../local-runner/workspace-paths.mjs';
 import { createProviderSetupCoordinator } from './provider-setup-coordinator.mjs';
-import { authPreview } from './server.mjs';
 
 const host = '127.0.0.1';
 const unavailable = () => new Error('Registered provider preview unavailable');
@@ -39,6 +38,7 @@ async function createRegisteredProviderSource({
   codexHome, userProfile, appData, localAppData,
   verifyLaunchBoundary, verifyOwnerDirectory,
   readApprovedExecutable, verifyExistingExecutable, verifySigner,
+  queueId, lookupProtectedGrant, readObservationAuthority, verifyProbeExecutable,
 } = {}, {
   clock = Date.now, windowsOptions, ownerBindingWindowsOptions, spawnImpl, inspectPath, runnerAgent = false,
   registrationReader,
@@ -48,6 +48,7 @@ async function createRegisteredProviderSource({
   const lifetime = new AbortController();
   const activeProbes = new Set();
   let probeCleanupError;
+  let probeBoundaryFailed = false;
   let stopping;
 
   function stop() {
@@ -64,7 +65,9 @@ async function createRegisteredProviderSource({
   try {
     if (enabled !== true || process.platform !== 'win32' || process.arch !== 'x64' ||
         typeof grantOwnerId !== 'string' || !safeId.test(grantOwnerId) ||
-        ![verifyLaunchBoundary, verifyOwnerDirectory, readApprovedExecutable, verifyExistingExecutable]
+        ![observationOnly && readObservationAuthority ? readObservationAuthority : verifyLaunchBoundary,
+          readApprovedExecutable, verifyExistingExecutable,
+          observationOnly && lookupProtectedGrant ? lookupProtectedGrant : verifyOwnerDirectory]
           .every(fn => typeof fn === 'function')) throw unavailable();
 
     const identity = Object.freeze({ ...expectedIdentity });
@@ -85,27 +88,29 @@ async function createRegisteredProviderSource({
       identity, execution, owner, grantOwnerId, origin, host, port, runnerUrl: tls.url,
       applicationRoot: canonical(applicationRoot), expectedOwnerSid,
       dbPath: canonical(dbPath), protectedDirectory: canonical(protectedDirectory),
-      codexHome: canonical(codexHome), env,
+      codexHome: observationOnly ? undefined : canonical(codexHome), env,
     });
     function trusted() {
       try {
-        return verifyLaunchBoundary(boundary) === true;
+        return !probeBoundaryFailed && (observationOnly && readObservationAuthority
+          ? true : verifyLaunchBoundary(boundary) === true);
       } catch {
         return false;
       }
     }
     const grantPath = join(boundary.protectedDirectory, 'provider-setup-grants.json');
     const verifyGrants = directory => verifyOwnerDirectory(directory, grantPath, grantOwnerId) === true;
-    if (!trusted() || !verifyGrants(boundary.protectedDirectory)) throw unavailable();
+    const protectedLookup = observationOnly && lookupProtectedGrant;
+    if (!trusted() || (!protectedLookup && !verifyGrants(boundary.protectedDirectory))) throw unavailable();
 
     const registration = await assembleWindowsProviderRegistration({
       applicationRoot: boundary.applicationRoot, expectedOwnerSid, enrolledTarget: identity,
-      dbPath: boundary.dbPath, certificate: tls.cert,
+      dbPath: boundary.dbPath, certificate: tls.cert, queueId,
     }, { windowsOptions: ownerBindingWindowsOptions, registrationReader, clock });
     const readExecution = createWindowsExecutionReader({
       windowsDirectory: env.SystemRoot, expectedExecution: execution,
     }, windowsOptions);
-    const lookup = grantLookup({
+    const lookup = protectedLookup || grantLookup({
       protectedDirectory: boundary.protectedDirectory, verifyOwnerDirectory: verifyGrants,
     }, { clock });
     if (!registration || !lookup) throw unavailable();
@@ -113,6 +118,7 @@ async function createRegisteredProviderSource({
     const requestRunner = (action, body) => runnerRequest(tls, action, body, runnerAgent, lifetime.signal);
     let startupStatus;
     if (observationOnly) {
+      if (readObservationAuthority && !await readObservationAuthority()) throw unavailable();
       const { registered } = await requestRunner('provider-registration-status', {});
       if (registered !== true) throw unavailable();
       startupStatus = registration.readRegistrationStatus({
@@ -131,14 +137,35 @@ async function createRegisteredProviderSource({
     }, { clock });
     if (observationOnly && !context.readRegisteredIdentity()) throw unavailable();
     coordinator = createProviderSetupCoordinator({
-      ...context, readRegisteredTarget: registration.readRegisteredTarget,
+      ...context,
+      async readRegisteredTarget() {
+        if (observationOnly && readObservationAuthority && !await readObservationAuthority()) return null;
+        return registration.readRegisteredTarget();
+      },
       readApprovedExecutable, verifyExistingExecutable, verifySigner,
       async probeAccount(request) {
         const signal = AbortSignal.any([request.signal, lifetime.signal]);
+        if (observationOnly && verifyProbeExecutable) {
+          try {
+            const inspectFile = inspectPath ?? inspect;
+            const stamp = version(inspectFile(request.executablePath, 'isFile'));
+            if (!await verifyProbeExecutable(request.executablePath) ||
+                (readObservationAuthority && !await readObservationAuthority()) || signal.aborted) throw unavailable();
+            const release = PROVIDER_RELEASE_CATALOG.find(item => item.provider === request.provider);
+            const scope = { ...identity, provider: release.provider, version: release.version, digest: release.digest };
+            if (!context.evaluateGrant({ ...scope, operation: 'provider-setup' }) ||
+                !context.evaluateGrant({ ...scope, operation: 'provider-account-consent' }) ||
+                stamp !== version(inspectFile(request.executablePath, 'isFile'))) throw unavailable();
+          } catch {
+            probeBoundaryFailed = true;
+            throw unavailable();
+          }
+        }
         const probe = probeNativeAccount({ ...request, signal }, { codexHome: boundary.codexHome, env, spawnImpl })
           .catch(error => {
             if (!(error instanceof NativeProbeCleanupError)) throw error;
             probeCleanupError = error;
+            if (observationOnly) probeBoundaryFailed = true;
             return 'unknown';
           });
         activeProbes.add(probe);
@@ -202,6 +229,7 @@ export async function startRegisteredProviderPreview(config = {}, dependencies) 
   let stopping;
   const stop = () => stopping ??= Promise.all([stopSource(), preview?.stop()]).then(() => undefined);
   try {
+    const { authPreview } = await import('./server.mjs');
     preview = authPreview({
       origin, owner, key, target: coordinator.runnerId, providerSetup: coordinator, setupReadOnly: true,
       spawnChild() { throw unavailable(); },

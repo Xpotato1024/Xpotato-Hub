@@ -79,13 +79,29 @@ export function parseProviderLaunchRecord(bytes, expected) {
   }
 }
 
-export async function readProviderLaunchRecord({ applicationRoot, expectedOwnerSid, binding, fingerprint, queuePath },
-  windowsOptions) {
+async function readLaunchBytes({ applicationRoot, expectedOwnerSid }, windowsOptions) {
   const protectedDirectory = win32.join(applicationRoot, 'provider-authority');
   const result = await readProtectedProviderLaunchSnapshot(protectedDirectory, expectedOwnerSid, windowsOptions);
   if (!result || !verifyProviderLaunchPolicy({
     protectedDirectory, expectedOwnerSid, trustedSids: ['S-1-5-18', 'S-1-5-32-544'],
   }, result.snapshot)) return null;
 
-  return parseProviderLaunchRecord(result.bytes, { expectedOwnerSid, binding, fingerprint, queuePath });
+  return result.bytes;
+}
+
+export async function readProviderLaunchRecord(expected, windowsOptions) {
+  return parseProviderLaunchRecord(await readLaunchBytes(expected, windowsOptions), expected);
+}
+
+// Runner obtains the queue path from this protected record. The caller must
+// prove the live queue identity, enrollment, and certificate independently.
+export async function readRunnerProviderLaunchRecord(selector, fingerprint, windowsOptions) {
+  const bytes = await readLaunchBytes(selector, windowsOptions);
+  if (!bytes) return null;
+  try {
+    const { queuePath } = JSON.parse(bytes.toString('utf8'));
+    return parseProviderLaunchRecord(bytes, { ...selector, queuePath, fingerprint });
+  } catch {
+    return null;
+  }
 }

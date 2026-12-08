@@ -110,3 +110,7 @@ node apps/local-runner/hub.mjs <absolute-queue.sqlite> bind-windows-provider-tar
 ホスト済みイメージの既知フォルダーからドライブ直下までが製品の ACL 検査を通らない場合、公式配置の試験は失敗として記録する。既存の親階層の ACL は変更しない。その場合、同じ CI ステップで `-OutsideKnownFolderOnly` を付ければ公式配置外での拒否だけを再現できる。公式配置での登録の受入には、製品の所有者・ACL 条件を満たす固定ローカルボリュームの使い捨て Windows 環境が必要となる。
 
 この受入で確認する範囲は Runner の登録照会と失効。Codex・Claude・Antigravity の実 CLI 導入・認証とモバイルからのログインは別の受入項目として扱う。通常オンボーディングには、配備元による実行 SID、データルート、Runner 実体・構成・CA の固定と、操作別の承認、導入・公式ログイン状態の観測を通常起動に接続する作業が残る。[登録と実行環境の契約](../../apps/local-runner/provider-registered-context.mjs)
+
+### 配布 Runner の明示的な再照会
+
+Windows x64 の Runner SEA は `provider-observe google-antigravity` と `provider-observe anthropic` を受け付ける。Windows 由来の所有者 SID とプロファイル、保護済みの選択・起動レコード、`provider-runner.json` の固定ループバック mTLS オリジンと TLS 参照から実行対象を決める。同一のキュー ID と現行の登録、プロバイダー版とダイジェストに対応する導入・認証照会の承認を照合する。保護ファイルの ACL と内容は同じハンドルから採取し、カタログで固定した実行ファイルの実体・格納場所・ダイジェストを検証する。既存の `observeRegisteredProvider` と Hub の観測チケットを使い、受領した状態を通常の管理画面に反映する。配備と試験の入口は [Runner の再照会手順](../../scripts/distribution/runner/README.md#登録済みプロバイダーの状態を再照会する) を参照。

@@ -6,7 +6,7 @@ import { createProviderRegistrationReader } from './provider-registration-reader
 // file only selects that target. The returned reader supplies no grants.
 // The second argument is for synthetic reader fixtures.
 export async function assembleWindowsProviderRegistration({
-  applicationRoot, expectedOwnerSid, enrolledTarget, dbPath, certificate,
+  applicationRoot, expectedOwnerSid, enrolledTarget, dbPath, certificate, queueId,
 } = {}, { windowsOptions, registrationReader = createProviderRegistrationReader, clock = Date.now } = {}) {
   if (!enrolledTarget) return null;
   const { runnerId, endpointId, profileId, certificateFingerprint } = enrolledTarget;
@@ -15,7 +15,9 @@ export async function assembleWindowsProviderRegistration({
   if (!await readWindowsProviderOwnerBinding(bindingOptions, windowsOptions)) return null;
 
   const key = Object.freeze({ runner: runnerId, fingerprint: certificateFingerprint });
-  const readRegistrationStatus = registrationReader({ dbPath, ...key, certificate }, { clock });
+  const readRegistrationStatus = registrationReader({ dbPath, ...key, certificate,
+    ...(queueId === undefined ? {} : { queueId, endpointId, profileId }),
+  }, { clock });
   if (!readRegistrationStatus) return null;
 
   function readActiveTarget() {

@@ -34,10 +34,10 @@ const windowsProbe = Buffer.from([
   '} catch { exit 1 }',
 ].join('\n'), 'utf16le').toString('base64');
 
-function checkWindowsAttributes(path) {
+function checkWindowsAttributes(path, windowsDirectory) {
   if (!WINDOWS) return;
   try {
-    const systemRoot = localPath(process.env.SystemRoot);
+    const systemRoot = localPath(windowsDirectory ?? process.env.SystemRoot);
     execFileSync(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', windowsProbe], {
         env: { SystemRoot: systemRoot, HUB_RUNNER_INVENTORY_PATH: path },
@@ -48,8 +48,8 @@ function checkWindowsAttributes(path) {
   }
 }
 
-export function inspect(path, type, { optional = false } = {}) {
-  checkWindowsAttributes(path);
+export function inspect(path, type, { optional = false, windowsDirectory } = {}) {
+  checkWindowsAttributes(path, windowsDirectory);
   const ancestors = [];
   for (let parent = dirname(path); parent !== path; parent = dirname(parent)) {
     ancestors.unshift(parent);
