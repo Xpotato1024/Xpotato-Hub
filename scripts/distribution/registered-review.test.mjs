@@ -14,7 +14,7 @@ import test from 'node:test';
 import { initReviewIntake } from '../../apps/local-hub/review-intake.mjs';
 import { CORRECTION_PROFILE } from '../../apps/local-runner/git-contract.mjs';
 import { sumBrief } from '../../apps/local-runner/protocol.mjs';
-import { verifyProviderOwnerBindingPolicy } from '../../apps/local-runner/provider-grant-directory-policy.mjs';
+import { inspectProviderOwnerBindingPolicyFixture } from '../../apps/local-runner/provider-grant-directory-policy.mjs';
 import { probeProviderOwnerBindingFixture, readWindowsInstallProfile } from '../../apps/local-runner/provider-grant-directory-reader.mjs';
 import { parseProviderOwnerBinding } from '../../apps/local-runner/provider-owner-binding.mjs';
 import { openHub } from '../../apps/local-runner/storage.mjs';
@@ -410,8 +410,11 @@ async function diagnoseInstalledSelector(executable, dataPath) {
       dataPath !== join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json')) return 'installed-path-mismatch';
   const { result, stage } = await probeProviderOwnerBindingFixture(applicationRoot, ownerSid);
   if (!result) return `native-snapshot-unavailable (${stage})`;
-  if (!verifyProviderOwnerBindingPolicy({ protectedDirectory: applicationRoot, expectedOwnerSid: ownerSid,
-    trustedSids: ['S-1-5-18', 'S-1-5-32-544'] }, result.snapshot)) return 'owner-acl-policy-rejected';
+  const policy = { protectedDirectory: applicationRoot, expectedOwnerSid: ownerSid,
+    trustedSids: ['S-1-5-18', 'S-1-5-32-544'] };
+  const { verified, rejectedEntry } = inspectProviderOwnerBindingPolicyFixture(policy, result.snapshot);
+  if (!verified) return rejectedEntry ? `owner-acl-policy-rejected (${rejectedEntry})`
+    : 'owner-acl-policy-rejected';
   const binding = parseProviderOwnerBinding(result.bytes);
   return binding?.runnerId === runner && binding.endpointId === 'fixture-device' && binding.profileId === 'fixture-profile'
     ? 'source-selector-validated' : 'fixture-selector-mismatch';

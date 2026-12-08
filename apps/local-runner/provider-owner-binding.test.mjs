@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { maxOwnerBindingBytes, parseProviderOwnerBinding as parse } from './provider-owner-binding.mjs';
 import { readWindowsProviderOwnerBinding as read } from './provider-owner-binding-windows.mjs';
+import { inspectProviderOwnerBindingPolicyFixture } from './provider-grant-directory-policy.mjs';
 import { assembleWindowsProviderRegistration as assemble } from './provider-windows-registration.mjs';
 
 const target = { runnerId: 'runner-fixture', endpointId: 'endpoint:fixture', profileId: 'profile-fixture' };
@@ -59,6 +60,27 @@ function fixture(payload = body) {
     };
   }) };
 }
+
+test('owner binding policy inspection reports only verification and the rejected entry role', () => {
+  const policy = {
+    protectedDirectory: applicationRoot,
+    expectedOwnerSid,
+    trustedSids: ['S-1-5-18', 'S-1-5-32-544'],
+  };
+  const { fixedLocalVolume, entries } = fixture();
+  delete entries.at(-1).payload;
+  const snapshot = { fixedLocalVolume, entries };
+  assert.deepEqual(inspectProviderOwnerBindingPolicyFixture(policy, snapshot),
+    { verified: true, rejectedEntry: undefined });
+
+  entries[0].aces.push({ type: 'allow', sid: 'S-1-1-0', mask: 2, flags: 0 });
+  assert.deepEqual(inspectProviderOwnerBindingPolicyFixture(policy, snapshot),
+    { verified: false, rejectedEntry: 'volume-root' });
+  entries[0].aces.pop();
+  entries.at(-1).reparsePoint = true;
+  assert.deepEqual(inspectProviderOwnerBindingPolicyFixture(policy, snapshot),
+    { verified: false, rejectedEntry: 'selector' });
+});
 
 function observed(result) {
   return { run: async () => Buffer.from(JSON.stringify(result)) };

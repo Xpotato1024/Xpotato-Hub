@@ -80,6 +80,17 @@ export function verifyProviderOwnerBindingPolicy(policy, snapshot) {
   return verifyDirectoryPolicy(policy, snapshot, ownerBindingFilename);
 }
 
+export function inspectProviderOwnerBindingPolicyFixture(policy, snapshot) {
+  let rejectedEntry;
+  const verified = verifyDirectoryPolicy(policy, snapshot, ownerBindingFilename, false, (index, count) => {
+    if (index === 0) rejectedEntry = 'volume-root';
+    else if (index === count - 2) rejectedEntry = 'app directory';
+    else if (index === count - 1) rejectedEntry = 'selector';
+    else rejectedEntry = `profile-ancestor-${index}`;
+  });
+  return { verified, rejectedEntry };
+}
+
 export function verifyProviderLaunchPolicy(policy, snapshot) {
   return verifyDirectoryPolicy(policy, snapshot, providerLaunchFilename);
 }
@@ -94,7 +105,7 @@ export function verifyProviderArtifactPolicy(policy, snapshot, filename, { priva
   return !privateFile || snapshot.entries.at(-1).aces.every(ace => ace.type === 'deny' || trusted.has(ace.sid));
 }
 
-function verifyDirectoryPolicy(policy, snapshot, filename, managed = false) {
+function verifyDirectoryPolicy(policy, snapshot, filename, managed = false, onRejectedEntry) {
   if (!exactFields(policy, ['protectedDirectory', 'expectedOwnerSid', 'trustedSids']) ||
       !exactFields(snapshot, ['fixedLocalVolume', 'entries']) || snapshot.fixedLocalVolume !== true ||
       !Array.isArray(snapshot.entries)) return false;
@@ -117,7 +128,10 @@ function verifyDirectoryPolicy(policy, snapshot, filename, managed = false) {
   for (const [index, path] of paths.reverse().entries()) {
     const isFile = index === paths.length - 1;
     const owner = index >= paths.length - 2 ? expectedOwnerSid : undefined;
-    if (!safeEntry(snapshot.entries[index], path, isFile ? 'file' : 'directory', trusted, owner, managed)) return false;
+    if (!safeEntry(snapshot.entries[index], path, isFile ? 'file' : 'directory', trusted, owner, managed)) {
+      onRejectedEntry?.(index, paths.length);
+      return false;
+    }
   }
   return true;
 }
