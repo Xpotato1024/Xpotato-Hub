@@ -12,6 +12,13 @@
 #define WIDE_TOKEN(value) WIDE_TOKEN_IMPL(value)
 #define WIDE_TOKEN_IMPL(value) L## #value
 
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+#ifndef XPOTATO_MSIX_HUB
+#error The file-object diagnostic is for the hosted Hub fixture only.
+#endif
+std::wstring readFixtureFileObject(const wchar_t* path);
+#endif
+
 namespace {
 constexpr wchar_t packageFamily[] = L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID);
 static_assert(ARRAYSIZE(packageFamily) == ARRAYSIZE(L"Xpotato.HubRunner.Runtime_") + 13);
@@ -92,6 +99,10 @@ std::wstring quote(const std::wstring& path) {
 
 std::wstring smokeArguments(int argc, wchar_t** argv, const std::wstring& root) {
 #ifdef XPOTATO_MSIX_HUB
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+    if (argc != 4) return {};
+    --argc; // The last argument is comparison data for the CI-only native diagnostic.
+#endif
     if (argc == 3 && std::wstring_view(argv[1]) == L"--data" && externalJson(argv[2], root)) {
         return L" --data " + quote(argv[2]) + L" --port 0";
     }
@@ -183,6 +194,13 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring node = root + L"\\bin\\node.exe";
     const std::wstring entry = root + L"\\" + entryPath;
     if (!isCanonical(node) || !isCanonical(entry)) return 13;
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+    const std::wstring summary = readFixtureFileObject(argv[2]);
+    if (summary.empty() || summary != argv[3]) {
+        std::fputs("HubBoot: CI fixture file identity or protection check failed.\n", stderr);
+        return 17;
+    }
+#endif
     std::wstring environment = childEnvironment();
     if (environment.empty()) return 14;
     std::wstring command = quote(node) + L" --no-global-search-paths -- " + quote(entry) + args;

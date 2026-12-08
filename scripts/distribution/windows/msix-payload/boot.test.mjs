@@ -70,3 +70,10 @@ test('mutable fixture inputs have fixed positions and Runner allows only read-on
   assert.match(argumentsSource, /return L" " \+ quote\(argv\[1\]\) \+ L" fingerprint"/u);
   assert.match(source, /if \(args\.empty\(\)\) \{[\s\S]*?return 12;\n    \}/u);
 });
+
+test('the file-object comparison argument is confined to the CI Hub launcher', () => {
+  const smoke = between('std::wstring smokeArguments(', 'std::wstring childEnvironment()');
+  assert.match(smoke, /#ifdef XPOTATO_MSIX_HUB\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    if \(argc != 4\) return \{\};\n    --argc;[^\n]*\n#endif/u);
+  const main = source.slice(source.indexOf('int wmain('));
+  assert.match(main, /return 13;\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const std::wstring summary = readFixtureFileObject\(argv\[2\]\);\n    if \(summary\.empty\(\) \|\| summary != argv\[3\]\) \{[\s\S]*?return 17;\n    \}\n#endif/u);
+});

@@ -18,7 +18,7 @@ $revision = $env:GITHUB_SHA
 if ((git -C $repo --no-replace-objects rev-parse HEAD) -cne $revision) {
     throw 'The checkout HEAD does not match GITHUB_SHA.'
 }
-foreach ($name in 'build.mjs', 'boot.cpp', 'AppxManifest.xml', 'activate-ci.cpp', 'install-ci.ps1') {
+foreach ($name in 'build.mjs', 'boot.cpp', 'AppxManifest.xml', 'activate-ci.cpp', 'file-object-ci.cpp', 'install-ci.ps1') {
     $path = "$sourcePath/$name"
     $committed = git -C $repo --no-replace-objects rev-parse "${revision}:$path"
     $onDisk = git -C $repo hash-object --no-filters -- $path
@@ -206,13 +206,19 @@ try {
     $cl = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
     $makeAppx = Join-Path $env:WindowsSdkVerBinPath 'x64/MakeAppx.exe'
     $cpp = Join-Path $source 'boot.cpp'
+    $fileObject = Join-Path $source 'file-object-ci.cpp'
+    $runtimeCompilerFlags = @('/nologo', '/std:c++17', '/W4', '/WX', '/O2', '/MT', '/EHsc')
+    $packagedFileObject = Join-Path $root 'FileObjectPackaged.obj'
+    & $cl @runtimeCompilerFlags /c /DXPOTATO_MSIX_FILE_OBJECT_CI "/Fo$packagedFileObject" $fileObject
     foreach ($app in 'Hub', 'Runner') {
         $name = "${app}Boot"
         $exe = Join-Path $layout "$name.exe"
-        $flags = @('/nologo', '/std:c++17', '/W4', '/WX', '/O2', '/MT', '/EHsc',
-            "/DXPOTATO_MSIX_PUBLISHER_ID=$publisherId", "/Fo$root\$name.obj", "/Fe$exe")
-        if ($app -ceq 'Hub') { $flags += '/DXPOTATO_MSIX_HUB' }
-        & $cl @flags $cpp
+        $flags = $runtimeCompilerFlags + @("/DXPOTATO_MSIX_PUBLISHER_ID=$publisherId", "/Fo$root\$name.obj", "/Fe$exe")
+        if ($app -ceq 'Hub') {
+            & $cl @flags /DXPOTATO_MSIX_HUB /DXPOTATO_MSIX_FILE_OBJECT_CI $cpp $packagedFileObject advapi32.lib
+        } else {
+            & $cl @flags $cpp
+        }
         $binary = [IO.File]::ReadAllBytes($exe)
         $binaryText = [Text.Encoding]::Latin1.GetString($binary)
         $wideFamily = [Text.Encoding]::Latin1.GetString([Text.Encoding]::Unicode.GetBytes($family))
@@ -257,6 +263,7 @@ try {
     $activator = Join-Path $root 'ActivateRuntime.exe'
     & $cl /nologo /W4 /WX /O2 /MT /EHsc "/Fo$root\ActivateRuntime.obj" "/Fe$activator" `
         (Join-Path $source 'activate-ci.cpp') ole32.lib uuid.lib advapi32.lib
+    & $cl @runtimeCompilerFlags "/Fo$root\FileObject.obj" "/Fe$root\FileObject.exe" $fileObject advapi32.lib
     $signTool = Join-Path $env:WindowsSdkVerBinPath 'x64/SignTool.exe'
     # Use the native Appx and PKI modules in Windows PowerShell.
     & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoLogo -NoProfile -NonInteractive `

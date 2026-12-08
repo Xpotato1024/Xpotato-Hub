@@ -121,6 +121,15 @@ function Stop-InstalledProcesses {
     }
 }
 
+function Get-UnpackagedFileObject($data) {
+    $summary = & (Join-Path $root.FullName 'FileObject.exe') $data
+    if ($LASTEXITCODE -ne 0 -or $summary -isnot [string] -or
+        $summary -cnotmatch '^[0-9a-f]{16}:[0-9a-f]{32}:O:[A-Za-z0-9:;()\-]+$') {
+        throw 'Unpackaged fixture read did not produce a valid file identity and protection summary.'
+    }
+    return $summary
+}
+
 function Invoke-HubSmoke {
     $data = Join-Path $root.FullName 'fixture tasks.json'
     $receipt = Join-Path $root.FullName 'hub-activation.pid'
@@ -137,6 +146,7 @@ function Invoke-HubSmoke {
         })
     }
     [IO.File]::WriteAllText($data, ($fixture | ConvertTo-Json -Depth 5))
+    $before = Get-UnpackagedFileObject $data
     $eventName = "Local\XpotatoMsixRuntime-$id"
     $event = [Threading.EventWaitHandle]::new($false, 'ManualReset', $eventName)
     $helper = $null
@@ -149,7 +159,8 @@ function Invoke-HubSmoke {
         $http = [Net.Http.HttpClient]::new($handler)
         $http.Timeout = [TimeSpan]::FromSeconds(2)
         try {
-            $helper = Start-Activation Hub ('--data "' + $data + '"') $eventName $receipt
+            # CI HubBoot requires the same handle summary before and after its native read, then starts Node.
+            $helper = Start-Activation Hub ('--data "' + $data + '" ' + $before) $eventName $receipt
             $clock = [Diagnostics.Stopwatch]::StartNew()
             $origin = $null
             do {
@@ -228,6 +239,10 @@ function Invoke-HubSmoke {
             $event.Dispose()
         }
     }
+    $after = Get-UnpackagedFileObject $data
+    if ($after -cne $before) { throw 'Fixture identity or protection changed after the installed Hub read.' }
+    $volume, $fileId, $protection = $after -csplit ':', 3
+    Write-Host "MSIX_RUNTIME_FILE_OBJECT=PASS caller=HOSTED_ELEVATED revision=$env:GITHUB_SHA volume=$volume file_id=$fileId owner_dacl=$protection"
 }
 
 function Invoke-RunnerSmoke($arguments) {

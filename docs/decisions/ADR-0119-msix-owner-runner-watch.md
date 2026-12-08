@@ -27,4 +27,10 @@ Hub と Runner は、承認済みの同じパッケージファミリー・Windo
 
 `LocalApplicationData` の文字列一致から共有を推定しない。標準ユーザーの承認済み隔離試験で、非パッケージの配備元・Hub・Runner が参照する対象について、ハンドルから解決したパス、ボリュームとファイル ID、所有者、DACL を照合する。台帳や SQLite のジャーナル、Runner 状態を含め、作成・再オープン後も意図した外部の実体に到達することを確認する。リダイレクト、別実体、既存 ACL 条件の不適合、固定の配備設定を解決できない場合は実経路を有効にしない。[Windows のファイルシステム動作](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)
 
-今回検証するのは、4,096 バイト以下の UTF-8 の既存 v1 レコードの完全なフィールド集合、独立に得た照合値との一致、重複・追加項目の拒否まで。`queueId` と `grantOwnerId` の実効性は稼働中のキュー・承認原本で判定する。合成テストはファイルシステム、起動、資格情報、公式プロバイダーを使用しない。[純粋データテスト](../../test/provider-launch-record-data.test.mjs)
+既存 v1 レコードの単体検証では、4,096 バイト以下の UTF-8 の完全なフィールド集合、独立に得た照合値との一致、重複・追加項目の拒否を確認する。`queueId` と `grantOwnerId` の実効性は稼働中のキュー・承認原本で判定する。[純粋データテスト](../../test/provider-launch-record-data.test.mjs)
+
+## ホスト CI での合成ファイル検証
+
+GitHub ホストの Windows CI では、既存の署名済み Hub スモークが使う外部の合成タスク JSON 1 件を対象にする。非パッケージの診断と、パッケージ ID・配置を照合した CI 専用 HubBoot が、それぞれ同じハンドルで読取りの前後に正規パス、ボリュームシリアルと 128 ビットのファイル ID、所有者と DACL の SDDL を確認する。HubBoot は非パッケージ側の結果と一致してから Node を起動する。既存の HTTP 照合と停止を終えた後、非パッケージ側が開き直して同じ結果を得た場合に `MSIX_RUNTIME_FILE_OBJECT=PASS caller=HOSTED_ELEVATED` を記録する。[診断](../../scripts/distribution/windows/msix-payload/file-object-ci.cpp) · [インストール検証](../../scripts/distribution/windows/msix-payload/install-ci.ps1)
+
+この結果の適用範囲は、昇格済みのホスト CI 呼び出し元と、CI の一時ルートにある合成 JSON に限る。標準ユーザーによる対話起動での外部ファイル共有は未検証であり、通常版の配置先、Runner、SQLite ジャーナルの作成・再オープンも引き続き受入条件に残る。
