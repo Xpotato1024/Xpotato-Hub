@@ -50,30 +50,78 @@ function Protect-Fixture([string]$Path, [switch]$Directory) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Write-FixtureAncestorAclSummary([string]$Path) {
-    # Read-only evidence for the hosted image. The stock collector remains
-    # the authority for native path, handle and security descriptor checks.
-    $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')
-    $writeAccess = 0x001f01ff -band (-bnot 0x001200a9)
-    $unreadable = $unsupportedMask = $untrustedOwner = $untrustedWrite = 0
-    for ($entry = $Path; $entry; $entry = [IO.Path]::GetDirectoryName($entry)) {
-        try {
-            $acl = Get-Acl -LiteralPath $entry
-            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-            if ($null -eq $raw.Owner -or $null -eq $raw.DiscretionaryAcl) { $unreadable++; continue }
-            if ($raw.Owner.Value -cnotin $trusted) { $untrustedOwner++ }
-            $access = @($raw.DiscretionaryAcl | Where-Object { $_ -is [Security.AccessControl.CommonAce] })
-            if ($access | Where-Object { ($_.AccessMask -band (-bnot 0x001f01ff)) -ne 0 } | Select-Object -First 1) {
-                $unsupportedMask++
-            }
-            if ($access | Where-Object { $_.AceQualifier -eq 'AccessAllowed' -and
-                    $_.SecurityIdentifier.Value -cnotin $trusted -and
-                    ($_.AccessMask -band $writeAccess) -ne 0 } | Select-Object -First 1) {
-                $untrustedWrite++
-            }
-        } catch { $unreadable++ }
+function Get-FixtureTrusteeRole([string]$Value, [string]$OwnerSid) {
+    if ($Value -ceq $OwnerSid) { return 'fixture-owner' }
+    switch -CaseSensitive ($Value) {
+        'S-1-5-18' { 'system' }
+        'S-1-5-32-544' { 'administrators' }
+        'S-1-3-0' { 'creator-owner' }
+        'S-1-3-4' { 'owner-rights' }
+        default { 'other' }
     }
-    Write-Host "[installed] Ancestor ACL counts: unreadable=$unreadable unsupported-mask=$unsupportedMask untrusted-owner=$untrustedOwner untrusted-write=$untrustedWrite"
+}
+
+function Format-FixtureAclAce($Ace, [bool]$Directory, [string]$OwnerSid) {
+    $flags = [int]$Ace.AceFlags
+    if ($Ace -isnot [Security.AccessControl.CommonAce] -or $Ace.IsCallback -or
+        $null -eq $Ace.SecurityIdentifier -or $Ace.OpaqueLength -ne 0 -or
+        ($flags -band 0x1f) -ne $flags) { return 'type=unsupported' }
+    $type = switch ($Ace.AceType) {
+        'AccessAllowed' { 'allow' }
+        'AccessDenied' { 'deny' }
+        default { 'unsupported' }
+    }
+    $origin = if ($flags -band 0x10) { 'inherited' } else { 'explicit' }
+    $scope = if ($flags -band 0x08) { 'inherit-only' } else { 'this-object' }
+    $propagation = @(
+        if ($flags -band 0x01) { 'object' }
+        if ($flags -band 0x02) { 'container' }
+        if ($flags -band 0x04) { 'no-propagate' }
+    )
+    if (-not $propagation) { $propagation = 'none' }
+
+    $mask = $Ace.AccessMask
+    $rights = @(
+        if ($mask -band 0x001200a9) { 'read-traverse-or-synchronize' }
+        if ($mask -band 0x02) { if ($Directory) { 'add-file' } else { 'write-data' } }
+        if ($mask -band 0x04) { if ($Directory) { 'add-subdirectory' } else { 'append-data' } }
+        if ($mask -band 0x110) { 'write-attributes-or-ea' }
+        if ($mask -band 0x40) { 'delete-child' }
+        if ($mask -band 0x10000) { 'delete' }
+        if ($mask -band 0x40000) { 'write-dacl' }
+        if ($mask -band 0x80000) { 'write-owner' }
+        if ($mask -band 0x80000000) { 'generic-read' }
+        if ($mask -band 0x40000000) { 'generic-write' }
+        if ($mask -band 0x20000000) { 'generic-execute' }
+        if ($mask -band 0x10000000) { 'generic-all' }
+        if ($mask -band (-bnot 0xf01f01ff)) { 'unknown-access-bits' }
+        if ($mask -eq 0) { 'zero-mask' }
+    )
+    $trustee = Get-FixtureTrusteeRole $Ace.SecurityIdentifier.Value $OwnerSid
+    "type=$type trustee=$trustee origin=$origin scope=$scope propagation=$($propagation -join ',') rights=$($rights -join ',')"
+}
+
+function Write-FixtureAclEvidence([string]$Path, [string]$Role, [bool]$Directory, [string]$OwnerSid) {
+    # Descriptor evidence only. No token-based access check or ACL change is performed.
+    $label = "[installed ACL] role=$Role"
+    try {
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+        if ($null -eq $raw.Owner -or $null -eq $raw.DiscretionaryAcl) { throw 'Missing owner or DACL' }
+        $owner = Get-FixtureTrusteeRole $raw.Owner.Value $OwnerSid
+        $dacl = if ($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected) {
+            'protected'
+        } else { 'unprotected' }
+        Write-Host "$label owner=$owner dacl=$dacl effective-access=unverified"
+        $limit = [Math]::Min(64, $raw.DiscretionaryAcl.Count)
+        for ($index = 0; $index -lt $limit; $index++) {
+            $ace = Format-FixtureAclAce $raw.DiscretionaryAcl[$index] $Directory $OwnerSid
+            Write-Host "$label ace=$index $ace"
+        }
+        if ($raw.DiscretionaryAcl.Count -gt $limit) { Write-Host "$label ace-output=truncated" }
+    } catch {
+        Write-Host "$label descriptor=unavailable effective-access=unverified"
+    }
 }
 
 function Write-FixtureDiagnostic([string]$Phase, [string]$Stream, [string]$Output) {
@@ -229,7 +277,17 @@ try {
     try {
         Invoke-FixtureNode 'installed' $testArguments $variables
     } catch {
-        Write-FixtureAncestorAclSummary $xpotato
+        Write-FixtureAclEvidence $binding 'selector' $false $sid.Value
+        Write-FixtureAclEvidence $hub 'hub-directory' $true $sid.Value
+        Write-FixtureAclEvidence $xpotato 'application-parent' $true $sid.Value
+        $depth = 0
+        for ($entry = $localAppData; $entry; $entry = [IO.Path]::GetDirectoryName($entry)) {
+            $role = if ($depth -eq 0) { 'local-app-data' }
+                    elseif ($entry -eq [IO.Path]::GetPathRoot($entry)) { 'volume-root' }
+                    else { "profile-ancestor-$depth" }
+            Write-FixtureAclEvidence $entry $role $true $sid.Value
+            $depth++
+        }
         throw
     }
 } catch {
