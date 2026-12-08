@@ -50,10 +50,38 @@ function Protect-Fixture([string]$Path, [switch]$Directory) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Invoke-FixtureNode([string[]]$Arguments, [hashtable]$Variables = @{}) {
+function Write-FixtureDiagnostic([string]$Phase, [string]$Stream, [string]$Output) {
+    if ([string]::IsNullOrWhiteSpace($Output)) { return }
+    # Only the isolated fixture's output reaches this function. Remove even its
+    # ephemeral PEM material, invitation tokens and operator keys before truncation.
+    $safe = $Output -creplace '(?s)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\z)', '[fixture PEM omitted]'
+    $safe = $safe -creplace '(?<![A-Za-z0-9_-])(?:[A-Fa-f0-9]{64}|[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])', '[fixture value omitted]'
+    $safe = $safe -replace '::', ': :' -replace '##\[', '# #['
+    $lines = $safe.TrimEnd() -split '\r?\n'
+    $budget = 4096
+    foreach ($line in $lines) {
+        $plain = $line -replace '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', ' '
+        $message = "[$Phase $Stream] $plain"
+        if ($message.Length -ge $budget) {
+            Write-Host $message.Substring(0, $budget)
+            Write-Host "[$Phase $Stream] Output truncated."
+            return
+        }
+        Write-Host $message
+        $budget -= $message.Length + 1
+    }
+}
+
+function Invoke-FixtureNode([string]$Phase, [string[]]$Arguments, [hashtable]$Variables = @{}) {
+    Write-Host "[$Phase] Starting fixture Node process."
     $start = [Diagnostics.ProcessStartInfo]::new($node)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
     $start.WorkingDirectory = $scratch
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     $start.Environment.Clear()
@@ -64,8 +92,21 @@ function Invoke-FixtureNode([string[]]$Arguments, [hashtable]$Variables = @{}) {
     foreach ($key in $Variables.Keys) { $start.Environment[$key] = $Variables[$key] }
     $process = [Diagnostics.Process]::Start($start)
     try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.Close()
         $process.WaitForExit()
-        if ($process.ExitCode -ne 0) { throw "Provider registration command failed (exit $($process.ExitCode))." }
+        $out = $stdout.GetAwaiter().GetResult()
+        $err = $stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            Write-FixtureDiagnostic $Phase 'stderr' $err
+            Write-FixtureDiagnostic $Phase 'stdout' $out
+            if ([string]::IsNullOrWhiteSpace($out) -and [string]::IsNullOrWhiteSpace($err)) {
+                Write-Host "[$Phase] Fixture Node process produced no diagnostic output."
+            }
+            throw "[$Phase] Fixture Node process failed (exit $($process.ExitCode))."
+        }
+        Write-Host "[$Phase] Passed."
     } finally {
         $process.Dispose()
     }
@@ -103,12 +144,13 @@ if (-not $openssl) { throw 'Missing existing installer CI tool: openssl.exe (job
 
 $owned = [Collections.Generic.List[string]]::new()
 $scratch = Join-Path $BuildRoot "provider-registration-$([guid]::NewGuid().ToString('N'))"
+$fixtureFailed = $false
 try {
     New-FixtureDirectory $scratch
     $runnerExe = Join-Path $scratch 'xpotato-runner.exe'
     $owned.Add($runnerExe) # Only this build writes to the newly created scratch directory.
-    Invoke-FixtureNode @((Join-Path $PSScriptRoot '..\runner\build.mjs'), $scratch)
-    $testArguments = @('--test', '--test-name-pattern', '^Stock Windows Hub and Runner SEA diagnose live provider registration$',
+    Invoke-FixtureNode 'runner-sea-build' @((Join-Path $PSScriptRoot '..\runner\build.mjs'), $scratch)
+    $testArguments = @('--test', '--test-reporter=spec', '--test-name-pattern', '^Stock Windows Hub and Runner SEA diagnose live provider registration$',
         (Join-Path $PSScriptRoot '..\registered-review.test.mjs'))
     $variables = @{
         HUB_PROVIDER_REGISTRATION_CI = 'github-hosted'
@@ -119,13 +161,14 @@ try {
         HUB_GIT_TEST_EXE = $git
         HUB_OPENSSL_TEST_EXE = $openssl
     }
-    Invoke-FixtureNode $testArguments $variables
+    Invoke-FixtureNode 'outside-known-folder' $testArguments $variables
     Write-Host 'Stock Hub outside the known folder rejected the registration-status route.'
     if ($OutsideKnownFolderOnly) {
         Write-Host 'Installed registration was not tested in outside-known-folder-only mode.'
         return
     }
 
+    Write-Host '[installed-setup] Preparing the synthetic installed fixture.'
     $localAppData = [Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')
     if ($localAppData -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($localAppData) -cne $localAppData -or
         [IO.DriveInfo]::new([IO.Path]::GetPathRoot($localAppData)).DriveType -ne [IO.DriveType]::Fixed) {
@@ -157,7 +200,10 @@ try {
     Write-FixtureFile (Join-Path $hubData 'tasks.json') ([Text.Encoding]::UTF8.GetBytes($ledger))
     $variables.HUB_PROVIDER_SEA_CASE = 'installed'
     $variables.HUB_PROVIDER_SEA_INSTALLED_EXE = $installedHub
-    Invoke-FixtureNode $testArguments $variables
+    Invoke-FixtureNode 'installed' $testArguments $variables
+} catch {
+    $fixtureFailed = $true
+    throw
 } finally {
     $failures = @()
     for ($index = $owned.Count - 1; $index -ge 0; $index--) {
@@ -171,5 +217,9 @@ try {
             else { [IO.File]::Delete($path) }
         } catch { $failures += "$path ($($_.Exception.Message))" }
     }
-    if ($failures.Count) { throw "Fixture cleanup failed: $($failures -join ', ')" }
+    if ($failures.Count) {
+        $message = "[cleanup] Fixture cleanup failed: $($failures -join ', ')"
+        if (-not $fixtureFailed) { throw $message }
+        Write-Warning $message -WarningAction Continue
+    }
 }
