@@ -22,6 +22,7 @@ ADR は判断の背景、採用した方法、代替案や制約を残す文書�
 | [ADR-0115](ADR-0115-local-project-role-roster.md) | ローカルのプロジェクト別担当者名簿 | 提案。担当候補提示への読み取り専用入力 |
 | [ADR-0117](ADR-0117-task-intake.md) | 起票候補から成果物のレビューまでを一つのタスクで追跡 | 提案。ローカル Hub の入力・準備・実行・レビュー |
 | [ADR-0118](ADR-0118-local-assignment-advisor.md) | ローカルの担当候補提示 | 提案。読み取り専用関数と合成 CLI |
+| [ADR-0119](ADR-0119-msix-owner-runner-watch.md) | MSIX 版 Hub の所有者認可と Runner の前景待機 | 提案。起動・データ経路と既存 v1 レコードの純粋検証 |
 
 ## 採番と状態
 
