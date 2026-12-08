@@ -424,10 +424,10 @@ test('SEA Web orders registered review startup and cleans up on shutdown and sta
       if (entry === './storage/store.mjs') return { async loadData(path) { assert.equal(path, dataPath); } };
       assert.equal(entry, './registered-review-lifecycle.mjs');
       return { createInstalledHubStartup: signal => createInstalledHubStartup(signal, {
-        createListener(path, options) {
+        createListener(path, options, registration) {
           events.push('create bridge');
           assert.equal(path, dataPath);
-          if (missingListenerSettings) return createRegisteredReviewListener(path, options);
+          if (missingListenerSettings) return createRegisteredReviewListener(path, options, registration);
           assert.equal(options, reviewOptions);
           return {
             server: makeServer('bridge', 4319), port: 4319, readRegisteredProviderTarget: readTarget,
@@ -585,7 +585,7 @@ test('the existing registered review listener serves redacted provider status to
       // storage are in memory. The server checks the presented TLS identity.
       bridge = createRegisteredReviewListener(dataPath, {
         ...options, verifyCodexOwner: undefined, openRegisteredQueue() { queueOpens++; return queue; },
-      });
+      }, { port: 0, key: tlsKey, cert: tlsCert });
     } finally {
       mockRead.mock.restore();
       syncBuiltinESMExports();

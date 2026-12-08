@@ -1,6 +1,6 @@
 # Windows x64 MSIX 実ランタイムの配置
 
-Hub SEA の `hubAssets` と Runner SEA の `runnerAssets` を参照し、既存ソースの相対パスを保って一つのパッケージルートに配置します。Hub は同梱の `hub-entry.mjs` から既存の `createServer` を呼び出し、実際の `public/` と `project-overview/` を配信します。Hub の編集用 JSON はパッケージ外の既存ファイルを明示します。Runner の入口は既存の `apps/local-runner/cli.mjs` です。どちらも同梱の通常版 `bin/node.exe` で起動するため、実行時にソースを一時展開する SEA ランチャーは不要です。
+Hub SEA の `hubAssets` と Runner SEA の `runnerAssets` を参照し、既存ソースの相対パスを保って一つのパッケージルートに配置します。Hub は同梱の `hub-entry.mjs` から SEA と共通の起動処理を呼び出し、実際の `public/` と `project-overview/` を配信します。Hub はパッケージ外の既存 JSON を読み取り専用で開きます。Runner の入口は既存の `apps/local-runner/cli.mjs` です。どちらも同梱の通常版 `bin/node.exe` で起動するため、実行時にソースを一時展開する SEA ランチャーは不要です。
 
 この配置はループバックの Hub と既存 Runner CLI の検証用です。Hub の起動アダプターはインストール済みプロバイダーの選択や登録済み Runner ブリッジを初期化しません。Runner の設定、資格情報、実行履歴、プロバイダー本体は収集しません。検証用の設定とデータはパッケージ外の承認済み fixture に置きます。
 

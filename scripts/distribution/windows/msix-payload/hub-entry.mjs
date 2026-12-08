@@ -1,8 +1,7 @@
-import { once } from 'node:events';
 import { isAbsolute, parse, relative, sep } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createServer } from './apps/local-hub/server.mjs';
+import { createInstalledHubStartup } from './apps/local-hub/registered-review-lifecycle.mjs';
 import { loadData } from './apps/local-hub/storage/store.mjs';
 
 async function main(args) {
@@ -23,17 +22,27 @@ async function main(args) {
   if (!(await stat(dataPath)).isFile()) throw new Error('Expected a Hub data file');
   await loadData(dataPath);
 
-  const server = createServer(dataPath);
-  const stop = () => server.close();
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  const shutdown = new AbortController();
+  const startup = createInstalledHubStartup(shutdown.signal);
+  const stop = () => shutdown.abort();
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
   try {
-    await once(server.listen({ host: '127.0.0.1', port: Number(port) }), 'listening');
-    console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
-    await once(server, 'close');
+    const started = await startup.start({ dataPath, port: Number(port) }, {
+      registration: null,
+      webOptions: { readOnly: true },
+    });
+    if (!started) return;
+    const { server, lifetime } = started;
+    if (!shutdown.signal.aborted) console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
+    await lifetime.catch(error => { if (error.name !== 'AbortError') throw error; });
   } finally {
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    try {
+      await startup.stop();
+    } finally {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
   }
 }
 

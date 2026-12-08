@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { readFileSync, realpathSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -36,15 +40,15 @@ test('PowerShell parses the runtime installer without executing it', { skip: pro
 });
 
 function testWithVmModules(name, run) {
-  test(name, () => {
-    if (vm.SourceTextModule) return run();
+  test(name, { timeout: 15_000 }, t => {
+    if (vm.SourceTextModule) return run(t);
     assert.ok(!process.execArgv.includes('--experimental-vm-modules'), 'Flagged child must support VM modules');
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     const child = spawnSync(process.execPath, [
       '--experimental-vm-modules', '--test', '--test-isolation=none', '--test-reporter=tap',
       `--test-name-pattern=^${RegExp.escape(name)}$`, fileURLToPath(import.meta.url),
-    ], { cwd: repo, env, encoding: 'utf8' });
+    ], { cwd: repo, env, encoding: 'utf8', timeout: 12_000 });
     if (child.error) throw child.error;
     assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
     assert.match(child.stdout, /^# tests 1$/mu);
@@ -116,6 +120,108 @@ testWithVmModules('composes real Hub static files and the existing Runner CLI fr
     const original = execFileSync('git', ['show', `${revision}:${path}`], { cwd: repo });
     assert.deepEqual(files.get(path), original, path);
   }
-  assert.match(files.get('hub-entry.mjs').toString(), /import \{ createServer \} from '\.\/apps\/local-hub\/server\.mjs'/u);
+  assert.ok(files.has('apps/local-hub/registered-review-lifecycle.mjs'));
   assert.ok([...files.keys()].every(path => !path.startsWith('runtime/') && !path.endsWith('.cjs')));
+});
+
+testWithVmModules('MSIX Hub entry serves the read-only fixture and closes its loopback listener on shutdown', async t => {
+  const entryUrl = new URL('./hub-entry.mjs', import.meta.url);
+  // A virtual ledger below a regular file cannot be created or modified on disk.
+  const dataPath = join(repo, 'package.json', 'msix-fixture.json');
+  const at = '2026-01-01T00:00:00.000Z';
+  const fixture = { schemaVersion: 1, revision: 1, seededAt: at, updatedAt: at, sourceNote: '',
+    sourceThread: null, tasks: [], history: [] };
+  const { readFile, realpath, stat } = fs;
+  const ledgerReads = t.mock.method(fs, 'readFile', (path, ...args) => path === dataPath
+    ? Promise.resolve(JSON.stringify(fixture)) : readFile(path, ...args));
+  const createServer = http.createServer;
+  let server;
+  const webServers = t.mock.method(http, 'createServer', (...args) => (server = createServer(...args)));
+  const env = process.env;
+  const ownerKey = '1a'.repeat(32);
+  process.env = { ...env, HUB_REVIEW_REGISTERED_PORT: 'invalid', HUB_LOCAL_REVIEW_REPOSITORY: 'fixture/repo',
+    HUB_CODEX_LOGIN_OWNER_KEY: ownerKey, HUB_RUNNER_SCHEDULE_DB: dataPath, HUB_RUNNER_PILOT_SNAPSHOT: dataPath };
+  syncBuiltinESMExports();
+  const runtime = Object.assign(new EventEmitter(), { platform: process.platform,
+    argv: [process.execPath, fileURLToPath(entryUrl), '--data', dataPath, '--port', '0'], env: process.env });
+  const ready = Promise.withResolvers();
+  const context = vm.createContext({ process: runtime, URL, AbortController, console: {
+    log(message) { ready.resolve(message); },
+    error(message) { ready.reject(new Error(message)); },
+  } });
+  let evaluation;
+  try {
+    const entry = new vm.SourceTextModule(readFileSync(entryUrl, 'utf8'), {
+      context, initializeImportMeta(meta) { meta.url = entryUrl.href; },
+    });
+    await entry.link(async specifier => {
+      const source = specifier === 'node:fs/promises' ? {
+        realpath: path => path === dataPath ? Promise.resolve(path) : realpath(path),
+        stat: path => path === dataPath ? Promise.resolve({ isFile: () => true }) : stat(path),
+      } : await import(specifier.startsWith('./apps/') ? new URL('../../../../' + specifier.slice(2), entryUrl) : specifier);
+      return new vm.SyntheticModule(Object.keys(source), function () {
+        for (const name of Object.keys(source)) this.setExport(name, source[name]);
+      }, { context });
+    });
+    evaluation = entry.evaluate();
+    const message = await Promise.race([ready.promise, evaluation.then(() => assert.fail('Hub exited before listening'))]);
+    assert.ok(entry.moduleRequests.some(({ specifier }) => specifier === './apps/local-hub/registered-review-lifecycle.mjs'));
+    assert.equal(webServers.mock.callCount(), 1);
+    const { address, port } = server.address();
+    assert.equal(address, '127.0.0.1');
+    assert.ok(port > 0);
+    const host = `${address}:${port}`;
+    const origin = `http://${host}`;
+    assert.equal(message, `Xpotato Hub: ${origin}/project/`);
+    // Exercise the real request handler without opening a client socket.
+    const request = async (url, method = 'GET') => {
+      const result = { headers: {} };
+      const headers = { host, origin, 'content-type': 'application/json', authorization: `Bearer ${ownerKey}` };
+      await server.listeners('request')[0]({ url, method, socket: { localPort: port, remoteAddress: address },
+        headers, headersDistinct: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, [value]])),
+        async *[Symbol.asyncIterator]() { yield Buffer.from('{}'); },
+      }, {
+        setHeader(name, value) { result.headers[name] = value; },
+        writeHead(status, headers) { result.status = status; Object.assign(result.headers, headers); },
+        end(body) { result.body = body; },
+      });
+      return result;
+    };
+    assert.equal((await request('/project/')).status, 200);
+    const tasks = await request('/api/tasks');
+    assert.equal(tasks.status, 200);
+    assert.equal(tasks.headers['X-Hub-Local-Review-Repo'], undefined);
+    assert.deepEqual(JSON.parse(tasks.body), fixture);
+    const management = await request('/management');
+    assert.equal(management.status, 200);
+    assert.equal(management.headers['X-Hub-Provider-Startup'], undefined);
+    assert.doesNotMatch(management.body, /management-codex-login/u);
+    for (const path of ['/api/local/runner-management', '/api/local/schedules']) {
+      const result = await request(path);
+      assert.equal(result.status, 200, path);
+      assert.equal(JSON.parse(result.body).status, 'not-configured', path);
+    }
+    for (const [method, path] of [['GET', '/api/local/provider-login/codex/status'],
+      ['POST', '/api/local/provider-login/codex/status'], ['PUT', '/api/tasks'],
+      ['POST', '/api/execution'], ['PATCH', '/api/local/schedules']]) {
+      assert.equal((await request(path, method)).status, 404, path);
+    }
+    assert.equal(ledgerReads.mock.calls.filter(({ arguments: [path] }) => path === dataPath).length, 2);
+    runtime.emit('SIGTERM');
+    await evaluation;
+    assert.equal(runtime.exitCode, undefined);
+    assert.equal(runtime.listenerCount('SIGINT') + runtime.listenerCount('SIGTERM'), 0);
+    assert.equal(server.listening, false);
+    assert.equal(server.address(), null);
+  } finally {
+    runtime.emit('SIGTERM');
+    try {
+      await evaluation;
+    } finally {
+      process.env = env;
+      ledgerReads.mock.restore();
+      webServers.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
 });

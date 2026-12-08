@@ -82,7 +82,7 @@ function localSourceCatalog(tasks) {
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
   providerStartupDiagnostic,
-  readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations, readRegisteredProviderTarget,
+  readOnly = false, readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations, readRegisteredProviderTarget,
   codexLogin, verifyCodexOwner,
 } = {}) {
   // 起動側だけが対象を指定する。reader は対象ごとに現行の登録と各プロバイダーの承認を照合する。
@@ -97,6 +97,7 @@ export function createServer(dataPath = defaultDataPath, {
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
+    if (readOnly && !['GET', 'HEAD'].includes(req.method)) return reply(404, '{"error":"見つかりません"}');
     if (readOnlyData !== undefined && !((req.method === 'GET' && req.url === '/api/tasks') ||
       (['GET', 'HEAD'].includes(req.method) && req.url.startsWith(`${reviewMount}/`)))) {
       return reply(404, '{"error":"見つかりません"}');

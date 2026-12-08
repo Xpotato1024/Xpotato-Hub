@@ -1,6 +1,12 @@
 import { once } from 'node:events';
-import { createRegisteredReviewListener } from './registered-review-listener.mjs';
+import { createRegisteredReviewListener, readRegisteredListenerSettings } from './registered-review-listener.mjs';
 import { createServer, loadLocalReviewOptions } from './server.mjs';
+
+/**
+ * @typedef {object} HubStartupSettings
+ * @property {import('./registered-review-listener.mjs').RegisteredListenerSettings | null} registration
+ * @property {NonNullable<Parameters<typeof createServer>[1]> & Partial<Pick<Awaited<ReturnType<typeof loadLocalReviewOptions>>, 'openRegisteredQueue' | 'providerRegistration'>>} webOptions
+ */
 
 export function createInstalledHubStartup(signal, {
   loadReviewOptions = loadLocalReviewOptions,
@@ -11,19 +17,26 @@ export function createInstalledHubStartup(signal, {
   let failureMessage;
   return {
     get failureMessage() { return failureMessage; },
-    async start({ dataPath, executable, port, deviceProfilesPath }) {
+    /**
+     * Pass settings already verified by the caller. Omit them for SEA environment configuration.
+     * @param {HubStartupSettings} [settings]
+     */
+    async start({ dataPath, executable, port, deviceProfilesPath }, settings) {
       if (signal.aborted) return;
-      const registered = Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name));
+      const registered = settings === undefined
+        ? Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name))
+        : settings.registration !== null;
       failureMessage = registered
         ? 'Could not configure registered Runner review. Check the complete local bridge configuration.'
         : 'Could not configure local review. Check HUB_LOCAL_REVIEW_REPOSITORY.';
-      const reviewOptions = await loadReviewOptions({
+      const reviewOptions = settings === undefined ? await loadReviewOptions({
         requireRegistered: registered,
         installedLaunch: { executable, dataPath },
-      });
+      }) : settings.webOptions;
       if (signal.aborted) return;
       if (registered) {
-        await lifecycle.start(createListener, dataPath, reviewOptions);
+        const registration = settings === undefined ? readRegisteredListenerSettings(process.env) : settings.registration;
+        await lifecycle.start(createListener, dataPath, reviewOptions, registration);
         if (signal.aborted) return;
       }
 
@@ -31,13 +44,16 @@ export function createInstalledHubStartup(signal, {
       failureMessage = 'Could not serve the application on the requested loopback port.';
       const codexLogin = reviewOptions.verifyCodexOwner ? await bridge?.startCodexLogin?.() : undefined;
       if (signal.aborted) return;
-      const server = createWebServer(dataPath, {
+      const webOptions = settings === undefined ? {
         ...reviewOptions,
-        readRegisteredProviderTarget: bridge?.readRegisteredProviderTarget,
-        codexLogin,
         runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
         runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
         deviceProfilesPath,
+      } : reviewOptions;
+      const server = createWebServer(dataPath, {
+        ...webOptions,
+        readRegisteredProviderTarget: bridge?.readRegisteredProviderTarget,
+        codexLogin,
       });
       await lifecycle.listen(server, port);
       lifecycle.startReconciliation();
@@ -61,9 +77,9 @@ export function createRegisteredReviewLifecycle(signal) {
 
   return {
     get listener() { return listener; },
-    start(createListener, dataPath, reviewOptions) {
+    start(createListener, dataPath, reviewOptions, registration) {
       // Keep the listener available for cleanup even if binding fails.
-      listener = createListener(dataPath, reviewOptions);
+      listener = createListener(dataPath, reviewOptions, registration);
       return listen(listener.server, listener.port);
     },
     listen,

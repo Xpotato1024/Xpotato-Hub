@@ -5,11 +5,19 @@ import { createRunnerServer } from '../local-runner/transport.mjs';
 import { loadData } from './storage/store.mjs';
 import { createCodexLogin } from './provider-codex-login.mjs';
 
-export function createRegisteredReviewListener(dataPath, { reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner }) {
+/** @typedef {{port: number, key: string | undefined, cert: string | undefined}} RegisteredListenerSettings */
+
+export function readRegisteredListenerSettings(env) {
   const { HUB_REVIEW_REGISTERED_PORT: port, HUB_REVIEW_REGISTERED_TLS_KEY: key,
-    HUB_REVIEW_REGISTERED_TLS_CERT: cert } = process.env;
-  if (!/^(?:0|[1-9][0-9]{3,4})$/u.test(port ?? '') || (+port !== 0 && +port < 1024) ||
-      +port > 65535 || ![key, cert].every(path => /^[a-z]:[\\/][^:]+$/iu.test(path ?? '')) ||
+    HUB_REVIEW_REGISTERED_TLS_CERT: cert } = env;
+  return { port: /^(?:0|[1-9][0-9]{3,4})$/u.test(port ?? '') ? Number(port) : NaN, key, cert };
+}
+
+/** @param {RegisteredListenerSettings} settings */
+export function createRegisteredReviewListener(dataPath, { reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner }, settings) {
+  const { port, key, cert } = settings;
+  if (!Number.isInteger(port) || (port !== 0 && (port < 1024 || port > 65535)) ||
+      ![key, cert].every(path => /^[a-z]:[\\/][^:]+$/iu.test(path ?? '')) ||
       typeof reviewIntake?.checkReviewBridge !== 'function' ||
       typeof reviewIntake.startRegisteredReconciliation !== 'function' || typeof openRegisteredQueue !== 'function') {
     throw new Error('Expected the local registered review listener configuration');
@@ -88,7 +96,7 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
       });
       return codexLogin;
     });
-    return { port: Number(port), server, readRegisteredProviderTarget, readProviderLaunchRecord, startCodexLogin,
+    return { port, server, readRegisteredProviderTarget, readProviderLaunchRecord, startCodexLogin,
       closeQueue() { codexLogin?.close(); queue.close(); },
       startReconciliation: () => reviewIntake.startRegisteredReconciliation(readTasks) };
   } catch (error) {
