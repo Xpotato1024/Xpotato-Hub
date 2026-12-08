@@ -127,3 +127,11 @@ node apps/local-runner/hub.mjs <absolute-queue.sqlite> bind-windows-provider-tar
 ### 配布 Runner の明示的な再照会
 
 Windows x64 の Runner SEA は `provider-observe google-antigravity` と `provider-observe anthropic` を受け付ける。Windows 由来の所有者 SID とプロファイル、保護済みの選択・起動レコード、`provider-runner.json` の固定ループバック mTLS オリジンと TLS 参照から実行対象を決める。同一のキュー ID と現行の登録、プロバイダー版とダイジェストに対応する導入・認証照会の承認を照合する。保護ファイルの ACL と内容は同じハンドルから採取し、カタログで固定した実行ファイルの実体・格納場所・ダイジェストを検証する。既存の `observeRegisteredProvider` と Hub の観測チケットを使い、受領した状態を通常の管理画面に反映する。配備と試験の入口は [Runner の再照会手順](../../scripts/distribution/runner/README.md#登録済みプロバイダーの状態を再照会する) を参照。
+
+### 登録済み Runner の独立した読取専用照合（実装前）
+
+GitHub Actions run `48185535318` の最初の拒否箇所はボリュームルートだった。既存の Windows の選択ファイル検証と認可の拒否条件を維持する。[実行記録](https://github.com/Xpotato1024/Xpotato-Hub/actions/runs/48185535318)
+
+既存のループバック mTLS で提示されたクライアント証明書の鍵保有を確認し、リスナーが保持するキューの現行登録と照合する読取専用診断を提案する。運用者が Runner とは独立した信頼済み経路で固定した Runner ID・端末 ID・論理プロファイル ID と証明書指紋を、既存の `bind-windows-provider-target` による紐付けに完全一致させる。Runner の自己申告は照合の根拠に使わない。失効・期限切れ・不一致・読取不能では確認を拒否する。プロバイダー操作には、実行主体の本人性と運用者による現行の操作別承認を引き続き独立に確認する。
+
+受入では、通常の Windows 起動が既定で読取専用のまま、完全一致時だけ登録対象を確認できることを確かめる。不一致への変更や登録失効は次の照会で再判定し、確認を拒否する。実機での公式プロバイダーログインとスマートフォンでの操作は、それぞれ別の受入項目として検証する。
