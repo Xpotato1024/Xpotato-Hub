@@ -3,7 +3,8 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
-import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, sumBrief, validId } from './protocol.mjs';
+import { encodeResult, encodeWindowsProviderTarget, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS,
+  SCOPE, sumBrief, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
@@ -44,7 +45,8 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     CREATE TABLE IF NOT EXISTS runners (
       runner TEXT PRIMARY KEY REFERENCES invitations(runner),
       fingerprint TEXT UNIQUE NOT NULL, cert_until INTEGER NOT NULL,
-      state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'revoked'))
+      state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'revoked')),
+      windows_provider_target TEXT
     ) STRICT;
     CREATE TABLE IF NOT EXISTS tasks (
       work_id TEXT PRIMARY KEY, runner TEXT NOT NULL REFERENCES runners(runner),
@@ -108,9 +110,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
   };
   const hasTaskColumn = (name) => get("SELECT name FROM pragma_table_info('tasks') WHERE name = ?", name);
   const hasDeadline = () => get("SELECT name FROM pragma_table_info('runner_schedule_occurrences') WHERE name = 'latest_start_ms'");
+  const hasProviderTarget = () => get("SELECT name FROM pragma_table_info('runners') WHERE name = 'windows_provider_target'");
   try {
     if (!existing) run('INSERT OR IGNORE INTO correction_queue_identity VALUES (1, ?)', randomUUID());
-    if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline()) {
+    if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline() ||
+        (!existing && !hasProviderTarget())) {
       if (existing) fail(503, 'Runner schedule schema is unavailable');
       tx(() => {
         const needsReconciliation = !hasTaskColumn('reconciliation');
@@ -127,6 +131,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           db.exec('ALTER TABLE runner_schedule_occurrences ADD COLUMN latest_start_ms INTEGER');
           run('UPDATE runner_schedule_occurrences SET latest_start_ms = due_ms + ?', SCHEDULE_GRACE_MS);
         }
+        if (!hasProviderTarget()) db.exec('ALTER TABLE runners ADD COLUMN windows_provider_target TEXT');
       });
     }
   } catch (error) {
@@ -273,7 +278,8 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         if (now >= invite.expires || get('SELECT runner FROM runners WHERE fingerprint = ?', identity.fingerprint)) {
           fail(403, 'Invitation rejected');
         }
-        run("INSERT INTO runners VALUES (?, ?, ?, 'pending')", invite.runner, identity.fingerprint, identity.validTo);
+        run("INSERT INTO runners (runner, fingerprint, cert_until, state) VALUES (?, ?, ?, 'pending')",
+          invite.runner, identity.fingerprint, identity.validTo);
         return view(byRunner(invite.runner));
       });
     },
@@ -284,6 +290,23 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           || now >= row.expires || now >= row.cert_until) fail(409, 'Approval rejected');
         run("UPDATE runners SET state = 'active' WHERE runner = ?", runner);
         return view(byRunner(runner));
+      });
+    },
+    bindWindowsProviderTarget(runner, fingerprint, endpointId, profileId) {
+      const binding = encodeWindowsProviderTarget(fingerprint, endpointId, profileId);
+      if (!validId(runner) || binding === null) fail(400, 'Invalid Windows provider target identifiers');
+      return tx((now) => {
+        const row = byRunner(runner);
+        if (row?.state !== 'active' || row.fingerprint !== fingerprint ||
+            !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(row.cert_until) || now >= row.cert_until) {
+          fail(409, 'Windows provider target requires an active matching Runner enrollment');
+        }
+        if (row.windows_provider_target === null) {
+          run('UPDATE runners SET windows_provider_target = ? WHERE runner = ?', binding, runner);
+        } else if (row.windows_provider_target !== binding) {
+          fail(409, 'Runner already has a different Windows provider target');
+        }
+        return { runnerId: runner, endpointId, profileId, certificateFingerprint: row.fingerprint };
       });
     },
     approveReview(runner, fingerprint) {

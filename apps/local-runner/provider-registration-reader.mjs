@@ -1,10 +1,9 @@
 import { X509Certificate } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { validId } from './protocol.mjs';
+import { encodeWindowsProviderTarget, validCertificateFingerprint, validId } from './protocol.mjs';
 import { identity, inspect, localPath } from './workspace-paths.mjs';
 
-const fingerprint256 = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u;
 const sidecars = ['-wal', '-shm', '-journal'];
 
 function queueIdentity(path) {
@@ -15,7 +14,7 @@ function hasSidecar(path) {
   return sidecars.some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }));
 }
 
-function readActiveRow(path, fileId, runner, fingerprint) {
+function readActiveRow(path, fileId, runner, fingerprint, binding) {
   if (queueIdentity(path) !== fileId || hasSidecar(path)) return null;
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
@@ -40,7 +39,8 @@ function readActiveRow(path, fileId, runner, fingerprint) {
         SELECT runner, fingerprint, state, cert_until AS certUntil
         FROM runners JOIN invitations USING (runner)
         WHERE runner = ? AND fingerprint = ? AND state = 'active'
-      `).get(runner, fingerprint);
+        ${binding === undefined ? '' : 'AND windows_provider_target = ?'}
+      `).get(runner, fingerprint, ...(binding === undefined ? [] : [binding]));
     } finally {
       db.close();
     }
@@ -54,13 +54,13 @@ function readActiveRow(path, fileId, runner, fingerprint) {
 // the same certificate bytes used for startup mTLS. The queue directory must
 // be protected from untrusted writers. File identity checks detect observed
 // replacement and do not substitute for directory permissions.
-export function createProviderRegistrationReader({ dbPath, runner, fingerprint, certificate } = {}, { clock = Date.now } = {}) {
+function createRegistrationReader({ dbPath, runner, fingerprint, certificate } = {}, { clock = Date.now } = {}, binding) {
   let path;
   let fileId;
   let validFrom;
   let validTo;
   try {
-    if (!validId(runner) || typeof fingerprint !== 'string' || !fingerprint256.test(fingerprint) ||
+    if (!validId(runner) || !validCertificateFingerprint(fingerprint) ||
         typeof clock !== 'function') return null;
     const cert = new X509Certificate(certificate);
     validFrom = Date.parse(cert.validFrom);
@@ -76,7 +76,7 @@ export function createProviderRegistrationReader({ dbPath, runner, fingerprint, 
   return function readRegistrationStatus(key) {
     try {
       if (key?.runner !== runner || key?.fingerprint !== fingerprint) return null;
-      const row = readActiveRow(path, fileId, runner, fingerprint);
+      const row = readActiveRow(path, fileId, runner, fingerprint, binding);
       const now = clock();
       if (row?.runner === runner && row.fingerprint === fingerprint && row.state === 'active' &&
           Number.isSafeInteger(now) && now >= 0 && now >= validFrom && now < validTo &&
@@ -88,4 +88,20 @@ export function createProviderRegistrationReader({ dbPath, runner, fingerprint, 
     }
     return null;
   };
+}
+
+export function createProviderRegistrationReader(options, dependencies) {
+  return createRegistrationReader(options, dependencies);
+}
+
+// Both IDs come from the trusted caller's expected target. The SQLite binding
+// must match them and the pinned public certificate in the same active row.
+export function createWindowsProviderTargetReader({ endpointId, profileId, ...options } = {}, dependencies) {
+  const { runner, fingerprint } = options;
+  const binding = encodeWindowsProviderTarget(fingerprint, endpointId, profileId);
+  if (binding === null) return null;
+  const read = createRegistrationReader(options, dependencies, binding);
+  if (!read) return null;
+  const key = { runner, fingerprint };
+  return () => read(key) ? { runnerId: runner, endpointId, profileId, certificateFingerprint: fingerprint } : null;
 }

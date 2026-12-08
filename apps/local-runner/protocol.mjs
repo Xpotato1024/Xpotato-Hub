@@ -15,6 +15,21 @@ export function validId(value) {
   return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(value);
 }
 
+export function validProviderTargetId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u.test(value);
+}
+
+export function validCertificateFingerprint(value) {
+  return typeof value === 'string' && /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u.test(value);
+}
+
+export function encodeWindowsProviderTarget(fingerprint, endpointId, profileId) {
+  if (!validCertificateFingerprint(fingerprint) || !validProviderTargetId(endpointId) ||
+      !validProviderTargetId(profileId)) return null;
+  // Pin the binding to the enrolled certificate even if the row is later rotated.
+  return JSON.stringify({ schemaVersion: 1, fingerprint, endpointId, profileId });
+}
+
 export function sumBrief(addends) {
   if (typeof addends !== 'string' || addends.length > 56 || !ADDENDS.test(addends)) {
     fail(400, 'Expected 2–8 synthetic integers separated by comma and space');

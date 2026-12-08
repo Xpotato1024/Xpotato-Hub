@@ -32,7 +32,7 @@
 
 ## 受入マトリクス
 
-最初は架空登録・鍵・CLI 出力を使う隔離 fixture で検証する。実機行には別途承認した Windows テストユーザーとスマホを使う。記録は対象リビジョン、非機密の対象 ID・版・時刻、状態、取得・起動回数に限る。本稿での実機実行は未実施。
+最初は架空登録・鍵・CLI 出力を使う隔離 fixture で検証する。実機行には別途承認した Windows テストユーザーとスマホを使う。記録は対象リビジョン、非機密の対象 ID・版・時刻、状態、取得・起動回数に限る。実機でのプロバイダー導入・認証は未実施。登録 DB と管理 CLI の Windows fixture は末尾に記録する。
 
 | ID | 手順 | 合格条件 | この版の足場 |
 | --- | --- | --- | --- |
@@ -71,3 +71,22 @@ SEA は展開前の実行ファイルパスと実体を解決した台帳パス�
 | 通常設定からの受入 | 架空の登録・承認・照会結果を使い、通常の localhost 入口から設定を開く。有効な証跡がある対象の表示と、証跡のない別対象の「未確認」が同時に成立することを確認する。同じプロバイダーでも別対象の結果や失効済みの結果では確定しない。表示による CLI 起動・取得・ログイン開始は各 0 回とし、Tailnet 閲覧専用入口から結果に到達できないことを確認する。 |
 
 三社の固定版導入試験では、隔離 fixture で一致する承認と検証済みバイト列の配置を各 1 回確認する。無承認、版・ダイジェストの不一致、配布物の破損、配置直前の承認失効では配置されないことを確認する。実機導入と同じ対象での公式アカウント認証は未確認。[三社の固定版導入試験](../../apps/codex-auth-preview/provider-install-acceptance.test.mjs) · [公式 CLI 照会の試験](../../apps/local-runner/provider-native-account-probes.test.mjs)
+
+### 既存登録に Windows Runner の実行対象を結び付ける
+
+**今回の差分で実装済み（基点 `e673178`）。** 同じ Windows x64 端末・ユーザーで動く単一の Runner を対象に、承認済みのローカル運用者が既存リスナーと同じキューへ端末 ID と論理プロファイル ID を登録する。
+
+```text
+node apps/local-runner/hub.mjs <absolute-queue.sqlite> bind-windows-provider-target <runner> <fingerprint> <endpoint-id> <profile-id>
+```
+
+- コマンドは既存キューの正規絶対パスと 4 つの識別値を受け取る。Runner exe、構成 JSON、ユーザーデータルートを指定する引数は設けない。書込み側は旧 DB に nullable な `runners.windows_provider_target` を追加し、同じトランザクションで完全一致の指紋、`active`、登録期限を確認する。列に保存するのはスキーマ版、指紋、端末 ID、プロファイル ID。同一の再実行は成功し、変更は拒否する。既存の登録・状態応答は維持する。[登録管理 CLI](../../apps/local-runner/hub.mjs) · [SQLite の登録と移行](../../apps/local-runner/storage.mjs)
+- `createWindowsProviderTargetReader` は、呼出元が渡したキュー、Runner ID、指紋、端末 ID、プロファイル ID、公開クライアント証明書を照合する。読取ごとに同じ DB の現行行、有効期間、ファイル同一性を検査し、すべて一致すると `{ runnerId, endpointId, profileId, certificateFingerprint }` を内部へ返す。未移行・未登録・不一致・失効・読取不能では `null`。通常 Hub/SEA には未接続で、DB の登録はプロバイダー操作の承認を付与しない。[登録 reader](../../apps/local-runner/provider-registration-reader.mjs)
+
+**独立検証（依頼時の報告）。** 基点 `e673178` の現行 DB/CLI 差分は実 Windows 上の架空 fixture で 12/12 合格。ディスク上の旧 SQLite を管理 CLI の別プロセスで移行・登録し、CLI 終了後の読取専用の再オープンで対象を確認した。試験は同じ行の再登録、余分な引数、別キュー・別 ID、証明書期限・指紋変更・失効、読取前後の DB バイト列と SQLite sidecar の不在も検査する。通常 SEA の配線と実アカウントの利用はこの検証の対象外。[登録 reader の試験](../../apps/local-runner/provider-registration-reader.test.mjs) · [所有者設定の試験](../../apps/local-runner/provider-owner-binding.test.mjs)
+
+**次段の提案（通常 Hub/SEA の読取配線）。**
+
+1. SEA が呼ぶ `loadLocalReviewOptions` で、検証済みの既存登録レビュー設定から `HUB_REVIEW_REGISTERED_QUEUE_DB`、`HUB_REVIEW_REGISTERED_RUNNER`、`HUB_REVIEW_REGISTERED_FINGERPRINT` を内部で共用する。通常版の配置・所有者 SID を照合し、既存キューと親ディレクトリの正規ローカルパス、再解析ポイント、DB の単一リンク、所有者と書込み DACL を検証する。設定や保護の確認に失敗したら対象は未確認とする。[通常 Hub の設定](../../apps/local-hub/server.mjs) · [SEA の起動](../../scripts/distribution/launcher.cjs)
+2. 保護付きの `provider-owner-binding.json` を候補の選択に使い、Runner ID を既存設定と照合する。信頼済みの配備元が固定位置に置く公開クライアント証明書の DER だけを読み、固定指紋と照合する。候補の端末 ID とプロファイル ID を `createWindowsProviderTargetReader` に渡し、承認済みの DB 行に一致した対象だけを内部で使う。失効や差し替えの後は未確認に戻す。ローカル診断に返すのは状態だけとし、DB 書込み・sidecar 作成・mTLS 接続・秘密鍵や認証ストアの読取・Runner／プロバイダー CLI 起動は各 0 回とする。[保護付き選択ファイル](../../apps/local-runner/provider-owner-binding-windows.mjs) · [登録 reader](../../apps/local-runner/provider-registration-reader.mjs)
+3. 実行を接続する段階では、信頼済みの配備元で実行 SID、導入方式、データルート、Runner exe・構成・CA の正規パスと同一性を固定し、起動時に照合する。操作別の承認は独立した原本で検証する。これらの情報は配備側が管理し、登録コマンドの引数は変更しない。[登録と実行環境の契約](../../apps/local-runner/provider-registered-context.mjs)

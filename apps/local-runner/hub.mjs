@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { closeSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { openHub } from './storage.mjs';
@@ -7,12 +7,14 @@ import { createRunnerServer } from './transport.mjs';
 import { sumBrief } from './protocol.mjs';
 import { readReviewFile } from './document-review.mjs';
 import { SCHEDULE_TICK_MS } from './schedule.mjs';
+import { localPath } from './workspace-paths.mjs';
 
 const usage = `Pilot only: node hub.mjs <absolute SQLite path> <command>
   init
   serve <loopback or Tailnet IPv4> <port> <absolute server key PEM> <absolute server cert PEM> [--enable-schedules]
   invite <runner>
   approve <runner> <SHA-256 certificate fingerprint>
+  bind-windows-provider-target <runner> <SHA-256 certificate fingerprint> <endpoint-id> <profile-id>
   approve-review <runner> <SHA-256 certificate fingerprint>
   approve-git <runner> <SHA-256 certificate fingerprint> <repo-id>
   revoke <runner>
@@ -37,12 +39,17 @@ async function main([dbPath, command, ...args]) {
   }
   const arity = { init: [0], serve: [4, 5], invite: [1], approve: [2], 'approve-review': [2],
     revoke: [1], dispatch: [3], 'dispatch-review': [3], 'approve-git': [3], 'dispatch-git': [4], reconcile: [5], inspect: [0],
-    'schedule-create': [4], 'schedule-list': [0, 1], 'schedule-disable': [1] };
+    'schedule-create': [4], 'schedule-list': [0, 1], 'schedule-disable': [1], 'bind-windows-provider-target': [4] };
   if (!Object.hasOwn(arity, command) || !arity[command].includes(args.length)
     || (command === 'serve' && args.length === 5 && args[4] !== '--enable-schedules')) throw new Error(usage);
   absolute(dbPath);
   if (command === 'init') closeSync(openSync(dbPath, 'wx', 0o600));
-  if (!lstatSync(dbPath).isFile()) throw new Error('Hub database must be a regular file');
+  const stat = lstatSync(dbPath);
+  if (!stat.isFile()) throw new Error('Hub database must be a regular file');
+  if (command === 'bind-windows-provider-target' &&
+      (stat.nlink !== 1 || localPath(dbPath) !== localPath(realpathSync.native(dbPath)))) {
+    throw new Error('Expected the canonical path of an existing Runner queue');
+  }
   const hub = openHub(dbPath);
   try {
     if (command === 'serve') {
@@ -78,6 +85,7 @@ async function main([dbPath, command, ...args]) {
       return;
     }
     if (command === 'init') console.log(JSON.stringify({ state: 'initialized' }));
+    else if (command === 'bind-windows-provider-target') console.log(JSON.stringify(hub.bindWindowsProviderTarget(...args)));
     else if (command === 'dispatch') console.log(JSON.stringify(hub.dispatch(args[0], args[1], sumBrief(args[2]))));
     else if (command === 'approve-review') console.log(JSON.stringify(hub.approveReview(...args)));
     else if (command === 'dispatch-review') console.log(JSON.stringify(hub.dispatchReview(args[0], args[1], readReviewFile(args[2]))));

@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { existsSync, linkSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { createProviderRegistrationReader } from './provider-registration-reader.mjs';
+import { fileURLToPath } from 'node:url';
+import { sumBrief } from './protocol.mjs';
+import { createProviderRegistrationReader, createWindowsProviderTargetReader } from './provider-registration-reader.mjs';
 import { openHub } from './storage.mjs';
 
 // Public certificate from the synthetic workspace-inventory fixture.
@@ -25,6 +28,10 @@ const peer = { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.vali
 const key = { runner, fingerprint: peer.fingerprint };
 const active = { ...key, state: 'active' };
 const otherFingerprint = 'AA:'.repeat(31) + 'AA';
+const endpointId = 'fixture:endpoint';
+const profileId = 'fixture.profile';
+const bindingArgs = [runner, peer.fingerprint, endpointId, profileId];
+const boundTarget = { runnerId: runner, endpointId, profileId, certificateFingerprint: peer.fingerprint };
 const root = process.env.HUB_PILOT_TEST_ROOT;
 const diskFixture = { skip: !root && 'set HUB_PILOT_TEST_ROOT to a registered disposable root' };
 
@@ -46,6 +53,100 @@ function fixture(t) {
 test('invalid pinned launch inputs leave the registration reader unavailable', () => {
   assert.equal(createProviderRegistrationReader(), null);
   assert.equal(createProviderRegistrationReader({ ...key, certificate, dbPath: ':memory:' }), null);
+});
+
+test('binding requires an active exact enrollment and cannot change the approved target', t => {
+  let now = peer.validFrom;
+  const hub = openHub(':memory:', () => now);
+  t.after(() => hub.close());
+  const bind = (...args) => hub.bindWindowsProviderTarget(...args);
+  assert.throws(() => bind(...bindingArgs), { status: 409 });
+  const { token } = hub.invite(runner);
+  const pending = hub.join(peer, token);
+  assert.equal(pending.state, 'pending');
+  assert.throws(() => bind(...bindingArgs), { status: 409 });
+  const approved = hub.approve(runner, peer.fingerprint);
+  assert.throws(() => bind(runner, otherFingerprint, endpointId, profileId), { status: 409 });
+  for (const tag of ['C:\\fixture\\runner.exe', '../config', 'test profile', 'test\n', '']) {
+    assert.throws(() => bind(runner, peer.fingerprint, tag, profileId), { status: 400 });
+  }
+  assert.deepEqual(hub.status(peer), approved);
+  assert.deepEqual(bind(...bindingArgs), boundTarget);
+  assert.deepEqual(bind(...bindingArgs), boundTarget);
+  assert.throws(() => bind(runner, peer.fingerprint, 'other-endpoint', profileId), { status: 409 });
+  assert.throws(() => bind(runner, peer.fingerprint, endpointId, 'other-profile'), { status: 409 });
+  assert.deepEqual(hub.join(peer, token), approved);
+  assert.deepEqual(hub.dispatch(runner, 'fixture-work', sumBrief('1, 2')), { runner, workId: 'fixture-work' });
+  now = peer.validTo;
+  assert.throws(() => bind(...bindingArgs), { status: 409 });
+  now = peer.validTo - 1;
+  hub.revoke(runner);
+  assert.throws(() => bind(...bindingArgs), { status: 409 });
+});
+
+test('the local admin CLI migrates a legacy queue and the cold reader rechecks the same row', diskFixture, t => {
+  const { dir, dbPath, options, clock, setTime } = fixture(t);
+  const hub = openHub(dbPath, clock);
+  try {
+    hub.join(peer, hub.invite(runner).token);
+    hub.approve(runner, peer.fingerprint);
+  } finally {
+    hub.close();
+  }
+  const editQueue = sql => {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(sql);
+    } finally {
+      db.close();
+    }
+  };
+  // Recreate the old shape. The CLI uses wall time while the public fixture
+  // certificate is intentionally checked with its own synthetic clock.
+  editQueue(`ALTER TABLE runners DROP COLUMN windows_provider_target;
+    UPDATE runners SET cert_until = ${Date.now() + 60 * 60 * 1000};`);
+  const read = createWindowsProviderTargetReader({ ...options, endpointId, profileId }, { clock });
+  const legacy = createProviderRegistrationReader(options, { clock });
+  assert.deepEqual(legacy(key), active);
+  assert.equal(read(), null);
+  assert.equal(createWindowsProviderTargetReader({ ...options, endpointId, profileId, certificate: undefined }), null);
+  const cli = (path, ...args) => {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./hub.mjs', import.meta.url)), path, ...args],
+      { encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(result.error);
+    return result;
+  };
+  const bind = (path, ...args) => cli(path, 'bind-windows-provider-target', ...args);
+  const wrongPath = join(dir, 'other.sqlite');
+  openHub(wrongPath, clock).close();
+  assert.equal(bind(wrongPath, ...bindingArgs).status, 1);
+  assert.equal(bind(dbPath, runner, otherFingerprint, endpointId, profileId).status, 1);
+  assert.equal(read(), null);
+  for (let retry = 0; retry < 2; retry++) {
+    const result = bind(dbPath, ...bindingArgs);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), boundTarget);
+  }
+  assert.equal(bind(dbPath, runner, peer.fingerprint, endpointId, 'other-profile').status, 1);
+  assert.equal(bind(dbPath, ...bindingArgs, 'unexpected.exe').status, 1);
+  const before = readFileSync(dbPath);
+  assert.deepEqual(read(), boundTarget);
+  assert.deepEqual(legacy(key), active);
+  for (const mismatch of [{ endpointId: 'other' }, { profileId: 'other' }, { dbPath: wrongPath }]) {
+    assert.equal(createWindowsProviderTargetReader({ ...options, endpointId, profileId, ...mismatch }, { clock })(), null);
+  }
+  assert.deepEqual(readFileSync(dbPath), before);
+  for (const suffix of ['-journal', '-wal', '-shm']) assert.equal(existsSync(dbPath + suffix), false);
+  setTime(peer.validTo);
+  assert.equal(read(), null);
+  setTime(peer.validFrom);
+  editQueue(`UPDATE runners SET fingerprint = '${otherFingerprint}';`);
+  assert.equal(read(), null);
+  assert.equal(bind(dbPath, runner, otherFingerprint, endpointId, profileId).status, 1);
+  editQueue(`UPDATE runners SET fingerprint = '${peer.fingerprint}';`);
+  assert.equal(cli(dbPath, 'revoke', runner).status, 0);
+  assert.equal(read(), null);
+  assert.equal(bind(dbPath, ...bindingArgs).status, 1);
 });
 
 test('the same reader sees approval and revocation from Hub storage and only exposes active identity', diskFixture, t => {
