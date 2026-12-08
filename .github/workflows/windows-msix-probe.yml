@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   msix-probe:
-    name: Verify and cold-install the Windows MSIX probe
+    name: Verify disposable standard-user install and cleanup
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
@@ -28,7 +28,7 @@ jobs:
           package-manager-cache: false
       - name: Run probe source unit tests
         run: node --test scripts/distribution/windows/msix-probe/build.test.mjs
-      - name: Sign the fixture and cold-install and activate it as a standard user
+      - name: Verify disposable standard-user install and cleanup
         if: runner.environment == 'github-hosted'
         shell: pwsh
         run: |
@@ -142,4 +142,19 @@ jobs:
             if (Test-Path -LiteralPath $root) { throw "MSIX probe temporary root still exists: $root" }
             Write-Host 'MSIX_TEMP_CLEANUP=PASS'
           }
-          Write-Host 'MSIX_STANDARD_USER=PASS'
+          Write-Host 'MSIX_STANDARD_INSTALL_CLEANUP=PASS'
+      - name: Report interactive activation status
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          $status = 'standard-user interactive activation BLOCKED/UNVERIFIED'
+          $priorRun = 'GitHub-hosted run 48059056098 (job 147452054606) returned CoCreateInstance HRESULT 0x80070005.'
+          $acceptance = 'Manual acceptance requires running the documented probe in an approved isolated Windows x64 desktop session while signed in as the standard test user, using non-elevated PowerShell.'
+          Write-Host "::notice title=${status}::${priorRun} ${acceptance}"
+          @(
+            "### $status"
+            ''
+            'This job does not attempt interactive activation.'
+            $priorRun
+            $acceptance
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8

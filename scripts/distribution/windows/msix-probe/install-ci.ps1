@@ -39,15 +39,9 @@ function Get-OwnedProbePackage($sid) {
     }
 }
 
-function Remove-FixtureProfileAndPackage($sid, [bool]$checkPackage) {
+function Remove-FixtureProfile($sid) {
     $query = @{ ClassName = 'Win32_UserProfile'; Filter = "SID='$sid'"; OperationTimeoutSec = 10 }
     $profile = Get-CimInstance @query
-    if ($checkPackage) {
-        foreach ($package in Get-OwnedProbePackage $sid) {
-            Remove-AppxPackage -User $sid -Package $package.PackageFullName
-        }
-        if (Get-OwnedProbePackage $sid) { throw "Fixture package remains registered for $sid." }
-    }
     if (!$profile) { return }
 
     $profilePath = $profile.LocalPath
@@ -63,10 +57,22 @@ function Remove-FixtureProfileAndPackage($sid, [bool]$checkPackage) {
     }
 }
 
+function Invoke-FixtureCleanup([string]$label, [scriptblock]$action) {
+    try {
+        & $action
+        Write-Host "MSIX_${label}=PASS"
+    } catch {
+        $cleanupFailures.Add($label)
+        Write-Host "MSIX_${label}=FAIL"
+        Write-Host ($_ | Out-String)
+    }
+}
+
 $stage = 'PREFLIGHT'
 $signingPath = $trustPath = $null
 $fixture = $password = $child = $null
-$executionVerified = $false
+$exited = $false
+$cleanupFailures = [Collections.Generic.List[string]]::new()
 try {
     if (Test-Path -LiteralPath $signed) { throw 'The signed output path already exists.' }
     $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
@@ -149,16 +155,21 @@ try {
     $password.Dispose()
     $password = $null
 
-    $stage = 'FIXTURE_EXECUTION'
+    $stage = 'FIXTURE_INSTALL_CLEANUP'
     Write-Host "MSIX_FIXTURE_PROCESS=STARTED pid=$($child.Id) session=$($child.SessionId)"
-    $exited = $child.WaitForExit(75000)
+    $exited = $child.WaitForExit(120000)
     $log = @(Get-Content -LiteralPath $childLog)
     $log | Write-Host
-    if (!$exited) { throw 'Standard-user process exceeded 75 seconds. See its last MSIX_STAGE record above.' }
-    if ($child.ExitCode -ne 0 -or 'MSIX_FIXTURE_EXECUTION=PASS' -cnotin $log) {
+    if (!$exited) { throw 'Standard-user process exceeded 120 seconds. See its last MSIX_STAGE record above.' }
+    if ($child.ExitCode -ne 0) {
         throw ('Standard-user process exited {0} (0x{0:X8}). See its stage records above.' -f $child.ExitCode)
     }
-    $executionVerified = $true
+    $sid = $fixture.SID.Value
+    $install = @($log -cmatch "^MSIX_INSTALL=PASS sid=$sid package=Xpotato\.HubRunner\.ExecutionProbe_0\.1\.0\.0_x64__[a-z0-9]{13}$")
+    if ($install.Count -ne 1 -or
+        ($install[0].Replace('MSIX_INSTALL=', 'MSIX_PACKAGE_CLEANUP=') -cnotin $log)) {
+        throw "Missing matching install and current-user removal evidence for $sid."
+    }
 } catch {
     Write-Host "MSIX_${stage}=FAIL"
     $cause = $_.Exception.GetBaseException()
@@ -169,24 +180,21 @@ try {
     throw
 } finally {
     if ($password) { $password.Dispose() }
-    try {
-        if ($fixture) {
-            $sid = $fixture.SID.Value
-            try {
-                if ($child) {
-                    try {
-                        if (!$child.HasExited) {
-                            $child.Kill()
-                            if (!$child.WaitForExit(5000)) { throw "Fixture process $($child.Id) did not stop." }
-                        }
-                    } finally {
-                        $child.Dispose()
+    if ($fixture) {
+        $sid = $fixture.SID.Value
+        if ($child) {
+            Invoke-FixtureCleanup 'FIXTURE_PROCESS_CLEANUP' {
+                try {
+                    if (!$child.HasExited) {
+                        $child.Kill()
+                        if (!$child.WaitForExit(5000)) { throw "Fixture process $($child.Id) did not stop." }
                     }
+                } finally {
+                    $child.Dispose()
                 }
-                if ($child -and !$executionVerified) {
-                    # Activation may have been brokered, so ancestry alone is insufficient.
-                    $filter = "Name='ActivateHubProbe.exe' OR Name='HubProbe.exe' OR Name='RunnerProbe.exe'"
-                    foreach ($probe in Get-CimInstance Win32_Process -Filter $filter -OperationTimeoutSec 10) {
+                if (!$exited) {
+                    # A timeout can leave the token verifier running.
+                    foreach ($probe in Get-CimInstance Win32_Process -Filter "Name='ActivateHubProbe.exe'" -OperationTimeoutSec 10) {
                         $owner = Invoke-CimMethod -InputObject $probe -MethodName GetOwnerSid -OperationTimeoutSec 10
                         if ($owner.Sid -ceq $sid) {
                             $result = Invoke-CimMethod -InputObject $probe -MethodName Terminate -OperationTimeoutSec 10
@@ -194,28 +202,31 @@ try {
                         }
                     }
                 }
-            } finally {
-                try {
-                    Remove-FixtureProfileAndPackage $sid ($null -ne $child)
-                } finally {
-                    Remove-LocalUser -SID $fixture.SID
-                    if ((Get-LocalUser).SID -contains $fixture.SID) { throw "Fixture account $sid remains." }
-                }
             }
-            Write-Host 'MSIX_FIXTURE_CLEANUP=PASS'
+            Invoke-FixtureCleanup 'PACKAGE_ABSENCE_CHECK' {
+                if (Get-OwnedProbePackage $sid) { throw "Fixture package remains registered for $sid." }
+                Write-Host "Fixture package registration is absent for $sid before profile deletion."
+            }
         }
-    } finally {
-        try {
-            if ($trustPath -and (Test-Path -LiteralPath $trustPath)) {
-                Remove-Item -LiteralPath $trustPath
-                if (Test-Path -LiteralPath $trustPath) { throw "Fixture trust remains: $trustPath" }
-            }
-        } finally {
-            if ($signingPath) {
-                Remove-Item -LiteralPath $signingPath -DeleteKey
-                if (Test-Path -LiteralPath $signingPath) { throw "Fixture signing certificate remains: $signingPath" }
-            }
+        Invoke-FixtureCleanup 'FIXTURE_PROFILE_CLEANUP' { Remove-FixtureProfile $sid }
+        Invoke-FixtureCleanup 'FIXTURE_ACCOUNT_CLEANUP' {
+            Remove-LocalUser -SID $fixture.SID
+            if ((Get-LocalUser).SID -contains $fixture.SID) { throw "Fixture account $sid remains." }
         }
     }
-    Write-Host 'MSIX_CERT_CLEANUP=PASS'
+    if ($trustPath) {
+        Invoke-FixtureCleanup 'TRUST_CLEANUP' {
+            if (Test-Path -LiteralPath $trustPath) { Remove-Item -LiteralPath $trustPath }
+            if (Test-Path -LiteralPath $trustPath) { throw "Fixture trust remains: $trustPath" }
+        }
+    }
+    if ($signingPath) {
+        Invoke-FixtureCleanup 'SIGNING_CERT_CLEANUP' {
+            Remove-Item -LiteralPath $signingPath -DeleteKey
+            if (Test-Path -LiteralPath $signingPath) { throw "Fixture signing certificate remains: $signingPath" }
+        }
+    }
+}
+if ($cleanupFailures.Count) {
+    throw "Signed fixture cleanup failed: $($cleanupFailures -join ', ')."
 }

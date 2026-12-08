@@ -23,16 +23,26 @@ function Write-ProbeLog($message) {
     [IO.File]::AppendAllText($log, "$message`r`n")
 }
 
-function Invoke-ProbeActivator([string[]]$Arguments) {
+function Assert-StandardToken {
     # Record native stderr alongside stdout and use the native exit code as the gate.
     $ErrorActionPreference = 'Continue'
-    $output = & $activator @Arguments 2>&1
+    $output = & $activator --token $FixtureSid "$PID" 2>&1
     $status = $LASTEXITCODE
     foreach ($line in $output) { Write-ProbeLog $line }
     if ($status -ne 0 -or $null -eq $status) { throw "Native helper failed (exit $status)." }
 }
 
+function Get-OwnedProbePackage {
+    Get-AppxPackage -Name $name | Where-Object {
+        $_.Name -ceq $name -and $_.Publisher -ceq $Publisher -and
+        $_.Version -eq [version]'0.1.0.0' -and $_.Architecture -eq 'X64' -and -not $_.ResourceId
+    }
+}
+
 $stage = 'PREFLIGHT'
+$status = 0
+$installAttempted = $false
+$fullName = $null
 try {
     Write-ProbeLog "MSIX_STAGE=$stage"
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -44,33 +54,53 @@ try {
     } finally {
         $identity.Dispose()
     }
-    Invoke-ProbeActivator -Arguments @('--token', $FixtureSid, "$PID")
+    Assert-StandardToken
     $stream = [IO.File]::OpenRead($unsigned)
     $stream.Dispose()
     if (Get-AppxPackage -Name $name) { throw 'The fresh fixture already has a probe registration.' }
 
     $stage = 'INSTALL'
     Write-ProbeLog "MSIX_STAGE=$stage"
+    # Deployment can register the package before reporting an error.
+    $installAttempted = $true
     Add-AppxPackage -Path $signed
-    $installed = @(Get-AppxPackage -Name $name | Where-Object {
-        $_.Name -ceq $name -and $_.Publisher -ceq $Publisher -and
-        $_.Version -eq [version]'0.1.0.0' -and $_.Architecture -eq 'X64' -and -not $_.ResourceId
-    })
-    if ($installed.Count -ne 1 -or $installed[0].Status -ne 'Ok' -or !$installed[0].InstallLocation) {
+    $installed = @(Get-OwnedProbePackage)
+    if ($installed.Count -ne 1 -or $installed[0].Status -ne 'Ok' -or
+        !$installed[0].InstallLocation -or !$installed[0].PackageFullName) {
         throw 'Expected one healthy fixture registration for the standard user.'
     }
-    $package = $installed[0]
-    Write-ProbeLog "MSIX_INSTALL=PASS sid=$FixtureSid package=$($package.PackageFullName)"
-
-    $stage = 'ACTIVATION'
-    Write-ProbeLog "MSIX_STAGE=$stage"
-    $aumid = "$($package.PackageFamilyName)!HubProbe"
-    $eventName = "Local\XpotatoMsixProbe-$([guid]::NewGuid())"
-    Invoke-ProbeActivator -Arguments @($aumid, $package.PackageFullName, $eventName, $FixtureSid)
-    Write-ProbeLog "MSIX_ACTIVATION=PASS sid=$FixtureSid aumid=$aumid"
-    Write-ProbeLog 'MSIX_FIXTURE_EXECUTION=PASS'
+    $fullName = $installed[0].PackageFullName
+    Write-ProbeLog "MSIX_INSTALL=PASS sid=$FixtureSid package=$fullName"
 } catch {
+    $status = 1
     Write-ProbeLog "MSIX_STANDARD_${stage}=FAIL"
     Write-ProbeLog ($_ | Out-String)
-    exit 1
+} finally {
+    if ($installAttempted) {
+        try {
+            Write-ProbeLog 'MSIX_STAGE=PACKAGE_CLEANUP'
+            if (!(Test-Path -LiteralPath "Registry::HKEY_USERS\$FixtureSid")) {
+                throw 'The fixture profile must still be loaded for current-user package cleanup.'
+            }
+            if (!$fullName) {
+                $owned = @(Get-OwnedProbePackage)
+                if ($owned.Count -gt 1 -or ($owned.Count -eq 1 -and !$owned[0].PackageFullName)) {
+                    throw 'Cannot identify a unique fixture package to remove.'
+                }
+                if ($owned.Count -eq 1) { $fullName = $owned[0].PackageFullName }
+            }
+            if ($fullName) { Remove-AppxPackage -Package $fullName }
+            if (Get-OwnedProbePackage) { throw "Fixture package remains registered for $FixtureSid." }
+            if ($fullName) {
+                Write-ProbeLog "MSIX_PACKAGE_CLEANUP=PASS sid=$FixtureSid package=$fullName"
+            } else {
+                Write-ProbeLog "MSIX_PACKAGE_CLEANUP=ABSENT sid=$FixtureSid"
+            }
+        } catch {
+            $status = 1
+            Write-ProbeLog 'MSIX_PACKAGE_CLEANUP=FAIL'
+            Write-ProbeLog ($_ | Out-String)
+        }
+    }
 }
+exit $status
