@@ -34,11 +34,13 @@ node --test scripts/distribution/windows/msix-probe/build.test.mjs
 
 ### GitHub ホストの Windows PR ランナー
 
-5分を上限とする CI は、未署名パッケージと同じビルドの exe の照合を `MSIX_UNSIGNED=PASS` と記録します。その後、ランナー内で試験専用の短命な自己署名証明書を作り、その拇印を指定してパッケージのコピーに署名します。公開証明書だけを一時的に `LocalMachine\TrustedPeople` に登録します。秘密鍵はエクスポートせず、署名を検証してから現在の CI ユーザーに `Add-AppxPackage` で初回登録します。[MSIX 署名手順](https://learn.microsoft.com/en-us/windows/msix/package/sign-msix-package-guide)
+5分を上限とする CI は、未署名パッケージと同じビルドの exe の照合を `MSIX_UNSIGNED=PASS` と記録します。GitHub ホストの一時 VM 内で試験専用の短命な自己署名証明書を作り、その拇印で指定した証明書でパッケージのコピーに署名します。マシン側の準備として公開証明書だけを一時的に `LocalMachine\TrustedPeople` に登録します。秘密鍵はエクスポートしません。[MSIX 署名手順](https://learn.microsoft.com/en-us/windows/msix/package/sign-msix-package-guide)
 
-`MSIX_INSTALL=PASS` は登録されたパッケージの完全名を記録します。`IApplicationActivationManager::ActivateApplication` が返した PID を使い、起動した Hub のパッケージ ID と実際の終了コードを確認します。Hub が終了する前にハンドルを取得するため、CI が渡すイベントを Hub が待機します。イベントの確認に失敗するとコード `15` を返します。Hub と子 Runner が成功した場合に `MSIX_ACTIVATION=PASS` を記録します。[Windows のアプリ起動 API](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationactivationmanager-activateapplication)
+署名を検証した後、ジョブ専用の新しいローカル標準ユーザーを作成します。認証情報はメモリ内で生成し、プロファイルを読み込んだ別プロセスをローカルで起動するために使います。一時ディレクトリには試験ユーザーの SID を指定して必要なファイルへの読み取り・実行権限とログファイルへの書き込み権限を付与します。[Windows の別ユーザープロセス起動 API](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createprocesswithlogonw)
 
-`MSIX_STANDARD_USER=PASS` には、インストール側と起動された Hub の両方のトークンが非昇格で、Administrators SID や分割トークンを持たないことの確認が必要です。CI が管理者トークンで実行された場合、インストールと起動に成功しても標準ユーザーの判定は `UNVERIFIED` です。ランナーが署名検証、インストール、起動のいずれかを実行できない場合は、該当工程を失敗として記録します。終了時に試験用パッケージ、証明書と秘密鍵、一時ディレクトリを削除します。
+インストールを実行する PowerShell、起動ヘルパー、アプリ起動 API が返した PID の Hub について、試験ユーザーの SID と一致し、非昇格かつ Administrators SID や分割トークンを持たないことを確認します。標準ユーザーが `Add-AppxPackage` で初回登録し、完全名を `MSIX_INSTALL=PASS` に記録します。Hub は CI のイベントを待機し、ヘルパーはその間にプロセスのハンドルを取得してパッケージ ID を照合します。Hub は同じユーザーのセキュリティコンテキストで Runner を起動し、Runner の実際の終了コードを返します。ヘルパーが Hub の終了コード `0` を確認すると `MSIX_ACTIVATION=PASS` を記録します。[Windows のアプリ起動 API](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-iapplicationactivationmanager-activateapplication) [Windows の子プロセス起動 API](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw)
+
+標準ユーザー側の処理は75秒を上限とします。ログオンやバックグラウンドでのアプリ起動がランナー上で失敗した場合は、工程と Windows のエラーまたは HRESULT を記録してジョブを失敗させます。試験用パッケージ、プロファイル、アカウント、証明書と秘密鍵、一時ディレクトリの削除まで成功した時点で `MSIX_STANDARD_USER=PASS` を記録します。
 
 ### 標準ユーザーでの受入確認
 

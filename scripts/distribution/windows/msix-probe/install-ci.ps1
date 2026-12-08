@@ -22,28 +22,52 @@ $name = 'Xpotato.HubRunner.ExecutionProbe'
 $unsigned = Join-Path $root.FullName 'xpotato-hub-runner-probe-x64.unsigned.msix'
 $signed = Join-Path $root.FullName 'xpotato-hub-runner-probe-x64.signed.msix'
 $activator = Join-Path $root.FullName 'ActivateHubProbe.exe'
+$childScript = Join-Path $root.FullName 'install-standard-user.ps1'
+$childLog = Join-Path $root.FullName 'standard-user.log'
 $trustedPeople = 'Cert:\LocalMachine\TrustedPeople'
 
-function Get-ProbePackage {
-    Get-AppxPackage -Name $name | Where-Object { $_.Name -ceq $name }
+function Grant-FixtureAccess($path, [Security.AccessControl.FileSystemRights]$rights) {
+    $acl = Get-Acl -LiteralPath $path
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($fixture.SID, $rights, 'Allow'))
+    Set-Acl -LiteralPath $path -AclObject $acl
 }
 
-function Get-OwnedProbePackage {
-    Get-ProbePackage | Where-Object {
-        $_.Publisher -ceq $Publisher -and $_.Version -eq [version]'0.1.0.0' -and
-        $_.Architecture -eq 'X64' -and -not $_.ResourceId
+function Get-OwnedProbePackage($sid) {
+    Get-AppxPackage -User $sid -Name $name | Where-Object {
+        $_.Name -ceq $name -and $_.Publisher -ceq $Publisher -and
+        $_.Version -eq [version]'0.1.0.0' -and $_.Architecture -eq 'X64' -and -not $_.ResourceId
+    }
+}
+
+function Remove-FixtureProfileAndPackage($sid, [bool]$checkPackage) {
+    $query = @{ ClassName = 'Win32_UserProfile'; Filter = "SID='$sid'"; OperationTimeoutSec = 10 }
+    $profile = Get-CimInstance @query
+    if ($checkPackage) {
+        foreach ($package in Get-OwnedProbePackage $sid) {
+            Remove-AppxPackage -User $sid -Package $package.PackageFullName
+        }
+        if (Get-OwnedProbePackage $sid) { throw "Fixture package remains registered for $sid." }
+    }
+    if (!$profile) { return }
+
+    $profilePath = $profile.LocalPath
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    while ($profile.Loaded -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        $profile = Get-CimInstance @query
+    }
+    if ($profile.Special -or $profile.Loaded) { throw "Cannot remove fixture profile $sid at $($profile.LocalPath)." }
+    if ($profile) { Remove-CimInstance -InputObject $profile -OperationTimeoutSec 10 }
+    if ((Get-CimInstance @query) -or (Test-Path -LiteralPath $profilePath)) {
+        throw "Fixture profile $sid remains at $profilePath."
     }
 }
 
 $stage = 'PREFLIGHT'
 $signingPath = $trustPath = $null
-$installAttempted = $false
-$standardVerified = $false
+$fixture = $password = $child = $null
+$executionVerified = $false
 try {
-    $installToken = & $activator --token
-    if ($LASTEXITCODE -ne 0) { throw "Install token check exited $LASTEXITCODE." }
-    $installToken | Write-Host
-    if (Get-ProbePackage) { throw 'The current user already has a probe package.' }
     if (Test-Path -LiteralPath $signed) { throw 'The signed output path already exists.' }
     $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
     $signTool = Get-ChildItem -LiteralPath $sdkBin -Directory |
@@ -87,39 +111,98 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "SignTool verify exited $LASTEXITCODE." }
     Write-Host "MSIX_VERIFY=PASS thumbprint=$fingerprint"
 
-    $stage = 'INSTALL'
-    $installAttempted = $true
-    Add-AppxPackage -Path $signed
-    $installed = @(Get-OwnedProbePackage)
-    if ($installed.Count -ne 1 -or $installed[0].Status -ne 'Ok' -or !$installed[0].InstallLocation) {
-        throw 'Expected one healthy fixture registration for the current user.'
+    $stage = 'FIXTURE_ACCOUNT'
+    $fixtureName = 'msixp-' + [guid]::NewGuid().ToString('N').Substring(0, 14)
+    $password = ConvertTo-SecureString ('Aa!9' + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
+    $fixture = New-LocalUser -Name $fixtureName -Password $password -Description 'GitHub Actions MSIX probe fixture'
+    $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+    if ($fixture.SID -notin (Get-LocalGroupMember -SID $users).SID) {
+        Add-LocalGroupMember -SID $users -Member $fixture
     }
-    $packageFullName = $installed[0].PackageFullName
-    Write-Host "MSIX_INSTALL=PASS package=$packageFullName"
+    $administrators = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    if ($fixture.SID -in (Get-LocalGroupMember -SID $administrators).SID) {
+        throw "The synthetic account $($fixture.SID) belongs to Administrators."
+    }
+    Write-Host "MSIX_FIXTURE_ACCOUNT=CREATED sid=$($fixture.SID)"
 
-    $stage = 'ACTIVATION'
-    $aumid = "$($installed[0].PackageFamilyName)!HubProbe"
-    $eventName = "Local\XpotatoMsixProbe-$([guid]::NewGuid())"
-    $activationOutput = & $activator $aumid $packageFullName $eventName
-    $activationExit = $LASTEXITCODE
-    $activationOutput | Write-Host
-    if ($activationExit -ne 0) { throw "Hub activation or exit verification failed (helper exit $activationExit)." }
-    Write-Host "MSIX_ACTIVATION=PASS aumid=$aumid"
-    $standardVerified = $installToken -cmatch '^MSIX_INSTALL_TOKEN=STANDARD ' -and
-        @($activationOutput -cmatch '^MSIX_HUB_TOKEN=STANDARD ').Count -eq 1
+    $stage = 'FIXTURE_ACCESS'
+    [IO.File]::Copy((Join-Path $PSScriptRoot 'install-standard-user.ps1'), $childScript, $false)
+    New-Item -ItemType File -Path $childLog | Out-Null
+    Grant-FixtureAccess $root.FullName Traverse
+    foreach ($path in $unsigned, $signed) { Grant-FixtureAccess $path Read }
+    foreach ($path in $activator, $childScript) { Grant-FixtureAccess $path ReadAndExecute }
+    Grant-FixtureAccess $childLog 'Read, Write'
+
+    $stage = 'FIXTURE_LOGON'
+    # ProcessStartInfo uses CreateProcessWithLogonW with LOGON_WITH_PROFILE.
+    # Leave the environment unset so the process receives the fixture's environment.
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = Join-Path $PSHOME 'powershell.exe'
+    $start.Arguments = "-NoLogo -NoProfile -NonInteractive -File `"$childScript`" -FixtureSid $($fixture.SID) -Publisher `"$Publisher`""
+    $start.WorkingDirectory = $env:SystemRoot
+    $start.UseShellExecute = $false
+    $start.Domain = $env:COMPUTERNAME
+    $start.UserName = $fixture.Name
+    $start.Password = $password
+    $start.LoadUserProfile = $true
+    $child = [Diagnostics.Process]::Start($start)
+    $password.Dispose()
+    $password = $null
+
+    $stage = 'FIXTURE_EXECUTION'
+    Write-Host "MSIX_FIXTURE_PROCESS=STARTED pid=$($child.Id) session=$($child.SessionId)"
+    $exited = $child.WaitForExit(75000)
+    $log = @(Get-Content -LiteralPath $childLog)
+    $log | Write-Host
+    if (!$exited) { throw 'Standard-user process exceeded 75 seconds. See its last MSIX_STAGE record above.' }
+    if ($child.ExitCode -ne 0 -or 'MSIX_FIXTURE_EXECUTION=PASS' -cnotin $log) {
+        throw ('Standard-user process exited {0} (0x{0:X8}). See its stage records above.' -f $child.ExitCode)
+    }
+    $executionVerified = $true
 } catch {
     Write-Host "MSIX_${stage}=FAIL"
+    $cause = $_.Exception.GetBaseException()
+    if ($cause -is [ComponentModel.Win32Exception]) {
+        Write-Host "MSIX_WIN32_ERROR=$($cause.NativeErrorCode) $($cause.Message)"
+    }
+    Write-Host ($_ | Out-String)
     throw
 } finally {
-    if ($standardVerified) {
-        Write-Host 'MSIX_STANDARD_USER=PASS'
-    } else {
-        Write-Host 'MSIX_STANDARD_USER=UNVERIFIED'
-    }
+    if ($password) { $password.Dispose() }
     try {
-        if ($installAttempted) {
-            Get-OwnedProbePackage | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName }
-            if (Get-OwnedProbePackage) { throw 'The fixture package remains installed.' }
+        if ($fixture) {
+            $sid = $fixture.SID.Value
+            try {
+                if ($child) {
+                    try {
+                        if (!$child.HasExited) {
+                            $child.Kill()
+                            if (!$child.WaitForExit(5000)) { throw "Fixture process $($child.Id) did not stop." }
+                        }
+                    } finally {
+                        $child.Dispose()
+                    }
+                }
+                if ($child -and !$executionVerified) {
+                    # Activation may have been brokered, so ancestry alone is insufficient.
+                    $filter = "Name='ActivateHubProbe.exe' OR Name='HubProbe.exe' OR Name='RunnerProbe.exe'"
+                    foreach ($probe in Get-CimInstance Win32_Process -Filter $filter -OperationTimeoutSec 10) {
+                        $owner = Invoke-CimMethod -InputObject $probe -MethodName GetOwnerSid -OperationTimeoutSec 10
+                        if ($owner.Sid -ceq $sid) {
+                            $result = Invoke-CimMethod -InputObject $probe -MethodName Terminate -OperationTimeoutSec 10
+                            if ($result.ReturnValue -ne 0) { throw "Fixture process $($probe.ProcessId) did not stop ($($result.ReturnValue))." }
+                        }
+                    }
+                }
+            } finally {
+                try {
+                    Remove-FixtureProfileAndPackage $sid ($null -ne $child)
+                } finally {
+                    Remove-LocalUser -SID $fixture.SID
+                    if ((Get-LocalUser).SID -contains $fixture.SID) { throw "Fixture account $sid remains." }
+                }
+            }
+            Write-Host 'MSIX_FIXTURE_CLEANUP=PASS'
         }
     } finally {
         try {
@@ -134,5 +217,5 @@ try {
             }
         }
     }
-    Write-Host 'MSIX_INSTALL_AND_CERT_CLEANUP=PASS'
+    Write-Host 'MSIX_CERT_CLEANUP=PASS'
 }

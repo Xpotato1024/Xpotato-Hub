@@ -28,7 +28,7 @@ jobs:
           package-manager-cache: false
       - name: Run probe source unit tests
         run: node --test scripts/distribution/windows/msix-probe/build.test.mjs
-      - name: Verify unsigned MSIX, then sign, install, and activate the fixture
+      - name: Sign the fixture and cold-install and activate it as a standard user
         if: runner.environment == 'github-hosted'
         shell: pwsh
         run: |
@@ -38,6 +38,18 @@ jobs:
           $publisher = "CN=Xpotato MSIX CI Fixture $env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
           try {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            try {
+              $acl = Get-Acl -LiteralPath $root
+              $acl.SetAccessRuleProtection($true, $false)
+              foreach ($sid in @($identity.User, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                  $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+              }
+              Set-Acl -LiteralPath $root -AclObject $acl
+            } finally {
+              $identity.Dispose()
+            }
             $env:TEMP = $env:TMP = $root
             Set-Location -LiteralPath $root
             $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -130,3 +142,4 @@ jobs:
             if (Test-Path -LiteralPath $root) { throw "MSIX probe temporary root still exists: $root" }
             Write-Host 'MSIX_TEMP_CLEANUP=PASS'
           }
+          Write-Host 'MSIX_STANDARD_USER=PASS'
