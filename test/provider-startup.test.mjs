@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { Agent } from 'node:https';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { resolve, win32 } from 'node:path';
+import { basename, delimiter, resolve, win32 } from 'node:path';
 import { Duplex } from 'node:stream';
 import test from 'node:test';
 import { connect as tlsConnect } from 'node:tls';
@@ -233,12 +233,25 @@ test('stock Windows shortcut reaches the protected selector check through the SE
   }
 });
 
-const gitOpenSsl = 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe';
-const openssl = process.env.HUB_OPENSSL_TEST_EXE || (fs.existsSync(gitOpenSsl) ? gitOpenSsl : 'openssl');
-const hasOpenSsl = spawnSync(openssl, ['version'], { stdio: 'ignore' }).status === 0;
+function findOpenSsl() {
+  const windows = process.platform === 'win32';
+  const override = process.env.HUB_OPENSSL_TEST_EXE;
+  const executable = override || (windows ? 'openssl.exe' : 'openssl');
+  const candidates = basename(executable) === executable
+    ? (process.env.PATH ?? '').split(delimiter).map(directory =>
+      resolve(windows ? directory.replace(/^"(.*)"$/u, '$1') : directory, executable))
+    : [resolve(executable)];
+  if (windows && !override) {
+    candidates.unshift('C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe');
+  }
+  return candidates.find(candidate => spawnSync(candidate, ['version'], { stdio: 'ignore' }).status === 0);
+}
+
+// Resolve the executable before certificate generation with the fixture's empty PATH.
+const openssl = findOpenSsl();
 
 test('the existing registered review listener serves redacted provider status to the same active Runner',
-  { skip: !hasOpenSsl && 'OpenSSL is required for synthetic TLS', timeout: 15000 }, async t => {
+  { skip: !openssl && 'OpenSSL is required for synthetic TLS', timeout: 15000 }, async t => {
     const tlsEnv = { ...fixtureEnvironment(process.env.TEMP), RANDFILE: '' };
     const tls = certificate(openssl, tlsEnv);
     const enrolled = certificate(openssl, tlsEnv);
