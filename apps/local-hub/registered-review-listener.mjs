@@ -4,6 +4,7 @@ import { fail } from '../local-runner/protocol.mjs';
 import { createRunnerServer } from '../local-runner/transport.mjs';
 import { loadData } from './storage/store.mjs';
 import { createCodexLogin } from './provider-codex-login.mjs';
+import { createProviderObservationInbox } from './provider-observation-inbox.mjs';
 
 /** @typedef {{port: number, key: string | undefined, cert: string | undefined}} RegisteredListenerSettings */
 
@@ -32,7 +33,7 @@ export function createRegisteredReviewListener(dataPath, {
       return codexLogin.runner(identity, body);
     };
     const readTasks = () => loadData(dataPath);
-    const server = createRunnerServer(queue, { key: readFileSync(key), cert: readFileSync(cert) }, {
+    const transportOptions = {
       correctionOnly: true,
       get codexLogin() {
         if (providerRegistration && (verifyCodexOwner || codexLogin)) return runnerCodexLogin;
@@ -48,7 +49,8 @@ export function createRegisteredReviewListener(dataPath, {
         // the asynchronous selector read so revocation during it still applies.
         return queue.isWindowsProviderRegistered(identity, runner, selector);
       }),
-    });
+      get providerObservation() { return inbox?.receive; },
+    };
     const readEnrollment = providerRegistration && (async () => {
       const { runner, fingerprint, readSelector } = providerRegistration;
       const selector = await readSelector();
@@ -71,27 +73,43 @@ export function createRegisteredReviewListener(dataPath, {
         return null;
       }
     });
+    const inbox = !readBoundProviderObservations && readProviderLaunchRecord && providerRegistration.readObservationGrants ? createProviderObservationInbox({
+      fingerprint: providerRegistration.fingerprint,
+      readLaunch: readProviderLaunchRecord,
+      readGrants: providerRegistration.readObservationGrants,
+      isRegistered: (identity, record) => queue.isWindowsProviderRegistered(identity, record.runnerId, record),
+    }) : undefined;
+    const server = createRunnerServer(queue, { key: readFileSync(key), cert: readFileSync(cert) }, transportOptions);
     const readRegisteredProviderTarget = providerRegistration && (async () => {
       const enrollment = await readEnrollment();
-      if (enrollment?.registration !== 'active' ||
-          (!providerRegistration.readSetupDeadline && !readBoundProviderObservations)) return enrollment;
+      if (enrollment?.registration !== 'active') {
+        inbox?.clear();
+        return enrollment;
+      }
+      if (!providerRegistration.readSetupDeadline && !readBoundProviderObservations && !inbox) return enrollment;
       const provider = 'google-antigravity';
       const record = await readProviderLaunchRecord?.();
-      if (!record) return readEnrollment();
+      if (!record) {
+        inbox?.clear();
+        return readEnrollment();
+      }
       const deadline = await providerRegistration.readSetupDeadline?.(provider, record).catch(() => undefined);
       let observations;
+      let projectObservations;
       try {
-        observations = await readBoundProviderObservations?.(record, providerRegistration.protectedDirectory);
+        if (readBoundProviderObservations) observations = await readBoundProviderObservations(record, providerRegistration.protectedDirectory);
+        else if (inbox) projectObservations = await inbox.read(record);
       } catch {
         // Unavailable observations leave the provider rows unverified.
       }
       const current = await readProviderLaunchRecord();
       if (!current || !Object.keys(record).every(field => current[field] === record[field]) ||
           !['runnerId', 'endpointId', 'profileId'].every(field => current[field] === enrollment.target[field])) {
+        inbox?.clear();
         return readEnrollment();
       }
       return {
-        ...enrollment, observations,
+        ...enrollment, observations: projectObservations ? projectObservations() : observations,
         setupApprovedProvider: Number.isSafeInteger(deadline) && deadline > Date.now() ? provider : undefined,
       };
     });
@@ -123,7 +141,7 @@ export function createRegisteredReviewListener(dataPath, {
       return codexLogin;
     });
     return { port, server, readRegisteredProviderTarget, readProviderLaunchRecord, startCodexLogin,
-      closeQueue() { codexLogin?.close(); queue.close(); },
+      closeQueue() { inbox?.clear(); codexLogin?.close(); queue.close(); },
       startReconciliation: () => reviewIntake.startRegisteredReconciliation(readTasks) };
   } catch (error) {
     queue.close();

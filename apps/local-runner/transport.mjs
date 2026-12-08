@@ -27,15 +27,17 @@ function getIdentity(socket) {
 }
 
 async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProviderRegistration, correctionOnly,
-  syntheticCodexLoginTarget, codexLogin }) {
+  syntheticCodexLoginTarget, codexLogin, providerObservation }) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
   const providerStatus = action === 'provider-registration-status';
+  const observation = action === 'provider-observation';
   const codexLoginClaim = action === 'codex-login-claim';
   const login = action === codexLoginAction;
-  if (!providerStatus && !codexLoginClaim && !login && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
+  if (!providerStatus && !observation && !codexLoginClaim && !login && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
   const loopback = req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
   if (providerStatus && (!loopback || typeof checkProviderRegistration !== 'function')) fail(404, 'Runner route not found');
+  if (observation && (!loopback || typeof providerObservation !== 'function')) fail(404, 'Runner route not found');
   if (codexLoginClaim && (!loopback || !syntheticCodexLoginTarget)) fail(404, 'Runner route not found');
   if (login && (!loopback || typeof codexLogin !== 'function')) fail(404, 'Runner route not found');
   const identity = getIdentity(req.socket);
@@ -43,6 +45,7 @@ async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProvi
   const bridgeEnabled = loopback && typeof checkReviewBridge === 'function';
   if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
   if (login) return codexLogin(identity, await readJson(req, 512));
+  if (observation) return providerObservation(identity, await readJson(req, 512));
   if (providerStatus) {
     fields(await readJson(req, MAX_BODY), []);
     return { registered: (await checkProviderRegistration(identity)) === true };

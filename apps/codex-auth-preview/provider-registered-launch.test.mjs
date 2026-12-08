@@ -19,7 +19,7 @@ import { PROVIDER_OBSERVATION_MAX_AGE_MS } from '../local-runner/provider-observ
 import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
 import { openHub } from '../local-runner/storage.mjs';
 import { createRunnerServer, runnerRequest } from '../local-runner/transport.mjs';
-import { startRegisteredProviderPreview } from './provider-registered-launch.mjs';
+import { observeRegisteredProvider, startRegisteredProviderPreview } from './provider-registered-launch.mjs';
 import { authPreview } from './server.mjs';
 
 const openssl = process.env.HUB_PILOT_OPENSSL ?? 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe';
@@ -699,6 +699,116 @@ test('installed Hub startup reads bound Antigravity and Claude observations thro
   assert.match(revoked.text, /class="management-registration">失効</u);
   assert.doesNotMatch(revoked.text, /導入済み|<td>(必要|不要)<\/td>/u);
   assert.deepEqual(sideEffects.probes, 5);
+});
+
+test('installed startup receives explicit headless provider observations over enrolled mTLS', {
+  skip: !fixtureSupported, timeout: 15_000,
+}, async t => {
+  const { config, options, approve, state, sideEffects, hub } = await fixture(t, false, true);
+  approve();
+  const { runnerId, endpointId, profileId, certificateFingerprint } = config.expectedIdentity;
+  const target = { runnerId, endpointId, profileId };
+  hub.bindWindowsProviderTarget(runnerId, certificateFingerprint, endpointId, profileId);
+  const launch = { schemaVersion: 1, ...target, certificateFingerprint, queuePath: config.dbPath,
+    queueId: hub.correctionQueueId(), ownerSid: config.expectedOwnerSid, grantOwnerId: config.grantOwnerId };
+  let record = launch;
+  const grantDeadline = Date.now() + 600_000;
+  let accountRevoked = false;
+  const { key: clientKey, cert: clientCert } = config.runnerTls;
+  const tls = certificate();
+  const key = join(config.protectedDirectory, 'fixture.key');
+  const cert = join(config.protectedDirectory, 'fixture.crt');
+  const readFileSync = fs.readFileSync;
+  const files = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === key) return tls.key;
+    if (path === cert) return tls.cert;
+    return readFileSync(path, ...args);
+  });
+  syncBuiltinESMExports();
+  const startup = createInstalledHubStartup(new AbortController().signal);
+  t.after(() => startup.stop());
+  let server;
+  let bridge;
+  try {
+    ({ server, bridge } = await startup.start({ port: 0 }, {
+      registration: { port: 0, key, cert },
+      webOptions: {
+        openRegisteredQueue: () => ({ ...hub, close() {} }),
+        reviewIntake: { checkReviewBridge() {}, startRegisteredReconciliation() {} },
+        providerRegistration: {
+          runner: runnerId, fingerprint: certificateFingerprint, readSelector: async () => target,
+          readLaunchRecord: async () => record,
+          async readObservationGrants() { return { setup: grantDeadline, account: accountRevoked ? undefined : grantDeadline }; },
+        },
+      },
+    }));
+  } finally {
+    files.mock.restore();
+    syncBuiltinESMExports();
+  }
+  bridge.server.prependListener('secureConnection', socket => {
+    Object.defineProperties(socket, { localAddress: { value: '127.0.0.1' }, remoteAddress: { value: '127.0.0.1' } });
+  });
+  const producer = { ...config, runnerTls: { ...config.runnerTls, ca: tls.cert } };
+  options.runnerAgent.createConnection = settings => tlsConnect({ ...settings, socket: memoryConnection(bridge.server) });
+  const send = (body, credentials = { key: clientKey, cert: clientCert }) => runnerRequest(
+    { url: producer.runnerTls.url, ca: tls.cert, ...credentials }, 'provider-observation', body, options.runnerAgent);
+  const get = () => httpResponse(server.address().port, server, '/management');
+  async function expectRows(google, claude) {
+    const before = { ...sideEffects };
+    const { status, text, headers } = await get();
+    assert.equal(status, 200);
+    assert.equal(headers['cache-control'], 'no-store');
+    for (const [name, cells] of [['Google Antigravity CLI', google], ['Claude Code', claude]]) {
+      assert.ok(text.includes(`<th scope="row">${name}</th>${cells.map(cell => `<td>${cell}</td>`).join('')}`));
+    }
+    for (const privateValue of [certificateFingerprint, config.expectedOwnerSid, config.dbPath, clientKey,
+      'fixture-private@example.invalid', 'Authentication required']) assert.ok(!text.includes(privateValue));
+    assert.deepEqual(sideEffects, before);
+  }
+
+  const unknown = ['未確認', '未確認'];
+  const google = PROVIDER_RELEASE_CATALOG.find(item => item.provider === 'google-antigravity');
+  const begin = { phase: 'begin', ...target, provider: google.provider, version: google.version, digest: google.digest };
+  await expectRows(unknown, unknown);
+  await assert.rejects(send(begin, {}), { status: 401 });
+  await assert.rejects(send(begin, certificate()), { status: 403 });
+  await assert.rejects(send({ ...begin, profileId: 'other-profile' }), { status: 403 });
+  record = { ...launch, queueId: 'another-queue' };
+  await assert.rejects(send(begin), { status: 403 });
+  record = launch;
+  const pending = await send(begin);
+  const finish = { phase: 'finish', provider: google.provider, ...pending, installation: 'installed', account: 'auth-required' };
+  await assert.rejects(send({ ...finish, rawOutput: 'private' }), { status: 400 });
+  accountRevoked = true;
+  await assert.rejects(send(finish), { status: 403 });
+  accountRevoked = false;
+  await assert.rejects(send(finish), { status: 403 });
+  await expectRows(unknown, unknown);
+
+  const noPreview = t.mock.method(Server.prototype, 'listen', () => assert.fail('Unexpected listener'));
+  try {
+    assert.deepEqual(await observeRegisteredProvider(producer, google.provider, options), { recorded: true });
+    assert.deepEqual(await observeRegisteredProvider(producer, 'anthropic', options), { recorded: true });
+  } finally {
+    noPreview.mock.restore();
+  }
+  assert.equal(sideEffects.probes, 2);
+  await expectRows(['導入済み', '必要'], ['導入済み', '不要']);
+  accountRevoked = true;
+  await expectRows(['導入済み', '未確認'], ['導入済み', '未確認']);
+  accountRevoked = false;
+  await expectRows(['導入済み', '未確認'], ['導入済み', '未確認']);
+  const advanced = Date.now() + PROVIDER_OBSERVATION_MAX_AGE_MS;
+  const time = t.mock.method(Date, 'now', () => advanced);
+  try { await expectRows(unknown, unknown); } finally { time.mock.restore(); }
+  assert.deepEqual(await observeRegisteredProvider(producer, 'anthropic', options), { recorded: true });
+  hub.revoke(runnerId);
+  await assert.rejects(send(begin), { status: 403 });
+  const revoked = await get();
+  assert.match(revoked.text, /class="management-registration">失効</u);
+  assert.doesNotMatch(revoked.text, /導入済み|<td>(必要|不要)<\/td>/u);
+  assert.equal(sideEffects.probes, 3);
 });
 
 test('registered preview smoke-checks real disk readers', {

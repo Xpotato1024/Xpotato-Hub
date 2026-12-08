@@ -9,6 +9,7 @@ import { browserAssets } from '../../project-overview/browser-assets.mjs';
 export const hubAssets = [
   'apps/local-hub/server.mjs',
   'apps/local-hub/provider-launch-record.mjs',
+  'apps/local-hub/provider-observation-inbox.mjs',
   'apps/local-hub/provider-codex-login.mjs',
   'apps/local-hub/correction-revision.mjs',
   'apps/local-hub/intake-cli.mjs',
@@ -27,6 +28,7 @@ export const hubAssets = [
   'apps/local-runner/codex-device-login.mjs',
   'apps/local-runner/provider-codex-login-contract.mjs',
   'apps/local-runner/provider-release-catalog.mjs',
+  'apps/local-runner/provider-observations.mjs',
   'apps/local-runner/provider-setup-grants.mjs',
   'apps/local-runner/workspace-paths.mjs',
   'apps/local-runner/provider-owner-binding-windows.mjs',

@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { join, parse } from 'node:path';
 import { NativeProbeCleanupError, probeNativeAccount } from '../local-runner/provider-native-account-probes.mjs';
 import { createProviderRegisteredContext } from '../local-runner/provider-registered-context.mjs';
+import { PROVIDER_RELEASE_CATALOG } from '../local-runner/provider-release-catalog.mjs';
 import { createProviderSetupGrantLookup } from '../local-runner/provider-setup-grants.mjs';
 import { createWindowsExecutionReader } from '../local-runner/provider-windows-execution.mjs';
 import { assembleWindowsProviderRegistration } from '../local-runner/provider-windows-registration.mjs';
@@ -31,7 +32,7 @@ function pem(value) {
 // verifyOwnerDirectory は承認ディレクトリの祖先と承認ファイルも確認する。
 // owner と grantOwnerId の対応は所有者が承認したローカル設定から渡す。
 // 第2引数は信頼済みテストハーネスによる意図的な fixture 差し替え専用。
-export async function startRegisteredProviderPreview({
+async function createRegisteredProviderSource({
   enabled, origin, owner, key, port, expectedIdentity, expectedExecution,
   applicationRoot, expectedOwnerSid,
   runnerTls, dbPath, protectedDirectory, grantOwnerId, windowsDirectory,
@@ -44,7 +45,6 @@ export async function startRegisteredProviderPreview({
   grantLookup = createProviderSetupGrantLookup,
 } = {}) {
   let coordinator;
-  let preview;
   const lifetime = new AbortController();
   const activeProbes = new Set();
   let probeCleanupError;
@@ -54,7 +54,7 @@ export async function startRegisteredProviderPreview({
     if (stopping) return stopping;
     coordinator?.close();
     lifetime.abort();
-    stopping = Promise.all([preview?.stop(), ...activeProbes]).then(() => {
+    stopping = Promise.all([...activeProbes]).then(() => {
       // Include failures from probes whose cleanup deadline passed before stop().
       if (probeCleanupError) throw probeCleanupError;
     });
@@ -63,8 +63,6 @@ export async function startRegisteredProviderPreview({
 
   try {
     if (enabled !== true || process.platform !== 'win32' || process.arch !== 'x64' ||
-        !Number.isInteger(port) || port < 0 || port > 65535 ||
-        typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(key) ||
         typeof grantOwnerId !== 'string' || !safeId.test(grantOwnerId) ||
         ![verifyLaunchBoundary, verifyOwnerDirectory, readApprovedExecutable, verifyExistingExecutable]
           .every(fn => typeof fn === 'function')) throw unavailable();
@@ -112,7 +110,8 @@ export async function startRegisteredProviderPreview({
     }, { clock });
     if (!registration || !lookup) throw unavailable();
 
-    const startupStatus = await runnerRequest(tls, 'status', {}, runnerAgent);
+    const requestRunner = (action, body) => runnerRequest(tls, action, body, runnerAgent, lifetime.signal);
+    const startupStatus = await requestRunner('status', {});
     const context = createProviderRegisteredContext({
       enabled, expectedIdentity: identity, startupStatus, readRegistrationStatus: registration.readRegistrationStatus,
       readLocalExecution: () => trusted() ? readExecution() : null,
@@ -143,6 +142,54 @@ export async function startRegisteredProviderPreview({
       inspectPath, clock,
       fetch() { throw unavailable(); },
     });
+    return { boundary, coordinator, identity, requestRunner, stop, trusted };
+  } catch {
+    await stop();
+    throw unavailable();
+  }
+}
+
+// Explicit one-shot call by the trusted Windows provisioning host. Uses the
+// existing recheck and grants, with no HTTP preview server or login action.
+export async function observeRegisteredProvider(config, provider, dependencies) {
+  const release = PROVIDER_RELEASE_CATALOG.find(item => item.provider === provider && item.provider !== 'codex');
+  if (!release || typeof config?.applicationRoot !== 'string' ||
+      config.protectedDirectory !== join(config.applicationRoot, 'provider-authority') ||
+      config.protectedDirectory !== config.expectedIdentity?.userDataDirectory) throw unavailable();
+  const { coordinator, identity, requestRunner, stop, trusted } = await createRegisteredProviderSource(config, dependencies);
+  try {
+    const { runnerId, endpointId, profileId } = identity;
+    const target = { runnerId, endpointId, profileId };
+    const { ticket } = await requestRunner('provider-observation', {
+      phase: 'begin', ...target, provider, version: release.version, digest: release.digest,
+    });
+    if (typeof ticket !== 'string' || !/^[0-9a-f-]{36}$/u.test(ticket) || !trusted()) throw unavailable();
+    const binding = await coordinator.resolve(provider);
+    if (!binding) return { recorded: false };
+    const result = await binding.service.recommendAccountConsent(provider);
+    if (result?.provider !== provider) return { recorded: false };
+    await binding.recordRecheck(result.state, trusted);
+    const observation = (await coordinator.readProviderObservations(target)).find(item => item.provider === provider);
+    if (!observation || !trusted()) return { recorded: false };
+    const { installation, account } = observation;
+    const response = await requestRunner('provider-observation', { phase: 'finish', provider, ticket, installation, account });
+    return { recorded: response.recorded === true };
+  } catch {
+    throw unavailable();
+  } finally {
+    await stop();
+  }
+}
+
+export async function startRegisteredProviderPreview(config = {}, dependencies) {
+  const { origin, owner, key, port } = config;
+  if (!Number.isInteger(port) || port < 0 || port > 65535 ||
+      typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(key)) throw unavailable();
+  const { boundary, coordinator, identity, stop: stopSource, trusted } = await createRegisteredProviderSource(config, dependencies);
+  let preview;
+  let stopping;
+  const stop = () => stopping ??= Promise.all([stopSource(), preview?.stop()]).then(() => undefined);
+  try {
     preview = authPreview({
       origin, owner, key, target: coordinator.runnerId, providerSetup: coordinator, setupReadOnly: true,
       spawnChild() { throw unavailable(); },

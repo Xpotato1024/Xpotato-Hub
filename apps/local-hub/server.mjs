@@ -14,7 +14,7 @@ import { validId } from '../local-runner/protocol.mjs';
 import { readInstalledProviderSelector, readWindowsProviderOwnerBinding } from '../local-runner/provider-owner-binding-windows.mjs';
 import { readProviderLaunchRecord } from './provider-launch-record.mjs';
 import { codexLoginPath, createCodexOwnerVerifier, handleCodexLogin } from './provider-codex-login.mjs';
-import { readProtectedCodexLoginDeadline, readProtectedProviderSetupDeadline } from '../local-runner/provider-setup-grants.mjs';
+import { readProtectedCodexLoginDeadline, readProtectedProviderGrantDeadlines, readProtectedProviderSetupDeadline } from '../local-runner/provider-setup-grants.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -322,6 +322,8 @@ export async function loadLocalReviewOptions({ requireRegistered = false, instal
     readLoginDeadline: record => readProtectedCodexLoginDeadline(record,
       win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
     readSetupDeadline: (provider, record) => readProtectedProviderSetupDeadline(provider, record,
+      win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
+    readObservationGrants: (provider, record) => readProtectedProviderGrantDeadlines(provider, record,
       win32.join(installed.applicationRoot, 'provider-authority'), windowsOptions),
     readLaunchRecord: () => readProviderLaunchRecord({ ...installed, fingerprint, queuePath }, windowsOptions),
     readSelector: () => readWindowsProviderOwnerBinding({

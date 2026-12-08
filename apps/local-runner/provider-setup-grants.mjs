@@ -62,6 +62,11 @@ export function readProtectedCodexLoginDeadline(record, protectedDirectory, wind
 }
 
 export async function readProtectedProviderSetupDeadline(provider, record, protectedDirectory, windowsOptions, clock = Date.now) {
+  const grants = await readProtectedProviderGrantDeadlines(provider, record, protectedDirectory, windowsOptions, clock);
+  if (grants?.setup && grants.account) return Math.min(grants.setup, grants.account);
+}
+
+export async function readProtectedProviderGrantDeadlines(provider, record, protectedDirectory, windowsOptions, clock = Date.now) {
   const release = releases.get(provider);
   if (!release) return;
   const { runnerId, endpointId, profileId, ownerSid, certificateFingerprint, grantOwnerId } = record;
@@ -74,10 +79,11 @@ export async function readProtectedProviderSetupDeadline(provider, record, prote
   try {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(result.bytes);
     const now = clock();
-    const grants = [...operations].map(operation => findGrant(text, scopeKey({ ...scope, operation })));
-    if (grants.every(grant => grant?.state === 'active' && grant.grantedBy === grantOwnerId && grant.expiresAtMs > now)) {
-      return Math.min(...grants.map(grant => grant.expiresAtMs));
-    }
+    const deadline = operation => {
+      const grant = findGrant(text, scopeKey({ ...scope, operation }));
+      if (grant?.state === 'active' && grant.grantedBy === grantOwnerId && grant.expiresAtMs > now) return grant.expiresAtMs;
+    };
+    return { setup: deadline('provider-setup'), account: deadline('provider-account-consent') };
   } catch {
     // Invalid authority data cannot confirm approval.
   }
