@@ -83,12 +83,23 @@ if ([IO.Path]::GetDirectoryName($BuildRoot) -ine $runnerTemp -or
 Assert-PlainDirectoryChain $BuildRoot
 $node = Join-Path $BuildRoot 'node-v26.14.0-win-x64\node.exe'
 $stockHub = Join-Path $BuildRoot 'setup output\xpotato-hub.exe'
-$gitBin = Join-Path $env:ProgramFiles 'Git\mingw64\bin'
-$git = Join-Path $gitBin 'git.exe'
-$openssl = Join-Path $gitBin 'openssl.exe'
-foreach ($binary in @($node, $stockHub, $git, $openssl)) {
+# Resolve native tools in the job environment before starting isolated children.
+$git = (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $git) {
+    $git = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Git\cmd\git.exe'
+}
+foreach ($binary in @($node, $stockHub, $git)) {
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing existing installer CI tool: $binary" }
 }
+$openssl = (Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $openssl) {
+    $gitDirectory = Split-Path -LiteralPath $git
+    $openssl = @(
+        Join-Path $gitDirectory 'openssl.exe'
+        [IO.Path]::GetFullPath('..\mingw64\bin\openssl.exe', $gitDirectory)
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
+if (-not $openssl) { throw 'Missing existing installer CI tool: openssl.exe (job PATH or Git installation).' }
 
 $owned = [Collections.Generic.List[string]]::new()
 $scratch = Join-Path $BuildRoot "provider-registration-$([guid]::NewGuid().ToString('N'))"
