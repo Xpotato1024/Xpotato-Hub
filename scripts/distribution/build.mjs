@@ -24,6 +24,7 @@ export const hubAssets = [
   'apps/local-runner/provider-owner-binding.mjs',
   'apps/local-runner/provider-grant-directory-policy.mjs',
   'apps/local-runner/provider-grant-directory-reader.mjs',
+  'apps/local-runner/windows-file-access-mask.mjs',
   'apps/local-runner/document-review.mjs',
   'apps/local-runner/git-contract.mjs',
   'apps/local-runner/git-preflight.mjs',

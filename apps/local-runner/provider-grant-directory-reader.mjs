@@ -2,6 +2,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { maxOwnerBindingBytes, ownerBindingFilename } from './provider-owner-binding.mjs';
+import { windowsFileAllAccess, windowsFileGenericRights, windowsFileSupportedAccess } from './windows-file-access-mask.mjs';
 
 const systemRoot = 'C:\\Windows';
 const powershellHome = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
@@ -74,10 +75,16 @@ function Read-Descriptor([byte[]]$bytes, [bool]$directory) {
             if (($flags -band 0x10) -ne 0) { $rank = 2 }
             if ($rank -lt $previousRank) { throw 'Noncanonical DACL' }
             $previousRank = $rank
-            $mask = $ace.AccessMask
-            if ($mask -eq 0 -or ($mask -band 0x001f01ff) -ne $mask) {
+            # CommonAce exposes a signed Int32. Preserve its DWORD bit pattern.
+            $bits = [long]$ace.AccessMask -band 4294967295L
+            if ($bits -eq 0 -or ($bits -band ${windowsFileSupportedAccess}L) -ne $bits) {
                 $script:snapshotStage = 25
                 throw 'Unsupported access mask'
+            }
+            $mask = $bits -band ${windowsFileAllAccess}
+            foreach ($pair in ${Object.entries(windowsFileGenericRights).map(([generic, mapped]) =>
+    `(${generic}L,${mapped})`).join(',')}) {
+                if ($bits -band $pair[0]) { $mask = $mask -bor $pair[1] }
             }
             @{ type = $type; sid = $ace.SecurityIdentifier.Value; mask = $mask; flags = $flags }
         }
@@ -330,7 +337,7 @@ function validSid(value) {
 function validAce(ace, isFile, protectedDacl) {
   return exactFields(ace, ['type', 'sid', 'mask', 'flags']) &&
     (ace.type === 'allow' || ace.type === 'deny') && validSid(ace.sid) &&
-    Number.isInteger(ace.mask) && ace.mask > 0 && ace.mask <= 0x001f01ff && (ace.mask & ~0x001f01ff) === 0 &&
+    Number.isInteger(ace.mask) && ace.mask > 0 && ace.mask <= windowsFileAllAccess && (ace.mask & ~windowsFileAllAccess) === 0 &&
     Number.isInteger(ace.flags) && ace.flags >= 0 && ace.flags <= 0x1f &&
     ((ace.flags & 0x0c) === 0 || (ace.flags & 3) !== 0) &&
     (!protectedDacl || (ace.flags & 0x10) === 0) && (!isFile || ace.flags === 0);

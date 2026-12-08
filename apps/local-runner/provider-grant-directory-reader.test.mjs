@@ -5,6 +5,7 @@ import { verifyProviderGrantDirectoryPolicy } from './provider-grant-directory-p
 import { probeProviderOwnerBindingFixture, readProviderGrantDirectorySnapshot as read,
   readProviderOwnerBindingSnapshot } from './provider-grant-directory-reader.mjs';
 import { ownerBindingFilename } from './provider-owner-binding.mjs';
+import { normalizeWindowsFileAccessMask } from './windows-file-access-mask.mjs';
 
 const system = 'S-1-5-18';
 const everyone = 'S-1-1-0';
@@ -242,13 +243,6 @@ test('Windows PowerShell validates binary ACLs and reads binding bytes through t
         try { $null = Read-Descriptor $bytes $true } catch { $rejected = $true }
         if (-not $rejected) { throw 'Unexpected descriptor accepted' }
     }
-    $script:snapshotStage = 20
-    try {
-        $null = Read-Descriptor (Bytes-FromSddl 'O:SYD:(A;;GA;;;SY)') $true
-    } catch {
-        if ($script:snapshotStage -ne 25) { throw }
-    }
-    if ($script:snapshotStage -ne 25) { throw 'Unsupported access mask was not rejected at its stage' }
     class FixtureNative {
         static [int]$Attributes = 0
         static [int]$Links = 1
@@ -374,4 +368,68 @@ test('Windows PowerShell validates binary ACLs and reads binding bytes through t
   assert.equal(execFileSync(command.executable, args, {
     input: probe, encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 8192, windowsHide: true,
   }).trim(), 'ok');
+});
+
+test('Windows binary ACL masks match the JS normalizer and preserve policy rejection', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  let command;
+  await read(directory, { run: async (executable, args) => { command = { executable, args }; } });
+  const source = Buffer.from(command.args.at(-1), 'base64').toString('utf16le');
+  const entryPoint = source.indexOf('\ntry {');
+  assert.ok(entryPoint > 0);
+
+  const masks = [
+    [0x001200a9, true], [0x80000000, true], [0x20000000, true], [0xa0000000, true],
+    [0x40000000, false], [0x10000000, false], [0xf0000000, false],
+    ...[2, 4, 0x10, 0x40, 0x100, 0x10000, 0x40000, 0x80000].map(right => [0x80000000 + right, false]),
+    ...[0, 0x200, 0x01000000, 0x02000000, 0x81000000, 0x10000200, 0xffffffff].map(raw => [raw, null]),
+  ];
+  // Write the exact DWORD into a synthetic descriptor so SDDL parsing cannot
+  // remap or reject the mask before the collector sees it.
+  const probe = source.slice(0, entryPoint) + String.raw`
+$sd = [Security.AccessControl.RawSecurityDescriptor]::new('O:SYD:(A;;0x1;;;WD)')
+$bytes = [byte[]]::new($sd.BinaryLength)
+$sd.GetBinaryForm($bytes, 0)
+$maskOffset = [BitConverter]::ToInt32($bytes, 16) + 12
+foreach ($mask in @(${masks.map(([raw]) => `${raw}L`).join(', ')})) {
+    [BitConverter]::GetBytes([uint32]$mask).CopyTo($bytes, $maskOffset)
+    foreach ($directory in $true, $false) {
+        $script:snapshotStage = 20
+        try {
+            $entry = Read-Descriptor $bytes $directory
+            [Console]::WriteLine($entry.aces[0].mask)
+        } catch {
+            if ($script:snapshotStage -ne 25) { throw }
+            [Console]::WriteLine('unsupported')
+        }
+    }
+}
+`;
+  const harness = '[scriptblock]::Create([Console]::In.ReadToEnd()).Invoke()';
+  const args = [...command.args.slice(0, -1), Buffer.from(harness, 'utf16le').toString('base64')];
+  const lines = execFileSync(command.executable, args, {
+    input: probe, encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL', maxBuffer: 8192, windowsHide: true,
+  }).trim().split(/\r?\n/u);
+  assert.equal(lines.length, masks.length * 2);
+
+  const policy = { protectedDirectory: directory, expectedOwnerSid: system, trustedSids: [] };
+  for (const [index, [raw, allowed]] of masks.entries()) {
+    const normalized = normalizeWindowsFileAccessMask(raw);
+    for (const [offset, entryIndex] of [[0, 1], [1, 3]]) {
+      const nativeMask = lines[index * 2 + offset];
+      const label = `0x${raw.toString(16)} at ${paths[entryIndex]}`;
+      if (allowed === null) {
+        assert.equal(normalized, null, label);
+        assert.equal(nativeMask, 'unsupported', label);
+        continue;
+      }
+      assert.equal(nativeMask, String(normalized), label);
+      const observed = fixture();
+      observed.entries[entryIndex].aces.push({ type: 'allow', sid: everyone, mask: Number(nativeMask), flags: 0 });
+      const decoded = await read(directory, { run: async () => output(observed) });
+      assert.deepEqual(decoded, observed, label);
+      assert.equal(verifyProviderGrantDirectoryPolicy(policy, decoded), allowed, label);
+    }
+  }
 });

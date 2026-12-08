@@ -147,12 +147,14 @@ test('stock Windows shortcut reaches the protected selector check through the SE
   const executable = filename.replace('{app}', applicationRoot);
   const dataPath = tasks.replace('{localappdata}', localAppData);
   const leaf = win32.join(applicationRoot, 'provider-owner-binding.json');
-  const assetNames = hubAssets.filter(name => name.includes('/provider-owner-binding') || name.includes('/provider-grant-directory'));
+  const assetNames = hubAssets.filter(name => name.includes('/provider-owner-binding') || name.includes('/provider-grant-directory') ||
+    name === 'apps/local-runner/windows-file-access-mask.mjs');
   assert.deepEqual(assetNames.sort(), [
     'apps/local-runner/provider-grant-directory-policy.mjs',
     'apps/local-runner/provider-grant-directory-reader.mjs',
     'apps/local-runner/provider-owner-binding-windows.mjs',
     'apps/local-runner/provider-owner-binding.mjs',
+    'apps/local-runner/windows-file-access-mask.mjs',
   ]);
   const env = process.env;
   t.after(() => { process.env = env; });
