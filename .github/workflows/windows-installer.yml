@@ -27,7 +27,7 @@ concurrency:
 jobs:
   installer:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -62,3 +62,11 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/distribution/windows/gui-consent-smoke.ps1 -GuiBuildRoot $env:HUB_GUI_BUILD_ROOT
+      - name: Verify stock Windows Hub and Runner provider registration
+        if: ${{ runner.environment == 'github-hosted' }}
+        timeout-minutes: 5
+        env:
+          HUB_PROVIDER_REGISTRATION_CI: ${{ runner.environment }}
+          HUB_INSTALLER_BUILD_ROOT: ${{ steps.smoke.outputs.gui-build-root }}
+        shell: pwsh
+        run: ./scripts/distribution/windows/provider-registration-smoke.ps1 -BuildRoot $env:HUB_INSTALLER_BUILD_ROOT

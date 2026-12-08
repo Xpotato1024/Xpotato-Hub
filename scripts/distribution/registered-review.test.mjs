@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import test from 'node:test';
 import { initReviewIntake } from '../../apps/local-hub/review-intake.mjs';
 import { CORRECTION_PROFILE } from '../../apps/local-runner/git-contract.mjs';
@@ -32,6 +32,10 @@ const runner = 'correction-fixture';
 const repoId = 'fixture';
 const operatorKey = 'a'.repeat(64);
 const claim = { correctionProfile: CORRECTION_PROFILE };
+const githubFixture = {
+  HUB_GITHUB_LIVE_REVIEW_ENABLED: '1', HUB_GITHUB_CANARY_ENABLED: '1', HUB_GITHUB_INSTALLATION_ID: '10',
+  HUB_GITHUB_OWNER_ID: '30', HUB_GITHUB_REPOSITORY_ID: '20', HUB_GITHUB_TOKEN_INSTALLATION_ID: '10',
+};
 
 function buildSea(dir, env, name, main, assets) {
   const output = join(dir, name);
@@ -213,8 +217,7 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
       HUB_REVIEW_REGISTERED_FINGERPRINT: fingerprint, HUB_REVIEW_REGISTERED_REPO_ID: repoId,
       HUB_REVIEW_REGISTERED_EXPECTED_BYTES: String(Buffer.byteLength(after)),
       HUB_REVIEW_REGISTERED_PORT: '0', HUB_REVIEW_REGISTERED_TLS_KEY: serverKey, HUB_REVIEW_REGISTERED_TLS_CERT: caFile,
-      HUB_GITHUB_LIVE_REVIEW_ENABLED: '1', HUB_GITHUB_CANARY_ENABLED: '1', HUB_GITHUB_INSTALLATION_ID: '10',
-      HUB_GITHUB_OWNER_ID: '30', HUB_GITHUB_REPOSITORY_ID: '20', HUB_GITHUB_TOKEN_INSTALLATION_ID: '10',
+      ...githubFixture,
       HUB_GITHUB_INSTALLATION_TOKEN: 'ghs_fixture',
       HUB_GITHUB_TOKEN_EXPIRES_AT: new Date(Date.now() + 3600_000).toISOString(),
     });
@@ -388,3 +391,130 @@ for (const mode of ['direct', 'resident']) {
 }
 test('Windows SEA rejects a mismatched local approval and a stale base before starting', requiresBinaries,
   t => installedReview(t, 'scope-mismatch'));
+
+async function fileHash(path) {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(path)) digest.update(chunk);
+  return digest.digest('hex');
+}
+
+const providerCase = process.env.HUB_PROVIDER_SEA_CASE;
+test('Stock Windows Hub and Runner SEA diagnose live provider registration', {
+  skip: !providerCase && 'Run the hosted Windows provider registration smoke step',
+  timeout: 100_000,
+}, async t => {
+  assert.equal(process.platform, 'win32');
+  assert.equal(process.versions.node.split('.')[0], '26');
+  assert.equal(process.env.HUB_PROVIDER_REGISTRATION_CI, 'github-hosted');
+  assert.ok(['outside-known-folder', 'installed'].includes(providerCase));
+  const providerScratch = process.env.HUB_PROVIDER_SEA_SCRATCH;
+  const stockHub = process.env.HUB_SEA_TEST_EXE;
+  const installedHub = process.env.HUB_PROVIDER_SEA_INSTALLED_EXE;
+  assert.ok([providerScratch, stockHub, runnerExe, gitExe, openssl, ...(providerCase === 'installed' ? [installedHub] : [])]
+    .every(path => typeof path === 'string' && /^[a-z]:\\/iu.test(path)), 'Use absolute local Windows paths');
+  assert.doesNotMatch(realpathSync.native(stockHub), /\\Xpotato\\hub\\xpotato-hub\.exe$/u);
+  const fixture = {
+    schemaVersion: 1, revision: 1, seededAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    sourceNote: 'provider-registration-sea-fixture', sourceThread: null, tasks: [], history: [],
+  };
+  let hubExe;
+  let dataPath;
+  if (providerCase === 'installed') {
+    hubExe = realpathSync.native(installedHub);
+    assert.equal(hubExe, installedHub, 'Use the canonical installed executable path');
+    assert.match(hubExe, /\\Xpotato\\hub\\xpotato-hub\.exe$/u);
+    assert.equal(await fileHash(hubExe), await fileHash(stockHub), 'Installed Hub must be the stock SEA binary');
+    dataPath = join(dirname(hubExe), '..', 'data', 'hub', 'tasks.json');
+    assert.equal(realpathSync.native(dataPath), dataPath, 'Use a canonical synthetic Hub ledger path');
+    assert.ok(isDeepStrictEqual(JSON.parse(readFileSync(dataPath, 'utf8')), fixture), 'Use the dedicated synthetic Hub ledger');
+  }
+
+  const dir = mkdtempSync(join(realpathSync.native(providerScratch), 'provider-sea-'));
+  try {
+    const env = fixtureEnvironment(dir);
+    const file = (name, content) => {
+      const path = join(dir, name);
+      writeFileSync(path, content, { flag: 'wx' });
+      return path;
+    };
+    const server = certificate(openssl, env);
+    const client = certificate(openssl, env);
+    const fingerprint = new X509Certificate(client.cert).fingerprint256;
+    const caFile = file('hub.pem', server.cert);
+    const keyFile = file('runner-key.pem', client.key);
+    const certFile = file('runner.pem', client.cert);
+    const tlsKey = file('hub-key.pem', server.key);
+    const intake = join(dir, 'intake.sqlite');
+    const queuePath = join(dir, 'queue.sqlite');
+    const checkout = join(dir, 'checkout');
+    mkdirSync(checkout);
+    initReviewIntake(intake);
+    const hubEnv = {
+      ...env, ...githubFixture,
+      // Startup requires a reader function. Without a token, its own adapter
+      // rejects any accidental observation before fetch. The ledgers are empty.
+      HUB_LOCAL_REVIEW_REPOSITORY: repository, HUB_REVIEW_INTAKE_DB: intake,
+      HUB_REVIEW_INTAKE_OPERATOR_KEY: operatorKey, HUB_REVIEW_INTAKE_TASK_ID: taskId,
+      HUB_REVIEW_CORRECTION_CHECKOUT: checkout, HUB_REVIEW_CORRECTION_GIT: gitExe,
+      HUB_REVIEW_CORRECTION_FILE: 'fixture.txt', HUB_REVIEW_CORRECTION_EXPECTED_SHA256: hash(after),
+      HUB_REVIEW_REGISTERED_QUEUE_DB: queuePath, HUB_REVIEW_REGISTERED_RUNNER: runner,
+      HUB_REVIEW_REGISTERED_FINGERPRINT: fingerprint, HUB_REVIEW_REGISTERED_REPO_ID: repoId,
+      HUB_REVIEW_REGISTERED_EXPECTED_BYTES: String(Buffer.byteLength(after)),
+      HUB_REVIEW_REGISTERED_PORT: '0', HUB_REVIEW_REGISTERED_TLS_KEY: tlsKey, HUB_REVIEW_REGISTERED_TLS_CERT: caFile,
+    };
+    const command = 'provider-registration-status';
+    const runHub = async (exe, tasks, name, selector, check) => {
+      const hub = start(t, exe, ['--data', tasks, '--port', '0'], dir, hubEnv);
+      try {
+        const [, origin] = await hub.wait(/Xpotato Hub: (http:\/\/127\.0\.0\.1:\d+)\/project\//u);
+        const [, url] = await hub.wait(/Registered Runner HTTPS: (https:\/\/127\.0\.0\.1:\d+)\/runner\/v1\//u);
+        const startup = await fetch(origin + '/management', { method: 'HEAD', signal: AbortSignal.timeout(5_000) });
+        assert.equal(startup.status, 200);
+        assert.equal(startup.headers.get('X-Hub-Provider-Startup'),
+          `v1; runner-review=settings-validated; owner-binding=${selector}; provider-grants=unverified; observations=unavailable`,
+          'The stock launcher must validate the installed selector, including the native path and ancestor ACL checks');
+        const config = file(name, JSON.stringify({ url, caFile, certFile, keyFile,
+          executable: join(dir, 'unused.exe'), codexHome: dir, workspaceRoot: dir, stateDir: dir }));
+        await check((action, input) => {
+          const child = runFile(runnerExe, [config, action], { cwd: dir, env, timeout: 25_000, windowsHide: true });
+          child.child.stdin.end(input);
+          return child;
+        });
+      } finally {
+        await hub.stop();
+      }
+    };
+    const denied = message => error => error.code === 1 && error.stdout === '' && error.stderr.includes(message);
+    const queue = openHub(queuePath);
+    try {
+      const approve = async invoke => {
+        const { stdout } = await invoke('join', queue.invite(runner).token);
+        assert.equal(JSON.parse(stdout).state, 'pending');
+        assert.equal(queue.approve(runner, fingerprint).state, 'active');
+        assert.equal(JSON.parse((await invoke('status')).stdout).state, 'active');
+      };
+      if (providerCase === 'outside-known-folder') {
+        const uninstalledData = file('uninstalled.json', JSON.stringify(fixture));
+        await runHub(stockHub, uninstalledData, 'uninstalled-runner.json', 'unverified', async invoke => {
+          await approve(invoke);
+          await assert.rejects(invoke(command), denied('Runner route not found'));
+        });
+      } else {
+        await runHub(hubExe, dataPath, 'installed-runner.json', 'selector-validated', async invoke => {
+          await approve(invoke);
+          const status = async () => JSON.parse((await invoke(command)).stdout);
+          assert.deepEqual(await status(), { registered: false });
+          queue.bindWindowsProviderTarget(runner, fingerprint, 'fixture-device', 'fixture-profile');
+          assert.deepEqual(await status(), { registered: true });
+          assert.equal(queue.revoke(runner).state, 'revoked');
+          await assert.rejects(invoke(command), denied('Runner is not authorized'));
+        });
+      }
+      assert.deepEqual(queue.inspect().tasks, []);
+    } finally {
+      queue.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

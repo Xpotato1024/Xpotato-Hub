@@ -1,0 +1,164 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string]$BuildRoot,
+    [switch]$OutsideKnownFolderOnly
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
+    $env:HUB_PROVIDER_REGISTRATION_CI -cne 'github-hosted') {
+    throw 'Provider registration setup requires the disposable GitHub-hosted Windows installer job.'
+}
+
+function Get-FixtureAttributes([string]$Path) {
+    try { [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $null }
+}
+
+function Assert-PlainDirectoryChain([string]$Path) {
+    for ($entry = $Path; $entry; $entry = [IO.Path]::GetDirectoryName($entry)) {
+        $attributes = Get-FixtureAttributes $entry
+        if ($null -eq $attributes -or -not ($attributes -band [IO.FileAttributes]::Directory) -or
+            ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Expected a plain existing directory: $entry"
+        }
+    }
+}
+
+function Assert-FixtureAbsent([string]$Path) {
+    if ($null -ne (Get-FixtureAttributes $Path)) { throw "Fixture target already exists: $Path" }
+}
+
+function New-FixtureDirectory([string]$Path) {
+    Assert-FixtureAbsent $Path
+    New-Item -ItemType Directory -Path $Path | Out-Null
+    $owned.Add($Path)
+}
+
+function Write-FixtureFile([string]$Path, [byte[]]$Bytes) {
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    $owned.Add($Path)
+    try { $stream.Write($Bytes, 0, $Bytes.Length) } finally { $stream.Dispose() }
+}
+
+function Protect-Fixture([string]$Path, [switch]$Directory) {
+    $acl = if ($Directory) { [Security.AccessControl.DirectorySecurity]::new() }
+           else { [Security.AccessControl.FileSecurity]::new() }
+    $acl.SetOwner($sid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Invoke-FixtureNode([string[]]$Arguments, [hashtable]$Variables = @{}) {
+    $start = [Diagnostics.ProcessStartInfo]::new($node)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = $scratch
+    foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    $start.Environment.Clear()
+    $start.Environment['SystemRoot'] = $env:SystemRoot
+    $start.Environment['TEMP'] = $scratch
+    $start.Environment['TMP'] = $scratch
+    $start.Environment['PATH'] = ''
+    foreach ($key in $Variables.Keys) { $start.Environment[$key] = $Variables[$key] }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "Provider registration command failed (exit $($process.ExitCode))." }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+if ($env:RUNNER_TEMP -notmatch '^[A-Za-z]:\\' -or $BuildRoot -notmatch '^[A-Za-z]:\\') {
+    throw 'BuildRoot and RUNNER_TEMP must be absolute local paths.'
+}
+$BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
+$runnerTemp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($env:RUNNER_TEMP))
+if ([IO.Path]::GetDirectoryName($BuildRoot) -ine $runnerTemp -or
+    [IO.Path]::GetFileName($BuildRoot) -cnotmatch '^hub-installer-[0-9a-f]{32}$') {
+    throw 'Use the installer build root created by this job under RUNNER_TEMP.'
+}
+Assert-PlainDirectoryChain $BuildRoot
+$node = Join-Path $BuildRoot 'node-v26.14.0-win-x64\node.exe'
+$stockHub = Join-Path $BuildRoot 'setup output\xpotato-hub.exe'
+$gitBin = Join-Path $env:ProgramFiles 'Git\mingw64\bin'
+$git = Join-Path $gitBin 'git.exe'
+$openssl = Join-Path $gitBin 'openssl.exe'
+foreach ($binary in @($node, $stockHub, $git, $openssl)) {
+    if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing existing installer CI tool: $binary" }
+}
+
+$owned = [Collections.Generic.List[string]]::new()
+$scratch = Join-Path $BuildRoot "provider-registration-$([guid]::NewGuid().ToString('N'))"
+try {
+    New-FixtureDirectory $scratch
+    $runnerExe = Join-Path $scratch 'xpotato-runner.exe'
+    $owned.Add($runnerExe) # Only this build writes to the newly created scratch directory.
+    Invoke-FixtureNode @((Join-Path $PSScriptRoot '..\runner\build.mjs'), $scratch)
+    $testArguments = @('--test', '--test-name-pattern', '^Stock Windows Hub and Runner SEA diagnose live provider registration$',
+        (Join-Path $PSScriptRoot '..\registered-review.test.mjs'))
+    $variables = @{
+        HUB_PROVIDER_REGISTRATION_CI = 'github-hosted'
+        HUB_PROVIDER_SEA_CASE = 'outside-known-folder'
+        HUB_PROVIDER_SEA_SCRATCH = $scratch
+        HUB_SEA_TEST_EXE = $stockHub
+        RUNNER_SEA_TEST_EXE = $runnerExe
+        HUB_GIT_TEST_EXE = $git
+        HUB_OPENSSL_TEST_EXE = $openssl
+    }
+    Invoke-FixtureNode $testArguments $variables
+    Write-Host 'Stock Hub outside the known folder rejected the registration-status route.'
+    if ($OutsideKnownFolderOnly) {
+        Write-Host 'Installed registration was not tested in outside-known-folder-only mode.'
+        return
+    }
+
+    $localAppData = [Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')
+    if ($localAppData -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($localAppData) -cne $localAppData -or
+        [IO.DriveInfo]::new([IO.Path]::GetPathRoot($localAppData)).DriveType -ne [IO.DriveType]::Fixed) {
+        throw 'The runner known folder must be a canonical path on a fixed local volume.'
+    }
+    Assert-PlainDirectoryChain $localAppData
+    $xpotato = Join-Path $localAppData 'Xpotato'
+    $hub = Join-Path $xpotato 'hub'
+    $data = Join-Path $xpotato 'data'
+    $hubData = Join-Path $data 'hub'
+    if ($null -ne (Get-FixtureAttributes $xpotato)) { Assert-PlainDirectoryChain $xpotato }
+    if ($null -ne (Get-FixtureAttributes $data)) { Assert-PlainDirectoryChain $data }
+    Assert-FixtureAbsent $hub
+    Assert-FixtureAbsent $hubData
+    foreach ($parent in @($xpotato, $data)) {
+        if ($null -eq (Get-FixtureAttributes $parent)) { New-FixtureDirectory $parent }
+    }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $sid = $identity.User } finally { $identity.Dispose() }
+    New-FixtureDirectory $hub
+    Protect-Fixture $hub -Directory
+    New-FixtureDirectory $hubData
+    $installedHub = Join-Path $hub 'xpotato-hub.exe'
+    Write-FixtureFile $installedHub ([IO.File]::ReadAllBytes($stockHub))
+    $binding = Join-Path $hub 'provider-owner-binding.json'
+    Write-FixtureFile $binding ([Text.Encoding]::UTF8.GetBytes('{"schemaVersion":1,"runnerId":"correction-fixture","endpointId":"fixture-device","profileId":"fixture-profile"}'))
+    Protect-Fixture $binding
+    $ledger = '{"schemaVersion":1,"revision":1,"seededAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z","sourceNote":"provider-registration-sea-fixture","sourceThread":null,"tasks":[],"history":[]}'
+    Write-FixtureFile (Join-Path $hubData 'tasks.json') ([Text.Encoding]::UTF8.GetBytes($ledger))
+    $variables.HUB_PROVIDER_SEA_CASE = 'installed'
+    $variables.HUB_PROVIDER_SEA_INSTALLED_EXE = $installedHub
+    Invoke-FixtureNode $testArguments $variables
+} finally {
+    $failures = @()
+    for ($index = $owned.Count - 1; $index -ge 0; $index--) {
+        $path = $owned[$index]
+        try {
+            $attributes = Get-FixtureAttributes $path
+            if ($null -eq $attributes) { continue }
+            Assert-PlainDirectoryChain ([IO.Path]::GetDirectoryName($path))
+            if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point' }
+            if ($attributes -band [IO.FileAttributes]::Directory) { [IO.Directory]::Delete($path, $false) }
+            else { [IO.File]::Delete($path) }
+        } catch { $failures += "$path ($($_.Exception.Message))" }
+    }
+    if ($failures.Count) { throw "Fixture cleanup failed: $($failures -join ', ')" }
+}

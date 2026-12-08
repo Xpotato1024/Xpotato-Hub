@@ -89,4 +89,22 @@ node apps/local-runner/hub.mjs <absolute-queue.sqlite> bind-windows-provider-tar
 
 キューの選定・保護は既存の登録レビュー運用の前提。診断はキューを開き直さず、選択ファイルのパスや DB のパスを要求から受け取らない。直接の SQLite 読取では、ACL を採取する既存の PowerShell がハンドルを閉じた後、SQLite が同じパスを開く。その間のパスの同一性と接続終了までのジャーナルの保護を保証するには追加の実装が必要になる。既存の接続上の照会で診断を完結させることで、追加の SQLite 接続、ネイティブ依存、待受を省ける。[Windows 読取の保証範囲](../../apps/local-runner/provider-grant-directory-reader.mjs)
 
-**次の受入。** 専用の Windows QA 環境に通常版 Hub と Runner SEA を配置し、架空の登録、保護付き選択ファイル、合成 mTLS 証明書を使って、Runner の `provider-registration-status` が一致時に `true` を返し失効直後に拒否することを確認する。実行への接続には、配備元による実行 SID、データルート、Runner 実体・構成・CA の固定と、操作別の承認および観測の接続が引き続き必要。[登録と実行環境の契約](../../apps/local-runner/provider-registered-context.mjs)
+## Windows 配布版の受入
+
+[Windows installer](../../.github/workflows/windows-installer.yml) の `windows-2025` ジョブで、対象コミットの通常版 Hub と Runner SEA を使う。既存のインストーラー用 Hub ビルド、Node.js 26、ホスト済みイメージの Git for Windows と OpenSSL を再利用し、同じコミットから通常版 Runner をビルドする。試験の子プロセスには必要な環境変数だけを渡す。[CI 専用のセットアップ](../../scripts/distribution/windows/provider-registration-smoke.ps1)
+
+| QA プロファイルの `LocalApplicationData` からの相対パス | 用意する配置 |
+| --- | --- |
+| `Xpotato\hub\xpotato-hub.exe` | 配布ビルドのコピー。`hub` ディレクトリは実行ユーザー所有とし、継承を切った DACL で実行ユーザーにフルコントロールを付与する。 |
+| `Xpotato\hub\provider-owner-binding.json` | 架空の Runner・端末・プロファイルを指定する。所有者と DACL は `hub` と同じ条件とする。 |
+| `Xpotato\data\hub\tasks.json` | タスクと履歴が空の合成台帳を置く。 |
+
+セットアップは使い捨ての GitHub ホスト済み Windows ジョブを明示した場合に限って実行する。Windows が解決する既知フォルダーを使い、既存の Hub 配置、台帳ディレクトリ、再解析ポイントがあれば中止する。追加したファイルとディレクトリを個別に記録し、終了時に子プロセスを閉じてから片付ける。
+
+試験は登録レビュー用の起動・証明書・SQLite の fixture を再利用する。同じ Hub バイナリを公式配置外から起動した場合は診断ルートが存在しない。公式配置では、承認済み Runner に端末・プロファイルを紐付ける前は `false`、紐付け直後は `true`、同じ Hub を起動したまま登録を失効すると Runner CLI が終了コード `1` で拒否を返す。待受と接続は `127.0.0.1` に限る。
+
+既存の登録レビュー試験は GitHub API の応答を合成する。この登録診断の受入は配布版をそのまま使い、空の台帳とトークンなしの設定で GitHub に接続しない。選択ファイルのネイティブ検査、TLS、ディスク上の SQLite、Runner CLI は製品の実装を通る。[配布版の試験](../../scripts/distribution/registered-review.test.mjs)
+
+ホスト済みイメージの既知フォルダーからドライブ直下までが製品の ACL 検査を通らない場合、公式配置の試験は失敗として記録する。既存の親階層の ACL は変更しない。その場合、同じ CI ステップで `-OutsideKnownFolderOnly` を付ければ公式配置外での拒否だけを再現できる。公式配置での登録の受入には、製品の所有者・ACL 条件を満たす固定ローカルボリュームの使い捨て Windows 環境が必要となる。
+
+この受入で確認する範囲は Runner の登録照会と失効。Codex・Claude・Antigravity の実 CLI 導入・認証とモバイルからのログインは別の受入項目として扱う。通常オンボーディングには、配備元による実行 SID、データルート、Runner 実体・構成・CA の固定と、操作別の承認、導入・公式ログイン状態の観測を通常起動に接続する作業が残る。[登録と実行環境の契約](../../apps/local-runner/provider-registered-context.mjs)
