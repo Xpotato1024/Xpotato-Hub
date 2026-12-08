@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { createIntakeCore } from './intake-core.mjs';
+import { createIntakeCore, readIntakeSelfNote } from './intake-core.mjs';
 
 const selfNote = {
   actorId: 'owner', commandId: 'cmd-1', scopeId: 'inbox:personal',
@@ -18,6 +18,23 @@ function setup(t) {
   t.after(() => db.close());
   return { db, intake: createIntakeCore(db) };
 }
+
+test('the manual note lookup matches candidate, scope, actor receipt, and kind', t => {
+  const { db, intake } = setup(t);
+  const saved = intake.capture(selfNote);
+  const shared = intake.capture({ ...sharedText, scopeId: selfNote.scopeId });
+  const lookup = {
+    actorId: selfNote.actorId, scopeId: selfNote.scopeId, candidateId: saved.candidate.candidateId,
+  };
+  assert.deepEqual(readIntakeSelfNote(db, lookup), saved);
+  assert.equal(readIntakeSelfNote(db, { ...lookup, actorId: 'other-owner' }), null);
+  assert.equal(readIntakeSelfNote(db, { ...lookup, scopeId: 'class:other' }), null);
+  assert.equal(readIntakeSelfNote(db, { ...lookup, candidateId: shared.candidate.candidateId }), null);
+  assert.equal(readIntakeSelfNote(db, { ...lookup, candidateId: 'a'.repeat(64) }), null);
+  assert.throws(() => readIntakeSelfNote(db, { ...lookup, candidateId: '../outside' }), {
+    message: 'invalid-intake-lookup', status: 400,
+  });
+});
 
 test('self-note replays across core instances without merging separate commands or actors', t => {
   const { db, intake } = setup(t);

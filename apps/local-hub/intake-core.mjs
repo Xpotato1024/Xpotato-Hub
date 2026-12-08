@@ -7,7 +7,7 @@ const identityHash = parts => sha256(JSON.stringify(parts));
 const validId = value => typeof value === 'string' && idPattern.test(value);
 const fail = (status, code) => Object.assign(new Error(code), { status });
 
-function validateCapture(value) {
+export function validateCapture(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).length !== captureKeys.length || !captureKeys.every(key => Object.hasOwn(value, key))) {
     throw fail(400, 'invalid-intake-capture');
@@ -34,6 +34,21 @@ function transaction(db, operation) {
     db.exec('ROLLBACK');
     throw error;
   }
+}
+
+// The caller supplies an authorized identity and scope. This read only grants
+// access to the actor's own manual notes and never selects a source reference.
+export function readIntakeSelfNote(db, { actorId, scopeId, candidateId }) {
+  if (!validId(actorId) || !validId(scopeId) ||
+      typeof candidateId !== 'string' || !/^[a-f0-9]{64}$/.test(candidateId)) {
+    throw fail(400, 'invalid-intake-lookup');
+  }
+  const row = db.prepare(`SELECT c.candidateId, c.scopeId, c.kind, c.sourceSha256, c.excerpt
+    FROM intake_capture_candidate c
+    WHERE c.candidateId = ? AND c.scopeId = ? AND c.kind = 'self-note'
+      AND EXISTS (SELECT 1 FROM intake_capture_receipt r
+        WHERE r.actorId = ? AND r.candidateId = c.candidateId)`).get(candidateId, scopeId, actorId);
+  return row ? { candidate: { ...row } } : null;
 }
 
 // The caller owns a dedicated private SQLite connection and supplies the acting identity,

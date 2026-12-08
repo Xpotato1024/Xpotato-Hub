@@ -1,7 +1,7 @@
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createIntakeCore } from './intake-core.mjs';
+import { createIntakeCore, readIntakeSelfNote } from './intake-core.mjs';
 
 const applicationId = 0x48554243; // HUBC
 
@@ -47,5 +47,22 @@ export function openIntakeStore(path) {
   } catch (error) {
     db.close();
     throw error;
+  }
+}
+
+export function lookupIntakeSelfNote(path, lookup) {
+  if (!isAbsolute(path)) throw new Error('absolute intake database path required');
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file) return null;
+  if (!file.isFile()) throw new Error('regular intake database file required');
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 3000');
+    if (db.prepare('PRAGMA application_id').get().application_id !== applicationId) {
+      throw new Error('unexpected intake database');
+    }
+    return readIntakeSelfNote(db, lookup);
+  } finally {
+    db.close();
   }
 }
