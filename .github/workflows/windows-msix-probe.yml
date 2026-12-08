@@ -1,0 +1,104 @@
+name: Windows MSIX probe
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-msix-probe.yml'
+      - 'scripts/distribution/windows/msix-probe/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-msix-probe-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  msix-probe:
+    name: Build and verify unsigned MSIX probe
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Run probe source unit tests
+        run: node --test scripts/distribution/windows/msix-probe/build.test.mjs
+      - name: Compile both x64 probes, check exit codes, and pack with MakeAppx
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:GITHUB_WORKSPACE 'scripts/distribution/windows/msix-probe'
+          $runnerTemp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).ProviderPath
+          $root = Join-Path $runnerTemp "msix-probe-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          try {
+            $env:TEMP = $env:TMP = $root
+            Set-Location -LiteralPath $root
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'Visual Studio x64 C++ tools were not found.' }
+            $devShell = Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1'
+            & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+
+            $cpp = Join-Path $source 'probe.cpp'
+            & cl.exe /nologo /W4 /O2 /MT /EHsc /DHUB_PROBE /FoHubProbe.obj /FeHubProbe.exe $cpp
+            if ($LASTEXITCODE -ne 0) { throw 'Hub probe compilation failed.' }
+            & cl.exe /nologo /W4 /O2 /MT /EHsc /FoRunnerProbe.obj /FeRunnerProbe.exe $cpp
+            if ($LASTEXITCODE -ne 0) { throw 'Runner probe compilation failed.' }
+
+            $pins = @{}
+            foreach ($name in 'HubProbe.exe', 'RunnerProbe.exe') {
+              $exe = Join-Path $root $name
+              $pins[$name] = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+              $process = Start-Process -FilePath $exe -WorkingDirectory $root -NoNewWindow -Wait -PassThru
+              if ($process.ExitCode -ne 10) {
+                throw "Expected exit code 10 outside the package for ${name}, got $($process.ExitCode)."
+              }
+              Write-Host "$name returned 10 outside the package."
+            }
+
+            $packArgs = @(
+              (Join-Path $source 'build.mjs')
+              '--publisher', 'CN=Xpotato MSIX CI Fixture'
+              '--hub', (Join-Path $root 'HubProbe.exe'), '--hub-sha256', $pins['HubProbe.exe']
+              '--runner', (Join-Path $root 'RunnerProbe.exe'), '--runner-sha256', $pins['RunnerProbe.exe']
+              '--out-dir', $root
+            )
+            & node @packArgs
+            if ($LASTEXITCODE -ne 0) { throw 'Unsigned MSIX packaging failed.' }
+
+            $package = Join-Path $root 'xpotato-hub-runner-probe-x64.unsigned.msix'
+            $archive = [IO.Compression.ZipFile]::OpenRead($package)
+            try {
+              if ($archive.GetEntry('AppxSignature.p7x')) { throw 'Expected an unsigned MSIX.' }
+              foreach ($name in $pins.Keys) {
+                $entry = $archive.GetEntry($name)
+                if (-not $entry) { throw "Missing package root entry $name." }
+                $stream = $entry.Open()
+                try {
+                  if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $pins[$name]) {
+                    throw "Packaged bytes differ from the same-run build for $name."
+                  }
+                } finally {
+                  $stream.Dispose()
+                }
+              }
+              Write-Host 'Unsigned MSIX contains both same-run probe binaries at the package root.'
+            } finally {
+              $archive.Dispose()
+            }
+          } finally {
+            Set-Location -LiteralPath $runnerTemp
+            $ownedRoot = Get-Item -LiteralPath $root
+            if ($ownedRoot.PSIsContainer -ne $true -or
+                $ownedRoot.Parent.FullName -ne $runnerTemp -or
+                ($ownedRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw "Unexpected MSIX probe temporary root: $root"
+            }
+            Remove-Item -LiteralPath $ownedRoot.FullName -Recurse -Force -ErrorAction Stop
+            if (Test-Path -LiteralPath $root) { throw "MSIX probe temporary root still exists: $root" }
+          }
