@@ -1,16 +1,45 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { Agent } from 'node:https';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { resolve, win32 } from 'node:path';
+import { Duplex } from 'node:stream';
 import test from 'node:test';
+import { connect as tlsConnect } from 'node:tls';
 import { runInNewContext } from 'node:vm';
 import { createServer, loadLocalReviewOptions } from '../apps/local-hub/server.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
+import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
+import { openHub } from '../apps/local-runner/storage.mjs';
+import { runnerRequest } from '../apps/local-runner/transport.mjs';
+import { CORRECTION_PROFILE } from '../apps/local-runner/git-contract.mjs';
 import { hubAssets } from '../scripts/distribution/build.mjs';
+import { certificate, fixtureEnvironment } from '../scripts/distribution/runner/runner-fixture.mjs';
 
 const header = 'X-Hub-Provider-Startup';
 const missing = 'owner-binding=unverified; provider-grants=unverified; observations=unavailable';
+const localAppData = 'C:\\Users\\Fixture\\AppData\\Local';
+const applicationRoot = win32.join(localAppData, 'Xpotato', 'hub');
+const sid = 'S-1-5-21-10-20-30-1000';
+const system = 'S-1-5-18';
+const selector = { schemaVersion: 1, runnerId: 'fixture-runner', endpointId: 'fixture-device', profileId: 'fixture-profile' };
+const providerStatus = 'provider-registration-status';
+
+function selectorSnapshot(paths, binding, scenario) {
+  return Buffer.from(JSON.stringify({ fixedLocalVolume: true, entries: paths.map((path, index) => {
+    const isLeaf = index === paths.length - 1;
+    const owned = index >= paths.length - 2;
+    const ownerSid = owned && scenario !== 'wrong SID' ? sid : system;
+    return { path, kind: isLeaf ? 'file' : 'directory', ownerSid, reparsePoint: false,
+      daclProtected: owned && scenario !== 'unprotected binding', daclCanonical: true,
+      aces: [{ type: 'allow', sid: ownerSid, mask: 0x001f01ff, flags: 0 }],
+      ...(isLeaf && { payload: Buffer.from(JSON.stringify(binding)).toString('base64') }) };
+  }) }));
+}
 
 async function request(server, overrides) {
   const headers = {};
@@ -61,9 +90,8 @@ test('normal Hub exposes the same redacted startup check on local HEAD and GET',
   assert.equal((await request(createServer())).headers[header], undefined);
 });
 
-test('validated review settings are reported separately from provider verification', async t => {
-  const env = process.env;
-  process.env = {
+function registeredReviewEnv(fingerprint) {
+  return {
     HUB_LOCAL_REVIEW_REPOSITORY: 'fixture-owner/fixture-repo',
     HUB_REVIEW_INTAKE_DB: resolve('fixture-intake.sqlite'),
     HUB_REVIEW_INTAKE_OPERATOR_KEY: 'a'.repeat(64),
@@ -82,10 +110,15 @@ test('validated review settings are reported separately from provider verificati
     HUB_GITHUB_TOKEN_EXPIRES_AT: new Date(Date.now() + 60_000).toISOString(),
     HUB_REVIEW_REGISTERED_QUEUE_DB: resolve('fixture-queue.sqlite'),
     HUB_REVIEW_REGISTERED_RUNNER: 'fixture-runner',
-    HUB_REVIEW_REGISTERED_FINGERPRINT: Array(32).fill('1A').join(':'),
+    HUB_REVIEW_REGISTERED_FINGERPRINT: fingerprint,
     HUB_REVIEW_REGISTERED_REPO_ID: 'fixture-repo',
     HUB_REVIEW_REGISTERED_EXPECTED_BYTES: '10',
   };
+}
+
+test('validated review settings are reported separately from provider verification', async t => {
+  const env = process.env;
+  process.env = registeredReviewEnv(Array(32).fill('1A').join(':'));
   t.after(() => { process.env = env; });
   for (const requireRegistered of [false, true]) {
     const options = await loadLocalReviewOptions({ requireRegistered });
@@ -95,6 +128,11 @@ test('validated review settings are reported separately from provider verificati
   }
   delete process.env.HUB_REVIEW_REGISTERED_RUNNER;
   await assert.rejects(loadLocalReviewOptions({ requireRegistered: true }), /登録 Runner/);
+  process.env = { HUB_REVIEW_REGISTERED_QUEUE_DB: resolve('fixture-queue.sqlite') };
+  await assert.rejects(loadLocalReviewOptions({ requireRegistered: true, installedLaunch: {
+    executable: win32.join(applicationRoot, 'xpotato-hub.exe'),
+    dataPath: win32.join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json'),
+  } }, { run: async () => Buffer.from(`${sid}\r\n${localAppData}\r\n`) }), /Expected a local review repository/u);
 });
 
 test('stock Windows shortcut reaches the protected selector check through the SEA launcher', { timeout: 5000 }, async t => {
@@ -102,18 +140,13 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     readFile(new URL('../scripts/distribution/windows/hub.iss', import.meta.url), 'utf8'),
     readFile(new URL('../scripts/distribution/launcher.cjs', import.meta.url), 'utf8'),
   ]);
-  const localAppData = 'C:\\Users\\Fixture\\AppData\\Local';
-  const applicationRoot = win32.join(localAppData, 'Xpotato', 'hub');
   assert.ok(installer.includes('#define HubInstallDir "{localappdata}\\Xpotato\\hub"'));
   const shortcut = installer.match(/^Name: "\{group\}\\Xpotato Hub"; Filename: "([^"]+)"; Parameters: "--data ""([^"]+)"" --port (\d+)"/mu);
   assert.ok(shortcut);
   const [, filename, tasks, port] = shortcut;
   const executable = filename.replace('{app}', applicationRoot);
   const dataPath = tasks.replace('{localappdata}', localAppData);
-  const sid = 'S-1-5-21-10-20-30-1000';
-  const system = 'S-1-5-18';
   const leaf = win32.join(applicationRoot, 'provider-owner-binding.json');
-  const selector = { schemaVersion: 1, runnerId: 'fixture-runner', endpointId: 'fixture-device', profileId: 'fixture-profile' };
   const assetNames = hubAssets.filter(name => name.includes('/provider-owner-binding') || name.includes('/provider-grant-directory'));
   assert.deepEqual(assetNames.sort(), [
     'apps/local-runner/provider-grant-directory-policy.mjs',
@@ -150,15 +183,7 @@ test('stock Windows shortcut reaches the protected selector check through the SE
         if (scenario === 'missing binding') throw new Error('fixture binding absent');
         const [expectedSid, ...paths] = Buffer.from(input.trim(), 'base64').toString().split('\n');
         requestedPaths = [expectedSid, paths.at(-1)];
-        return Buffer.from(JSON.stringify({ fixedLocalVolume: true, entries: paths.map((path, index) => {
-          const isLeaf = index === paths.length - 1;
-          const owned = index >= paths.length - 2;
-          const ownerSid = owned && scenario !== 'wrong SID' ? sid : system;
-          return { path, kind: isLeaf ? 'file' : 'directory', ownerSid, reparsePoint: false,
-            daclProtected: owned && scenario !== 'unprotected binding', daclCanonical: true,
-            aces: [{ type: 'allow', sid: ownerSid, mask: 0x001f01ff, flags: 0 }],
-            ...(isLeaf && { payload: Buffer.from(JSON.stringify(selector)).toString('base64') }) };
-        }) }));
+        return selectorSnapshot(paths, selector, scenario);
       },
     };
 
@@ -207,3 +232,137 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     assert.equal(runtime.exitCode, undefined);
   }
 });
+
+const gitOpenSsl = 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe';
+const openssl = process.env.HUB_OPENSSL_TEST_EXE || (fs.existsSync(gitOpenSsl) ? gitOpenSsl : 'openssl');
+const hasOpenSsl = spawnSync(openssl, ['version'], { stdio: 'ignore' }).status === 0;
+
+test('the existing registered review listener serves redacted provider status to the same active Runner',
+  { skip: !hasOpenSsl && 'OpenSSL is required for synthetic TLS', timeout: 15000 }, async t => {
+    const tlsEnv = { ...fixtureEnvironment(process.env.TEMP), RANDFILE: '' };
+    const tls = certificate(openssl, tlsEnv);
+    const enrolled = certificate(openssl, tlsEnv);
+    const another = certificate(openssl, tlsEnv);
+    const cert = new X509Certificate(enrolled.cert);
+    const fingerprint = cert.fingerprint256;
+    const env = process.env;
+    const tlsKey = 'C:\\Fixture\\tls.key';
+    const tlsCert = 'C:\\Fixture\\tls.crt';
+    process.env = { ...registeredReviewEnv(fingerprint), HUB_REVIEW_REGISTERED_PORT: '0',
+      HUB_REVIEW_REGISTERED_TLS_KEY: tlsKey, HUB_REVIEW_REGISTERED_TLS_CERT: tlsCert };
+    t.after(() => { process.env = env; });
+
+    let now = Date.now();
+    const queue = openHub(':memory:', () => now);
+    let bridge;
+    const agent = new Agent({ maxCachedSessions: 0 });
+    t.after(() => {
+      agent.destroy();
+      if (bridge) bridge.closeQueue();
+      else queue.close();
+    });
+    let currentSelector = selector;
+    let duringSelectorRead;
+    const dataPath = win32.join(localAppData, 'Xpotato', 'data', 'hub', 'tasks.json');
+    const options = await loadLocalReviewOptions({ requireRegistered: true,
+      installedLaunch: { executable: win32.join(applicationRoot, 'xpotato-hub.exe'), dataPath },
+    }, { async run(_executable, _args, input) {
+      if (!input) return Buffer.from(`${sid}\r\n${localAppData}\r\n`);
+      const [expectedSid, ...paths] = Buffer.from(input.trim(), 'base64').toString().split('\n');
+      assert.equal(expectedSid, sid);
+      assert.equal(paths.at(-1), win32.join(applicationRoot, 'provider-owner-binding.json'));
+      await duringSelectorRead?.();
+      return selectorSnapshot(paths, currentSelector);
+    } });
+    assert.equal(typeof options.openRegisteredQueue, 'function');
+    const readFileSync = fs.readFileSync;
+    let queueOpens = 0;
+    const mockRead = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      if (path === tlsKey) return Buffer.from(tls.key);
+      if (path === tlsCert) return Buffer.from(tls.cert);
+      return readFileSync(path, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      // Only fixture inputs differ from the launcher: TLS material and backing
+      // storage are in memory. The server checks the presented TLS identity.
+      bridge = createRegisteredReviewListener(dataPath, { ...options, openRegisteredQueue() { queueOpens++; return queue; } });
+    } finally {
+      mockRead.mock.restore();
+      syncBuiltinESMExports();
+    }
+    // Run real TLS and HTTP over paired streams so the fixture also runs in
+    // environments where even loopback TCP connections are blocked.
+    let remoteAddress = '127.0.0.1';
+    bridge.server.prependListener('secureConnection', socket => {
+      Object.defineProperties(socket, { localAddress: { value: '127.0.0.1' }, remoteAddress: { value: remoteAddress } });
+    });
+    agent.createConnection = options => {
+      const side = () => new Duplex({
+        read() {},
+        write(chunk, _encoding, callback) { this.peer.push(chunk); callback(); },
+        final(callback) { this.peer.push(null); callback(); },
+        destroy(error, callback) { this.peer.push(null); callback(error); },
+      });
+      const client = side();
+      const peer = side();
+      client.peer = peer;
+      peer.peer = client;
+      bridge.server.emit('connection', peer);
+      return tlsConnect({ ...options, socket: client });
+    };
+    const endpoint = { url: 'https://127.0.0.1:4319', ca: tls.cert };
+    const send = (action, body, client = enrolled) => runnerRequest({ ...endpoint, ...client }, action, body, agent);
+
+    await assert.rejects(send(providerStatus, {}, {}), { status: 401 });
+    const pending = await send('join', { token: queue.invite(selector.runnerId).token });
+    assert.equal(pending.state, 'pending');
+    await assert.rejects(send(providerStatus), { status: 403 });
+    assert.deepEqual(await send('status'), pending);
+    const active = queue.approve(selector.runnerId, fingerprint);
+    assert.deepEqual(await send(providerStatus), { registered: false });
+    queue.bindWindowsProviderTarget(selector.runnerId, fingerprint, selector.endpointId, selector.profileId);
+    assert.deepEqual(await send(providerStatus), { registered: true });
+    assert.deepEqual(await send('status'), active);
+    await assert.rejects(send('claim'), { status: 403 });
+    assert.equal(await send('claim', { correctionProfile: CORRECTION_PROFILE }), null);
+    await assert.rejects(send(providerStatus, { runner: selector.runnerId }), { status: 400 });
+
+    const otherRunner = 'other-enrolled-runner';
+    const otherFingerprint = new X509Certificate(another.cert).fingerprint256;
+    await send('join', { token: queue.invite(otherRunner).token }, another);
+    queue.approve(otherRunner, otherFingerprint);
+    assert.equal((await send('status', {}, another)).state, 'active');
+    await assert.rejects(send(providerStatus, {}, another), { status: 403 });
+    for (const field of ['runnerId', 'endpointId', 'profileId']) {
+      currentSelector = { ...selector, [field]: 'changed' };
+      assert.deepEqual(await send(providerStatus), { registered: false });
+    }
+    currentSelector = selector;
+    remoteAddress = '100.64.0.5';
+    await assert.rejects(send(providerStatus), { status: 404 });
+    remoteAddress = '127.0.0.1';
+    const management = await request(createServer(dataPath, options));
+    assert.equal(management.headers[header], `v1; runner-review=settings-validated; ${missing.replace('unverified', 'selector-validated')}`);
+    const publicStatus = await request(createServer(dataPath, options), { method: 'POST', url: `/runner/v1/${providerStatus}` });
+    assert.equal(publicStatus.status, 405);
+    assert.doesNotMatch(publicStatus.body, /registered|fixture-runner/u);
+    const tailnet = await request(createView({ listenIP: '100.64.0.4', listenPort: 4318, backendPort: 4317 }), {
+      method: 'POST', url: `/runner/v1/${providerStatus}`,
+      headers: { host: '100.64.0.4:4318' }, rawHeaders: ['Host', '100.64.0.4:4318'],
+      socket: { localAddress: '100.64.0.4', remoteAddress: '100.64.0.5' },
+    });
+    assert.equal(tailnet.status, 403);
+    assert.equal(tailnet.headers[header], undefined);
+
+    const priorTime = now;
+    now = Date.parse(cert.validTo);
+    await assert.rejects(send(providerStatus), { status: 403 });
+    now = priorTime;
+    duringSelectorRead = () => queue.revoke(selector.runnerId);
+    await assert.rejects(send(providerStatus), { status: 403 });
+    duringSelectorRead = undefined;
+    await assert.rejects(send(providerStatus), { status: 403 });
+    await assert.rejects(send('status'), { status: 403 });
+    assert.equal(queueOpens, 1);
+  });

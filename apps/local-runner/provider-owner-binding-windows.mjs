@@ -13,16 +13,16 @@ async function readProtectedSelector(applicationRoot, expectedOwnerSid, windowsO
   return parseProviderOwnerBinding(result.bytes);
 }
 
-// Mirror the stock Inno shortcut. Return only point-in-time selector integrity,
-// with no enrolled target, execution profile or grant implied by the result.
-export async function hasInstalledProviderSelector({ executable, dataPath }, windowsOptions) {
-  if (!executable.endsWith('\\Xpotato\\hub\\xpotato-hub.exe')) return false;
+// Mirror the stock Inno shortcut and pin the selector to the OS install profile.
+export async function readInstalledProviderSelector({ executable, dataPath }, windowsOptions) {
+  if (!executable.endsWith('\\Xpotato\\hub\\xpotato-hub.exe')) return null;
   const profile = await readWindowsInstallProfile(windowsOptions);
-  if (!profile) return false;
+  if (!profile) return null;
   const applicationRoot = win32.join(profile.localAppData, 'Xpotato', 'hub');
   if (executable !== win32.join(applicationRoot, 'xpotato-hub.exe') ||
-      dataPath !== win32.join(profile.localAppData, 'Xpotato', 'data', 'hub', 'tasks.json')) return false;
-  return (await readProtectedSelector(applicationRoot, profile.ownerSid, windowsOptions)) !== null;
+      dataPath !== win32.join(profile.localAppData, 'Xpotato', 'data', 'hub', 'tasks.json')) return null;
+  const binding = await readProtectedSelector(applicationRoot, profile.ownerSid, windowsOptions);
+  return binding ? { applicationRoot, expectedOwnerSid: profile.ownerSid, binding } : null;
 }
 
 // The launcher supplies the independently pinned application root and owner

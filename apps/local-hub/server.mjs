@@ -11,7 +11,7 @@ import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
 import { providerIds, renderProviderOnboarding } from '../../project-overview/ui/provider-onboarding-status.mjs';
 import { validId } from '../local-runner/protocol.mjs';
-import { hasInstalledProviderSelector } from '../local-runner/provider-owner-binding-windows.mjs';
+import { readInstalledProviderSelector, readWindowsProviderOwnerBinding } from '../local-runner/provider-owner-binding-windows.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -234,7 +234,8 @@ export function createServer(dataPath = defaultDataPath, {
 }
 
 export async function loadLocalReviewOptions({ requireRegistered = false, installedLaunch } = {}, windowsOptions) {
-  const selectorValidated = installedLaunch && await hasInstalledProviderSelector(installedLaunch, windowsOptions);
+  const installed = installedLaunch && await readInstalledProviderSelector(installedLaunch, windowsOptions);
+  const selectorValidated = Boolean(installed);
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
   const providerStartupDiagnostic = providerStartupCheck('not-configured', selectorValidated);
   if (requireRegistered && reviewRepo === undefined) throw new Error('Expected a local review repository');
@@ -280,7 +281,14 @@ export async function loadLocalReviewOptions({ requireRegistered = false, instal
     registered = { runner, fingerprint, repoId, expectedSha256, expectedBytes: Number(approvedBytes),
       openQueue: () => openExistingCorrectionQueue(queuePath) };
   }
-  return { reviewHandler, reviewRepo,
+  const providerRegistration = registered && installed?.binding.runnerId === runner ? {
+    runner, fingerprint,
+    readSelector: () => readWindowsProviderOwnerBinding({
+      applicationRoot: installed.applicationRoot, expectedOwnerSid: installed.expectedOwnerSid,
+      enrolledTargets: [installed.binding],
+    }, windowsOptions),
+  } : undefined;
+  return { reviewHandler, reviewRepo, providerRegistration,
     providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated', selectorValidated) : providerStartupDiagnostic,
     openRegisteredQueue: registered?.openQueue,
     reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered }) };

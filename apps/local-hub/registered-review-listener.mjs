@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { fail } from '../local-runner/protocol.mjs';
 import { createRunnerServer } from '../local-runner/transport.mjs';
 import { loadData } from './storage/store.mjs';
 
-export function createRegisteredReviewListener(dataPath, { reviewIntake, openRegisteredQueue }) {
+export function createRegisteredReviewListener(dataPath, { reviewIntake, openRegisteredQueue, providerRegistration }) {
   const { HUB_REVIEW_REGISTERED_PORT: port, HUB_REVIEW_REGISTERED_TLS_KEY: key,
     HUB_REVIEW_REGISTERED_TLS_CERT: cert } = process.env;
   if (!/^(?:0|[1-9][0-9]{3,4})$/u.test(port ?? '') || (+port !== 0 && +port < 1024) ||
@@ -17,6 +18,16 @@ export function createRegisteredReviewListener(dataPath, { reviewIntake, openReg
     const server = createRunnerServer(queue, { key: readFileSync(key), cert: readFileSync(cert) }, {
       correctionOnly: true,
       checkReviewBridge: (...args) => reviewIntake.checkReviewBridge(...args, readTasks),
+      checkProviderRegistration: providerRegistration && (async identity => {
+        const { runner, fingerprint, readSelector } = providerRegistration;
+        if (identity.fingerprint !== fingerprint) fail(403, 'Runner is not authorized');
+        const enrollment = queue.status(identity);
+        if (enrollment.runner !== runner || enrollment.state !== 'active') fail(403, 'Runner is not authorized');
+        const selector = await readSelector();
+        // Use the queue that already backs this listener. Check enrollment after
+        // the asynchronous selector read so revocation during it still applies.
+        return queue.isWindowsProviderRegistered(identity, runner, selector);
+      }),
     });
     return { port: Number(port), server, closeQueue: () => queue.close(),
       startReconciliation: () => reviewIntake.startRegisteredReconciliation(readTasks) };

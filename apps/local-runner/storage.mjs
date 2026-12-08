@@ -338,6 +338,13 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     status(identity) {
       return view(authorized(identity, clock(), false));
     },
+    isWindowsProviderRegistered(identity, runner, selector) {
+      const now = clock();
+      const row = authorized(identity, now);
+      if (row.runner !== runner || now >= identity.validTo) fail(403, 'Runner is not authorized');
+      const binding = encodeWindowsProviderTarget(identity.fingerprint, selector?.endpointId, selector?.profileId);
+      return selector?.runnerId === runner && binding !== null && row.windows_provider_target === binding;
+    },
     dispatch(runner, workId, brief) {
       expectedAnswer(brief);
       return dispatch(runner, workId, brief);

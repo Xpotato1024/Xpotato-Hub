@@ -25,15 +25,21 @@ function getIdentity(socket) {
   return { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
 }
 
-async function handle(hub, req, { checkCorrection, checkReviewBridge, correctionOnly }) {
+async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProviderRegistration, correctionOnly }) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
-  if (!['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
-  const identity = getIdentity(req.socket);
+  const providerStatus = action === 'provider-registration-status';
+  if (!providerStatus && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
   const loopback = req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
+  if (providerStatus && (!loopback || typeof checkProviderRegistration !== 'function')) fail(404, 'Runner route not found');
+  const identity = getIdentity(req.socket);
   const correctionEnabled = loopback && typeof checkCorrection === 'function';
   const bridgeEnabled = loopback && typeof checkReviewBridge === 'function';
   if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
+  if (providerStatus) {
+    fields(await readJson(req, MAX_BODY), []);
+    return { registered: (await checkProviderRegistration(identity)) === true };
+  }
   if (action !== 'join') {
     const enrollment = hub.status(identity);
     if (action !== 'status' && enrollment.state !== 'active') fail(403, 'Runner is not active');

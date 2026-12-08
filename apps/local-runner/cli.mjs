@@ -14,6 +14,7 @@ import { inspect, localPath } from './workspace-paths.mjs';
 import { createConfiguredCorrection } from './registered-correction.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
+  node cli.mjs <absolute Runner config JSON> provider-registration-status
   node cli.mjs <absolute Runner config JSON> workspace-config
   node cli.mjs <absolute Runner config JSON> workspace-inventory <attempt UUID>
   join reads the invitation token from stdin. run handles one assignment.
@@ -93,9 +94,15 @@ async function main([configPath, command, ...extra]) {
     if (!diagnostic.budgetSatisfied) process.exitCode = 1;
     return;
   }
-  if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch'].includes(command)) throw new Error(usage);
+  const providerStatus = command === 'provider-registration-status';
+  if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch', 'provider-registration-status'].includes(command)) {
+    throw new Error(usage);
+  }
   const running = command === 'run' || command === 'watch';
   const settings = readConfig(configPath, running);
+  if (providerStatus && httpsEndpoint(settings.url).hostname !== '127.0.0.1') {
+    throw new Error('Expected the local registered review HTTPS listener on 127.0.0.1');
+  }
   const allocation = running ? workspaceAllocation(settings, configPath) : undefined;
   const config = loadCredentials({ ...settings, ...allocation?.paths });
   const request = (action, body) => runnerRequest(config, action, body);
@@ -125,6 +132,13 @@ async function main([configPath, command, ...extra]) {
       outbox.close();
       if (command === 'watch') process.off('SIGINT', stop);
     }
+    return;
+  }
+  if (providerStatus) {
+    const status = await request(command);
+    fields(status, ['registered']);
+    if (typeof status.registered !== 'boolean') throw new Error('Invalid provider registration status');
+    console.log(JSON.stringify(status));
     return;
   }
   console.log(JSON.stringify(command === 'join' ? await request('join', { token: await invitationFromStdin() }) : await request('status')));
