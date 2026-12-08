@@ -9,6 +9,9 @@ import { browserAssets } from '../../project-overview/browser-assets.mjs';
 export const hubAssets = [
   'apps/local-hub/server.mjs',
   'apps/local-hub/correction-revision.mjs',
+  'apps/local-hub/intake-cli.mjs',
+  'apps/local-hub/intake-core.mjs',
+  'apps/local-hub/intake-store.mjs',
   'apps/local-hub/registered-review-listener.mjs',
   'apps/local-hub/review-intake.mjs',
   'apps/local-hub/supervised-correction.mjs',

@@ -53,7 +53,7 @@ P1の `prepareBy` はプロジェクトのタイムゾーン（個人受信箱�
 
 ### 本人の一言を保存・照会するローカル CLI
 
-F13 の初期実装では、Hub のローカル管理を行う本人がソースツリーから [起票 CLI](../../scripts/task-intake.mjs) を直接実行する。既に本人だけが利用するローカルの非公開ディレクトリを絶対パスで指定する。公開配下や共有フォルダーは保存先に使わない。Windows ではディレクトリと保存ファイルを保護する既存の ACL が前提となる。CLI は Windows の ACL を検証・変更しない。ローカル管理セッションから起動し、アダプターや Runner にはこの CLI と保存先へのアクセスを委任しない。
+F13 の初期実装では、Hub のローカル管理を行う本人が [ソース版の起票 CLI](../../scripts/task-intake.mjs) または [Windows 配布版の `intake` サブコマンド](../../scripts/distribution/README.md#本人の一言を起票候補に保存する) を直接実行する。既に本人だけが利用するローカルの非公開ディレクトリを絶対パスで指定する。公開配下や共有フォルダーは保存先に使わない。Windows ではディレクトリと保存ファイルを保護する既存の ACL が前提となる。CLI は Windows の ACL を検証・変更しない。ローカル管理セッションから起動し、アダプターや Runner にはこの CLI と保存先へのアクセスを委任しない。
 
 ```sh
 echo "Revise the synthetic setup guide" | node scripts/task-intake.mjs capture "<非公開ディレクトリの絶対パス>" synthetic-1
@@ -66,7 +66,7 @@ node scripts/task-intake.mjs get "<同じ絶対パス>" "<capture が返した c
 
 保存結果は P0 の候補であり、業務タスクの正式化や実行登録とは別である。この CLI の範囲は候補の保存と ID による照会まで。準備目標、共有テキストの取込、正式化、実行、レビューの操作は以降の設計に従う。候補の書き込み先は専用 SQLite に限る。
 
-配布版への組み込みでは、SEA のランチャーから [共通 CLI](../../apps/local-hub/intake-cli.mjs) の `runTaskIntake` を呼び出せる。ランチャーは所有者がローカルで直接指定したサブコマンドを、Hub のデータ読込やサーバー・Runner の起動より前に処理し、関数の戻り値を終了コードに使う。SEA のアセットには `intake-cli.mjs`、`intake-core.mjs`、`intake-store.mjs` を含める必要がある。現在の入口は上記のソース版。
+SEA のランチャーは `intake-cli.mjs`、`intake-core.mjs`、`intake-store.mjs` を展開し、[共通 CLI](../../apps/local-hub/intake-cli.mjs) の `runTaskIntake` を呼び出す。関数の戻り値を終了コードに使う。この経路は Hub の JSON を読み込まず、サーバーや Runner を起動せず、外部サービスに接続しない。
 
 ### 今後の HTTP 入口と処理契約
 

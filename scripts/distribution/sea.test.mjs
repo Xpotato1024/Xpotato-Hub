@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, parse, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 const exe = process.platform === 'win32' && process.env.HUB_SEA_TEST_EXE;
@@ -42,6 +43,7 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   assert.equal(help.stdout, [
     'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
+    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID',
     '',
   ].join('\n'));
   assertSeaStderr(help.stderr);
@@ -69,6 +71,91 @@ test('SEA init rejects missing or invalid arguments and destinations', { skip: !
     assert.match(result.stderr, /Usage:|Could not initialize Hub data/);
   }
   assert.deepEqual(readdirSync(work), []);
+}));
+
+test('SEA intake replays and reads the same private candidate across executable launches', { skip: !exe }, () => withTemp((work, env) => {
+  const inbox = join(work, 'owner-inbox');
+  mkdirSync(inbox);
+  // Set the fixture's ACL before launching the executable, even on shared CI temp.
+  const powershell = join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const restrictInbox = `
+    $ErrorActionPreference = 'Stop'
+    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+      $owner, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    $directory = [IO.DirectoryInfo]::new($env:HUB_SEA_FIXTURE_INBOX)
+    $directory.SetAccessControl($acl)
+
+    $actual = $directory.GetAccessControl([Security.AccessControl.AccessControlSections]::Access)
+    $rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    if (-not $actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+        -not $rules[0].IdentityReference.Equals($owner) -or
+        $rules[0].IsInherited -or $rules[0].AccessControlType -ne 'Allow' -or
+        $rules[0].FileSystemRights -ne 'FullControl' -or
+        $rules[0].InheritanceFlags -ne 'ContainerInherit, ObjectInherit' -or
+        $rules[0].PropagationFlags -ne 'None') {
+      throw 'SEA intake fixture must have a protected ACL granting inheritable full control only to the current user.'
+    }
+  `;
+  const acl = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', restrictInbox], {
+    cwd: work, env: { ...env, HUB_SEA_FIXTURE_INBOX: inbox }, encoding: 'utf8', timeout: 10_000, windowsHide: true,
+  });
+  assert.ifError(acl.error);
+  assert.equal(acl.status, 0, acl.stderr);
+
+  const intakeEnv = {
+    ...env, HUB_REVIEW_REGISTERED_PORT: 'invalid', NODE_DEBUG: 'net,child_process',
+  };
+  const run = (args, input = '') => {
+    const result = runExe(work, intakeEnv, ['intake', ...args], input);
+    // Node may trace reads from piped stdin; only check for network and process activity.
+    assert.doesNotMatch(result.stderr, /^(?:NET \d+: (?:createConnection|connect[:/]|pipe |bind to|setupListenHandle|listen )|CHILD_PROCESS \d+: spawn)/m);
+    return result;
+  };
+
+  const note = '架空の案内を一枚だけ直す';
+  const commandId = 'synthetic-sea-1';
+  const malformed = run(['capture', inbox, commandId, 'extra'], note);
+  assert.equal(malformed.status, 2);
+  assert.equal(malformed.stdout, '');
+  assert.match(malformed.stderr, /^xpotato-hub\.exe intake capture PRIVATE_DIR COMMAND_ID \| get PRIVATE_DIR CANDIDATE_ID$/m);
+  const invalidInbox = run(['capture', parse(inbox).root, commandId], note);
+  assert.equal(invalidInbox.status, 1);
+  assert.equal(invalidInbox.stdout, '');
+  assert.match(invalidInbox.stderr, /^intake-store-unavailable$/m);
+  assert.deepEqual(readdirSync(inbox), []);
+
+  const capture = ['capture', inbox, commandId];
+  const first = run(capture, note + '\r\n');
+  assert.equal(first.status, 0, first.stderr);
+  const { candidate } = JSON.parse(first.stdout);
+  assert.match(candidate.candidateId, /^[a-f0-9]{64}$/);
+  assert.equal(candidate.kind, 'self-note');
+  assert.equal(candidate.scopeId, 'inbox:personal');
+  assert.equal(candidate.excerpt, note);
+
+  const replay = run(capture, note);
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.equal(replay.stdout, first.stdout);
+  const conflict = run(capture, '架空の別件');
+  assert.equal(conflict.status, 1);
+  assert.equal(conflict.stdout, '');
+  assert.match(conflict.stderr, /^intake-command-conflict$/m);
+  const saved = run(['get', inbox, candidate.candidateId]);
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.equal(saved.stdout, first.stdout);
+
+  assert.deepEqual(readdirSync(work), ['owner-inbox']);
+  assert.deepEqual(readdirSync(inbox), ['intake.sqlite']);
+  const db = new DatabaseSync(join(inbox, 'intake.sqlite'), { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT count(*) AS count FROM intake_capture_candidate').get().count, 1);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM intake_capture_receipt').get().count, 1);
+  } finally {
+    db.close();
+  }
 }));
 
 test('SEA executable rejects a wildcard MCP scope without writing to stdout', { skip: !exe }, () => withTemp((work, env) => {
