@@ -54,6 +54,42 @@ test('Runner snapshot projects registration and recorded work only, including ab
   }
 });
 
+test('Runner snapshot marks only active registrations with a valid certificate deadline at or before the Hub clock', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    populate(db);
+    db.exec('ALTER TABLE runners ADD COLUMN cert_until INTEGER;');
+    const setExpiry = db.prepare('UPDATE runners SET cert_until = ? WHERE runner = ?');
+    for (const [name, deadline] of [
+      ['fixture-active', start],
+      ['fixture-pending', start - 1],
+      ['fixture-revoked', start - 1],
+    ]) setExpiry.run(deadline, name);
+    const addRunner = db.prepare("INSERT INTO runners VALUES (?, 'active', 'hidden', ?)");
+    for (const [name, deadline] of [
+      ['fixture-missing', null],
+      ['fixture-invalid', 'invalid'],
+      ['fixture-fractional', start - 0.5],
+      ['fixture-negative', -1],
+      ['fixture-overflow', 9223372036854775807n],
+      ['fixture-future', start + 1],
+    ]) addRunner.run(name, deadline);
+    db.exec('PRAGMA query_only = ON;');
+
+    const at = now => new Map(projectRunnerSnapshot(db, undefined, undefined, now).endpoints.map(row => [row.name, row]));
+    assert.equal(Object.hasOwn(at(start - 1).get('fixture-active'), 'certificateExpired'), false);
+    const endpoints = at(start);
+    assert.deepEqual(endpoints.get('fixture-active'), { ...at(start - 1).get('fixture-active'), certificateExpired: true });
+    assert.equal(endpoints.get('fixture-pending').registration, 'pending');
+    assert.equal(endpoints.get('fixture-revoked').registration, 'revoked');
+    for (const [name, row] of endpoints) {
+      if (name !== 'fixture-active') assert.equal(Object.hasOwn(row, 'certificateExpired'), false, name);
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('Runner snapshot bounds endpoints and work history, retaining unfinished assignment', () => {
   const db = new DatabaseSync(':memory:');
   try {
@@ -186,7 +222,8 @@ test('localhost management serves the real UI and a truthful unconfigured API', 
   }
   for (const path of ['/project/ui/hub-header.css', '/project/ui/project-filter.mjs',
     '/project/application/project-selection.mjs']) assert.equal((await request(path)).status, 200);
-  assert.match((await request('/management.mjs')).headers.get('content-type'), /javascript/);
+  const managementModule = await request('/management.mjs');
+  assert.match(managementModule.headers.get('content-type'), /javascript/);
   assert.deepEqual(await (await request(api)).json(), { status: 'not-configured' });
   assert.equal(await (await request(api, { method: 'HEAD' })).text(), '');
   for (const method of ['POST', 'PUT', 'DELETE']) assert.equal((await request(api, { method })).status, 405);
@@ -233,9 +270,13 @@ test('disk snapshot serves projected data without modifying the database or crea
       const response = await request(api);
       const body = await response.text();
       assert.equal(response.status, 200);
-      assert.equal(JSON.parse(body).endpoints[0].work[0].id, 'fixture-open');
-      assert.equal(JSON.parse(body).endpoints[0].work[0].projectId, 'synthetic-qa');
-      assert.doesNotMatch(body, /hidden-|fingerprint|attempt|receipt|sqlite/);
+      const [endpoint] = JSON.parse(body).endpoints;
+      assert.equal(endpoint.registration, 'active');
+      assert.equal(endpoint.certificateExpired, true);
+      assert.equal(endpoint.work[0].id, 'fixture-open');
+      assert.equal(endpoint.work[0].projectId, 'synthetic-qa');
+      assert.doesNotMatch(body, /hidden-|fingerprint|attempt|receipt|sqlite|cert_until|certUntil/);
+      assert.equal(body.includes(String(start + 10000)), false);
       for (const scope of ['', 'development-support,document-review']) {
         const filtered = await (await request(api + '?project=' + scope)).json();
         assert.equal(filtered.endpoints[0].name, 'fixture-active');

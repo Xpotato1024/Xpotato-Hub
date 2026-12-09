@@ -12,11 +12,20 @@ const {chromium} = await import(pathToFileURL(HUB_QA_PLAYWRIGHT));
 const snapshot = join(TEMP, "gui-runner-fixture.sqlite");
 const db = new DatabaseSync(snapshot);
 db.exec(`
-  CREATE TABLE IF NOT EXISTS runners(runner TEXT PRIMARY KEY, state TEXT);
+  CREATE TABLE IF NOT EXISTS runners(runner TEXT PRIMARY KEY, state TEXT, cert_until INTEGER);
   CREATE TABLE IF NOT EXISTS tasks(runner TEXT, work_id TEXT, started_at INTEGER, completed_at INTEGER, brief TEXT);
+`);
+if (!db.prepare("PRAGMA table_info(runners)").all().some(column => column.name === "cert_until")) {
+  db.exec("ALTER TABLE runners ADD COLUMN cert_until INTEGER");
+}
+const now = Date.now();
+db.exec(`
   DELETE FROM tasks;
   DELETE FROM runners;
-  INSERT INTO runners VALUES ('fixture-a', 'active'), ('fixture-b', 'pending');
+  INSERT INTO runners (runner, state, cert_until) VALUES
+    ('fixture-a', 'active', ${now + 86400000}),
+    ('fixture-b', 'pending', NULL),
+    ('fixture-expired', 'active', ${now - 86400000});
   INSERT INTO tasks VALUES ('fixture-a', 'fixture-work', 100000, NULL, 'unclassified fixture');
 `);
 db.close();
@@ -357,19 +366,29 @@ try {
   await visible("#settings-management");
   await page.locator("#settings-management").press("Enter");
   await visible(".management-card");
-  assert.equal(await page.locator(".management-card").count(), 2);
+  const cards = page.locator(".management-card");
+  const expiredCard = cards.and(page.locator('[data-device="fixture-expired"]'));
+  assert.equal(await cards.count(), 3);
+  assert.equal(await expiredCard.locator(".management-registration").innerText(), "証明書の期限切れ");
   assert.equal(await page.locator("#agent-map").count(), 0);
+  await openFilter();
+  await options().getByText("端末登録（保存記録）", {exact:true}).waitFor();
+  await choice("registration", "certificate-expired").press("Space");
+  await page.locator("#filter-apply").press("Enter");
+  await page.locator("#management-status").filter({hasText:/^端末 1 台/}).waitFor();
+  assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.dataset.device)), ["fixture-expired"]);
   await open("/management#project=");
-  await visible(".management-card");
+  await page.locator("#management-status").filter({hasText:/^端末 3 台/}).waitFor();
   assert.equal(await page.locator(".management-work li").count(), 0);
   await openFilter();
   await page.locator("#filter-reset").press("Enter");
   await choice("registration", "active").press("Space");
   await page.locator("#filter-apply").press("Enter");
-  const activeCard = page.locator(".management-card").filter({has:page.locator(".management-work li")});
+  const activeCard = cards.and(page.locator('[data-device="fixture-a"]'));
   const workRecord = activeCard.locator(".management-work li");
   await workRecord.waitFor({state:"attached"});
-  assert.equal(await page.locator(".management-card").count(), 1);
+  assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.dataset.device)), ["fixture-a"]);
+  assert.equal(await activeCard.locator(".management-registration").innerText(), "承認済み");
   assert.equal(await workRecord.isVisible(), false);
   await activeCard.locator(".management-details summary").press("Enter");
   await workRecord.waitFor({state:"visible"});
@@ -386,6 +405,13 @@ try {
     await visible(target + " >> nth=0");
     assert.equal(await page.locator("html").evaluate(node => node.style.fontSize), "200%");
     await fit();
+    if (path === "/management") {
+      const summary = expiredCard.locator(".management-details summary");
+      await summary.getByText("証明書の説明", {exact:false}).click();
+      await expiredCard.getByText("保存スナップショットに記録された証明書の期限が切れています。現在のオンライン状態やプロバイダーの認証状態は確認していません。",
+        {exact:true}).waitFor();
+      await summary.press("Enter");
+    }
     await openFilter();
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-close");
     assert.ok(await options().evaluate(node => node.scrollWidth <= node.clientWidth + 1));
