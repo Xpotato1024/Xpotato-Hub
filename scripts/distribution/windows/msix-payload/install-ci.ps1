@@ -222,6 +222,17 @@ function Invoke-HubSmoke {
                     $response.Dispose()
                 }
             }
+            foreach ($route in @('/management/owner-setup', '/management/owner-setup.mjs')) {
+                $response = $http.GetAsync($origin + $route).GetAwaiter().GetResult()
+                try {
+                    if ([int]$response.StatusCode -ne 404) {
+                        throw "Expected HTTP 404 for $route, got $([int]$response.StatusCode)."
+                    }
+                } finally {
+                    $response.Dispose()
+                }
+            }
+            Write-Host 'MSIX_RUNTIME_HUB_HTTP scope=HOSTED_ELEVATED normal HTTP routes stayed closed'
             $httpPassed = $true
         } finally {
             $http.Dispose()
