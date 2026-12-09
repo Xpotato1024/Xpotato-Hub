@@ -27,9 +27,13 @@ function getIdentity(socket) {
 }
 
 async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProviderRegistration, correctionOnly,
-  syntheticCodexLoginTarget, codexLogin, providerObservation, providerOnly, registrationStatusOnly }) {
+  syntheticCodexLoginTarget, codexLogin, providerObservation, providerOnly, registrationStatusOnly }, enrollmentOnly) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
+  const loopback = req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
+  if (enrollmentOnly && (!loopback || (action !== 'join' && action !== 'status'))) {
+    fail(404, 'Runner route not found');
+  }
   const providerStatus = action === 'provider-registration-status';
   if (registrationStatusOnly && !providerStatus) fail(404, 'Runner route not found');
   const observation = action === 'provider-observation';
@@ -37,7 +41,6 @@ async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProvi
   const login = action === codexLoginAction;
   if (providerOnly && !providerStatus && !observation && !login) fail(404, 'Runner route not found');
   if (!providerStatus && !observation && !codexLoginClaim && !login && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
-  const loopback = req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
   if (providerStatus && (!loopback || typeof checkProviderRegistration !== 'function')) fail(404, 'Runner route not found');
   if (observation && (!loopback || typeof providerObservation !== 'function')) fail(404, 'Runner route not found');
   if (codexLoginClaim && (!loopback || !syntheticCodexLoginTarget)) fail(404, 'Runner route not found');
@@ -103,6 +106,14 @@ async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProvi
 }
 
 export function createRunnerServer(hub, { key, cert }, options = {}) {
+  const enrollmentOnly = options?.enrollmentOnly;
+  if (enrollmentOnly !== undefined && typeof enrollmentOnly !== 'boolean') {
+    throw new TypeError('enrollmentOnly must be a boolean');
+  }
+  if (enrollmentOnly && Reflect.ownKeys(options).some(key => key !== 'enrollmentOnly')) {
+    throw new TypeError('enrollmentOnly cannot be combined with other Runner server options');
+  }
+  const routeOptions = enrollmentOnly ? {} : options;
   return createServer({
     key, cert, minVersion: 'TLSv1.3', secureOptions: constants.SSL_OP_NO_TICKET,
     requestCert: true,
@@ -113,7 +124,7 @@ export function createRunnerServer(hub, { key, cert }, options = {}) {
     let status = 200;
     let payload;
     try {
-      payload = await handle(hub, req, options);
+      payload = await handle(hub, req, routeOptions, enrollmentOnly);
     } catch (error) {
       status = error.status || 500;
       payload = { error: status === 500 ? 'Pilot Hub storage or server error' : error.message };

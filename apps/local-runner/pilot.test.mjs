@@ -65,6 +65,71 @@ function memoryAgent(server) {
   return agent;
 }
 
+test('Runner enrollment-only listener isolates loopback mTLS enrollment', {
+  skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
+}, async (t) => {
+  const hub = openHub(':memory:');
+  t.after(() => hub.close());
+  const tls = certificate();
+  const runner = certificate();
+  const other = certificate();
+  for (const options of [
+    { enrollmentOnly: 'true' },
+    { enrollmentOnly: true, registrationStatusOnly: true },
+    { enrollmentOnly: true, providerOnly: true },
+    { enrollmentOnly: true, correctionOnly: true },
+    { enrollmentOnly: true, checkReviewBridge: () => assert.fail('Unexpected review bridge') },
+  ]) {
+    assert.throws(() => createRunnerServer(hub, tls, options), TypeError);
+  }
+
+  const server = createRunnerServer(hub, tls, { enrollmentOnly: true });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const endpoint = { url: `https://127.0.0.1:${server.address().port}`, ca: tls.cert };
+  const send = (action, body, credentials = runner, agent = false) =>
+    runnerRequest({ ...endpoint, ...credentials }, action, body, agent);
+
+  const { token } = hub.invite('enrollment-runner');
+  await assert.rejects(send('join', { token }, {}), { status: 401 });
+  const pending = await send('join', { token });
+  assert.equal(pending.state, 'pending');
+  assert.deepEqual(await send('status'), pending);
+  await assert.rejects(send('status', {}, other), { status: 403 });
+  await assert.rejects(send('join', { token }, other), { status: 403 });
+
+  const unverifiedPeer = memoryAgent(server);
+  t.after(() => unverifiedPeer.destroy());
+  await assert.rejects(send('join', { token }, runner, unverifiedPeer), { status: 404 });
+  await assert.rejects(send('status', {}, runner, unverifiedPeer), { status: 404 });
+
+  const fingerprint = new X509Certificate(runner.cert).fingerprint256;
+  const active = hub.approve('enrollment-runner', fingerprint);
+  assert.equal(active.state, 'active');
+  assert.deepEqual(await send('status'), active);
+  for (const [action, body] of [
+    ['claim', {}],
+    ['claim', { reviewProfile: REVIEW_PROFILE }],
+    ['claim', { correctionProfile: CORRECTION_PROFILE }],
+    ['claim', { gitProfile: GIT_PROFILE }],
+    ['start', {}],
+    ['result', {}],
+    ['provider-registration-status', {}],
+    ['provider-observation', {}],
+    ['codex-login-claim', {}],
+    ['provider-codex-login', {}],
+  ]) {
+    await assert.rejects(send(action, body), { status: 404, message: 'Runner route not found' });
+  }
+
+  assert.equal(hub.revoke('enrollment-runner').state, 'revoked');
+  await assert.rejects(send('status'), { status: 403 });
+  await assert.rejects(send('join', { token }), { status: 403 });
+});
+
 test('registered correction release and receipt survive restart over loopback mTLS', {
   skip: (!nativeCodex && (!opensslAvailable || !durableRoot || !fixtureGit)) &&
     'requires OpenSSL, native Git and a registered disposable root',
