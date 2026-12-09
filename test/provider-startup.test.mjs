@@ -17,6 +17,7 @@ import { readProviderLaunchRecord, writeProviderLaunchRecord } from '../apps/loc
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
 import { createInstalledHubStartup } from '../apps/local-hub/registered-review-lifecycle.mjs';
+import { createRunnerServer } from '../apps/local-runner/transport.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 import { runnerRequest } from '../apps/local-runner/transport.mjs';
 import { normalizeWindowsFileAccessMask } from '../apps/local-runner/windows-file-access-mask.mjs';
@@ -37,6 +38,55 @@ const selector = { schemaVersion: 1, runnerId: 'fixture-runner', endpointId: 'fi
 const providerStatus = 'provider-registration-status';
 const fixtureQueuePath = win32.join(localAppData, 'Xpotato', 'data', 'runner.sqlite');
 const fixtureQueueId = '10000000-0000-4000-8000-000000000001';
+
+test('Installed Hub enrolls and revokes a Runner over loopback mTLS', { timeout: 15000 }, async t => {
+  const openssl = findOpenSsl();
+  if (!openssl) return t.skip('OpenSSL is required for synthetic TLS');
+  const tlsEnv = { ...fixtureEnvironment(process.env.TEMP), RANDFILE: '' };
+  const tls = certificate(openssl, tlsEnv);
+  const runner = certificate(openssl, tlsEnv);
+  const { fingerprint256 } = new X509Certificate(runner.cert);
+  const agent = new Agent({ maxCachedSessions: 0 });
+  const webServer = createHttpServer();
+  const startup = createInstalledHubStartup(new AbortController().signal, {
+    createWebServer: () => webServer,
+  });
+  let queue;
+  let started;
+  const closed = [];
+  try {
+    started = await startup.start({ dataPath: ':memory:', port: 0 }, {
+      registration: null,
+      webOptions: {},
+      enrollment: { port: 0, open() {
+        queue = openHub(':memory:');
+        return {
+          createListener: options => createRunnerServer(queue, tls, options)
+            .once('close', () => closed.push('enrollment')),
+          close() { queue.close(); closed.push('queue'); },
+        };
+      } },
+    });
+    const address = started.enrollmentServer.address();
+    assert.equal(address.address, '127.0.0.1');
+    assert.equal(webServer.address().address, '127.0.0.1');
+    const endpoint = { ...runner, ca: tls.cert, url: `https://${address.address}:${address.port}` };
+    const send = (action, body) => runnerRequest(endpoint, action, body, agent);
+    const { token } = queue.invite(selector.runnerId);
+    assert.equal((await send('join', { token })).state, 'pending');
+    queue.approve(selector.runnerId, fingerprint256);
+    assert.equal((await send('status')).state, 'active');
+    await assert.rejects(send('claim', { correctionProfile: CORRECTION_PROFILE }), { status: 404 });
+    queue.revoke(selector.runnerId);
+    await assert.rejects(send('status'), { status: 403 });
+  } finally {
+    agent.destroy();
+    await startup.stop();
+    await started?.lifetime;
+  }
+  assert.equal(webServer.address(), null);
+  assert.deepEqual(closed, ['enrollment', 'queue']);
+});
 
 test('Installed Hub manages the verified enrollment listener and falls back to Web', async t => {
   for (const scenario of ['unset', 'running', 'failed open', 'failed creation', 'failed enrollment bind',
