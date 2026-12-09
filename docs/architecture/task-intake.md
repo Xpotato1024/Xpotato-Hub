@@ -53,7 +53,7 @@ P1の `prepareBy` はプロジェクトのタイムゾーン（個人受信箱�
 
 ### 本人の一言を保存・照会するローカル CLI
 
-Hub をローカルで管理する本人が、リポジトリのルートから `node scripts/task-intake.mjs` を実行する。引数は `capture PRIVATE_DIR COMMAND_ID`、`get PRIVATE_DIR CANDIDATE_ID`、`list PRIVATE_DIR [AFTER_ID]` のいずれか。インストーラーと SEA への接続は未実装。
+Hub をローカルで管理する本人が、リポジトリのルートから `node scripts/task-intake.mjs` を実行する。ビルド済みの Windows SEA では `.\xpotato-hub.exe intake` に同じ引数を渡す。引数は `capture PRIVATE_DIR COMMAND_ID`、`get PRIVATE_DIR CANDIDATE_ID`、`list PRIVATE_DIR [AFTER_ID]` のいずれか。インストーラー経由の動作は未検証。
 `PRIVATE_DIR` には、OS の権限で本人だけがアクセスできる既存のローカルディレクトリを絶対パスで指定する。共有フォルダー、UNC パス、公開用ディレクトリは使わない。Windows では既存の ACL による保護が前提で、CLI は ACL の確認や作成を行わない。
 
 ```powershell

@@ -8,6 +8,7 @@ const { dirname, join, parse: parsePath } = require('node:path');
 const usage = [
   'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
+  '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]',
 ].join('\n');
 
 function parse(args) {
@@ -60,25 +61,38 @@ async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return console.log(usage);
   const mcp = args[0] === 'mcp';
   const init = args[0] === 'init';
-  const options = mcp || init ? undefined : parse(args);
-  if (!mcp && !init && !options) return fail(usage);
+  const intake = args[0] === 'intake';
+  const options = mcp || init || intake ? undefined : parse(args);
+  if (!mcp && !init && !intake && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();
-  const signals = mcp ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+  const signals = mcp || intake ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
   let work;
   let error = 'Could not unpack or load the embedded application.';
   try {
     work = mkdtempSync(join(tmpdir(), 'hub-sea-run-'));
     // The build supplies these keys from its fixed source allowlist.
-    for (const name of getAssetKeys()) {
+    const names = intake ? [
+      'apps/local-hub/intake-cli.mjs',
+      'apps/local-hub/intake-core.mjs',
+      'apps/local-hub/intake-store.mjs',
+    ] : getAssetKeys();
+    for (const name of names) {
       const path = join(work, name);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, Buffer.from(getAsset(name)), { flag: 'wx' });
     }
+    if (intake) {
+      const entry = join(work, 'apps/local-hub/intake-cli.mjs');
+      const { runTaskIntake } = createRequire(entry)(entry);
+      process.exitCode = await runTaskIntake(args.slice(1), { command: 'xpotato-hub.exe intake' });
+      return;
+    }
+
     const fromApp = createRequire(join(work, 'apps/local-hub/server.mjs'));
     if (mcp) {
       const { runReadOnlyStdio } = fromApp('./mcp/stdio-readonly.mjs');

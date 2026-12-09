@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -42,6 +42,7 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   assert.equal(help.stdout, [
     'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
+    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]',
     '',
   ].join('\n'));
   assertSeaStderr(help.stderr);
@@ -50,6 +51,34 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /must exist/);
   assert.doesNotMatch(missing.stdout + missing.stderr, /private-file/);
+}));
+
+test('SEA executable captures and reads a local intake note', { skip: !exe }, () => withTemp((work, env) => {
+  const privateDir = realpathSync.native(work);
+  const run = (action, args = [], input) => runExe(work, env, ['intake', action, privateDir, ...args], input);
+
+  const missing = run('list');
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /^intake-store-unavailable\r?$/m);
+  assert.deepEqual(readdirSync(work), []);
+
+  const note = 'Revise the sample guide';
+  const captured = run('capture', ['sea-test-note'], note + '\n');
+  assert.equal(captured.status, 0, captured.stderr);
+  const { candidate } = JSON.parse(captured.stdout);
+  assert.match(candidate.candidateId, /^[a-f0-9]{64}$/);
+  assert.equal(candidate.excerpt, note);
+
+  const listed = run('list');
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), { candidateIds: [candidate.candidateId], nextCursor: null });
+
+  const fetched = run('get', [candidate.candidateId]);
+  assert.equal(fetched.status, 0, fetched.stderr);
+  const { candidate: saved } = JSON.parse(fetched.stdout);
+  assert.equal(saved.candidateId, candidate.candidateId);
+  assert.equal(saved.excerpt, note);
 }));
 
 test('SEA init rejects missing or invalid arguments and destinations', { skip: !exe }, () => withTemp((work, env) => {
