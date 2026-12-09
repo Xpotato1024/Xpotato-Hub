@@ -2,7 +2,7 @@ name: Windows installer
 
 on:
   pull_request:
-    branches: [main, codex/hub-windows-installer-license, codex/hub-installed-review-bridge]
+    branches: [main, codex/hub-windows-installer-license, codex/hub-installed-review-bridge, codex/hub-runner-integration]
     paths:
       - '.github/workflows/windows-installer.yml'
       - 'scripts/distribution/**'
