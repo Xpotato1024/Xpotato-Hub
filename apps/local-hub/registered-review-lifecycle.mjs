@@ -1,5 +1,7 @@
+import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer as createHttpServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { TLSSocket } from 'node:tls';
 import { createRunnerServer } from '../local-runner/transport.mjs';
 import { createOwnerSetupHandler } from './owner-setup.mjs';
 import { createRegisteredProviderDiagnosticListener, createRegisteredReviewListener, readRegisteredListenerSettings } from './registered-review-listener.mjs';
@@ -35,6 +37,8 @@ export function createInstalledHubStartup(signal, {
   readVerifiedEnrollment,
   // Stock SEA and MSIX leave this unset until a trusted HTTPS ingress adapter exists.
   openVerifiedOwnerSetup,
+  /** @type {OwnerSetupTlsContext | undefined} */
+  ownerSetupTlsContext = undefined,
   loadReviewOptions = loadLocalReviewOptions,
   loadProviderOptions = loadInstalledProviderOptions,
   validateProviderData = validateInstalledProviderData,
@@ -125,11 +129,12 @@ export function createInstalledHubStartup(signal, {
       const completeStartup = async (listeners = {}) => {
         const lifetime = lifecycle.waitForClose();
         const result = { server, bridge, ...listeners, lifetime };
-        if (openVerifiedOwnerSetup === undefined) return result;
+        if (typeof openVerifiedOwnerSetup !== 'function' || ownerSetupTlsContext === undefined) return result;
         // Abort can reject the lifetime while the adapter is still opening.
         void lifetime.catch(() => {});
         ownerSetup ??= Promise.resolve().then(() => startOwnerSetup(
           openVerifiedOwnerSetup,
+          ownerSetupTlsContext,
           { dataPath, executable, signal },
           () => !signal.aborted && !lifecycle.stopping,
         ));
@@ -196,26 +201,37 @@ export function createInstalledHubStartup(signal, {
   };
 }
 
-/** @typedef {Parameters<typeof createOwnerSetupHandler>[1] & {browser: Parameters<typeof createOwnerSetupHandler>[0]}} VerifiedOwnerSetup */
+/**
+ * @typedef {object} OwnerSetupTlsContext
+ * @property {string | Buffer} key
+ * @property {string | Buffer} cert
+ * @property {string | Buffer} ca 信頼するクライアント CA 証明書
+ * @property {string} clientCertificateFingerprint256 X509Certificate.fingerprint256 の値
+ *
+ * @typedef {Pick<Parameters<typeof createOwnerSetupHandler>[1], 'origin'> & {browser: Parameters<typeof createOwnerSetupHandler>[0]}} VerifiedOwnerSetup
+ */
 
 /**
- * The trusted adapter owns installer consent and supplies request-specific ingress proof.
+ * The trusted adapter owns installer consent. The listener verifies ingress on each request.
  * Register cleanup immediately after each acquisition, before open can fail.
  * @param {(launch: {dataPath: string, executable: string, signal: AbortSignal},
  *   onCleanup: (cleanup: () => void | Promise<void>) => void) =>
  *   VerifiedOwnerSetup | undefined | Promise<VerifiedOwnerSetup | undefined>} open
+ * @param {OwnerSetupTlsContext} tls
  * @param {{dataPath: string, executable: string, signal: AbortSignal}} launch
  * @param {() => boolean} canBind
  */
-async function startOwnerSetup(open, launch, canBind) {
-  if (!canBind()) return;
+async function startOwnerSetup(open, tls, launch, canBind) {
+  if (!tls || !canBind()) return;
   const cleanups = [];
+  /** @type {Set<import('node:net').Socket>} */
+  const sockets = new Set();
   let server;
   let closing;
   const close = () => closing ??= (async () => {
     if (server) await new Promise(resolve => {
       server.close(() => resolve());
-      server.closeAllConnections();
+      for (const socket of sockets) socket.destroy();
     });
     let cleanupFailed = false;
     for (const cleanup of cleanups.reverse()) {
@@ -230,10 +246,32 @@ async function startOwnerSetup(open, launch, canBind) {
 
   let started = false;
   try {
+    const { key, cert, ca, clientCertificateFingerprint256 } = tls;
+    if (![key, cert, ca].every(value => (typeof value === 'string' || Buffer.isBuffer(value)) && value.length > 0) ||
+        typeof clientCertificateFingerprint256 !== 'string' ||
+        !/^[0-9A-F]{2}(?::[0-9A-F]{2}){31}$/.test(clientCertificateFingerprint256)) return;
+    const trustedClientCA = new X509Certificate(ca).toString();
     const setup = await open(launch, cleanup => { cleanups.push(cleanup); });
     if (!setup || !canBind()) return;
     if (typeof setup.browser?.exchange !== 'function' || typeof setup.browser?.finish !== 'function') return;
-    server = createHttpServer(createOwnerSetupHandler(setup.browser, setup));
+    const handler = createOwnerSetupHandler(setup.browser, {
+      origin: setup.origin,
+      verifyPrivateIngress({ socket }) {
+        return socket instanceof TLSSocket && socket.authorized === true &&
+          socket.getPeerX509Certificate()?.fingerprint256 === clientCertificateFingerprint256;
+      },
+    });
+    server = createHttpsServer({
+      key,
+      cert,
+      ca: trustedClientCA,
+      requestCert: true,
+      rejectUnauthorized: true,
+    }, handler);
+    server.on('connection', socket => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
     await once(server.listen({ host: '127.0.0.1', port: 0 }), 'listening');
     started = true;
     return { server, close };

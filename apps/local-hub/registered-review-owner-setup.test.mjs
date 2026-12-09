@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { createServer as createHttpServer, request } from 'node:http';
-import { createServer as createHttpsServer } from 'node:https';
+import { generateKeyPairSync, sign, X509Certificate } from 'node:crypto';
+import { createServer as createHttpServer, request as requestHttp } from 'node:http';
+import { createServer as createHttpsServer, request as requestHttps } from 'node:https';
 import { Server as NetServer } from 'node:net';
 import test from 'node:test';
 import { createInstalledHubStartup } from './registered-review-lifecycle.mjs';
@@ -9,9 +10,57 @@ const launch = { dataPath: 'synthetic-data', executable: 'synthetic-hub', port: 
 const origin = 'https://hub-owner.invalid';
 const entry = '/management/owner-setup';
 
-function get(server, path) {
+function der(tag, ...parts) {
+  const body = Buffer.concat(parts);
+  const size = body.length;
+  const length = size < 128 ? [size] : size < 256 ? [0x81, size] : [0x82, size >> 8, size & 0xff];
+  return Buffer.concat([Buffer.from([tag, ...length]), body]);
+}
+
+// テストプロセス内だけで使う合成証明書。秘密鍵と証明書は保存しない。
+function issueCertificate(commonName, serial, issuer) {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const subject = der(0x30, der(0x31, der(0x30,
+    Buffer.from('0603550403', 'hex'), der(0x0c, Buffer.from(commonName)))));
+  const signatureAlgorithm = Buffer.from('300a06082a8648ce3d040302', 'hex');
+  const validity = der(0x30, der(0x17, Buffer.from('200101000000Z')),
+    der(0x17, Buffer.from('491231235959Z')));
+  const extensions = issuer ? Buffer.alloc(0) :
+    Buffer.from('a3133011300f0603551d130101ff040530030101ff', 'hex');
+  const body = der(0x30,
+    Buffer.from([0xa0, 3, 2, 1, 2, 2, 1, serial]),
+    signatureAlgorithm, issuer?.subject ?? subject, validity, subject,
+    publicKey.export({ type: 'spki', format: 'der' }), extensions,
+  );
+  const signature = sign('sha256', body, issuer?.privateKey ?? privateKey);
+  const certificate = der(0x30, body, signatureAlgorithm, der(0x03, Buffer.from([0]), signature));
+  return {
+    subject,
+    privateKey,
+    credentials: {
+      key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      cert: new X509Certificate(certificate).toString(),
+    },
+  };
+}
+
+const authority = issueCertificate('Owner Setup Test CA', 1);
+const trustedClient = issueCertificate('Test Ingress', 2, authority).credentials;
+const otherClient = issueCertificate('Other Test Ingress', 3, authority).credentials;
+const untrustedAuthority = issueCertificate('Owner Setup Test CA', 4);
+const untrustedClient = issueCertificate('Untrusted Test Ingress', 5, untrustedAuthority).credentials;
+const ownerSetupTlsContext = {
+  ...issueCertificate('hub-owner.invalid', 6, authority).credentials,
+  ca: authority.credentials.cert,
+  clientCertificateFingerprint256: new X509Certificate(trustedClient.cert).fingerprint256,
+};
+
+function get(server, path, client) {
+  const request = client === undefined ? requestHttp : requestHttps;
   return new Promise((resolve, reject) => {
     const req = request({
+      ...(client && { ca: authority.credentials.cert, servername: 'hub-owner.invalid', ...client }),
+      agent: false,
       host: '127.0.0.1',
       port: server.address().port,
       path,
@@ -25,13 +74,14 @@ function get(server, path) {
   });
 }
 
-function fixture(t, { openVerifiedOwnerSetup } = {}, withRunner = false) {
+function fixture(t, options = {}, withRunner = false) {
   const abort = new AbortController();
   let web;
   let runner;
   let runnerCloses = 0;
   const startup = createInstalledHubStartup(abort.signal, {
-    openVerifiedOwnerSetup,
+    ...(options.openVerifiedOwnerSetup && { ownerSetupTlsContext }),
+    ...options,
     createWebServer() {
       web = createHttpServer((req, res) => {
         res.writeHead(req.url === '/' ? 200 : 404);
@@ -67,10 +117,9 @@ function fixture(t, { openVerifiedOwnerSetup } = {}, withRunner = false) {
   };
 }
 
-function ownerSettings(verifyPrivateIngress = () => false) {
+function ownerSettings() {
   return {
     origin,
-    verifyPrivateIngress,
     browser: {
       exchange: () => assert.fail('Unexpected enrollment exchange'),
       finish: () => assert.fail('Unexpected enrollment finish'),
@@ -86,22 +135,53 @@ test('installed startup leaves owner setup unbound by default', async t => {
   assert.equal(await get(running.server, '/'), 200);
 });
 
+test('missing or malformed trusted TLS context leaves UI and Runner available', async t => {
+  for (const context of [
+    undefined,
+    { ...ownerSetupTlsContext, ca: 'invalid certificate' },
+    { ...ownerSetupTlsContext, clientCertificateFingerprint256: '' },
+  ]) {
+    const open = t.mock.fn(ownerSettings);
+    const hub = fixture(t, {
+      openVerifiedOwnerSetup: open,
+      ownerSetupTlsContext: context,
+    }, true);
+    const running = await hub.start();
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(running.ownerSetupServer, undefined);
+    assert.equal(running.enrollmentServer.listening, true);
+    assert.equal(await get(running.server, entry), 404);
+    assert.equal(await get(running.server, '/'), 200);
+    await hub.stop();
+  }
+});
+
+test('owner setup requires an authenticated TLS client with the exact certificate pin', async t => {
+  const hub = fixture(t, { openVerifiedOwnerSetup: ownerSettings });
+  const { ownerSetupServer } = await hub.start();
+  const requests = t.mock.fn();
+  ownerSetupServer.on('request', requests);
+  await assert.rejects(get(ownerSetupServer, entry));
+  await assert.rejects(get(ownerSetupServer, entry, {}));
+  await assert.rejects(get(ownerSetupServer, entry, untrustedClient));
+  assert.equal(requests.mock.callCount(), 0);
+  assert.equal(await get(ownerSetupServer, entry, otherClient), 404);
+  assert.equal(await get(ownerSetupServer, entry, trustedClient), 200);
+});
+
 test('private owner setup and Runner coexist with separate shutdown cleanup', async t => {
-  const verified = new WeakSet();
   let ownerCloses = 0;
   const hub = fixture(t, {
     openVerifiedOwnerSetup(_launch, onCleanup) {
       onCleanup(() => { ownerCloses += 1; });
-      return ownerSettings(req => verified.has(req));
+      return ownerSettings();
     },
   }, true);
   const running = await hub.start();
   const { ownerSetupServer, enrollmentServer, server } = running;
   assert.equal(ownerSetupServer.address().address, '127.0.0.1');
   assert.equal(enrollmentServer.listening, true);
-  assert.equal(await get(ownerSetupServer, entry), 404);
-  ownerSetupServer.prependOnceListener('request', req => verified.add(req));
-  assert.equal(await get(ownerSetupServer, entry), 200);
+  assert.equal(await get(ownerSetupServer, entry, trustedClient), 200);
   assert.equal(await get(server, entry), 404);
   await hub.stop();
   await running.lifetime;
@@ -199,6 +279,8 @@ test('an owner adapter that throws releases its partial acquisitions', async t =
   const running = await hub.start();
   assert.equal(running.ownerSetupServer, undefined);
   assert.equal(ownerCloses, 1);
+  assert.equal(running.enrollmentServer.listening, true);
+  assert.equal(await get(running.server, entry), 404);
   assert.equal(await get(running.server, '/'), 200);
   await hub.stop();
   assert.equal(ownerCloses, 1);
