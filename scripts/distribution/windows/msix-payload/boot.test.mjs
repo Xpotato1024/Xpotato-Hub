@@ -13,6 +13,35 @@ function between(start, end) {
   return source.slice(from, to);
 }
 
+test('owner consent exits before argument routing or Node, and only OK succeeds', () => {
+  const fixture = between('#ifdef XPOTATO_MSIX_OWNER_CONSENT_FIXTURE\n', '#endif');
+  assert.match(fixture, /constexpr bool matchesOwnerConsentAumid\(std::wstring_view aumid\)/u);
+  assert.match(fixture, /static_assert\(matchesOwnerConsentAumid\(/u);
+  const entry = between('    if (root.empty()) return 11;',
+    '#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const bool verifyAuthority');
+  assert.equal(entry, String.raw`    if (root.empty()) return 11;
+#if defined(XPOTATO_MSIX_OWNER_CONSENT_FIXTURE) && defined(XPOTATO_MSIX_HUB)
+    wchar_t aumid[APPLICATION_USER_MODEL_ID_MAX_LENGTH + 1];
+    UINT32 length = ARRAYSIZE(aumid);
+    if (GetCurrentApplicationUserModelId(&length, aumid) != ERROR_SUCCESS ||
+        length <= 1 || length > ARRAYSIZE(aumid) || aumid[length - 1] != L'\0') {
+        return 18;
+    }
+    if (!matchesOwnerConsentAumid(std::wstring_view(aumid, length - 1))) return 18;
+    {
+        if (argc != 1) return 18;
+        const int result = MessageBoxW(nullptr,
+            L"Select OK to confirm owner setup for this fixture run.",
+            L"Xpotato Hub Owner Setup", MB_OKCANCEL | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+        return result == IDOK ? 0 : 19;
+    }
+#endif
+`);
+  const launchers = source.replace(fixture, '').replace(entry, '');
+  assert.doesNotMatch(launchers, /\b(?:matchesOwnerConsentAumid|GetCurrentApplicationUserModelId|MessageBoxW)\b/u);
+  assert.doesNotMatch(appx, /<Application\s+Id="OwnerConsent"/u);
+});
+
 test('both manifest apps select fixed launchers and the builder’s real runtime layout', () => {
   const layout = createManifest('source-test', new Map());
   const windowsPath = path => path.replaceAll('/', '\\');
@@ -103,6 +132,6 @@ test('the file-object comparison argument is confined to the CI Hub launcher', (
 
 test('authority fixture activation has no caller-supplied path or provider selector', () => {
   const main = source.slice(source.indexOf('int wmain('));
-  assert.match(main, /root\.empty\(\)\) return 11;\n#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const bool verifyAuthority = argc == 2 && std::wstring_view\(argv\[1\]\) == L"--verify-authority-fixture";/u);
+  assert.match(main, /#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const bool verifyAuthority = argc == 2 && std::wstring_view\(argv\[1\]\) == L"--verify-authority-fixture";/u);
   assert.match(main, /verifyAuthority \? fixtureAuthorityArguments\(\) : smokeArguments\(argc, argv, root\);\n    if \(verifyAuthority && args\.empty\(\)\) return 17;\n#else\n    const std::wstring args = smokeArguments\(argc, argv, root\);\n#endif/u);
 });

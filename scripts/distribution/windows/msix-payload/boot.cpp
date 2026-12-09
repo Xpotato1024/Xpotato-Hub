@@ -6,6 +6,10 @@
 #include <string_view>
 #include <vector>
 
+#if defined(XPOTATO_MSIX_OWNER_CONSENT_FIXTURE) && defined(XPOTATO_MSIX_HUB)
+#pragma comment(lib, "user32.lib")
+#endif
+
 #ifndef XPOTATO_MSIX_PUBLISHER_ID
 #error Define XPOTATO_MSIX_PUBLISHER_ID as the approved MSIX publisher ID.
 #endif
@@ -23,6 +27,25 @@ std::wstring fixtureAuthorityArguments();
 namespace {
 constexpr wchar_t packageFamily[] = L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID);
 static_assert(ARRAYSIZE(packageFamily) == ARRAYSIZE(L"Xpotato.HubRunner.Runtime_") + 13);
+
+#ifdef XPOTATO_MSIX_OWNER_CONSENT_FIXTURE
+// Activation will require a fixture manifest that assigns this ID to a dedicated application.
+constexpr bool matchesOwnerConsentAumid(std::wstring_view aumid) {
+    constexpr std::wstring_view family = packageFamily;
+    return aumid.compare(0, family.size(), family) == 0 &&
+        aumid.substr(family.size()) == L"!OwnerConsent";
+}
+
+constexpr wchar_t embeddedNulAumid[] = L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID) L"!OwnerConsent\0extra";
+static_assert(matchesOwnerConsentAumid(L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID) L"!OwnerConsent"));
+static_assert(!matchesOwnerConsentAumid(L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID) L"!Hub"));
+static_assert(!matchesOwnerConsentAumid(L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID) L"!Runner"));
+static_assert(!matchesOwnerConsentAumid(L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID) L"!ownerConsent"));
+static_assert(!matchesOwnerConsentAumid(L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID) L"!OwnerConsentExtra"));
+static_assert(!matchesOwnerConsentAumid(L"Other.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID) L"!OwnerConsent"));
+static_assert(!matchesOwnerConsentAumid(std::wstring_view(embeddedNulAumid, ARRAYSIZE(embeddedNulAumid) - 1)));
+#endif
+
 constexpr DWORD pathCapacity = 32768;
 #ifdef XPOTATO_MSIX_HUB
 constexpr wchar_t launcherName[] = L"HubBoot.exe";
@@ -188,6 +211,22 @@ int wmain(int argc, wchar_t** argv) {
     if (!expectedPackage()) return 10;
     const std::wstring root = installedRoot();
     if (root.empty()) return 11;
+#if defined(XPOTATO_MSIX_OWNER_CONSENT_FIXTURE) && defined(XPOTATO_MSIX_HUB)
+    wchar_t aumid[APPLICATION_USER_MODEL_ID_MAX_LENGTH + 1];
+    UINT32 length = ARRAYSIZE(aumid);
+    if (GetCurrentApplicationUserModelId(&length, aumid) != ERROR_SUCCESS ||
+        length <= 1 || length > ARRAYSIZE(aumid) || aumid[length - 1] != L'\0') {
+        return 18;
+    }
+    if (!matchesOwnerConsentAumid(std::wstring_view(aumid, length - 1))) return 18;
+    {
+        if (argc != 1) return 18;
+        const int result = MessageBoxW(nullptr,
+            L"Select OK to confirm owner setup for this fixture run.",
+            L"Xpotato Hub Owner Setup", MB_OKCANCEL | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+        return result == IDOK ? 0 : 19;
+    }
+#endif
 #ifdef XPOTATO_MSIX_FILE_OBJECT_CI
     const bool verifyAuthority = argc == 2 && std::wstring_view(argv[1]) == L"--verify-authority-fixture";
     const std::wstring args = verifyAuthority ? fixtureAuthorityArguments() : smokeArguments(argc, argv, root);
