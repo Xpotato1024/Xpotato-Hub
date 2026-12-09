@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createServer } from '../apps/local-hub/server.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
+import { hostMemoryTask } from '../apps/local-runner/host-memory-task.mjs';
 import { PROFILE, sumBrief } from '../apps/local-runner/protocol.mjs';
 import { runOnce } from '../apps/local-runner/runner.mjs';
 import { openOutbox } from '../apps/local-runner/sqlite.mjs';
@@ -36,8 +37,8 @@ test('localhost schedule management persists through the Runner assignment and r
   const hub = openHub(db, () => now);
   const outbox = openOutbox(':memory:');
   try {
-    function enroll(runner, validTo, approve) {
-      const identity = { fingerprint: 'fixture-' + runner, validFrom: due - 120_000, validTo };
+    function enroll(runner, validTo, approve, fingerprint = 'fixture-' + runner) {
+      const identity = { fingerprint, validFrom: due - 120_000, validTo };
       hub.join(identity, hub.invite(runner).token);
       if (approve) hub.approve(runner, identity.fingerprint);
       return identity;
@@ -75,6 +76,13 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.equal((await request('POST', { ...args, profile: 'custom', command: 'example', credential: 'fake' })).status, 400);
     assert.equal((await request('POST', { ...args, intervalSeconds: '59' })).status, 400);
     assert.equal((await request('POST', { ...args, scheduleId: 'a'.repeat(2050) })).status, 413);
+    const hostMemoryPlan = { taskKind: hostMemoryTask.kind, planRevision: hostMemoryTask.planRevision };
+    assert.equal((await request('POST', { ...args, taskKind: hostMemoryPlan.taskKind })).status, 400);
+    assert.equal((await request('POST', { ...args, planRevision: hostMemoryPlan.planRevision })).status, 400);
+    assert.equal((await request('POST', {
+      ...args, planKind: hostMemoryPlan.taskKind, planRevision: hostMemoryPlan.planRevision,
+    })).status, 400);
+    assert.equal((await request('POST', { ...args, ...hostMemoryPlan })).status, 403);
     for (const rejected of ['unknown', 'pending', 'revoked', 'expired']) {
       assert.equal((await request('POST', { ...args, runner: rejected })).status, 403);
     }
@@ -135,6 +143,22 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.deepEqual(item.lastResult, { dueMs: second.dueMs, workId: second.workId, completedAt: second.dueMs, result: failure });
     assert.equal(JSON.stringify(item).includes(identity.fingerprint), false);
     assert.equal(JSON.stringify(item).includes('attemptId'), false);
+
+    const hostMemoryRunner = 'host-memory';
+    const hostMemoryIdentity = enroll(hostMemoryRunner, due + 3600_000, true, Array(32).fill('AB').join(':'));
+    hub.setHostMemoryCapability(hostMemoryIdentity);
+    const advertised = await overview();
+    assert.deepEqual(advertised.hostMemoryRunners, [hostMemoryRunner]);
+    assert.deepEqual(advertised.hostMemoryPlan, hostMemoryPlan);
+    assert.deepEqual([...advertised.runners].sort(), ['approved', hostMemoryRunner]);
+    const accepted = await request('POST', {
+      ...args, ...advertised.hostMemoryPlan,
+      scheduleId: 'host-memory', runner: hostMemoryRunner, firstUtc: new Date(now + 60_000).toISOString(),
+    });
+    assert.equal(accepted.status, 200);
+    const { plan, runner } = await accepted.json();
+    assert.equal(runner, hostMemoryRunner);
+    assert.deepEqual(plan, { kind: hostMemoryPlan.taskKind, planRevision: hostMemoryPlan.planRevision });
   } finally {
     outbox.close();
     hub.close();

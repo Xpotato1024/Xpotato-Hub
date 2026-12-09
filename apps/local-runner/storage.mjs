@@ -697,7 +697,8 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
               ? encodeHostMemoryResult(JSON.parse(resultJson))
               : encodeResult(JSON.parse(resultJson), SCHEDULE_BRIEF)) },
         }));
-        return { profile: PROFILE, runners, schedules };
+        const hostMemoryRunners = runners.filter(id => hostMemoryAvailable(byRunner(id), now));
+        return { profile: PROFILE, runners, schedules, ...(hostMemoryRunners.length > 0 && { hostMemoryRunners }) };
       }, true);
     },
     disableSchedule(scheduleId) {

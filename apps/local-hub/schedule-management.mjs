@@ -73,7 +73,16 @@ export async function manageSchedules(req, path, snapshotPath) {
   try {
     const { openHub } = await import('../local-runner/storage.mjs');
     hub = openHub(databaseUrl(path, snapshotPath, readOnly), Date.now, { existing: true, readOnly });
-    if (readOnly) return { status: 'ready', ...hub.scheduleOverview() };
+    if (readOnly) {
+      const overview = hub.scheduleOverview();
+      return {
+        status: 'ready',
+        ...overview,
+        ...(overview.hostMemoryRunners && {
+          hostMemoryPlan: { taskKind: hostMemoryTask.kind, planRevision: hostMemoryTask.planRevision },
+        }),
+      };
+    }
     const { scheduleId, runner, firstUtc, intervalSeconds } = command;
     return req.method === 'POST' ? hub.createSchedule(scheduleId, runner, firstUtc, intervalSeconds, exactPlan) : hub.disableSchedule(scheduleId);
   } catch (error) {
