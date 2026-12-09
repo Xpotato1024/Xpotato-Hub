@@ -5,6 +5,8 @@ import {
   isOwnerBootstrapFinishResult,
 } from '../../packages/hub-contracts/owner-bootstrap.mjs';
 
+const hubForbidden = Symbol('Hub rejected setup with HTTP 403');
+
 async function post(view, path, payload, signal) {
   const response = await view.fetch(path, {
     method: 'POST',
@@ -17,6 +19,7 @@ async function post(view, path, payload, signal) {
     signal,
     body: JSON.stringify(payload),
   });
+  if (response.status === 403) throw hubForbidden;
   if (!response.ok) throw new Error('Request rejected');
   return response.json();
 }
@@ -84,8 +87,12 @@ export function mountOwnerSetup({ origin, entryPath, exchangePath, finishPath },
         throw new Error('Setup was not confirmed');
       }
       status.textContent = 'パスキーを登録しました。';
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
+      if (finishing && error === hubForbidden) {
+        status.textContent = 'インストーラーで新しい初回設定コードを表示して、設定画面を開き直してください。';
+        return;
+      }
       status.textContent = finishing
         ? '登録結果を確認できませんでした。Hub の管理画面で登録状態を確認してください。'
         : '初回設定を完了できませんでした。設定画面を開き直してください。';

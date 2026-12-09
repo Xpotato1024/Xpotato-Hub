@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { mountOwnerSetup } from '../../project-overview/ui/owner-setup.mjs';
+import { createOwnerPasskeyStore } from '../local-runner/owner-passkey-store.mjs';
 import { createOwnerSetupHandler, isOwnerSetupPath } from './owner-setup.mjs';
 
 const origin = 'https://hub.example.test';
@@ -112,10 +114,7 @@ test('仮想ブラウザーは正規の設定 URL で手入力を受け付け、
       return { ok: response.status === 200 };
     },
   });
-  const config = Object.fromEntries(
-    Array.from(page.body.matchAll(/data-(origin|entry-path|exchange-path|finish-path)="([^"]+)"/g),
-      ([, name, value]) => [name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]),
-  );
+  const config = readSetupConfig(page);
   for (const suffix of ['?', '#', '?secret=ignored', '#secret=ignored']) {
     view.location = new URL(`${entry}${suffix}`, origin);
     mountOwnerSetup(config, view);
@@ -130,3 +129,136 @@ test('仮想ブラウザーは正規の設定 URL で手入力を受け付け、
   assert.deepEqual(sent, { path: exchange, body: { secret: grant }, inputValue: '', status: 404 });
   assert.match(status.textContent, /初回設定を完了できませんでした/);
 });
+
+function readSetupConfig(page) {
+  return Object.fromEntries(
+    Array.from(page.body.matchAll(/data-(origin|entry-path|exchange-path|finish-path)="([^"]+)"/g),
+      ([, name, value]) => [name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]),
+  );
+}
+
+for (const { title, skew, remaining } of [
+  {
+    title: '端末の時計が2分進んでいても Hub の期限内にパスキーを登録できる',
+    skew: 120_000,
+    remaining: 1,
+  },
+  {
+    title: '端末の時計が2分遅れていても Hub が期限ちょうどで登録を拒否し、設定のやり直しを案内する',
+    skew: -120_000,
+    remaining: 0,
+  },
+]) {
+  test(title, async t => {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    db.exec(`
+      CREATE TABLE correction_queue_identity (singleton INTEGER PRIMARY KEY, id TEXT);
+      INSERT INTO correction_queue_identity VALUES (1, 'queue-test');
+      CREATE TABLE runners (runner TEXT, fingerprint TEXT);
+      CREATE TABLE invitations (runner TEXT, expected_fingerprint TEXT);
+    `);
+    const rpID = new URL(origin).hostname;
+    let hubNow = 1_800_000_000_000;
+    const store = createOwnerPasskeyStore({ verifiedDb: db, queueId: 'queue-test', clock: () => hubNow });
+    let issued;
+    let verificationCalls = 0;
+    const registration = store.createFirstOwnerRegistration({
+      issuer: 'fixture',
+      origin,
+      rpID,
+      verifyRegistrationResponse({ response, expectedChallenge }) {
+        verificationCalls++;
+        return {
+          verified: expectedChallenge(issued.publicKey.challenge),
+          registrationInfo: {
+            origin,
+            rpID,
+            userVerified: true,
+            credentialType: 'public-key',
+            credential: { id: response.id, publicKey: new Uint8Array([1]), counter: 0 },
+          },
+        };
+      },
+    });
+    const grant = registration.authorize();
+    assert.ok(grant);
+    const handler = createOwnerSetupHandler(registration.browser, {
+      origin, verifyPrivateIngress: () => true,
+    });
+    const page = await dispatch(handler, entry);
+    assert.equal(page.status, 200);
+
+    const input = { value: grant.secret, disabled: true };
+    const status = { textContent: '' };
+    let click;
+    const elements = new Map([
+      ['owner-setup-secret', input],
+      ['owner-setup-submit', { disabled: true, addEventListener(_type, listener) { click = listener; } }],
+      ['owner-setup-status', status],
+    ]);
+    const credentialResponse = { id: 'Yw' };
+    class VirtualCredential {
+      type = 'public-key';
+      static parseCreationOptionsFromJSON(options) { return options; }
+      toJSON() { return credentialResponse; }
+    }
+    const requests = [];
+    t.mock.method(Date, 'now', () => hubNow + skew);
+    const view = Object.assign(new EventTarget(), {
+      AbortController,
+      Date,
+      isSecureContext: true,
+      location: new URL(entry, origin),
+      document: { getElementById: id => elements.get(id) },
+      PublicKeyCredential: VirtualCredential,
+      navigator: { credentials: {
+        async create() {
+          hubNow = issued.expiresAt - remaining;
+          return new VirtualCredential();
+        },
+      } },
+      async fetch(path, options) {
+        const request = { path, body: JSON.parse(options.body), hubNow, phoneNow: Date.now() };
+        requests.push(request);
+        const response = await dispatch(handler, path, {
+          method: options.method,
+          contentType: [options.headers['Content-Type']],
+          chunks: [Buffer.from(options.body)],
+        });
+        request.status = response.status;
+        if (path === exchange && response.status === 200) issued = JSON.parse(response.body);
+        return {
+          ok: response.status === 200,
+          status: response.status,
+          json: async () => JSON.parse(response.body),
+        };
+      },
+    });
+    mountOwnerSetup(readSetupConfig(page), view);
+    await click();
+
+    assert.deepEqual(requests.map(request => request.path), [exchange, finish]);
+    assert.deepEqual(requests[0].body, { secret: grant.secret });
+    assert.equal(requests[0].status, 200);
+    assert.equal(issued.expiresAt, grant.expiresAt);
+    const submitted = requests[1];
+    assert.equal(submitted.hubNow, issued.expiresAt - remaining);
+    assert.equal(submitted.phoneNow, issued.expiresAt - remaining + skew);
+    assert.deepEqual(submitted.body, {
+      challengeId: issued.challengeId,
+      response: credentialResponse,
+    });
+    if (remaining === 0) {
+      assert.equal(submitted.status, 403);
+      assert.equal(verificationCalls, 0);
+      assert.doesNotMatch(status.textContent, /パスキーを登録しました/);
+      assert.match(status.textContent, /新しい(?:初回)?設定コード/);
+      assert.match(status.textContent, /設定画面を開き直してください/);
+    } else {
+      assert.equal(submitted.status, 200);
+      assert.equal(verificationCalls, 1);
+      assert.equal(status.textContent, 'パスキーを登録しました。');
+    }
+  });
+}
