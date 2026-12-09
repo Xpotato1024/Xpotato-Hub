@@ -15,7 +15,7 @@ import { runInNewContext } from 'node:vm';
 import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions } from '../apps/local-hub/server.mjs';
 import { readProviderLaunchRecord, writeProviderLaunchRecord } from '../apps/local-hub/provider-launch-record.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
-import { createRegisteredProviderDiagnosticListener, createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
+import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
 import { createInstalledHubStartup } from '../apps/local-hub/registered-review-lifecycle.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 import { runnerRequest } from '../apps/local-runner/transport.mjs';
@@ -761,32 +761,66 @@ test('Runner reports registration for the bound Windows provider target', { time
   };
   const now = Date.now();
   const queue = openHub(':memory:', () => now);
-  const agent = new Agent({ maxCachedSessions: 0 });
-  t.after(() => {
-    agent.destroy();
-    queue.close();
-  });
-
+  const startup = createInstalledHubStartup(new AbortController().signal);
   const pinned = { ...selector, certificateFingerprint: fingerprint };
-  const server = createRegisteredProviderDiagnosticListener(queue, tls, pinned);
-  server.prependListener('secureConnection', socket => {
-    Object.defineProperties(socket, { localAddress: { value: '127.0.0.1' }, remoteAddress: { value: '127.0.0.1' } });
-  });
-  agent.createConnection = options => tlsConnect({ ...options, socket: connectStreams(server) });
-  const endpoint = { url: 'https://127.0.0.1:4319', ca: tls.cert };
-  const send = (action, body) => runnerRequest({ ...endpoint, ...enrolled }, action, body, agent);
+  const agent = new Agent({ maxCachedSessions: 0 });
+  let started;
 
-  const { token } = queue.invite(pinned.runnerId);
-  await assert.rejects(send('join', { token }), { status: 404 });
-  assert.equal(queue.join(identity, token).state, 'pending');
-  queue.approve(pinned.runnerId, fingerprint);
-  assert.deepEqual(await send(providerStatus), { registered: false });
-  queue.bindWindowsProviderTarget(pinned.runnerId, fingerprint, pinned.endpointId, pinned.profileId);
-  assert.deepEqual(await send(providerStatus), { registered: true });
-  await assert.rejects(send('status'), { status: 404 });
-  await assert.rejects(send(codexLoginAction, { state: 'probe' }), { status: 404 });
-  queue.revoke(pinned.runnerId);
-  await assert.rejects(send(providerStatus), { status: 403 });
+  try {
+    try {
+      started = await startup.start({ dataPath: ':memory:', port: 0 }, {
+        registration: null,
+        webOptions: {},
+        diagnostic: { port: 0, tls, pinnedTarget: pinned, openQueue: () => queue },
+      });
+    } catch (error) {
+      if ((error.code === 'EACCES' || error.code === 'EPERM') &&
+          error.syscall === 'listen' && error.address === '127.0.0.1' && error.port === 0) {
+        return t.skip(`Loopback listen is prohibited (${error.code})`);
+      }
+      throw error;
+    }
+
+    const webAddress = started.server.address();
+    const diagnosticAddress = started.diagnosticServer.address();
+    assert.equal(webAddress.address, '127.0.0.1');
+    assert.equal(diagnosticAddress.address, '127.0.0.1');
+
+    const webStatus = await new Promise((resolve, reject) => {
+      const request = httpRequest({ hostname: webAddress.address, port: webAddress.port, agent: false }, response => {
+        response.once('error', reject);
+        response.once('end', () => resolve(response.statusCode));
+        response.resume();
+      });
+      request.once('error', reject);
+      request.end();
+    });
+    assert.equal(webStatus, 302);
+
+    const endpoint = { url: `https://${diagnosticAddress.address}:${diagnosticAddress.port}`, ca: tls.cert };
+    const send = (action, body, credentials = enrolled) => runnerRequest({ ...endpoint, ...credentials }, action, body, agent);
+
+    const { token } = queue.invite(pinned.runnerId);
+    await assert.rejects(send('join', { token }), { status: 404 });
+    assert.equal(queue.join(identity, token).state, 'pending');
+    queue.approve(pinned.runnerId, fingerprint);
+    assert.deepEqual(await send(providerStatus), { registered: false });
+    queue.bindWindowsProviderTarget(pinned.runnerId, fingerprint, pinned.endpointId, pinned.profileId);
+    assert.deepEqual(await send(providerStatus), { registered: true });
+    await assert.rejects(send(providerStatus, undefined, {}), { status: 401 });
+    await assert.rejects(send(providerStatus, undefined, certificate(openssl, tlsEnv)), { status: 403 });
+    await assert.rejects(send('status'), { status: 404 });
+    await assert.rejects(send(codexLoginAction, { state: 'probe' }), { status: 404 });
+    queue.revoke(pinned.runnerId);
+    await assert.rejects(send(providerStatus), { status: 403 });
+  } finally {
+    agent.destroy();
+    try {
+      await startup.stop();
+    } finally {
+      await started?.lifetime;
+    }
+  }
 });
 
 test('the existing registered review listener serves redacted provider status to the same active Runner',
