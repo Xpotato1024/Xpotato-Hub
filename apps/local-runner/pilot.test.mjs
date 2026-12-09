@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -64,70 +64,137 @@ function memoryAgent(server) {
 test('the host-memory CLI opts in and completes scheduled work over loopback mTLS', {
   skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
 }, async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hub-host-memory-'));
-  let now = Date.now();
+  const fixtureParent = await realpath(tmpdir());
+  const root = await mkdtemp(join(fixtureParent, 'hub-host-memory-'));
+  const caPath = join(root, 'ca.pem');
+  const serverKeyPath = join(root, 'hub-key.pem');
+  const database = join(root, 'hub.sqlite');
+  const agent = new Agent({ maxCachedSessions: 0 });
   let hub;
   let server;
+  let closed;
+  let serverError;
+  let stdout = '';
+
+  const waitFor = async (read, timeout, message) => {
+    const deadline = performance.now() + timeout;
+    while (performance.now() < deadline) {
+      if (serverError) throw serverError;
+      assert.equal(server.exitCode, null, 'Hub CLI exited before the expected state');
+      assert.equal(server.signalCode, null, 'Hub CLI was terminated before the expected state');
+      const value = read();
+      if (value) return value;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail(message);
+  };
+  const readyPort = () => {
+    if (serverError) throw serverError;
+    const lines = stdout.slice(0, stdout.lastIndexOf('\n') + 1);
+    const addresses = [...lines.matchAll(/^Pilot Runner HTTPS: https:\/\/127\.0\.0\.1:(\d+)\/runner\/v1\/\r?$/gm)];
+    assert.ok(addresses.length <= 1, 'Expected exactly one Hub loopback address');
+    if (addresses.length === 0) return undefined;
+    const port = Number(addresses[0][1]);
+    assert.ok(Number.isInteger(port) && port >= 1 && port <= 65535, 'Invalid Hub readiness port');
+    return port;
+  };
+
   try {
-    hub = openHub(':memory:', () => now);
     const tls = certificate();
     const client = certificate();
-    server = createRunnerServer(hub, tls);
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
+    await writeFile(caPath, tls.cert);
+    await writeFile(serverKeyPath, tls.key, { mode: 0o600 });
+    hub = openHub(database);
+    const hubCli = fileURLToPath(new URL('./hub.mjs', import.meta.url));
+    server = spawn(process.execPath,
+      [hubCli, database, 'serve', '127.0.0.1', '0', serverKeyPath, caPath, '--enable-schedules'],
+      { cwd: root, env: {}, windowsHide: true, timeout: 150_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    closed = new Promise(resolve => server.once('close', resolve));
+    server.on('error', error => { serverError ??= error; });
+    server.stdout.setEncoding('utf8');
+    server.stdout.on('data', chunk => {
+      if (serverError) return;
+      if (stdout.length + chunk.length > 16_384) {
+        serverError = new Error('Hub CLI exceeded its stdout limit');
+        server.kill();
+        return;
+      }
+      stdout += chunk;
     });
-
-    const url = `https://127.0.0.1:${server.address().port}`;
+    const port = await waitFor(readyPort, 10_000, 'Hub CLI did not announce its loopback port');
+    const url = `https://127.0.0.1:${port}`;
     const runner = 'host-memory-fixture';
     const fingerprint = new X509Certificate(client.cert).fingerprint256;
-    now = Date.now();
     const { token } = hub.invite(runner);
     const peer = { url, ca: tls.cert, ...client };
-    assert.equal((await runnerRequest(peer, 'join', { token })).state, 'pending');
+    const request = (action, body) => runnerRequest(peer, action, body, agent);
+    assert.equal((await request('join', { token })).state, 'pending');
     const plan = { kind: 'host-memory', planRevision: 1 };
-    const firstUtc = new Date(now + 60_000).toISOString();
     const id = 'scheduled-host-memory-fixture';
-    await assert.rejects(runnerRequest(peer, 'host-memory-opt-in',
+    await assert.rejects(request('host-memory-opt-in',
       { hostMemoryProfile: 'builtin-host-memory-v1' }), { status: 403 });
     hub.approve(runner, fingerprint);
-    assert.throws(() => hub.createSchedule(id, runner, firstUtc, '60', plan), { status: 403 });
+    assert.throws(() => hub.createSchedule(id, runner,
+      new Date(Date.now() + 60_000).toISOString(), '60', plan), { status: 403 });
 
-    const caPath = join(root, 'ca.pem');
     const certPath = join(root, 'runner.pem');
     const keyPath = join(root, 'runner-key.pem');
     const configPath = join(root, 'runner.json');
     const stateDir = join(root, 'state');
-    await Promise.all([
-      writeFile(caPath, tls.cert),
-      writeFile(certPath, client.cert),
-      writeFile(keyPath, client.key, { mode: 0o600 }),
-      mkdir(stateDir),
-      writeFile(configPath, JSON.stringify({ url, caFile: caPath, certFile: certPath, keyFile: keyPath, stateDir })),
-    ]);
+    await writeFile(certPath, client.cert);
+    await writeFile(keyPath, client.key, { mode: 0o600 });
+    await mkdir(stateDir);
+    await writeFile(configPath, JSON.stringify({ url, caFile: caPath, certFile: certPath, keyFile: keyPath, stateDir }));
 
     const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
     const run = () => promisify(execFile)(process.execPath, [cli, configPath, 'run-host-memory'], {
-      cwd: root, env: {}, timeout: 15_000, windowsHide: true,
-    }).catch(() => assert.fail('The host-memory CLI exited unsuccessfully'));
+      cwd: root, env: {}, timeout: 15_000, maxBuffer: 16_384, windowsHide: true,
+    });
 
     await run();
+    const firstUtc = new Date(Date.now() + 1_000).toISOString();
     hub.createSchedule(id, runner, firstUtc, '60', plan);
-    now = Date.parse(firstUtc);
-    hub.tickSchedules();
-    await run();
+    const schedule = () => hub.scheduleOverview().schedules.find(entry => entry.scheduleId === id);
+    const assigned = await waitFor(() => {
+      const occurrence = schedule()?.latestOccurrence;
+      return occurrence?.status === 'assigned' ? occurrence : undefined;
+    }, 30_000, 'The Hub CLI did not assign the scheduled host-memory occurrence');
+    assert.ok(typeof assigned.workId === 'string' && assigned.workId.length > 0);
+    const { stdout: output } = await run();
+    assert.equal(JSON.parse(output).state, 'returned');
+    assert.equal(JSON.parse(output).workId, assigned.workId);
+    assert.equal(assigned.dueMs, Date.parse(firstUtc));
+    assert.deepEqual(hub.scheduleHistory(id), [{ dueMs: assigned.dueMs, status: 'result-recorded' }]);
+    assert.equal(readyPort(), port);
 
-    const schedules = hub.scheduleOverview().schedules.filter(schedule => schedule.scheduleId === id);
-    assert.equal(schedules.length, 1);
-    const { lastResult } = schedules[0];
-    assert.ok(lastResult?.result.status === 'completed', 'Expected a completed scheduled result');
-    assert.ok(Number.isSafeInteger(lastResult.result.totalBytes), 'Expected a valid memory sample');
-    assert.ok(Number.isSafeInteger(lastResult.result.freeBytes), 'Expected a valid memory measurement');
+    const { latestOccurrence, lastResult } = schedule();
+    assert.equal(latestOccurrence.workId, assigned.workId);
+    assert.equal(lastResult?.workId, assigned.workId);
+    assert.equal(lastResult.result.status, 'completed');
+    const { totalBytes, freeBytes } = lastResult.result;
+    assert.ok(Number.isSafeInteger(totalBytes) && totalBytes > 0, 'Expected a positive memory total');
+    assert.ok(Number.isSafeInteger(freeBytes) && freeBytes >= 0 && freeBytes <= totalBytes, 'Expected valid free memory');
   } finally {
+    agent.destroy();
     try {
-      if (server?.listening) await new Promise(resolve => server.close(resolve));
+      if (server) {
+        const force = setTimeout(() => {
+          if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
+        }, 2_000);
+        try {
+          if (server.exitCode === null && server.signalCode === null) server.kill();
+          await closed;
+        } finally {
+          clearTimeout(force);
+        }
+      }
     } finally {
-      try { hub?.close(); } finally { await rm(root, { recursive: true, force: true }); }
+      try { hub?.close(); } finally {
+        const resolvedRoot = await realpath(root);
+        assert.equal(dirname(resolvedRoot), fixtureParent, 'fixture cleanup must stay in the temporary area');
+        assert.equal(resolvedRoot, root, 'fixture cleanup is not allowed through a redirected path');
+        await rm(root, { recursive: true, force: true });
+      }
     }
   }
 });
