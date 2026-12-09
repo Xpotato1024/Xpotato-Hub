@@ -2,33 +2,45 @@
 set -eu
 
 exec 3>&2 2>/dev/null
-fail() { printf '%s\n' 'HUB_OWNER_OS_BOUNDARY_FIXTURE=FAIL' >&3; exit 1; }
+phase=guard
+report_failure() {
+    printf 'HUB_OWNER_OS_BOUNDARY_FIXTURE=FAIL phase=%s\n' "$phase" >&3
+}
+fail() { report_failure; exit 1; }
 trap fail ERR
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${RUNNER_OS:-} == Linux && $(uname -s) == Linux ]] || fail
+
+phase=identity
 owner=$(id -u)
 [[ $owner =~ ^[1-9][0-9]*$ && $owner == "$UID" && $owner == "$EUID" ]] || fail
-temp=${RUNNER_TEMP:-}
-[[ $temp == /* && $temp != / && -d $temp ]] || fail
-[[ $(realpath -e -- "$temp") == "$temp" ]] || fail
 other=$(id -u nobody)
 [[ $other =~ ^[1-9][0-9]*$ && $other != "$owner" ]] || fail
 
+phase=fixture
+[[ -d /tmp && $(realpath -e -- /tmp) == /tmp ]] || fail
 root= dir= marker=
 cleanup() {
-    local status=$?
+    local status=$? cleanup_failed=0
     trap - EXIT ERR HUP INT TERM
-    if [[ -n $marker ]]; then rm -f -- "$marker" || status=1; fi
-    if [[ -n $dir ]]; then rmdir -- "$dir" || status=1; fi
-    if [[ -n $root ]]; then rmdir -- "$root" || status=1; fi
-    (( status == 0 )) || exit 1
+    if [[ -n $marker ]]; then rm -f -- "$marker" || cleanup_failed=1; fi
+    if [[ -n $dir ]]; then rmdir -- "$dir" || cleanup_failed=1; fi
+    if [[ -n $root ]]; then rmdir -- "$root" || cleanup_failed=1; fi
+    if (( cleanup_failed )); then
+        if [[ $phase != cleanup ]]; then
+            phase=cleanup
+            report_failure
+        fi
+        exit 1
+    fi
+    exit "$status"
 }
 trap cleanup EXIT
 trap fail HUP INT TERM
 umask 077
-root=$(mktemp -d -- "$temp/hub-owner.XXXXXXXXXX")
-[[ ${root%/*} == "$temp" ]] || fail
+root=$(mktemp -d -- /tmp/hub-owner.XXXXXXXXXX)
+[[ ${root%/*} == /tmp ]] || fail
 dir=$root/protected
 mkdir -- "$dir"
 marker=$dir/marker
@@ -39,11 +51,23 @@ chmod 0600 -- "$marker"
 [[ $(stat -c '%u:%a' -- "$root") == "$owner:711" &&
    $(stat -c '%u:%a' -- "$dir") == "$owner:700" &&
    $(stat -c '%u:%a' -- "$marker") == "$owner:600" ]] || fail
+
+phase=identity
 sudo -n -u nobody -- /bin/bash -p -c '
-    [[ $UID == "$1" && $EUID == "$1" && -x $2 &&
-       ! -r $3 && ! -w $3 && ! -x $3 && ! -r $4 && ! -w $4 ]]
-' bash "$other" "$root" "$dir" "$marker" || fail
+    [[ $UID == "$1" && $EUID == "$1" ]] || exit 21
+    [[ -x /tmp && -x $2 ]] || exit 22
+    [[ ! -r $3 && ! -w $3 && ! -x $3 && ! -r $4 && ! -w $4 ]] || exit 23
+' bash "$other" "$root" "$dir" "$marker" >/dev/null || {
+    case $? in
+        22) phase=traversal ;;
+        23) phase=denial ;;
+    esac
+    fail
+}
+phase=integrity
 printf '%s\n' 'synthetic-marker' | cmp -s -- "$marker" - || fail
+
+phase=cleanup
 rm -- "$marker"; marker=
 rmdir -- "$dir"; dir=
 rmdir -- "$root"; root=
