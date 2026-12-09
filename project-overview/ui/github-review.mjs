@@ -256,8 +256,21 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
     return row;
   }));
   element("details").hidden = false;
+  const now = Date.now();
+  const confirmedHead = data.ciTarget === "pr-head" && Number.isSafeInteger(data.expiresAt) &&
+    data.observedAt <= now && now < data.expiresAt;
+  const checkName = check => check.name.trim().normalize("NFC").toLowerCase();
+  const nameCounts = new Map();
+  for (const check of data.checks) {
+    const name = checkName(check);
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
+  const repairCandidate = confirmedHead && data.checks.some(check =>
+    check.status === "failure" && checkName(check) !== "" && nameCounts.get(checkName(check)) === 1);
   status.textContent = data.status === "no-checks" ? "取得時点で GitHub にチェック結果が見つかりませんでした。" :
-    `取得したチェック結果は ${data.checks.length} 件です。各チェックが対象としたコミットは未確認です。`;
+    `取得したチェック結果は ${data.checks.length} 件です。` +
+    (confirmedHead ? "取得時点の HEAD に対する結果です。" : "現在の HEAD に対する結果かは確認できません。") +
+    (repairCandidate ? ` CI ${labels.failure} · 修正候補` : "");
   const query = githubReviewFilesQuery(data);
   if (query !== null) enableFilePreviews(doc, element, query, isCurrent, fetchImpl);
   await enableReviewIntake(element, localTaskId, data, isCurrent, fetchImpl);
