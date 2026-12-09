@@ -132,6 +132,15 @@ function hardware(profile) {
   return section;
 }
 
+function formatRecordedElapsed(ms) {
+  if (ms < 1000) return `${ms} ms`;
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}分${seconds % 60}秒`;
+  return `${Math.floor(minutes / 60)}時間${minutes % 60}分`;
+}
+
 function workRecord(work, names) {
   const item = node('li');
   item.append(node('strong', work.id), node('span', names.get(work.projectId) ?? 'プロジェクト不明'),
@@ -139,6 +148,9 @@ function workRecord(work, names) {
   const dates = [];
   if (work.startedAt !== null) dates.push('開始 ' + timestamp(work.startedAt));
   if (work.completedAt !== null) dates.push('完了 ' + timestamp(work.completedAt));
+  if (work.recordedElapsedMs != null) {
+    dates.push(`開始許可→結果 ${formatRecordedElapsed(work.recordedElapsedMs)}`);
+  }
   if (dates.length) item.append(node('small', dates.join(' · ')));
   return item;
 }

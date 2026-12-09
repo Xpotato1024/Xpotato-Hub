@@ -94,7 +94,12 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
       const rows = assignedWork.all(name, ...projectIds, workLimit + 1);
       const work = rows.slice(0, workLimit).map(({ id, startedAt, completedAt, projectId, state }) => {
         if (!validId(id)) throw new Error('Invalid Runner work ID');
-        return { id, projectId, state, startedAt: recordedAt(startedAt), completedAt: recordedAt(completedAt) };
+        const started = recordedAt(startedAt);
+        const completed = recordedAt(completedAt);
+        const elapsed = state === 'completed' && started !== null && completed !== null
+          ? completed - started : undefined;
+        return { id, projectId, state, startedAt: started, completedAt: completed,
+          ...(Number.isSafeInteger(elapsed) && elapsed >= 0 && { recordedElapsedMs: elapsed }) };
       });
       const { lastActivityAt } = activity.get(name);
       return { name, registration, lastActivityAt: recordedAt(lastActivityAt), workTruncated: rows.length > workLimit, work,
