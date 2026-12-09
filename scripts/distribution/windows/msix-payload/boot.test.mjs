@@ -18,7 +18,7 @@ test('owner consent exits before argument routing or Node, and only OK succeeds'
   assert.match(fixture, /constexpr bool matchesOwnerConsentAumid\(std::wstring_view aumid\)/u);
   assert.match(fixture, /static_assert\(matchesOwnerConsentAumid\(/u);
   const entry = between('    if (root.empty()) return 11;',
-    '#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const bool verifyAuthority');
+    '#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    if (argc >= 2');
   assert.equal(entry, String.raw`    if (root.empty()) return 11;
 #if defined(XPOTATO_MSIX_OWNER_CONSENT_FIXTURE) && defined(XPOTATO_MSIX_HUB)
     wchar_t aumid[APPLICATION_USER_MODEL_ID_MAX_LENGTH + 1];
@@ -132,6 +132,8 @@ test('the file-object comparison argument is confined to the CI Hub launcher', (
 
 test('authority fixture activation has no caller-supplied path or provider selector', () => {
   const main = source.slice(source.indexOf('int wmain('));
-  assert.match(main, /#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    const bool verifyAuthority = argc == 2 && std::wstring_view\(argv\[1\]\) == L"--verify-authority-fixture";/u);
+  assert.match(main, /#ifdef XPOTATO_MSIX_FILE_OBJECT_CI\n    if \(argc >= 2[^\n]+authorityGate\)/u);
+  assert.match(main, /argc < 3 \|\| std::wstring_view\(argv\[2\]\) != L"--verify-authority-fixture" \|\|\n\s+!waitForAuthorityRelease/u);
+  assert.match(main, /const bool verifyAuthority = argc == 2 && std::wstring_view\(argv\[1\]\) == L"--verify-authority-fixture";/u);
   assert.match(main, /verifyAuthority \? fixtureAuthorityArguments\(\) : smokeArguments\(argc, argv, root\);\n    if \(verifyAuthority && args\.empty\(\)\) return 17;\n#else\n    const std::wstring args = smokeArguments\(argc, argv, root\);\n#endif/u);
 });

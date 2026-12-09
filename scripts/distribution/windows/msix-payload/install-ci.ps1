@@ -67,10 +67,12 @@ function Invoke-Cleanup($label, [scriptblock]$action) {
     }
 }
 
-function Start-Activation($app, $applicationArgs, $stopEvent = '-', $receipt = '-', [switch]$CaptureExitReport) {
+function Start-Activation($app, $applicationArgs, $stopEvent = '-', $receipt = '-', [switch]$CaptureExitReport, [switch]$AuthorityFixture) {
     $exe = Join-Path $installedRoot ($app + 'Boot.exe')
     # Preserve the inner quotes around the fixture path through the helper's wmain.
-    $arguments = @("$Family!$app", $applicationArgs, $fullName, $exe, $sid, $stopEvent, $receipt) |
+    $arguments = @("$Family!$app", $applicationArgs, $fullName, $exe, $sid, $stopEvent, $receipt)
+    if ($AuthorityFixture) { $arguments += '--ci-authority-rendezvous' }
+    $arguments = $arguments |
         ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }
     $start = [Diagnostics.ProcessStartInfo]::new($activator, ($arguments -join ' '))
     $start.UseShellExecute = $false
@@ -245,11 +247,12 @@ function Invoke-HubSmoke {
     Write-Host 'MSIX_RUNTIME_FILE_OBJECT=PASS caller=HOSTED_ELEVATED token_sid_match=true payload_sha256_match=true file_identity_match=true owner_dacl_match=true'
 }
 
-function Invoke-OneShotSmoke($app, $arguments, [int]$expectedExit = 0) {
-    $helper = Start-Activation $app $arguments -CaptureExitReport
+function Invoke-OneShotSmoke($app, $arguments, [int]$expectedExit = 0, [switch]$AuthorityFixture) {
+    $helper = Start-Activation $app $arguments -CaptureExitReport -AuthorityFixture:$AuthorityFixture
     try {
         $report = $helper.StandardOutput.ReadToEndAsync()
-        if (!$helper.WaitForExit(16000)) { throw "$app activation helper timed out after 16 seconds." }
+        $timeoutMs = if ($AuthorityFixture) { 22000 } else { 16000 }
+        if (!$helper.WaitForExit($timeoutMs)) { throw "$app activation helper timed out after $timeoutMs ms." }
         if (!$report.Wait(1000)) { throw "$app activation helper did not close its exit report." }
         $output = $report.GetAwaiter().GetResult()
         Write-Host $output.TrimEnd()
@@ -259,6 +262,12 @@ function Invoke-OneShotSmoke($app, $arguments, [int]$expectedExit = 0) {
         # The helper itself also exits 1 on activation failure. Require a verified installed-process exit.
         if ($output -cnotmatch "(?m)^MSIX_RUNTIME_APP_EXIT pid=[1-9]\d* exit=$expectedExit\r?$") {
             throw "$app activation helper did not report the installed process exit $expectedExit."
+        }
+        if ($AuthorityFixture) {
+            $exitReport = [regex]::Match($output, "(?m)^MSIX_RUNTIME_APP_EXIT pid=([1-9]\d*) exit=$expectedExit\r?$")
+            if ($output -cnotmatch "(?m)^MSIX_RUNTIME_AUTHORITY_RENDEZVOUS pid=$($exitReport.Groups[1].Value)\r?$") {
+                throw "$app activation helper did not release the authority fixture for the reported PID."
+            }
         }
     } finally {
         Stop-Activation $helper
@@ -278,8 +287,8 @@ function Invoke-AuthoritySmoke {
     $path = Join-Path $directory 'provider-launch.json'
     $command = '--verify-authority-fixture'
     if (Test-Path -LiteralPath $directory) { throw 'Authority fixture directory already exists.' }
-    Invoke-OneShotSmoke Hub "$command anthropic" 12
-    Invoke-OneShotSmoke Hub $command 17 # Missing fixed authority directory.
+    Invoke-OneShotSmoke Hub "$command anthropic" 12 -AuthorityFixture
+    Invoke-OneShotSmoke Hub $command 17 -AuthorityFixture # Missing fixed authority directory.
 
     New-Item -ItemType Directory -Path $directory | Out-Null
     Protect-AuthorityFixture $directory ([Security.AccessControl.DirectorySecurity]::new())
@@ -290,13 +299,13 @@ function Invoke-AuthoritySmoke {
         grantOwnerId = 'owner:fixture'
     }
     [IO.File]::WriteAllText($path, ($record | ConvertTo-Json -Compress))
-    Invoke-OneShotSmoke Hub $command 17 # The file may not inherit its DACL.
+    Invoke-OneShotSmoke Hub $command 17 -AuthorityFixture # The file may not inherit its DACL.
     Protect-AuthorityFixture $path ([Security.AccessControl.FileSecurity]::new())
-    Invoke-OneShotSmoke Hub $command
+    Invoke-OneShotSmoke Hub $command -AuthorityFixture
 
     $record.queuePath = Join-Path $root.FullName 'other-queue.sqlite'
     [IO.File]::WriteAllText($path, ($record | ConvertTo-Json -Compress))
-    Invoke-OneShotSmoke Hub $command 18 # Native protection passed, but the real Hub parser rejected the queue pin.
+    Invoke-OneShotSmoke Hub $command 18 -AuthorityFixture # Native protection passed, but the real Hub parser rejected the queue pin.
     Write-Host 'MSIX_RUNTIME_AUTHORITY_FIXTURE=PASS caller=HOSTED_ELEVATED'
 }
 

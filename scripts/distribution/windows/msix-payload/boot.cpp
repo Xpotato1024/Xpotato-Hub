@@ -25,6 +25,51 @@ std::wstring fixtureAuthorityArguments();
 #endif
 
 namespace {
+#ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+constexpr std::wstring_view authorityGate = L"--ci-authority-rendezvous=";
+
+bool waitForAuthorityRelease(const wchar_t* name) {
+    constexpr std::wstring_view pipePrefix = L"\\\\.\\pipe\\Xpotato-Hub-CI-Authority-";
+    const std::wstring_view pipeName(name);
+    if (pipeName.substr(0, pipePrefix.size()) != pipePrefix) return false;
+    const std::wstring_view guid = pipeName.substr(pipePrefix.size());
+    if (guid.size() != 38 || guid.front() != L'{' || guid.back() != L'}') return false;
+    for (size_t i = 1; i < guid.size() - 1; ++i) {
+        const wchar_t c = guid[i];
+        if (i == 9 || i == 14 || i == 19 || i == 24) {
+            if (c != L'-') return false;
+        } else if (!((c >= L'0' && c <= L'9') ||
+                     (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'))) {
+            return false;
+        }
+    }
+
+    HANDLE pipe = CreateFileW(name, GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return false;
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bool released = false;
+    if (event) {
+        OVERLAPPED io{};
+        io.hEvent = event;
+        char message[2]{};
+        DWORD bytes = 0;
+        bool read = ReadFile(pipe, message, sizeof(message), &bytes, &io);
+        if (!read && GetLastError() == ERROR_IO_PENDING) {
+            read = GetOverlappedResultEx(pipe, &io, &bytes, 5000, FALSE);
+            if (!read) {
+                CancelIoEx(pipe, &io);
+                GetOverlappedResult(pipe, &io, &bytes, TRUE);
+            }
+        }
+        released = read && bytes == 1 && message[0] == 'R';
+        CloseHandle(event);
+    }
+    CloseHandle(pipe);
+    return released;
+}
+#endif
+
 constexpr wchar_t packageFamily[] = L"Xpotato.HubRunner.Runtime_" WIDE_TOKEN(XPOTATO_MSIX_PUBLISHER_ID);
 static_assert(ARRAYSIZE(packageFamily) == ARRAYSIZE(L"Xpotato.HubRunner.Runtime_") + 13);
 
@@ -228,6 +273,17 @@ int wmain(int argc, wchar_t** argv) {
     }
 #endif
 #ifdef XPOTATO_MSIX_FILE_OBJECT_CI
+    if (argc >= 2 && std::wstring_view(argv[1]).substr(0, authorityGate.size()) == authorityGate) {
+        if (argc < 3 || std::wstring_view(argv[2]) != L"--verify-authority-fixture" ||
+            !waitForAuthorityRelease(argv[1] + authorityGate.size())) {
+            std::fputs("HubBoot: CI authority rendezvous failed.\n", stderr);
+            return 20;
+        }
+        // Keep argv[0] and every original fixture argument in their original positions.
+        argv[1] = argv[0];
+        ++argv;
+        --argc;
+    }
     const bool verifyAuthority = argc == 2 && std::wstring_view(argv[1]) == L"--verify-authority-fixture";
     const std::wstring args = verifyAuthority ? fixtureAuthorityArguments() : smokeArguments(argc, argv, root);
     if (verifyAuthority && args.empty()) return 17;
