@@ -4,16 +4,16 @@
 
 ## ローカルでの検証
 
-OpenTofu 1.10 以上 2.0 未満を使い、このディレクトリで実行します。Cloudflare 資格情報と実環境の変数は不要です。
+CI と同じ OpenTofu 1.10.7 を使い、このディレクトリで実行します。Cloudflare 資格情報と実環境の変数は不要です。
 
 ```sh
 tofu fmt -check
-tofu init -backend=false
+tofu init -backend=false -lockfile=readonly -input=false
 tofu validate
-tofu test -filter=staging.tftest.hcl
+tofu test -no-color
 ```
 
-初回の `init` では固定版 Cloudflare provider を取得します。取得後のテストは `mock_provider` と `command = plan` を使い、Cloudflare API に接続せず、既定のリソース件数がゼロであること、単一 Worker に対する所有者限定 Access と D1 の構成、本人用の値を省略した場合の拒否を検査します。手動検証では OpenTofu 1.13.11 と Cloudflare provider 5.30.0 を使用し、`tofu init -backend=false`、`tofu validate`、mock plan テスト全 3 件が成功しました。Linux と Windows の両方で使える `.terraform.lock.hcl` も生成済みです。実環境に対する plan と apply は未実施です。`.terraform.lock.hcl` は Git 管理の対象です。Linux と Windows の amd64 向けの lock を再生成するには、同じディレクトリで次を実行します。
+初回の `init` では固定版 Cloudflare provider を取得します。コミット済みのテストファイルは `staging.tftest.hcl` の 1 件で、`mock_provider` と `command = plan` を使います。Cloudflare API に接続せず、既定のリソース件数がゼロであること、既存のステージング Worker ID を使う所有者限定 Access と D1 の構成、必須値を省略した場合の拒否を検査します。実際のホスト名の DNS や、Cloudflare 上の Access と D1 は検証対象外です。いずれかのコマンドが失敗した場合、またはテスト結果が成功 3 件、失敗 0 件、スキップ 0 件と一致しない場合は中止します。実環境に対する plan と apply は未実施です。Git 管理下の `.terraform.lock.hcl` を Linux と Windows の amd64 向けに再生成するには、同じディレクトリで次を実行します。
 
 ```sh
 tofu providers lock -platform=linux_amd64 -platform=windows_amd64
