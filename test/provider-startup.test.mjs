@@ -18,7 +18,7 @@ import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
 import { createInstalledHubStartup } from '../apps/local-hub/registered-review-lifecycle.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
-import { runnerRequest } from '../apps/local-runner/transport.mjs';
+import { createRunnerServer, runnerRequest } from '../apps/local-runner/transport.mjs';
 import { normalizeWindowsFileAccessMask } from '../apps/local-runner/windows-file-access-mask.mjs';
 import { CORRECTION_PROFILE } from '../apps/local-runner/git-contract.mjs';
 import { createCodexLoginPoll, prepareCodexLogin } from '../apps/local-runner/provider-codex-login.mjs';
@@ -655,6 +655,49 @@ function findOpenSsl() {
   }
   return candidates.find(candidate => spawnSync(candidate, ['version'], { stdio: 'ignore' }).status === 0);
 }
+
+test('Runner reports registration for the bound Windows provider target', { timeout: 15000 }, async t => {
+  const openssl = findOpenSsl();
+  if (!openssl) return t.skip('OpenSSL is required for synthetic TLS');
+  const tlsEnv = { ...fixtureEnvironment(process.env.TEMP), RANDFILE: '' };
+  const tls = certificate(openssl, tlsEnv);
+  const enrolled = certificate(openssl, tlsEnv);
+  const { fingerprint256: fingerprint } = new X509Certificate(enrolled.cert);
+  const now = Date.now();
+  const queue = openHub(':memory:', () => now);
+  const agent = new Agent({ maxCachedSessions: 0 });
+  t.after(() => {
+    agent.destroy();
+    queue.close();
+  });
+
+  const pinned = Object.freeze({ ...selector });
+  let candidateSelector = pinned;
+  const server = createRunnerServer(queue, tls, {
+    checkProviderRegistration(identity) {
+      if (identity.fingerprint !== fingerprint) return false;
+      return queue.isWindowsProviderRegistered(identity, pinned.runnerId, candidateSelector);
+    },
+  });
+  server.prependListener('secureConnection', socket => {
+    Object.defineProperties(socket, { localAddress: { value: '127.0.0.1' }, remoteAddress: { value: '127.0.0.1' } });
+  });
+  agent.createConnection = options => tlsConnect({ ...options, socket: connectStreams(server) });
+  const endpoint = { url: 'https://127.0.0.1:4319', ca: tls.cert };
+  const send = (action, body) => runnerRequest({ ...endpoint, ...enrolled }, action, body, agent);
+
+  assert.equal((await send('join', { token: queue.invite(pinned.runnerId).token })).state, 'pending');
+  queue.approve(pinned.runnerId, fingerprint);
+  assert.deepEqual(await send(providerStatus), { registered: false });
+  queue.bindWindowsProviderTarget(pinned.runnerId, fingerprint, pinned.endpointId, pinned.profileId);
+  assert.deepEqual(await send(providerStatus), { registered: true });
+  candidateSelector = { ...pinned, profileId: 'other-profile' };
+  assert.deepEqual(await send(providerStatus), { registered: false });
+  candidateSelector = pinned;
+  await assert.rejects(send(codexLoginAction, { state: 'probe' }), { status: 404 });
+  queue.revoke(pinned.runnerId);
+  await assert.rejects(send(providerStatus), { status: 403 });
+});
 
 test('the existing registered review listener serves redacted provider status to the same active Runner',
   { timeout: 15000 }, async t => {
