@@ -17,4 +17,16 @@ reportの形式はbaseRevisionとupdates（id、changes、reason、confirm）で
 
 直接JSONを編集する場合はアプリを停止し、原本をruntime/以下へbackupしてから変更・validate・再起動します。復元はsnapshotを確認したうえで行い、原本・履歴をGitへ追加しません。
 
+## バックアップの検証
+
+リポジトリのルートから PowerShell で、検証するバックアップのパスを1つ指定します。相対パスは現在のディレクトリが基準です。絶対パスも指定できます。
+
+```powershell
+node scripts/data.mjs validate-backup ".\runtime\data\backups\revision-123-example.json"
+```
+
+通常ファイルの JSON をローカルパスで指定します。Windows でドライブ文字を付ける場合は絶対パスを指定します。URL、UNC パス、デバイスパス、および末尾の項目がシンボリックリンク、ディレクトリ、名前付きパイプ（FIFO）のパスはエラーになります。
+
+検証に成功すると、タスク件数、revision、履歴件数を表示します。ファイルの書き換えや稼働中の原本への復元は行いません。
+
 実行台帳への登録・進捗・結果は[実行台帳の手順](execution-ledger.md)を使います。業務状態の完了とは別に管理し、lease期限切れや失敗を自動再実行しません。
