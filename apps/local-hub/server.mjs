@@ -15,6 +15,7 @@ import { readInstalledProviderSelector, readWindowsProviderOwnerBinding } from '
 import { readProviderEnrollmentSettings, readProviderLaunchRecord } from './provider-launch-record.mjs';
 import { codexLoginPath, createCodexOwnerVerifier, handleCodexLogin } from './provider-codex-login.mjs';
 import { readProtectedCodexLoginDeadline, readProtectedProviderGrantDeadlines, readProtectedProviderSetupDeadline } from '../local-runner/provider-setup-grants.mjs';
+import { isOwnerSetupPath } from './owner-setup.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -89,7 +90,14 @@ export function createServer(dataPath = defaultDataPath, {
   providerStartupDiagnostic, isEnrollmentListening,
   readOnly = false, readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations, readRegisteredProviderTarget,
   codexLogin, verifyCodexOwner, providerOnly = false,
+  privateOwnerSetup,
 } = {}) {
+  if (privateOwnerSetup !== undefined) {
+    if (typeof privateOwnerSetup !== 'function' || readOnly || readOnlyData !== undefined || providerOnly) {
+      throw new TypeError('Expected a dedicated private owner setup listener');
+    }
+    return http.createServer(privateOwnerSetup);
+  }
   // 起動側だけが対象を指定する。reader は対象ごとに現行の登録と各プロバイダーの承認を照合する。
   const providerTargets = enrolledProviderTargets(providerStateTargets);
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
@@ -102,6 +110,7 @@ export function createServer(dataPath = defaultDataPath, {
     const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
     const reply = (code, content, type = 'application/json; charset=utf-8') => { res.writeHead(code, { ...headers, 'Content-Type': type }); res.end(content); };
     if (!expected.has(host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) return reply(403, '{"error":"localhostからアクセスしてください"}');
+    if (isOwnerSetupPath(req.url?.split('?', 1)[0])) return reply(404, '{"error":"見つかりません"}');
     if (readOnly && !['GET', 'HEAD'].includes(req.method)) return reply(404, '{"error":"見つかりません"}');
     if (readOnlyData !== undefined && !((req.method === 'GET' && req.url === '/api/tasks') ||
       (['GET', 'HEAD'].includes(req.method) && req.url.startsWith(`${reviewMount}/`)))) {

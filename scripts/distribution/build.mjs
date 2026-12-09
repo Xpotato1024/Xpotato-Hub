@@ -21,6 +21,8 @@ export const hubAssets = [
   'apps/local-hub/supervised-correction.mjs',
   'apps/review-acceptance-fixture/correction-queue.mjs',
   'apps/local-hub/runner-management.mjs',
+  'apps/local-hub/owner-setup.mjs',
+  'project-overview/ui/owner-setup.mjs',
   'apps/local-hub/owner-enrollment.mjs',
   'apps/local-hub/owner-webauthn.mjs',
   'apps/local-hub/schedule-management.mjs',
