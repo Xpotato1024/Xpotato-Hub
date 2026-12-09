@@ -20,6 +20,7 @@ const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerpri
   node cli.mjs provider-observe <google-antigravity|anthropic>
   node cli.mjs <absolute Runner config JSON> workspace-config
   node cli.mjs <absolute Runner config JSON> workspace-inventory <attempt UUID>
+  fingerprint, join and status accept a config with only url, caFile, certFile and keyFile.
   join reads the invitation token from stdin. run handles one assignment.
   watch polls in the foreground until Ctrl+C or an uncertain start.`;
 
@@ -28,13 +29,17 @@ function absolute(path) {
   return path;
 }
 
-function readConfig(path, localOnly = false) {
+function readConfig(path, localOnly = false, enrollment = false) {
   const configPath = localOnly ? localPath(path) : absolute(path);
   if (localOnly) inspect(configPath, 'isFile');
   const data = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/u, ''));
-  const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'codexHome', 'workspaceRoot', 'stateDir'];
+  const transportPaths = ['caFile', 'certFile', 'keyFile'];
+  const executionPaths = ['executable', 'codexHome', 'workspaceRoot', 'stateDir'];
   const optional = ['gitPreflight', 'workspaceBudgetBytes', 'registeredCorrection']
     .filter((name) => Object.hasOwn(data ?? {}, name));
+  const transportOnly = enrollment && optional.length === 0 &&
+    !executionPaths.some((name) => Object.hasOwn(data ?? {}, name));
+  const paths = transportOnly ? transportPaths : [...transportPaths, ...executionPaths];
   fields(data, ['url', ...paths, ...optional]);
   for (const name of paths) absolute(data[name]);
   return data;
@@ -111,7 +116,8 @@ async function main([configPath, command, ...extra]) {
     throw new Error(usage);
   }
   const running = command === 'run' || command === 'watch';
-  const settings = readConfig(configPath, running);
+  const enrollment = ['fingerprint', 'join', 'status'].includes(command);
+  const settings = readConfig(configPath, running, enrollment);
   if (providerStatus && httpsEndpoint(settings.url).hostname !== '127.0.0.1') {
     throw new Error('Expected the local registered review HTTPS listener on 127.0.0.1');
   }

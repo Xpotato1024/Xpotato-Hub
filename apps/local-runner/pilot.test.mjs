@@ -130,6 +130,88 @@ test('Runner enrollment-only listener isolates loopback mTLS enrollment', {
   await assert.rejects(send('join', { token }), { status: 403 });
 });
 
+test('Runner CLI enrolls with a transport-only configuration', {
+  skip: (!opensslAvailable || !durableRoot) && 'requires OpenSSL and a registered disposable root',
+}, async (t) => {
+  assert.ok(isAbsolute(durableRoot));
+  const dir = await mkdtemp(join(await realpath(durableRoot), 'enrollment-cli-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hub = openHub(':memory:');
+  t.after(() => hub.close());
+  const tls = certificate();
+  const runner = certificate();
+  const server = createRunnerServer(hub, tls, { enrollmentOnly: true });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+
+  const minimal = {
+    url: `https://127.0.0.1:${server.address().port}`,
+    caFile: join(dir, 'ca.pem'),
+    certFile: join(dir, 'runner.pem'),
+    keyFile: join(dir, 'runner-key.pem'),
+  };
+  await Promise.all([
+    writeFile(minimal.caFile, tls.cert),
+    writeFile(minimal.certFile, runner.cert),
+    writeFile(minimal.keyFile, runner.key, { mode: 0o600 }),
+  ]);
+  const path = join(dir, 'runner.json');
+  const configure = (settings) => writeFile(path, JSON.stringify(settings));
+  const exec = promisify(execFile);
+  const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
+  const invoke = (command, input) => {
+    const execution = exec(process.execPath, [cli, path, command], { timeout: 10000 });
+    execution.child.stdin.end(input);
+    return execution;
+  };
+  const failure = { code: 1, stdout: '' };
+
+  await configure(minimal);
+  const fingerprint = new X509Certificate(runner.cert).fingerprint256;
+  assert.equal((await invoke('fingerprint')).stdout.trim(), fingerprint);
+  await assert.rejects(invoke('join', 'invalid\n'), { ...failure, stderr: 'Invalid invitation input\n' });
+  const { token } = hub.invite('cli-enrollment-runner');
+  const pending = JSON.parse((await invoke('join', `${token}\n`)).stdout);
+  assert.equal(pending.state, 'pending');
+  assert.deepEqual(JSON.parse((await invoke('status')).stdout), pending);
+  const active = hub.approve('cli-enrollment-runner', fingerprint);
+  assert.equal(active.state, 'active');
+  assert.deepEqual(JSON.parse((await invoke('status')).stdout), active);
+
+  const full = { ...minimal, executable: join(dir, 'unused.exe'), codexHome: join(dir, 'codex'),
+    workspaceRoot: join(dir, 'workspaces'), stateDir: join(dir, 'state') };
+  await configure(full);
+  assert.equal((await invoke('fingerprint')).stdout.trim(), fingerprint);
+  assert.deepEqual(JSON.parse((await invoke('status')).stdout), active);
+
+  let shapeError;
+  await configure({ ...minimal, stateDir: full.stateDir });
+  await assert.rejects(invoke('fingerprint'), (error) => {
+    shapeError = error.stderr;
+    return error.code === 1 && error.stdout === '' && Boolean(shapeError);
+  });
+  await configure(minimal);
+  for (const command of ['run', 'watch', 'provider-registration-status']) {
+    await assert.rejects(invoke(command), { ...failure, stderr: shapeError });
+  }
+  await assert.rejects(invoke('workspace-config'), {
+    ...failure, stderr: 'Workspace configuration unavailable: check the local Runner config JSON\n',
+  });
+  for (const invalid of [
+    { ...minimal, unexpected: true },
+    { ...minimal, workspaceBudgetBytes: 1024 },
+    { ...full, executable: 'relative.exe' },
+    { ...minimal, url: minimal.url.replace('https:', 'http:') },
+    { ...minimal, certFile: minimal.keyFile },
+  ]) {
+    await configure(invalid);
+    await assert.rejects(invoke('fingerprint'), failure);
+  }
+});
+
 test('registered correction release and receipt survive restart over loopback mTLS', {
   skip: (!nativeCodex && (!opensslAvailable || !durableRoot || !fixtureGit)) &&
     'requires OpenSSL, native Git and a registered disposable root',
