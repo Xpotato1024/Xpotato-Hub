@@ -47,6 +47,7 @@ export const hubAssets = [
   'apps/local-runner/storage.mjs',
   'apps/local-runner/owner-passkey-store.mjs',
   'packages/hub-contracts/enrollment-snapshot.ts',
+  'packages/hub-contracts/owner-bootstrap.mjs',
   'packages/hub-contracts/work-claim.ts',
   'apps/local-hub/storage/store.mjs',
   'apps/local-hub/domain/workflow.mjs',
