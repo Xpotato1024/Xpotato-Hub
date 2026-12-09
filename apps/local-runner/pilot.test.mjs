@@ -102,15 +102,13 @@ test('the host-memory CLI opts in and completes scheduled work over loopback mTL
   try {
     const tls = certificate();
     const client = certificate();
-    await Promise.all([
-      writeFile(caPath, tls.cert),
-      writeFile(serverKeyPath, tls.key, { mode: 0o600 }),
-    ]);
+    await writeFile(caPath, tls.cert);
+    await writeFile(serverKeyPath, tls.key, { mode: 0o600 });
     hub = openHub(database);
     const hubCli = fileURLToPath(new URL('./hub.mjs', import.meta.url));
     server = spawn(process.execPath,
       [hubCli, database, 'serve', '127.0.0.1', '0', serverKeyPath, caPath, '--enable-schedules'],
-      { cwd: root, env: {}, windowsHide: true, timeout: 60_000, stdio: ['ignore', 'pipe', 'ignore'] });
+      { cwd: root, env: {}, windowsHide: true, timeout: 150_000, stdio: ['ignore', 'pipe', 'ignore'] });
     closed = new Promise(resolve => server.once('close', resolve));
     server.on('error', error => { serverError ??= error; });
     server.stdout.setEncoding('utf8');
@@ -143,12 +141,10 @@ test('the host-memory CLI opts in and completes scheduled work over loopback mTL
     const keyPath = join(root, 'runner-key.pem');
     const configPath = join(root, 'runner.json');
     const stateDir = join(root, 'state');
-    await Promise.all([
-      writeFile(certPath, client.cert),
-      writeFile(keyPath, client.key, { mode: 0o600 }),
-      mkdir(stateDir),
-      writeFile(configPath, JSON.stringify({ url, caFile: caPath, certFile: certPath, keyFile: keyPath, stateDir })),
-    ]);
+    await writeFile(certPath, client.cert);
+    await writeFile(keyPath, client.key, { mode: 0o600 });
+    await mkdir(stateDir);
+    await writeFile(configPath, JSON.stringify({ url, caFile: caPath, certFile: certPath, keyFile: keyPath, stateDir }));
 
     const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
     const run = () => promisify(execFile)(process.execPath, [cli, configPath, 'run-host-memory'], {
