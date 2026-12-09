@@ -20,10 +20,11 @@ other=$(id -u nobody)
 
 phase=fixture
 [[ -d /tmp && $(realpath -e -- /tmp) == /tmp ]] || fail
-root= dir= marker=
+root= dir= marker= db=
 cleanup() {
     local status=$? cleanup_failed=0
     trap - EXIT ERR HUP INT TERM
+    if [[ -n $db ]]; then rm -f -- "$db" "${db}-journal" || cleanup_failed=1; fi
     if [[ -n $marker ]]; then rm -f -- "$marker" || cleanup_failed=1; fi
     if [[ -n $dir ]]; then rmdir -- "$dir" || cleanup_failed=1; fi
     if [[ -n $root ]]; then rmdir -- "$root" || cleanup_failed=1; fi
@@ -52,12 +53,26 @@ chmod 0600 -- "$marker"
    $(stat -c '%u:%a' -- "$dir") == "$owner:700" &&
    $(stat -c '%u:%a' -- "$marker") == "$owner:600" ]] || fail
 
+phase=consent-path
+[[ $(realpath -e -- "$dir") == "$dir" &&
+   ! -e $dir/owner-consent.sqlite && ! -L $dir/owner-consent.sqlite &&
+   ! -e $dir/owner-consent.sqlite-journal && ! -L $dir/owner-consent.sqlite-journal ]] || fail
+db=$dir/owner-consent.sqlite
+
+phase=consent-approve
+node scripts/distribution/owner-consent-lifecycle-fixture.mjs approve "$db" >/dev/null || fail
+[[ -f $db && ! -L $db && $(stat -c '%u:%a' -- "$db") == "$owner:600" ]] || fail
+
+phase=consent-check-approved
+node scripts/distribution/owner-consent-lifecycle-fixture.mjs check-approved "$db" >/dev/null || fail
+
 phase=identity
 sudo -n -u nobody -- /bin/bash -p -c '
     [[ $UID == "$1" && $EUID == "$1" ]] || exit 21
     [[ -x /tmp && -x $2 ]] || exit 22
-    [[ ! -r $3 && ! -w $3 && ! -x $3 && ! -r $4 && ! -w $4 ]] || exit 23
-' bash "$other" "$root" "$dir" "$marker" >/dev/null || {
+    [[ ! -r $3 && ! -w $3 && ! -x $3 && ! -r $4 && ! -w $4 &&
+       ! -r $5 && ! -w $5 ]] || exit 23
+' bash "$other" "$root" "$dir" "$marker" "$db" >/dev/null || {
     case $? in
         22) phase=traversal ;;
         23) phase=denial ;;
@@ -67,8 +82,16 @@ sudo -n -u nobody -- /bin/bash -p -c '
 phase=integrity
 printf '%s\n' 'synthetic-marker' | cmp -s -- "$marker" - || fail
 
+phase=consent-revoke
+node scripts/distribution/owner-consent-lifecycle-fixture.mjs revoke "$db" >/dev/null || fail
+
+phase=consent-check-revoked
+node scripts/distribution/owner-consent-lifecycle-fixture.mjs check-revoked "$db" >/dev/null || fail
+
 phase=cleanup
+rm -f -- "$db" "${db}-journal"; db=
 rm -- "$marker"; marker=
 rmdir -- "$dir"; dir=
 rmdir -- "$root"; root=
 printf '%s\n' 'HUB_OWNER_OS_BOUNDARY_FIXTURE=PASS scope=github-hosted-linux'
+printf '%s\n' 'HUB_OWNER_CONSENT_LIFECYCLE_FIXTURE=PASS scope=github-hosted-linux'
