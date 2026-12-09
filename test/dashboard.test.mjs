@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { copyFile, lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { createServer } from '../apps/local-hub/server.mjs';
 import { loadData, writeData, mutate } from '../apps/local-hub/storage/store.mjs';
@@ -23,6 +25,70 @@ test('schema: 完了根拠・安全なリンク・実在期限・ID重複を検�
   t.status = '未確認'; t.sourceUrl = 'javascript:alert(1)'; assert.ok(validateTask(t).length);
   t.sourceUrl = null; t.deadline = { kind: '正式', date: '2026-02-30', label: 'invalid' }; assert.ok(validateTask(t).length);
   const d = structuredClone(seed); d.tasks.push(structuredClone(d.tasks[0])); assert.ok(validateData(d).some(e => e.includes('重複')));
+});
+test('バックアップ検証CLI: 集計・エラー表示・入力ファイルの保持', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'task-desk-backup-'));
+  const backup = join(dir, 'backup copy.json');
+  const malformed = join(dir, 'malformed.json');
+  const invalid = join(dir, 'invalid.json');
+  const script = fileURLToPath(new URL('../scripts/data.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [script, 'validate-backup', ...args], {
+    cwd: dir, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL',
+  });
+  const checkFailure = (args, message) => {
+    const result = run(...args);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, `${message}\n`);
+  };
+  try {
+    await writeData(backup, seed);
+    await writeFile(malformed, '{"title":"private-fixture-marker",}', 'utf8');
+    const invalidData = structuredClone(seed);
+    invalidData.tasks.push(structuredClone(invalidData.tasks[0]));
+    await writeFile(invalid, JSON.stringify(invalidData), 'utf8');
+    const paths = [backup, malformed, invalid];
+    const before = await Promise.all(paths.map(path => readFile(path)));
+    const expected = `OK: ${seed.tasks.length} tasks / revision ${seed.revision} / ${seed.history.length} history entries\n`;
+    for (const input of ['backup copy.json', backup]) {
+      const result = run(input);
+      assert.equal(result.status, 0);
+      assert.equal(result.stdout, expected);
+      assert.equal(result.stderr, '');
+    }
+    const usage = '使い方: node scripts/data.mjs validate-backup <backup-json>（ローカルパスを1つ指定）';
+    checkFailure([], usage);
+    checkFailure(['backup copy.json', 'other.json'], usage);
+    checkFailure(['https://example.invalid/backup.json'], usage);
+    checkFailure(['file:backup.json'], usage);
+    checkFailure(['//server/share/backup.json'], usage);
+    checkFailure(['\\\\server\\share\\backup.json'], usage);
+    checkFailure(['\\\\?\\C:\\backup.json'], usage);
+    checkFailure(['\\\\.\\NUL'], usage);
+    checkFailure(['\\??\\C:\\backup.json'], usage);
+    checkFailure(['missing-private-fixture.json'], 'バックアップファイルが見つかりません。');
+    const invalidMessage = 'バックアップを読み込めないか、JSONデータが不正です。';
+    checkFailure(['malformed.json'], invalidMessage);
+    checkFailure(['invalid.json'], invalidMessage);
+    checkFailure(['.'], invalidMessage);
+    assert.deepEqual(await Promise.all(paths.map(path => readFile(path))), before);
+    assert.deepEqual((await readdir(dir)).sort(), ['backup copy.json', 'invalid.json', 'malformed.json']);
+
+    if (process.platform === 'linux') {
+      await symlink(backup, join(dir, 'backup-link.json'));
+      checkFailure(['backup-link.json'], invalidMessage);
+
+      const fifo = join(dir, 'backup.fifo');
+      const result = spawnSync('mkfifo', [fifo], { timeout: 10_000, killSignal: 'SIGKILL' });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0);
+      assert.ok((await lstat(fifo)).isFIFO());
+      checkFailure(['backup.fifo'], invalidMessage);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 test('filter / search / sort: 組合せと日本語検索', () => {
   const result = filterTasks(seed.tasks, { project: '授業', q: '統計', status: '未確認' });
