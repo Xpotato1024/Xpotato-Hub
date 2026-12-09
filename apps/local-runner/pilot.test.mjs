@@ -4,6 +4,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { Duplex } from 'node:stream';
 import { Agent } from 'node:https';
@@ -59,6 +60,77 @@ function memoryAgent(server) {
   };
   return agent;
 }
+
+test('the host-memory CLI opts in and completes scheduled work over loopback mTLS', {
+  skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hub-host-memory-'));
+  let now = Date.now();
+  let hub;
+  let server;
+  try {
+    hub = openHub(':memory:', () => now);
+    const tls = certificate();
+    const client = certificate();
+    server = createRunnerServer(hub, tls);
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+
+    const url = `https://127.0.0.1:${server.address().port}`;
+    const runner = 'host-memory-fixture';
+    const fingerprint = new X509Certificate(client.cert).fingerprint256;
+    now = Date.now();
+    const { token } = hub.invite(runner);
+    const peer = { url, ca: tls.cert, ...client };
+    assert.equal((await runnerRequest(peer, 'join', { token })).state, 'pending');
+    const plan = { kind: 'host-memory', planRevision: 1 };
+    const firstUtc = new Date(now + 60_000).toISOString();
+    const id = 'scheduled-host-memory-fixture';
+    await assert.rejects(runnerRequest(peer, 'host-memory-opt-in',
+      { hostMemoryProfile: 'builtin-host-memory-v1' }), { status: 403 });
+    hub.approve(runner, fingerprint);
+    assert.throws(() => hub.createSchedule(id, runner, firstUtc, '60', plan), { status: 403 });
+
+    const caPath = join(root, 'ca.pem');
+    const certPath = join(root, 'runner.pem');
+    const keyPath = join(root, 'runner-key.pem');
+    const configPath = join(root, 'runner.json');
+    const stateDir = join(root, 'state');
+    await Promise.all([
+      writeFile(caPath, tls.cert),
+      writeFile(certPath, client.cert),
+      writeFile(keyPath, client.key, { mode: 0o600 }),
+      mkdir(stateDir),
+      writeFile(configPath, JSON.stringify({ url, caFile: caPath, certFile: certPath, keyFile: keyPath, stateDir })),
+    ]);
+
+    const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
+    const run = () => promisify(execFile)(process.execPath, [cli, configPath, 'run-host-memory'], {
+      cwd: root, env: {}, timeout: 15_000, windowsHide: true,
+    }).catch(() => assert.fail('The host-memory CLI exited unsuccessfully'));
+
+    await run();
+    hub.createSchedule(id, runner, firstUtc, '60', plan);
+    now = Date.parse(firstUtc);
+    hub.tickSchedules();
+    await run();
+
+    const schedules = hub.scheduleOverview().schedules.filter(schedule => schedule.scheduleId === id);
+    assert.equal(schedules.length, 1);
+    const { lastResult } = schedules[0];
+    assert.ok(lastResult?.result.status === 'completed', 'Expected a completed scheduled result');
+    assert.ok(Number.isSafeInteger(lastResult.result.totalBytes), 'Expected a valid memory sample');
+    assert.ok(Number.isSafeInteger(lastResult.result.freeBytes), 'Expected a valid memory measurement');
+  } finally {
+    try {
+      if (server?.listening) await new Promise(resolve => server.close(resolve));
+    } finally {
+      try { hub?.close(); } finally { await rm(root, { recursive: true, force: true }); }
+    }
+  }
+});
 
 test('registered correction release and receipt survive restart over loopback mTLS', {
   skip: (!opensslAvailable || !durableRoot || !fixtureGit) && 'requires OpenSSL, native Git and a registered disposable root',

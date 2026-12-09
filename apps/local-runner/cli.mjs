@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { X509Certificate } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, parse } from 'node:path';
 import { launchCodex, runOnce } from './runner.mjs';
 import { httpsEndpoint, runnerRequest } from './transport.mjs';
 import { openOutbox } from './sqlite.mjs';
-import { fields } from './protocol.mjs';
+import { fields, validId } from './protocol.mjs';
+import { hostMemoryTask } from './host-memory-task.mjs';
 import { watchRunner } from './watch.mjs';
 import { createGitPreflight } from './git-preflight.mjs';
 import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs';
@@ -13,8 +14,11 @@ import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
+  node cli.mjs <Runner 設定 JSON の絶対パス> <run-host-memory|watch-host-memory>
   node cli.mjs <absolute Runner config JSON> workspace-config
   node cli.mjs <absolute Runner config JSON> workspace-inventory <attempt UUID>
+  メモリ採取には url、caFile、certFile、keyFile、stateDir を指定します。
+  run-host-memory は割り当てを 1 件処理し、watch-host-memory は前面で監視します。
   join reads the invitation token from stdin. run handles one assignment.
   watch polls in the foreground until Ctrl+C or an uncertain start.`;
 
@@ -23,10 +27,18 @@ function absolute(path) {
   return path;
 }
 
-function readConfig(path, localOnly = false) {
+function readConfig(path, localOnly = false, hostMemory = false) {
   const configPath = localOnly ? localPath(path) : absolute(path);
   if (localOnly) inspect(configPath, 'isFile');
   const data = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/u, ''));
+  if (hostMemory) {
+    const transportPaths = ['caFile', 'certFile', 'keyFile'];
+    const paths = [...transportPaths, 'stateDir'];
+    fields(data, ['url', ...paths]);
+    for (const name of paths) data[name] = localPath(data[name]);
+    for (const name of transportPaths) inspect(data[name], 'isFile');
+    return data;
+  }
   const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'codexHome', 'workspaceRoot', 'stateDir'];
   const optional = ['gitPreflight', 'workspaceBudgetBytes'].filter((name) => Object.hasOwn(data ?? {}, name));
   fields(data, ['url', ...paths, ...optional]);
@@ -43,8 +55,11 @@ function loadCredentials(data) {
   return { ...data, url, ca, cert, key, fingerprint };
 }
 
-function prepareOutbox(config) {
-  if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
+function prepareOutbox(config, hostMemory = false) {
+  if (hostMemory) {
+    if (parse(config.stateDir).root === config.stateDir) throw new Error('Runner の状態保存先が不正です');
+    inspect(config.stateDir, 'isDirectory');
+  } else if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
     throw new Error('Use a fixed Codex .exe path');
   }
   const path = join(config.stateDir, runnerOutboxName(config));
@@ -53,7 +68,8 @@ function prepareOutbox(config) {
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
-  if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
+  if (hostMemory) inspect(path, 'isFile');
+  else if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
   return openOutbox(path);
 }
 
@@ -90,9 +106,12 @@ async function main([configPath, command, ...extra]) {
     if (!diagnostic.budgetSatisfied) process.exitCode = 1;
     return;
   }
-  if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch'].includes(command)) throw new Error(usage);
+  const hostMemory = command === 'run-host-memory' || command === 'watch-host-memory';
+  if (extra.length || (!hostMemory && !['fingerprint', 'join', 'status', 'run', 'watch'].includes(command))) {
+    throw new Error(usage);
+  }
   const running = command === 'run' || command === 'watch';
-  const settings = readConfig(configPath, running);
+  const settings = readConfig(configPath, running || hostMemory, hostMemory);
   const allocation = running ? workspaceAllocation(settings, configPath) : undefined;
   const config = loadCredentials({ ...settings, ...allocation?.paths });
   const request = (action, body) => runnerRequest(config, action, body);
@@ -100,25 +119,46 @@ async function main([configPath, command, ...extra]) {
     console.log(config.fingerprint);
     return;
   }
-  if (running) {
+  if (running || hostMemory) {
     const launchGit = config.gitPreflight === undefined ? undefined : createGitPreflight(config.gitPreflight);
-    const outbox = prepareOutbox(config);
+    const outbox = prepareOutbox(config, hostMemory);
     const controller = new AbortController();
     const stop = () => controller.abort();
-    if (command === 'watch') process.on('SIGINT', stop);
+    const watch = command === 'watch' || command === 'watch-host-memory';
+    if (watch) process.on('SIGINT', stop);
     try {
       const { signal } = controller;
-      const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
-        launchGit, signal, beforeCodexStart: allocation.checkAttempt,
-      });
+      let capability;
+      const step = hostMemory
+        ? async () => {
+          if (!capability || capability.expiresAt <= Date.now() + 60_000) {
+            try {
+              const reply = await request('host-memory-opt-in', {
+                hostMemoryProfile: hostMemoryTask.wireProfile,
+              });
+              fields(reply, ['runner', 'profile', 'expiresAt']);
+              if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
+                  !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
+                throw new Error('メモリ採取の応答が不正です');
+              }
+              capability = reply;
+            } catch {
+              throw new Error('メモリ採取を有効にできませんでした');
+            }
+          }
+          return runOnce(request, outbox, undefined, { hostMemoryEnabled: true, signal });
+        }
+        : () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
+          launchGit, signal, beforeCodexStart: allocation.checkAttempt,
+        });
       const report = (outcome) => console.log(JSON.stringify(outcome));
-      const outcome = command === 'watch' ? await watchRunner(step, { signal, report }) : await step();
+      const outcome = watch ? await watchRunner(step, { signal, report }) : await step();
       report(outcome);
-      if (command === 'watch' && outcome.state === 'start-uncertain') process.exitCode = 2;
+      if (watch && outcome.state === 'start-uncertain') process.exitCode = 2;
       if (command === 'run' && outcome.state === 'waiting-for-workspace-capacity') process.exitCode = 1;
     } finally {
       outbox.close();
-      if (command === 'watch') process.off('SIGINT', stop);
+      if (watch) process.off('SIGINT', stop);
     }
     return;
   }

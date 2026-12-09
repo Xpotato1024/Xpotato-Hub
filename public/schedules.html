@@ -20,15 +20,21 @@
     </div>
     <p id="schedule-status" role="status">定期実行を読み込んでいます…</p>
     <section id="schedule-controls" hidden aria-labelledby="schedule-list-title">
-      <p>固定の合計試験を実行します。割り当てには、Runner Hub が定期実行を有効にして稼働している必要があります。</p>
+      <p>割り当てには、Runner Hub が定期実行を有効にして稼働している必要があります。</p>
       <h2 id="schedule-list-title">登録済みの予定</h2>
       <div id="schedule-list"></div>
       <h2>予定を登録</h2>
-      <p id="schedule-target-note" hidden>登録先にできる承認済み Runner がありません。</p>
+      <p id="schedule-target-note" role="status" hidden>登録先にできる承認済み Runner がありません。</p>
       <form id="schedule-create">
         <fieldset class="schedule-fields" disabled>
           <label>予定 ID
             <input class="dads-input-text__input" name="scheduleId" required maxlength="64" pattern="[a-z0-9][a-z0-9\-]{0,63}">
+          </label>
+          <label>実行内容
+            <select name="plan">
+              <option value="pilot">検証用の合計</option>
+              <option value="memory">メモリ採取</option>
+            </select>
           </label>
           <label>Runner <select name="runner" required></select></label>
           <label>初回時刻（UTC）

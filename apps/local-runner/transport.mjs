@@ -3,6 +3,7 @@ import { createServer, request } from 'node:https';
 import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE } from './git-contract.mjs';
+import { hostMemoryTask } from './host-memory-task.mjs';
 
 async function readJson(stream, limit) {
   const chunks = [];
@@ -28,7 +29,9 @@ function getIdentity(socket) {
 async function handle(hub, req, enableCorrections) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
-  if (!['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
+  if (!['join', 'status', 'claim', 'start', 'result', 'host-memory-opt-in'].includes(action)) {
+    fail(404, 'Runner route not found');
+  }
   const identity = getIdentity(req.socket);
   const correctionEnabled = enableCorrections && req.socket.localAddress === '127.0.0.1'
     && req.socket.remoteAddress === '127.0.0.1';
@@ -42,6 +45,18 @@ async function handle(hub, req, enableCorrections) {
     fields(body, ['token']);
     return hub.join(identity, body.token);
   }
+  if (action === 'host-memory-opt-in' || (action === 'claim' && body?.hostMemoryProfile !== undefined)) {
+    fields(body, ['hostMemoryProfile']);
+    if (body.hostMemoryProfile !== hostMemoryTask.wireProfile) {
+      fail(400, '未対応のメモリ採取プロファイルです');
+    }
+    if (action === 'host-memory-opt-in') {
+      return hub.setHostMemoryCapability(identity);
+    }
+    return hub.claim(identity, undefined, undefined, undefined, body.hostMemoryProfile);
+  }
+
+
   if (action === 'claim' && body?.correctionProfile !== undefined) {
     fields(body, ['correctionProfile']);
     if (body.correctionProfile !== CORRECTION_PROFILE) fail(400, 'Unknown correction profile');

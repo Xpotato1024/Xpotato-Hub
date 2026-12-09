@@ -14,6 +14,7 @@ const assets = [
   'apps/local-hub/schedule-management.mjs',
   'apps/local-hub/device-profiles.mjs',
   'apps/local-runner/protocol.mjs',
+  'apps/local-runner/host-memory-task.mjs',
   'apps/local-runner/document-review.mjs',
   'apps/local-runner/git-contract.mjs',
   'apps/local-runner/schedule.mjs',
