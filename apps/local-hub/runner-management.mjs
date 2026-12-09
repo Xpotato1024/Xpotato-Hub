@@ -55,11 +55,16 @@ function configuredEndpoint(name, profile) {
   return { name, profile, registration: null, lastActivityAt: null, workTruncated: false, work: [] };
 }
 
-export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(project => project.id), profiles = new Map()) {
+export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(project => project.id),
+  profiles = new Map(), now = Date.now()) {
+  const runnerColumns = new Set(db.prepare('PRAGMA table_info(runners)').all().map(column => column.name));
+  const certUntil = runnerColumns.has('cert_until')
+    ? "CASE WHEN state = 'active' AND cert_until BETWEEN 0 AND 8640000000000000 THEN cert_until END"
+    : 'NULL';
   const endpoints = db.prepare(`
-    SELECT runner AS name, state AS registration FROM runners ORDER BY runner LIMIT ?
+    SELECT runner AS name, state AS registration, ${certUntil} AS certUntil FROM runners ORDER BY runner LIMIT ?
   `).all(deviceLimit + 1);
-  const registrations = new Map(endpoints.map(({ name, registration }) => [name, registration]));
+  const registrations = new Map(endpoints.map(row => [row.name, row]));
   const names = [...new Set([...registrations.keys(), ...profiles.keys()])].sort();
   const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(column => column.name));
   const presence = column => columns.has(column) ? `${column} IS NOT NULL` : '0';
@@ -86,8 +91,9 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
     endpointsTruncated: names.length > deviceLimit,
     endpoints: names.slice(0, deviceLimit).map(name => {
       const profile = profiles.get(name);
-      if (!registrations.has(name)) return configuredEndpoint(name, profile);
-      const registration = registrations.get(name);
+      const row = registrations.get(name);
+      if (!row) return configuredEndpoint(name, profile);
+      const { registration, certUntil } = row;
       if (!validId(name) || !['pending', 'active', 'revoked'].includes(registration)) {
         throw new Error('Invalid Runner registration record');
       }
@@ -102,7 +108,9 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
           ...(Number.isSafeInteger(elapsed) && elapsed >= 0 && { recordedElapsedMs: elapsed }) };
       });
       const { lastActivityAt } = activity.get(name);
+      const deadline = recordedAt(certUntil);
       return { name, registration, lastActivityAt: recordedAt(lastActivityAt), workTruncated: rows.length > workLimit, work,
+        ...(registration === 'active' && deadline !== null && deadline <= now && { certificateExpired: true }),
         ...(profile && { profile }) };
     }),
   };

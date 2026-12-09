@@ -5,7 +5,13 @@ const get = id => document.getElementById(id);
 const status = get('management-status');
 const endpoints = get('management-endpoints');
 const reload = get('management-reload');
-const registrationLabels = { pending: '承認待ち', active: '承認済み', revoked: '失効済み', configured: '表示設定のみ' };
+const registrationLabels = {
+  pending: '承認待ち', active: '承認済み', 'certificate-expired': '証明書の期限切れ',
+  revoked: '失効済み', configured: '表示設定のみ',
+};
+const certificateExpiryInfo = '保存スナップショットに記録された証明書の期限が切れています。現在のオンライン状態やプロバイダーの認証状態は確認していません。';
+const registrationState = endpoint => endpoint.registration === 'active' && endpoint.certificateExpired === true
+  ? 'certificate-expired' : endpoint.registration ?? 'configured';
 const workLabels = {
   assigned: '開始記録なし', started: '開始記録あり・継続未確認', completed: '完了記録あり',
   reconciled: '運用者が照合済み', expired: '開始期限切れ',
@@ -179,14 +185,20 @@ function updateCard(card, endpoint, names) {
   const title = titled('h2', profile?.label ?? endpoint.name, kind);
   title.firstElementChild.title = kindLabels[kind];
   identity.append(title, node('p', `${kindLabels[kind]} · ${profile?.os ?? 'OS 不明'}`));
-  heading.replaceChildren(identity, node('span', registrationLabels[registration ?? 'configured'], 'management-registration'));
+  const state = registrationState(endpoint);
+  const expiredCertificate = state === 'certificate-expired';
+  const badge = node('span', registrationLabels[state], 'management-registration');
+  if (expiredCertificate) badge.title = certificateExpiryInfo;
+  heading.replaceChildren(identity, badge);
   const sample = profile?.measurement;
   const stale = sample && Date.now() - sample.measuredAt >= staleAfterMs;
   const source = node('p', sample ? `保存計測 · ${timestamp(sample.measuredAt)}${stale ? ' · 24 時間以上前' : ''}`
     : '保存計測なし', 'management-sample');
   const hasLedger = registration !== null;
   const summary = card.querySelector('summary');
-  summary.setAttribute('aria-label', `${profile?.label ?? endpoint.name}の端末仕様と作業記録`);
+  const summaryLabel = expiredCertificate ? '端末仕様と作業記録・証明書の説明' : '端末仕様と作業記録';
+  if (summary.textContent !== summaryLabel) summary.textContent = summaryLabel;
+  summary.setAttribute('aria-label', `${profile?.label ?? endpoint.name}の${summaryLabel}`);
   for (const child of [...card.children].slice(1, -1)) child.remove();
   heading.after(resources(profile), source, taskState(work, hasLedger, endpoint.workTruncated));
 
@@ -202,7 +214,9 @@ function updateCard(card, endpoint, names) {
       endpoint.workTruncated ? '取得範囲に該当する作業はありません。' : '該当する割当作業 0 件'));
   }
   const content = card.querySelector('.management-details-body');
-  content.replaceChildren(hardware(profile), agent);
+  const specs = hardware(profile);
+  if (expiredCertificate) specs.prepend(node('p', certificateExpiryInfo));
+  content.replaceChildren(specs, agent);
 }
 
 function endpointCards(devices, names) {
@@ -262,7 +276,7 @@ function groups() {
       {id:'endpoint', label:'端末名', options:currentEndpoints.map(({name, profile}) => ({
         id:filterId(name), name:profile?.label && profile.label !== name ? `${profile.label}（${name}）` : name,
       }))},
-      {id:'registration', label:'端末登録', options:options(registrationLabels)},
+      {id:'registration', label:'端末登録（保存記録）', options:options(registrationLabels)},
       {id:'workState', label:'割当作業の記録区分', options:options(workLabels)},
     ],
     note,
@@ -296,7 +310,7 @@ function render(data, filters) {
   currentEndpoints = data.endpoints ?? [];
   const names = new Map(projects.map(({id, name}) => [id, name]));
   const scoped = currentEndpoints.filter(endpoint => matches(filters.endpoint, filterId(endpoint.name)) &&
-    matches(filters.registration, endpoint.registration ?? 'configured'));
+    matches(filters.registration, registrationState(endpoint)));
   const ledgerNotice = data.status === 'not-configured' ? '台帳未設定' :
     data.status === 'unavailable' ? '台帳を読み取れません' : '';
   status.textContent = [
