@@ -6,6 +6,7 @@ import { Server as NetServer } from 'node:net';
 import test from 'node:test';
 import { createOwnerPasskeyStore } from '../local-runner/owner-passkey-store.mjs';
 import { openDatabase } from '../local-runner/sqlite.mjs';
+import { createOwnerConsentSession } from './owner-consent-session.mjs';
 import { createInstalledHubStartup } from './registered-review-lifecycle.mjs';
 
 const launch = { dataPath: 'synthetic-data', executable: 'synthetic-hub', port: 0 };
@@ -162,9 +163,8 @@ function postOwnerSetup(server, action, input, requestOrigin = origin) {
   });
 }
 
-test('authenticated owner setup registers the first owner with a single-use local consent secret', async t => {
+function firstOwnerRegistrationFixture(t, onRegistration) {
   let db;
-  let authorize;
   const credential = { id: 'fixture-owner', publicKey: Uint8Array.of(3, 4), counter: 0 };
   const hub = fixture(t, {
     openVerifiedOwnerSetup(_launch, onCleanup, readStartupSession) {
@@ -206,10 +206,19 @@ test('authenticated owner setup registers the first owner with a single-use loca
           };
         },
       });
-      authorize = () => registration.authorize();
+      onRegistration(registration, readStartupSession);
       return { origin, browser: registration.browser };
     },
   });
+  return { hub, credential, get db() { return db; } };
+}
+
+test('authenticated owner setup registers the first owner with a single-use local consent secret', async t => {
+  let authorize;
+  const setup = firstOwnerRegistrationFixture(t, registration => {
+    authorize = () => registration.authorize();
+  });
+  const { hub, credential } = setup;
 
   const { ownerSetupServer } = await hub.start();
   const consent = authorize();
@@ -227,9 +236,62 @@ test('authenticated owner setup registers the first owner with a single-use loca
     response: { id: credential.id, challenge: publicKey.challenge, origin },
   });
   assert.ok(finish.status >= 200 && finish.status < 300, `Finish returned HTTP ${finish.status}`);
-  const stored = db.prepare('SELECT credential_id, active FROM owner_passkey_credentials').all();
+  const stored = setup.db.prepare('SELECT credential_id, active FROM owner_passkey_credentials').all();
   assert.deepEqual(stored.map(row => [row.credential_id, row.active]), [[credential.id, 1]]);
   const replay = await postOwnerSetup(ownerSetupServer, 'exchange', { secret: consent.secret });
+  assert.ok(replay.status >= 400);
+});
+
+test('only an accepted consent receipt issues a grant for one HTTPS owner setup exchange', async t => {
+  const target = Object.freeze({ origin });
+  const proofs = new WeakMap();
+  let consentSession;
+  let startupSession;
+  let commit;
+  let grant;
+  const { hub } = firstOwnerRegistrationFixture(t, (registration, readStartupSession) => {
+    startupSession = readStartupSession();
+    commit = t.mock.fn(({ target: authorizedTarget, session }) => {
+      if (authorizedTarget !== target || session !== readStartupSession()) return false;
+      const issuedGrant = registration.authorize();
+      if (!issuedGrant) return false;
+      grant = issuedGrant;
+      return true;
+    });
+    consentSession = createOwnerConsentSession({
+      target,
+      readVerifiedStartupSession: readStartupSession,
+      verifyTransportProof: proof => proofs.get(proof),
+      authorize: commit,
+    });
+  });
+
+  const { ownerSetupServer } = await hub.start();
+  const expiresAt = Date.now() + 30_000;
+  const canceledReceipt = consentSession.issue(expiresAt);
+  assert.ok(canceledReceipt);
+  const claims = { ...canceledReceipt, target, session: startupSession };
+  assert.equal(await consentSession.redeem({ ...claims, accepted: true }), false);
+  assert.equal(commit.mock.callCount(), 0);
+  assert.ok(consentSession.issue(expiresAt) === undefined);
+
+  const cancellation = {};
+  proofs.set(cancellation, { ...claims, accepted: false });
+  assert.equal(await consentSession.redeem(cancellation), false);
+  assert.equal(commit.mock.callCount(), 0);
+
+  const receipt = consentSession.issue(expiresAt);
+  assert.ok(receipt);
+  const proof = {};
+  proofs.set(proof, { ...receipt, target, session: startupSession, accepted: true });
+  assert.equal(await consentSession.redeem(proof), true);
+  assert.ok(grant?.secret);
+  assert.equal(await consentSession.redeem(proof), false);
+  assert.equal(commit.mock.callCount(), 1);
+
+  const exchange = await postOwnerSetup(ownerSetupServer, 'exchange', { secret: grant.secret });
+  assert.equal(exchange.status, 200);
+  const replay = await postOwnerSetup(ownerSetupServer, 'exchange', { secret: grant.secret });
   assert.ok(replay.status >= 400);
 });
 
