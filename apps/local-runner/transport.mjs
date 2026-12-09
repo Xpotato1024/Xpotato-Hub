@@ -27,10 +27,11 @@ function getIdentity(socket) {
 }
 
 async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProviderRegistration, correctionOnly,
-  syntheticCodexLoginTarget, codexLogin, providerObservation, providerOnly }) {
+  syntheticCodexLoginTarget, codexLogin, providerObservation, providerOnly, registrationStatusOnly }) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
   const providerStatus = action === 'provider-registration-status';
+  if (registrationStatusOnly && !providerStatus) fail(404, 'Runner route not found');
   const observation = action === 'provider-observation';
   const codexLoginClaim = action === 'codex-login-claim';
   const login = action === codexLoginAction;

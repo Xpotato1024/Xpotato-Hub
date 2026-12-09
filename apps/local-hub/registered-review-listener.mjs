@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { win32 } from 'node:path';
-import { fail } from '../local-runner/protocol.mjs';
+import { fail, validCertificateFingerprint, validId, validProviderTargetId } from '../local-runner/protocol.mjs';
 import { createRunnerServer } from '../local-runner/transport.mjs';
 import { loadData } from './storage/store.mjs';
 import { createCodexLogin } from './provider-codex-login.mjs';
@@ -24,6 +24,21 @@ export function createRegisteredProviderStatusCheck(queue, { runner, fingerprint
     // is null, so revocation during the read still applies.
     return queue.isWindowsProviderRegistered(identity, runner, target);
   };
+}
+
+export function createRegisteredProviderDiagnosticListener(queue, tls, pinnedTarget) {
+  const { runnerId, endpointId, profileId, certificateFingerprint } = pinnedTarget ?? {};
+  if (!validId(runnerId) || !validProviderTargetId(endpointId) ||
+      !validProviderTargetId(profileId) || !validCertificateFingerprint(certificateFingerprint)) {
+    throw new Error('Expected a pinned provider diagnostic target');
+  }
+  const target = Object.freeze({ runnerId, endpointId, profileId });
+  return createRunnerServer(queue, tls, {
+    registrationStatusOnly: true,
+    checkProviderRegistration: createRegisteredProviderStatusCheck(queue, {
+      runner: runnerId, fingerprint: certificateFingerprint, readTarget: () => target,
+    }),
+  });
 }
 
 /** @param {RegisteredListenerSettings} settings */
