@@ -23,13 +23,14 @@
 
 ## ビルド
 
-Inno Setup 6.7.4 を事前に用意し、通常ユーザーの PowerShell で実行します。`$hubExe` には #50 ベースでビルド・検証済みの Windows x64 実行ファイルを、`$nodeLicense` にはその SEA ビルドに使った公式 Node.js Windows x64 配布物の `LICENSE` を指定します。`$buildDir` はチェックアウト外の既存ディレクトリです。入力と出力には展開先を把握している実ディレクトリを使い、ジャンクションやシンボリックリンク経由のパスは避けます。次の例の絶対パスは手元の環境に合わせて置き換えます。
+Inno Setup 6.7.4 と、SHA-256 を照合して展開した公式 Node.js 26.14.0 Windows x64 配布物を使い、通常ユーザーの PowerShell で実行します。`$repo` にはリリース対象のコミットに固定したチェックアウトを、`$buildDir` にはチェックアウト外の空の既存ディレクトリを指定します。入力と出力には展開先を把握している実ディレクトリを使い、ジャンクションやシンボリックリンク経由のパスは避けます。
 
 ```powershell
 $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
 $repo = 'C:\src\xpotato-hub'
-$hubExe = 'C:\local-builds\hub\xpotato-hub.exe'
-$nodeLicense = 'C:\verified-tools\node-v26-win-x64\LICENSE'
+$nodeDir = 'C:\verified-tools\node-v26.14.0-win-x64'
+$node = Join-Path $nodeDir 'node.exe'
+$nodeLicense = Join-Path $nodeDir 'LICENSE'
 $buildDir = 'C:\local-builds\hub-installer'
 
 $compiler = (Get-Item -LiteralPath $iscc -ErrorAction Stop).VersionInfo
@@ -37,7 +38,6 @@ if ($compiler.FileMajorPart -ne 6 -or $compiler.FileMinorPart -ne 7 -or $compile
     throw 'Inno Setup 6.7.4 is required.'
 }
 $repo = (Get-Item -LiteralPath $repo -ErrorAction Stop).FullName
-$hubExe = (Get-Item -LiteralPath $hubExe -ErrorAction Stop).FullName
 $nodeLicense = (Get-Item -LiteralPath $nodeLicense -ErrorAction Stop).FullName
 $buildDir = (Get-Item -LiteralPath $buildDir -ErrorAction Stop).FullName.TrimEnd('\')
 if (-not (Test-Path -LiteralPath $buildDir -PathType Container) -or
@@ -45,6 +45,14 @@ if (-not (Test-Path -LiteralPath $buildDir -PathType Container) -or
     $buildDir.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Use an existing output directory outside the checkout.'
 }
+
+& $node (Join-Path $repo 'scripts/distribution/build.mjs') $buildDir
+if ($LASTEXITCODE -ne 0) { throw 'Hub SEA build failed.' }
+& $node (Join-Path $repo 'scripts/distribution/runner/build.mjs') $buildDir
+if ($LASTEXITCODE -ne 0) { throw 'Runner SEA build failed.' }
+$hubExe = Join-Path $buildDir 'xpotato-hub.exe'
+$runnerExe = Join-Path $buildDir 'xpotato-runner.exe'
+Get-FileHash -LiteralPath @($hubExe, $runnerExe) -Algorithm SHA256
 
 $dadsLicense = Join-Path $repo 'third_party\dads\LICENSE'
 $dadsSource = Get-Content -LiteralPath (Join-Path $repo 'third_party\dads\SOURCE.json') -Raw | ConvertFrom-Json
@@ -69,11 +77,13 @@ $defines = @(
     "/DHubLicensePath=$hubLicense"
     "/DHubOutputDir=$buildDir"
 )
-& $iscc @defines $iss
+& $iscc @defines "/DRunnerExePath=$runnerExe" $iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with code $LASTEXITCODE." }
 ```
 
 出力は `$buildDir\xpotato-hub-setup-x64.exe` です。配布前に Hub の Apache License 2.0 全文と `NOTICE`、Node.js のビルドに対応するライセンス全文、DADS の `LICENSE` と `SOURCE.json` がそれぞれ収録されていることを確認します。CLI 用には検証済みのセットアップ実行ファイルと同じ配布元から `install.ps1` と `LICENSE` も取得できるようにします。
+
+通常版は同じインストール先に `xpotato-hub.exe` と `xpotato-runner.exe` を配置します。配布判定では、使い捨て Windows 環境で通常版を展開し、両ファイルの SHA-256 を同じリリースビルドの記録と照合します。Runner の登録と起動は別の操作です。
 
 ## インストールと起動
 

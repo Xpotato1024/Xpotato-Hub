@@ -107,10 +107,16 @@ try {
     Expand-Archive -LiteralPath $nodeZip -DestinationPath $work
     New-Item -ItemType Directory -Path $output | Out-Null
 
-    & (Join-Path $nodeDir 'node.exe') (Join-Path $repo 'scripts/distribution/build.mjs') $output
-    if ($LASTEXITCODE -ne 0) { throw "SEA build exited with code $LASTEXITCODE." }
+    $node = Join-Path $nodeDir 'node.exe'
+    & $node (Join-Path $repo 'scripts/distribution/build.mjs') $output
+    if ($LASTEXITCODE -ne 0) { throw "Hub SEA build exited with code $LASTEXITCODE." }
+    & $node (Join-Path $repo 'scripts/distribution/runner/build.mjs') $output
+    if ($LASTEXITCODE -ne 0) { throw "Runner SEA build exited with code $LASTEXITCODE." }
 
     $hubExe = Join-Path $output 'xpotato-hub.exe'
+    $runnerExe = Join-Path $output 'xpotato-runner.exe'
+    $hubHash = (Get-FileHash -LiteralPath $hubExe -Algorithm SHA256).Hash
+    $runnerHash = (Get-FileHash -LiteralPath $runnerExe -Algorithm SHA256).Hash
     $nodeLicense = Join-Path $nodeDir 'LICENSE'
     $cliLicense = Join-Path $output 'LICENSE'
     $cliScript = Join-Path $output 'install.ps1'
@@ -126,7 +132,7 @@ try {
     $iscc = Join-Path $compilerDir 'ISCC.exe'
     $iss = Join-Path $PSScriptRoot 'hub.iss'
     $defines = @("/DHubExePath=$hubExe", "/DNodeLicensePath=$nodeLicense", "/DHubLicensePath=$cliLicense", "/DHubOutputDir=$output")
-    & $iscc @defines $iss
+    & $iscc @defines "/DRunnerExePath=$runnerExe" $iss
     if ($LASTEXITCODE -ne 0) { throw "Production installer compilation exited with code $LASTEXITCODE." }
     $productionSetup = Join-Path $output 'xpotato-hub-setup-x64.exe'
     if (-not (Test-Path -LiteralPath $productionSetup -PathType Leaf)) {
@@ -186,6 +192,8 @@ try {
         Assert-FileHash (Join-Path $pilotDir $file.Key) $expected
     }
 
+    Assert-NoHubInstallation @((Join-Path $pilotDir 'xpotato-runner.exe'))
+
     $tasksPath = Join-Path $pilotData 'tasks.json'
     $initialJson = Get-Content -LiteralPath $tasksPath -Raw
     $initialData = ConvertFrom-Json -InputObject $initialJson -AsHashtable -NoEnumerate
@@ -228,12 +236,13 @@ try {
     [IO.File]::WriteAllText($fixturePath, (ConvertTo-Json -InputObject $fixture -Depth 5), $utf8)
 
     # Give the SEA suite a child-only environment without runner credentials or PATH entries.
-    $seaTest = [Diagnostics.ProcessStartInfo]::new((Join-Path $nodeDir 'node.exe'))
+    $seaTest = [Diagnostics.ProcessStartInfo]::new($node)
     $seaTest.UseShellExecute = $false
     $seaTest.CreateNoWindow = $true
     $seaTest.WorkingDirectory = $work
     $seaTest.ArgumentList.Add('--test')
     $seaTest.ArgumentList.Add((Join-Path $repo 'scripts/distribution/sea.test.mjs'))
+    $seaTest.ArgumentList.Add((Join-Path $repo 'scripts/distribution/runner/sea.test.mjs'))
     $seaTest.Environment.Clear()
     $seaTest.Environment['SystemRoot'] = $env:SystemRoot
     $seaTest.Environment['TEMP'] = $work
@@ -242,11 +251,12 @@ try {
     $seaTest.Environment['HUB_SEA_TEST_EXE'] = Join-Path $pilotDir 'xpotato-hub.exe'
     $seaTest.Environment['HUB_SEA_TEST_DATA'] = $fixturePath
     $seaTest.Environment['HUB_SEA_TEST_MCP_DATA'] = $fixturePath
+    $seaTest.Environment['RUNNER_SEA_TEST_EXE'] = $runnerExe
     $seaProcess = [Diagnostics.Process]::Start($seaTest)
     try {
         $seaProcess.WaitForExit()
         if ($seaProcess.ExitCode -ne 0) {
-            throw "Installed pilot SEA acceptance tests exited with code $($seaProcess.ExitCode)."
+            throw "Hub or Runner SEA acceptance tests exited with code $($seaProcess.ExitCode)."
         }
     } finally {
         $seaProcess.Dispose()
@@ -273,6 +283,52 @@ try {
     }
     Assert-NoHubInstallation @($productionDir, $productionData)
 
+    # Verify the payload of the exact stock Setup that will enter the archive.
+    if ($env:HUB_GUI_CONSENT_RUNNER -cne 'github-hosted') {
+        throw 'Stock installer inspection requires the disposable GitHub-hosted Windows job.'
+    }
+    if ($env:LOCALAPPDATA -ine [Environment]::GetFolderPath('LocalApplicationData')) {
+        throw 'The stock installer smoke requires the Windows LocalApplicationData directory.'
+    }
+    $productionParents = @()
+    foreach ($parent in @((Split-Path -Parent $productionData), (Split-Path -Parent $productionDir))) {
+        if (Test-Path -LiteralPath $parent) {
+            $directory = Get-Item -LiteralPath $parent -Force
+            if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Unexpected stock smoke directory: $parent"
+            }
+        } else {
+            $productionParents += $parent
+        }
+    }
+
+    $productionLog = Join-Path $work 'production-install.log'
+    $productionUninstall = Join-Path $productionDir 'unins000.exe'
+    try {
+        Invoke-InstallerProcess $productionSetup "$silent /ACCEPTLICENSE=Apache-2.0 /LOG=`"$productionLog`"" $productionLog
+        Assert-FileHash (Join-Path $productionDir 'xpotato-hub.exe') $hubHash
+        Assert-FileHash (Join-Path $productionDir 'xpotato-runner.exe') $runnerHash
+    } finally {
+        try {
+            if (Test-Path -LiteralPath $productionUninstall -PathType Leaf) {
+                $productionUninstallLog = Join-Path $work 'production-uninstall.log'
+                Invoke-InstallerProcess $productionUninstall "$silent /LOG=`"$productionUninstallLog`"" $productionUninstallLog
+            }
+        } finally {
+            if (Test-Path -LiteralPath $productionData -PathType Container) {
+                [IO.File]::Delete((Join-Path $productionData 'tasks.json'))
+                [IO.Directory]::Delete($productionData)
+            }
+            foreach ($parent in $productionParents) {
+                if (Test-Path -LiteralPath $parent -PathType Container) {
+                    [IO.Directory]::Delete($parent)
+                }
+            }
+            Assert-NoHubInstallation (@($productionDir, $productionData) + $productionParents)
+        }
+    }
+
+    Write-Host "Stock installer payload SHA256: Hub=$hubHash Runner=$runnerHash"
     Compress-Archive -LiteralPath @($productionSetup, $cliScript, $cliLicense, $notice) -DestinationPath $ArchivePath
     if ($env:GITHUB_OUTPUT -and $env:HUB_GUI_CONSENT_RUNNER -ceq 'github-hosted') {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "gui-build-root=$work"

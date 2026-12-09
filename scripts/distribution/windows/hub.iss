@@ -28,6 +28,9 @@
   #define HubInstallDir "{localappdata}\Xpotato\hub-pilot"
   #define HubOutputName "xpotato-hub-pilot-setup-x64"
 #else
+  #ifndef RunnerExePath
+    #error Supply RunnerExePath as the absolute path to the verified Runner executable from the Hub build.
+  #endif
   #define HubAppId "{{684AF5D7-107A-4EF8-8766-7B6FE22164F1}"
   #define HubName "Xpotato Hub"
   #define HubGroup "Xpotato Hub"
@@ -66,6 +69,9 @@ OutputBaseFilename={#HubOutputName}
 
 [Files]
 Source: "{#HubExePath}"; DestDir: "{app}"; DestName: "xpotato-hub.exe"; Flags: ignoreversion
+#ifndef PilotDataRoot
+Source: "{#RunnerExePath}"; DestDir: "{app}"; DestName: "xpotato-runner.exe"; Flags: ignoreversion
+#endif
 Source: "{#HubLicensePath}"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
 Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
