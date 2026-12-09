@@ -1,5 +1,7 @@
 import { once } from 'node:events';
+import { createServer as createHttpServer } from 'node:http';
 import { createRunnerServer } from '../local-runner/transport.mjs';
+import { createOwnerSetupHandler } from './owner-setup.mjs';
 import { createRegisteredProviderDiagnosticListener, createRegisteredReviewListener, readRegisteredListenerSettings } from './registered-review-listener.mjs';
 import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, validateInstalledProviderData } from './server.mjs';
 
@@ -31,6 +33,8 @@ import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, val
 // the installation owner, queue path and identity, server TLS and enrollment port.
 export function createInstalledHubStartup(signal, {
   readVerifiedEnrollment,
+  // Stock SEA and MSIX leave this unset until a trusted HTTPS ingress adapter exists.
+  openVerifiedOwnerSetup,
   loadReviewOptions = loadLocalReviewOptions,
   loadProviderOptions = loadInstalledProviderOptions,
   validateProviderData = validateInstalledProviderData,
@@ -40,6 +44,7 @@ export function createInstalledHubStartup(signal, {
 } = {}) {
   const lifecycle = createRegisteredReviewLifecycle(signal);
   let failureMessage;
+  let ownerSetup;
   return {
     get failureMessage() { return failureMessage; },
     /**
@@ -117,6 +122,24 @@ export function createInstalledHubStartup(signal, {
         codexLogin,
         ...(enrollment || useHandoff ? { isEnrollmentListening: () => enrollmentServer?.listening === true } : {}),
       });
+      const completeStartup = async (listeners = {}) => {
+        const lifetime = lifecycle.waitForClose();
+        const result = { server, bridge, ...listeners, lifetime };
+        if (openVerifiedOwnerSetup === undefined) return result;
+        // Abort can reject the lifetime while the adapter is still opening.
+        void lifetime.catch(() => {});
+        ownerSetup ??= Promise.resolve().then(() => startOwnerSetup(
+          openVerifiedOwnerSetup,
+          { dataPath, executable, signal },
+          () => !signal.aborted && !lifecycle.stopping,
+        ));
+        const session = await ownerSetup;
+        if (signal.aborted || lifecycle.stopping) {
+          await this.stop();
+          return;
+        }
+        return session ? { ...result, ownerSetupServer: session.server } : result;
+      };
       if (diagnostic) {
         let started = false;
         try {
@@ -132,7 +155,7 @@ export function createInstalledHubStartup(signal, {
           await lifecycle.listen(server, port);
           if (signal.aborted) return;
           started = true;
-          return { server, bridge, diagnosticServer, lifetime: lifecycle.waitForClose() };
+          return completeStartup({ diagnosticServer });
         } finally {
           if (!started) await this.stop();
         }
@@ -147,25 +170,78 @@ export function createInstalledHubStartup(signal, {
           if (signal.aborted || lifecycle.stopping) return;
           await lifecycle.listen(server, port);
           if (signal.aborted || lifecycle.stopping) return;
-          const lifetime = lifecycle.waitForClose();
           started = true;
-          return { server, bridge, enrollmentServer, lifetime };
+          return completeStartup({ enrollmentServer });
         } finally {
           if (!started) await this.stop();
         }
       }
       await lifecycle.listen(server, port);
       lifecycle.startReconciliation();
-      return { server, bridge, lifetime: lifecycle.waitForClose() };
+      return completeStartup();
     },
     async stop() {
       try {
-        await lifecycle.stop();
+        const results = await Promise.allSettled([
+          lifecycle.stop(),
+          ownerSetup?.then(session => session?.close()),
+        ]);
+        for (const result of results) {
+          if (result.status === 'rejected') throw result.reason;
+        }
       } finally {
         lifecycle.closeQueue();
       }
     },
   };
+}
+
+/** @typedef {Parameters<typeof createOwnerSetupHandler>[1] & {browser: Parameters<typeof createOwnerSetupHandler>[0]}} VerifiedOwnerSetup */
+
+/**
+ * The trusted adapter owns installer consent and supplies request-specific ingress proof.
+ * Register cleanup immediately after each acquisition, before open can fail.
+ * @param {(launch: {dataPath: string, executable: string, signal: AbortSignal},
+ *   onCleanup: (cleanup: () => void | Promise<void>) => void) =>
+ *   VerifiedOwnerSetup | undefined | Promise<VerifiedOwnerSetup | undefined>} open
+ * @param {{dataPath: string, executable: string, signal: AbortSignal}} launch
+ * @param {() => boolean} canBind
+ */
+async function startOwnerSetup(open, launch, canBind) {
+  if (!canBind()) return;
+  const cleanups = [];
+  let server;
+  let closing;
+  const close = () => closing ??= (async () => {
+    if (server) await new Promise(resolve => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    let cleanupFailed = false;
+    for (const cleanup of cleanups.reverse()) {
+      try {
+        await cleanup();
+      } catch {
+        cleanupFailed = true;
+      }
+    }
+    if (cleanupFailed) throw new Error('Could not release the installed owner setup resources.');
+  })();
+
+  let started = false;
+  try {
+    const setup = await open(launch, cleanup => { cleanups.push(cleanup); });
+    if (!setup || !canBind()) return;
+    if (typeof setup.browser?.exchange !== 'function' || typeof setup.browser?.finish !== 'function') return;
+    server = createHttpServer(createOwnerSetupHandler(setup.browser, setup));
+    await once(server.listen({ host: '127.0.0.1', port: 0 }), 'listening');
+    started = true;
+    return { server, close };
+  } catch {
+    // Keep the UI and Runner available. Adapter errors can contain installation details.
+  } finally {
+    if (!started) await close().catch(() => {});
+  }
 }
 
 /**
