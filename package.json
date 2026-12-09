@@ -16,8 +16,12 @@
   "engines": {
     "node": ">=22"
   },
+  "dependencies": {
+    "@simplewebauthn/server": "14.2.0"
+  },
   "devDependencies": {
     "color-name": "1.1.4",
+    "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "postcss": "8.5.26",
     "postcss-value-parser": "4.2.0",
