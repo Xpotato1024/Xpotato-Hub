@@ -1,0 +1,101 @@
+name: Cloudflare staging
+
+on:
+  pull_request:
+    branches: [main, codex/hub-cloudflare-preflight]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+    paths:
+      - '.github/workflows/cloudflare-staging.yml'
+      - 'scripts/cloudflare/**'
+      - 'apps/review-worker/**'
+      - 'infra/cloudflare/staging/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-staging-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  worker:
+    name: Cloudflare Worker preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Wrangler をロックからインストール
+        run: npm ci --prefix scripts/cloudflare --ignore-scripts --no-audit --no-fund
+      - name: preflight の Node.js テスト
+        run: node --test scripts/cloudflare/staging-preflight.test.mjs
+      - name: Worker の Node.js テスト
+        run: node --test apps/review-worker/worker.test.mjs
+      - name: Worker のバンドル検証
+        run: |
+          scratch="$(mktemp -d "${RUNNER_TEMP}/cloudflare-staging.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          node scripts/cloudflare/staging-preflight.mjs \
+            apps/review-worker/wrangler.toml \
+            scripts/cloudflare/node_modules/wrangler/bin/wrangler.js \
+            "$scratch/candidate"
+          test -s "$scratch/candidate/bundle/worker.js"
+
+  opentofu:
+    name: Cloudflare OpenTofu mock plans
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/cloudflare/staging
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: '1.10.7'
+          tofu_wrapper: false
+      - name: OpenTofu の書式を確認
+        run: tofu fmt -check
+      - name: フィクスチャのモックと plan 指定を確認
+        run: |
+          if ! awk '
+            /^mock_provider "cloudflare"[[:space:]]*\{/ { mock = 1 }
+            /^provider[[:space:]]/ { invalid = 1 }
+            /^run[[:space:]]/ { active = 1; runs++; commands = 0; plans = 0 }
+            active && /^  command[[:space:]]*=/ { commands++ }
+            active && /^  command[[:space:]]*=[[:space:]]*plan[[:space:]]*$/ { plans++ }
+            active && /^}/ { if (commands != 1 || plans != 1) invalid = 1; active = 0 }
+            END { if (!mock || !runs || active || invalid) exit 1 }
+          ' staging.tftest.hcl; then
+            echo 'staging.tftest.hcl の各 run に command = plan と Cloudflare のモックが必要です。' >&2
+            exit 1
+          fi
+      - name: バックエンドを無効にして初期化
+        run: tofu init -backend=false -lockfile=readonly -input=false
+      - name: OpenTofu の構成を検証
+        run: tofu validate
+      - name: ステージングのモック plan を実行
+        run: |
+          set -o pipefail
+          shopt -s nullglob dotglob
+          test_files=(*.tftest.hcl *.tftest.json tests/*.tftest.hcl tests/*.tftest.json)
+          if [[ ${#test_files[@]} -ne 1 || ${test_files[0]-} != staging.tftest.hcl || ! -f staging.tftest.hcl ]]; then
+            echo 'OpenTofu のテストファイルは staging.tftest.hcl のみである必要があります。' >&2
+            exit 1
+          fi
+          tofu test -no-color | awk '
+            { print }
+            $0 == "Success! 3 passed, 0 failed." { summaries++ }
+            END { if (summaries != 1) exit 1 }
+          '

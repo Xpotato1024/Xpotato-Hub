@@ -6,6 +6,8 @@
 - **プロジェクト概要デモ**では、架空データで進捗、PR・CI 表示、模擬レビューを試せます。[デモの操作と検証](project-overview/README.md)
 - **GitHub App の接続検証**は、運用担当者が別途行った読み取り専用の確認です。CLI はレビュー中の [PR #22](https://github.com/Xpotato1024/Xpotato-Hub/pull/22) にあり、概要画面への接続は未実施です。[検証結果](docs/architecture/overview.md#github-app-の読み取り専用検証)
 
+[Cloudflare ステージングの構成テンプレートとローカル検証](infra/cloudflare/staging/README.md)
+
 ## デモを起動する
 
 Node.js 24 を使い、リポジトリのルートから実行します。個人原本や Tailscale の設定は不要です。
