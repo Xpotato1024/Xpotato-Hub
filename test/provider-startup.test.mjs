@@ -4,7 +4,7 @@ import { X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { Agent as HttpAgent, request as httpRequest } from 'node:http';
+import { Agent as HttpAgent, createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { Agent } from 'node:https';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { basename, delimiter, resolve, win32 } from 'node:path';
@@ -37,6 +37,61 @@ const selector = { schemaVersion: 1, runnerId: 'fixture-runner', endpointId: 'fi
 const providerStatus = 'provider-registration-status';
 const fixtureQueuePath = win32.join(localAppData, 'Xpotato', 'data', 'runner.sqlite');
 const fixtureQueueId = '10000000-0000-4000-8000-000000000001';
+
+test('Installed Hub honors explicit Web and registration settings without legacy loaders', async t => {
+  const launch = { dataPath: 'fixture.json', executable: 'fixture.exe', port: 0 };
+  const trustedRegistration = { port: 0, key: 'fixture-key', cert: 'fixture-cert' };
+  const cases = [
+    ['Web only', { registration: null, webOptions: { providerStartupDiagnostic: missing } }],
+    ['trusted registration', { registration: trustedRegistration, webOptions: {} }],
+  ];
+
+  for (const [name, settings] of cases) {
+    await t.test(name, async () => {
+      const webServer = createHttpServer();
+      const bridge = {
+        server: createHttpServer(),
+        port: 0,
+        readRegisteredProviderTarget: () => undefined,
+        startReconciliation: () => () => {},
+        closeQueue() {},
+        startCodexLogin: () => assert.fail('provider Codex login'),
+      };
+      const listenerCalls = [];
+      const webCalls = [];
+      const expectedBridge = settings.registration === null ? undefined : bridge;
+      const startup = createInstalledHubStartup(new AbortController().signal, {
+        loadReviewOptions: () => assert.fail('environment review settings'),
+        loadProviderOptions: () => assert.fail('installed provider settings'),
+        createListener(...args) {
+          listenerCalls.push(args);
+          return bridge;
+        },
+        createWebServer(...args) {
+          webCalls.push(args);
+          return webServer;
+        },
+      });
+
+      try {
+        const started = await startup.start(launch, settings);
+        assert.equal(started.server, webServer);
+        assert.equal(started.bridge, expectedBridge);
+        assert.deepEqual(listenerCalls, expectedBridge
+          ? [[launch.dataPath, settings.webOptions, trustedRegistration]] : []);
+        assert.deepEqual(webCalls, [[launch.dataPath, {
+          ...settings.webOptions,
+          readRegisteredProviderTarget: expectedBridge?.readRegisteredProviderTarget,
+          codexLogin: undefined,
+        }]]);
+        assert.equal(webServer.address()?.address, '127.0.0.1');
+        assert.equal(bridge.server.address()?.address, expectedBridge ? '127.0.0.1' : undefined);
+      } finally {
+        await startup.stop();
+      }
+    });
+  }
+});
 
 test('Hub SEA includes the installed Hub startup and its registered listener', () => {
   const require = createRequire(import.meta.url);
