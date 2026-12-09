@@ -46,6 +46,39 @@ test("the explicit GitHub review loads only the live evidence through the same o
     ["成功", "待機中・実行中", "失敗", "スキップ"].map(label => `<b>check</b> · ${label}`));
 });
 
+test("only fresh explicit PR-head failures with unique check names are repair candidates", async () => {
+  const doc = documentFixture();
+  const status = doc.getElementById("github-review-status");
+  const observedAt = Date.now() - 1_000;
+  const failure = {name: "check", status: "failure"};
+  const current = {...snapshot, ciTarget: "pr-head", observedAt, expiresAt: observedAt + 60_000,
+    checks: [failure]};
+  const render = async data => {
+    await openReviewPage(doc, "?source=github&pr=7", () => Response.json(data));
+    return status.textContent;
+  };
+
+  assert.match(await render(current), /CI 失敗 · 修正候補/);
+  assert.doesNotMatch(await render({...current,
+    checks: [{name: "check", status: "success"}]}), /修正候補/);
+  for (const status of ["success", "pending"]) {
+    assert.doesNotMatch(await render({...current,
+      checks: [failure, {name: "CHECK", status}]}), /修正候補/);
+  }
+
+  for (const data of [
+    {...current, expiresAt: observedAt},
+    {...current, observedAt: current.expiresAt},
+    {...current, ciTarget: undefined},
+    {...current, ciTarget: "test-merge"},
+    {...current, checks: ["skipped", "timed_out", "error"].map(status => ({name: "check", status}))},
+  ]) {
+    assert.doesNotMatch(await render(data), /修正候補/);
+  }
+  assert.deepEqual(doc.getElementById("github-review-checks").children.map(row => row.textContent),
+    ["check · スキップ", "check · タイムアウト", "check · エラー"]);
+});
+
 test("invalid and unavailable live reviews keep the demo hidden and empty evidence has its own state", async () => {
   const render = async (search, fetchImpl) => {
     const doc = documentFixture();

@@ -120,11 +120,10 @@ export function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expe
       return {status: result.status, number, title, repository: result.repositorySlug,
         installationId, repositoryId: result.repositoryId, ownerId, pullId,
         baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks,
-        ...(expectedVisibility !== undefined || includeIntakeEvidence ? {
-          pullState: result.pull.state, expiresAt: result.expiresAt} : {}),
+        ciTarget: result.pull.revision, expiresAt: result.expiresAt,
+        ...(expectedVisibility !== undefined || includeIntakeEvidence ? {pullState: result.pull.state} : {}),
         ...(expectedVisibility !== undefined ? {
-          ciTarget: result.pull.revision, testMerge: result.testMerge,
-          requiredChecks: result.requiredChecks} : {})};
+          testMerge: result.testMerge, requiredChecks: result.requiredChecks} : {})};
     } finally {
       reading = false;
     }
