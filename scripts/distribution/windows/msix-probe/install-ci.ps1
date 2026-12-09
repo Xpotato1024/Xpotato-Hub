@@ -191,7 +191,7 @@ try {
             $clientInfo.Arguments = "client $nonce"
             $clientInfo.UseShellExecute = $false
             $clientInfo.CreateNoWindow = $true
-
+            $clientInfo.RedirectStandardError = $true
 
             $clientInfo.Domain = $env:COMPUTERNAME
             $clientInfo.UserName = $fixture.Name
@@ -200,14 +200,20 @@ try {
             $clientInfo.LoadUserProfile = $true
 
             $client = [System.Diagnostics.Process]::Start($clientInfo)
-
-
+            $clientError = $client.StandardError.ReadToEndAsync()
 
             if (-not $client.WaitForExit($timeoutMs)) {
                 throw 'The probe client timed out.'
             }
             if ($client.ExitCode -ne 0) {
-                throw 'The probe client returned an unexpected exit code.'
+                if ($client.ExitCode -eq 20 -and $clientError.Wait($timeoutMs) -and
+                    $clientError.Result -cmatch '\APROBE_CLIENT (argument|open|write|write-short|close) ([0-9]{1,10})\r?\n\z') {
+                    $status = [uint32]0
+                    if ([uint32]::TryParse($Matches[2], [ref]$status)) {
+                        throw ('Probe client {0} failed (Win32={1}).' -f $Matches[1], $status)
+                    }
+                }
+                throw ('Probe client exited {0}; no valid failure record.' -f $client.ExitCode)
             }
             if (-not $server.WaitForExit($timeoutMs)) {
                 throw 'The probe server timed out.'

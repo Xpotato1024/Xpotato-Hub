@@ -179,30 +179,48 @@ int Serve(const PipeName& name, const wchar_t* serverText,
     return CloseHandle(pipe) ? result : kInvalid;
 }
 
+int ClientFailure(const char* stage, DWORD status) {
+    std::fprintf(stderr, "PROBE_CLIENT %s %lu\n", stage,
+                 static_cast<unsigned long>(status));
+    return kInvalid;
+}
+
 int SendProbe(const PipeName& name) {
     const HANDLE pipe = CreateFileW(
         name, kClientAccess, 0, nullptr, OPEN_EXISTING,
         SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) {
-        return kInvalid;
+        return ClientFailure("open", GetLastError());
     }
 
     DWORD bytes = 0;
-    const bool sent = WriteFile(pipe, &kProbe, sizeof kProbe, &bytes, nullptr) &&
-                      bytes == sizeof kProbe;
-    const bool closed = CloseHandle(pipe) != FALSE;
-    return sent && closed ? kMatch : kInvalid;
+    const BOOL written = WriteFile(pipe, &kProbe, sizeof kProbe, &bytes, nullptr);
+    const DWORD writeError = written ? ERROR_SUCCESS : GetLastError();
+    const BOOL closed = CloseHandle(pipe);
+    const DWORD closeError = closed ? ERROR_SUCCESS : GetLastError();
+
+    if (!written) {
+        return ClientFailure("write", writeError);
+    }
+    if (bytes != sizeof kProbe) {
+        return ClientFailure("write-short", ERROR_SUCCESS);
+    }
+    return closed ? kMatch : ClientFailure("close", closeError);
 }
 }  // namespace
 
 int wmain(int argc, wchar_t* argv[]) {
-    const bool server = argc == 6 && std::wcscmp(argv[1], L"server") == 0;
-    const bool client = argc == 3 && std::wcscmp(argv[1], L"client") == 0;
     PipeName name{};
-    if ((!server && !client) || (server && !IsHostedWindows()) ||
-        !MakePipeName(argv[2], name)) {
-        return kInvalid;
+    if (argc >= 2 && std::wcscmp(argv[1], L"client") == 0) {
+        if (argc != 3 || !MakePipeName(argv[2], name)) {
+            return ClientFailure("argument", ERROR_INVALID_PARAMETER);
+        }
+        return SendProbe(name);
     }
 
-    return server ? Serve(name, argv[3], argv[4], argv[5]) : SendProbe(name);
+    if (argc != 6 || std::wcscmp(argv[1], L"server") != 0 ||
+        !IsHostedWindows() || !MakePipeName(argv[2], name)) {
+        return kInvalid;
+    }
+    return Serve(name, argv[3], argv[4], argv[5]);
 }
