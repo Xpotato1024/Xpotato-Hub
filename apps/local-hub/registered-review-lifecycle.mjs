@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { createRunnerServer } from '../local-runner/transport.mjs';
 import { createRegisteredProviderDiagnosticListener, createRegisteredReviewListener, readRegisteredListenerSettings } from './registered-review-listener.mjs';
 import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, validateInstalledProviderData } from './server.mjs';
 
@@ -13,6 +14,12 @@ import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, val
  * @property {number} port
  * @property {() => {createListener(options: {enrollmentOnly: true}): import('node:https').Server, close(): void}} open
  *
+ * @typedef {object} VerifiedEnrollmentHandoff
+ * @property {number} port
+ * @property {string} queuePath
+ * @property {string} queueId
+ * @property {{key: string | Buffer, cert: string | Buffer}} tls
+ *
  * @typedef {object} HubStartupSettings
  * @property {import('./registered-review-listener.mjs').RegisteredListenerSettings | null} registration
  * @property {HubDiagnosticSettings} [diagnostic]
@@ -20,7 +27,10 @@ import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, val
  * @property {NonNullable<Parameters<typeof createServer>[1]> & Partial<Pick<Awaited<ReturnType<typeof loadLocalReviewOptions>>, 'openRegisteredQueue' | 'providerRegistration'>> & {readBoundProviderObservations?: Parameters<typeof createRegisteredReviewListener>[1]['readBoundProviderObservations']}} webOptions
  */
 
+// The installed launcher supplies an in-process reader only after it can verify
+// the installation owner, queue path and identity, server TLS and enrollment port.
 export function createInstalledHubStartup(signal, {
+  readVerifiedEnrollment,
   loadReviewOptions = loadLocalReviewOptions,
   loadProviderOptions = loadInstalledProviderOptions,
   validateProviderData = validateInstalledProviderData,
@@ -47,6 +57,7 @@ export function createInstalledHubStartup(signal, {
         : settings.registration !== null);
       const diagnostic = settings?.diagnostic;
       const enrollment = settings?.enrollment;
+      const useHandoff = settings === undefined && !registered && readVerifiedEnrollment !== undefined;
       if (enrollment !== undefined) {
         failureMessage = 'Could not configure the installed Runner enrollment listener.';
         if (registered || diagnostic !== undefined ||
@@ -99,10 +110,12 @@ export function createInstalledHubStartup(signal, {
         runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
         deviceProfilesPath,
       } : reviewOptions;
+      let enrollmentServer;
       const server = createWebServer(dataPath, {
         ...webOptions,
         readRegisteredProviderTarget: bridge?.readRegisteredProviderTarget,
         codexLogin,
+        ...(enrollment || useHandoff ? { isEnrollmentListening: () => enrollmentServer?.listening === true } : {}),
       });
       if (diagnostic) {
         let started = false;
@@ -124,10 +137,13 @@ export function createInstalledHubStartup(signal, {
           if (!started) await this.stop();
         }
       }
-      if (enrollment) {
+      if (enrollment || useHandoff) {
         let started = false;
         try {
-          const enrollmentServer = await lifecycle.startEnrollment(enrollment);
+          const enrollmentSettings = enrollment ?? await resolveEnrollmentHandoff(readVerifiedEnrollment,
+            { dataPath, executable }, port, reviewOptions);
+          if (signal.aborted || lifecycle.stopping) return;
+          if (enrollmentSettings) enrollmentServer = await lifecycle.startEnrollment(enrollmentSettings);
           if (signal.aborted || lifecycle.stopping) return;
           await lifecycle.listen(server, port);
           if (signal.aborted || lifecycle.stopping) return;
@@ -150,6 +166,43 @@ export function createInstalledHubStartup(signal, {
       }
     },
   };
+}
+
+/**
+ * @param {(launch: {dataPath: string, executable: string}) =>
+ *   VerifiedEnrollmentHandoff | undefined | Promise<VerifiedEnrollmentHandoff | undefined>} readVerifiedEnrollment
+ */
+async function resolveEnrollmentHandoff(readVerifiedEnrollment, launch, webPort, reviewOptions) {
+  if (reviewOptions.openRegisteredQueue !== undefined || reviewOptions.providerRegistration !== undefined) return;
+  try {
+    const handoff = await readVerifiedEnrollment(launch);
+    if (!handoff) return;
+    const { port, queuePath, queueId, tls: { key, cert } = {} } = handoff;
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === webPort ||
+        typeof queuePath !== 'string' || typeof queueId !== 'string' || !queueId ||
+        !(typeof key === 'string' || Buffer.isBuffer(key)) || !key.length ||
+        !(typeof cert === 'string' || Buffer.isBuffer(cert)) || !cert.length) return;
+    const { openExistingCorrectionQueue } = await import('../local-runner/storage.mjs');
+    return {
+      port,
+      open() {
+        const queue = openExistingCorrectionQueue(queuePath, { initialize: false });
+        try {
+          if (queue.correctionQueueId() !== queueId) throw new Error('Runner enrollment queue identity mismatch.');
+          return {
+            createListener: options => createRunnerServer(queue, { key, cert }, options),
+            close: () => queue.close(),
+          };
+        } catch (error) {
+          queue.close();
+          throw error;
+        }
+      },
+    };
+  } catch {
+    // Keep the Web UI available and omit adapter errors, which can contain installation details.
+    return;
+  }
 }
 
 export function createRegisteredReviewLifecycle(signal) {

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { Agent as HttpAgent, createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { Agent } from 'node:https';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
 import { basename, delimiter, resolve, win32 } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 import test from 'node:test';
@@ -17,7 +18,6 @@ import { readProviderLaunchRecord, writeProviderLaunchRecord } from '../apps/loc
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
 import { createInstalledHubStartup } from '../apps/local-hub/registered-review-lifecycle.mjs';
-import { createRunnerServer } from '../apps/local-runner/transport.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 import { runnerRequest } from '../apps/local-runner/transport.mjs';
 import { normalizeWindowsFileAccessMask } from '../apps/local-runner/windows-file-access-mask.mjs';
@@ -39,38 +39,63 @@ const providerStatus = 'provider-registration-status';
 const fixtureQueuePath = win32.join(localAppData, 'Xpotato', 'data', 'runner.sqlite');
 const fixtureQueueId = '10000000-0000-4000-8000-000000000001';
 
-test('Installed Hub enrolls and revokes a Runner over loopback mTLS', { timeout: 15000 }, async t => {
+test('Normal installed startup consumes the verified queue and TLS handoff', { timeout: 15000 }, async t => {
   const openssl = findOpenSsl();
   if (!openssl) return t.skip('OpenSSL is required for synthetic TLS');
-  const tlsEnv = { ...fixtureEnvironment(process.env.TEMP), RANDFILE: '' };
+  const fixturePath = fs.mkdtempSync(resolve(tmpdir(), 'hub-enrollment-'));
+  let queue;
+  t.after(() => {
+    try {
+      queue?.close();
+    } finally {
+      fs.rmSync(fixturePath, { recursive: true, force: true });
+    }
+  });
+  const tlsEnv = { ...fixtureEnvironment(fixturePath), RANDFILE: '' };
   const tls = certificate(openssl, tlsEnv);
   const runner = certificate(openssl, tlsEnv);
   const { fingerprint256 } = new X509Certificate(runner.cert);
-  const agent = new Agent({ maxCachedSessions: 0 });
-  const webServer = createHttpServer();
+  const queuePath = resolve(fs.realpathSync.native(fixturePath), 'runner.sqlite');
+  queue = openHub(queuePath);
+  const queueId = queue.correctionQueueId();
+  const reserved = createHttpServer();
+  await once(reserved.listen(0, '127.0.0.1'), 'listening');
+  const port = reserved.address().port;
+  await new Promise(resolve => reserved.close(resolve));
+  const launch = { dataPath: 'fixture.json', executable: 'fixture-hub', port: 0, deviceProfilesPath: 'profiles.json' };
+  const readProviderObservations = () => assert.fail('HEAD must not call the observation reader');
+  const webOptions = { readProviderObservations, providerStartupDiagnostic: missing };
+  const handoff = { port, queuePath, queueId, tls };
+  const enrollmentHeader = 'X-Hub-Runner-Enrollment';
   const startup = createInstalledHubStartup(new AbortController().signal, {
-    createWebServer: () => webServer,
+    loadReviewOptions(options) {
+      assert.deepEqual(options, { requireRegistered: false,
+        installedLaunch: { executable: launch.executable, dataPath: launch.dataPath } });
+      return webOptions;
+    },
+    readVerifiedEnrollment(installation) {
+      assert.deepEqual(installation, { dataPath: launch.dataPath, executable: launch.executable });
+      return handoff;
+    },
+    createWebServer(dataPath, options) {
+      assert.equal(dataPath, launch.dataPath);
+      assert.equal(options.deviceProfilesPath, launch.deviceProfilesPath);
+      assert.equal(options.runnerSnapshotPath, process.env.HUB_RUNNER_PILOT_SNAPSHOT);
+      assert.equal(options.runnerScheduleDbPath, process.env.HUB_RUNNER_SCHEDULE_DB);
+      assert.equal(options.readProviderObservations, readProviderObservations);
+      return createServer(dataPath, options);
+    },
   });
-  let queue;
+  const agent = new Agent({ maxCachedSessions: 0 });
   let started;
-  const closed = [];
   try {
-    started = await startup.start({ dataPath: ':memory:', port: 0 }, {
-      registration: null,
-      webOptions: {},
-      enrollment: { port: 0, open() {
-        queue = openHub(':memory:');
-        return {
-          createListener: options => createRunnerServer(queue, tls, options)
-            .once('close', () => closed.push('enrollment')),
-          close() { queue.close(); closed.push('queue'); },
-        };
-      } },
-    });
-    const address = started.enrollmentServer.address();
-    assert.equal(address.address, '127.0.0.1');
-    assert.equal(webServer.address().address, '127.0.0.1');
-    const endpoint = { ...runner, ca: tls.cert, url: `https://${address.address}:${address.port}` };
+    started = await startup.start(launch);
+    assert.deepEqual(started.enrollmentServer.address(), { address: '127.0.0.1', family: 'IPv4', port });
+    assert.equal(started.server.address().address, '127.0.0.1');
+    const { headers } = await request(started.server);
+    assert.equal(headers[enrollmentHeader], 'listening');
+    assert.equal(headers[header], missing);
+    const endpoint = { ...runner, ca: tls.cert, url: `https://127.0.0.1:${port}` };
     const send = (action, body) => runnerRequest(endpoint, action, body, agent);
     const { token } = queue.invite(selector.runnerId);
     assert.equal((await send('join', { token })).state, 'pending');
@@ -84,8 +109,39 @@ test('Installed Hub enrolls and revokes a Runner over loopback mTLS', { timeout:
     await startup.stop();
     await started?.lifetime;
   }
-  assert.equal(webServer.address(), null);
-  assert.deepEqual(closed, ['enrollment', 'queue']);
+  assert.equal(started.enrollmentServer.address(), null);
+  assert.equal(started.server.address(), null);
+  assert.equal((await request(started.server)).headers[enrollmentHeader], 'unavailable');
+
+  const otherQueuePath = resolve(fs.realpathSync.native(fixturePath), 'other.sqlite');
+  openHub(otherQueuePath).close();
+  for (const [name, readVerifiedEnrollment, webPort, status] of [
+    ['no adapter', undefined, 0, undefined],
+    ['verification failed', () => { throw new Error('fixture credential'); }, 0, 'unavailable'],
+    ['wrong queue', () => ({ ...handoff, queuePath: otherQueuePath }), 0, 'unavailable'],
+    ['invalid port', () => ({ ...handoff, port: 1023 }), 0, 'unavailable'],
+    ['missing TLS', () => ({ ...handoff, tls: { key: [], cert: [] } }), 0, 'unavailable'],
+    ['Web port collision', () => handoff, port, 'unavailable'],
+  ]) {
+    await t.test(name, async () => {
+      const fallback = createInstalledHubStartup(new AbortController().signal, {
+        loadReviewOptions: () => webOptions,
+        readVerifiedEnrollment,
+      });
+      let running;
+      try {
+        running = await fallback.start({ ...launch, port: webPort });
+        assert.equal(running.enrollmentServer, undefined);
+        assert.ok(running.server.listening);
+        const { headers } = await request(running.server);
+        assert.equal(headers[enrollmentHeader], status);
+        assert.equal(headers[header], missing);
+      } finally {
+        await fallback.stop();
+        await running?.lifetime;
+      }
+    });
+  }
 });
 
 test('Installed Hub manages the verified enrollment listener and falls back to Web', async t => {

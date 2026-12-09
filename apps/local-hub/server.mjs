@@ -86,7 +86,7 @@ function localSourceCatalog(tasks) {
 
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  providerStartupDiagnostic,
+  providerStartupDiagnostic, isEnrollmentListening,
   readOnly = false, readOnlyData, reviewIntake, providerStateTargets = [], readProviderObservations, readRegisteredProviderTarget,
   codexLogin, verifyCodexOwner, providerOnly = false,
 } = {}) {
@@ -228,6 +228,9 @@ export function createServer(dataPath = defaultDataPath, {
         if (url.pathname === '/management') {
           res.setHeader('X-Hub-Local-Management', 'available');
           if (providerStartupDiagnostic) res.setHeader('X-Hub-Provider-Startup', providerStartupDiagnostic);
+          if (isEnrollmentListening) {
+            res.setHeader('X-Hub-Runner-Enrollment', isEnrollmentListening() ? 'listening' : 'unavailable');
+          }
         }
         if (req.method === 'HEAD') return reply(200, '', `${type}; charset=utf-8`);
         const asset = await readFile(resolve(publicPath, filename), 'utf8');
