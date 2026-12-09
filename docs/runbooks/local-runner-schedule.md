@@ -17,6 +17,21 @@ $env:HUB_RUNNER_SCHEDULE_DB = 'C:\path\outside-repo\runner.sqlite'
 
 設定と SQLite ファイルは信頼済み OS ユーザーの管理下に置きます。端末一覧用の `HUB_RUNNER_PILOT_SNAPSHOT` には従来どおり別の読み取り専用コピーを指定します。画面は Runner 台帳の新規作成やスキーマ更新を行いません。管理ポートはローカルの OS セッションから使い、プロキシで公開しないでください。Tailnet 閲覧入口では定期実行画面と API を公開しません。解除は起動用シェルで `Remove-Item Env:HUB_RUNNER_SCHEDULE_DB` を実行し、次回の Hub 起動に反映します。
 
+### メモリ採取を定期実行する
+
+1. 承認済み Runner の端末で、`url`、`caFile`、`certFile`、`keyFile`、`stateDir` の 5 項目だけを含むローカル JSON 設定ファイルを用意します。そのファイルを Runner CLI の第 1 引数に渡し、先に `watch-host-memory` を起動したままにします。
+
+   ```powershell
+   & $Node $Runner $Config watch-host-memory
+   ```
+
+2. localhost 版 Hub の `/management/schedules` で「メモリ採取」と、メモリ採取への参加を表明して画面に表示された Runner を選び、初回 UTC 時刻と間隔を指定して登録します。
+3. Hub の同じ画面で「再読込」を押し、採取結果を確認します。
+
+Runner CLI の `run-host-memory` も同じ設定ファイルを第 1 引数に取り、採取機能を登録して 1 回だけポーリングします。無人の定期実行では `watch-host-memory` を稼働させてください。更新が途絶えると採取機能の登録は最長 5 分で失効し、利用できない間の新規予定回は見送られます。開始済みの回の受領記録は、同じ証明書が引き続き有効であれば再送できます。
+
+メモリ採取にプロバイダーのアカウントは不要です。生成した試験用証明書を使ってローカル TLS で動作を確認しました。署名付き配布の承認は未取得です。
+
 ## 管理 CLI で試す
 
 LLM-01 の試験用 Hub から、承認済みの WS-01 Runner 一台へ定期的に割り当てます。固定プロファイル `pilot-codex-sum-v1` の入力は架空の整数 `17, 25` で、期待結果は 42 です。Runner は従来どおり、端末に導入済みで認証済みの Codex CLI の GPT-6.2 Sol を起動します。

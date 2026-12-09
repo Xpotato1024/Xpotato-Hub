@@ -255,6 +255,30 @@ test('host-memory scheduling requires a current opt-in and preserves typed resul
   ]);
 });
 
+test('revoking a host-memory Runner after claim blocks start and receipt', (t) => {
+  const now = Date.parse('2026-12-07T07:00:00Z');
+  const hub = openHub(':memory:', () => now);
+  t.after(() => hub.close());
+  const runner = 'fixture-memory-revoked';
+  const scheduleId = 'fixture-memory-fixed';
+  const identity = { fingerprint: Array(32).fill('CD').join(':'), validFrom: now - 1000, validTo: now + 3600_000 };
+  const { kind, planRevision, wireProfile } = hostMemoryTask;
+  hub.join(identity, hub.invite(runner).token);
+  hub.approve(runner, identity.fingerprint);
+  hub.setHostMemoryCapability(identity);
+  hub.createSchedule(scheduleId, runner, new Date(now).toISOString(), '60', { kind, planRevision });
+  const [occurrence] = hub.tickSchedules();
+  const { workId, attemptId, profile } = hub.claim(identity, undefined, undefined, undefined, wireProfile);
+  assert.equal(workId, occurrence.workId);
+  assert.equal(profile, wireProfile);
+  assert.deepEqual(hub.scheduleOverview().hostMemoryRunners, [runner]);
+  hub.revoke(runner);
+  assert.throws(() => hub.start(identity, workId, attemptId), { status: 403 });
+  const sample = { status: 'completed', totalBytes: 4096, freeBytes: 1024, collectedAtMs: now };
+  assert.throws(() => hub.result(identity, workId, attemptId, sample), { status: 403 });
+  assert.deepEqual(hub.scheduleOverview().hostMemoryRunners ?? [], []);
+});
+
 test('schedule management is opt-in and refuses missing files, unrelated databases, and configured snapshots', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'hub-schedule-configuration-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
