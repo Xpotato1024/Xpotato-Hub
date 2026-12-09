@@ -1,0 +1,8 @@
+[
+    uuid(7ad15ec6-63c9-4774-ba54-48074da18d84),
+    version(1.0)
+]
+interface HubIdentity
+{
+    void Prove([in] handle_t binding);
+}

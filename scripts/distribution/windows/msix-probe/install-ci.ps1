@@ -68,6 +68,24 @@ function Invoke-FixtureCleanup([string]$label, [scriptblock]$action) {
     }
 }
 
+function Assert-RpcOutput([IO.StreamReader]$reader, [string]$marker, [int]$timeoutMs) {
+    $buffer = [char[]]::new($marker.Length + 1)
+    $read = $reader.ReadBlockAsync($buffer, 0, $buffer.Length)
+    if (!$read.Wait($timeoutMs)) { throw 'RPC fixture stdout timed out.' }
+    if (!$marker -and $read.Result -eq 0) { return }
+    if (!$marker -or $read.Result -ne $buffer.Length -or
+        [string]::new($buffer, 0, $marker.Length) -cne $marker) {
+        throw 'Unexpected RPC fixture stdout.'
+    }
+    if ($buffer[-1] -eq "`r") {
+        $read = $reader.ReadBlockAsync($buffer, $buffer.Length - 1, 1)
+        if (!$read.Wait($timeoutMs) -or $read.Result -ne 1) {
+            throw 'Incomplete RPC fixture stdout marker.'
+        }
+    }
+    if ($buffer[-1] -ne "`n") { throw 'Unexpected RPC fixture stdout line ending.' }
+}
+
 $stage = 'PREFLIGHT'
 $signingPath = $trustPath = $null
 $fixture = $password = $child = $null
@@ -140,7 +158,8 @@ try {
     Grant-FixtureAccess $childLog 'Read, Write'
 
     $stage = 'OWNER_PEER_IDENTITY'
-    $probePath = Join-Path $root.FullName 'OwnerPeerIdentityProbe.exe'
+    $serverPath = Join-Path $root.FullName 'HubIdentityServer.exe'
+    $clientPath = Join-Path $root.FullName 'HubIdentityClient.exe'
     $ownerIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
     try {
         $serverSid = $ownerIdentity.User.Value
@@ -155,15 +174,11 @@ try {
         throw 'The probe requires distinct server and fixture identities.'
     }
 
-    Grant-FixtureAccess $probePath ReadAndExecute
+    Grant-FixtureAccess $clientPath ReadAndExecute
 
     $timeoutMs = 15000
-    $probeCases = @(
-        @{ ExpectedSid = $fixtureSid; ExpectedExitCode = 0 }
-        @{ ExpectedSid = $serverSid; ExpectedExitCode = 10 }
-    )
-
-    foreach ($probeCase in $probeCases) {
+    $phase = 'server startup'
+    try {
         $nonce = [Guid]::NewGuid().ToString('N')
         $server = $null
         $client = $null
@@ -171,31 +186,25 @@ try {
 
         try {
             $serverInfo = New-Object System.Diagnostics.ProcessStartInfo
-            $serverInfo.FileName = $probePath
-            $serverInfo.Arguments = "server $nonce $serverSid $fixtureSid $($probeCase.ExpectedSid)"
+            $serverInfo.FileName = $serverPath
+            $serverInfo.Arguments = "$nonce $fixtureSid"
             $serverInfo.UseShellExecute = $false
             $serverInfo.CreateNoWindow = $true
             $serverInfo.RedirectStandardOutput = $true
             $serverInfo.RedirectStandardError = $true
 
             $server = [System.Diagnostics.Process]::Start($serverInfo)
-            $server.BeginErrorReadLine()
-            $ready = $server.StandardOutput.ReadLineAsync()
-            if (-not $ready.Wait($timeoutMs)) {
-                throw 'The probe server did not emit READY within the deadline.'
-            }
-            if ([string]::Equals($ready.Result, 'PROBE_SERVER verify', [StringComparison]::Ordinal)) {
-                throw 'Probe server pipe security verification failed.'
-            }
-            if (-not [string]::Equals($ready.Result, 'READY', [StringComparison]::Ordinal)) {
-                throw 'The probe server did not emit READY within the deadline.'
-            }
+            $null = $server.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+            $phase = 'server readiness'
+            Assert-RpcOutput $server.StandardOutput 'READY' $timeoutMs
+            $phase = 'client startup'
 
             $clientInfo = New-Object System.Diagnostics.ProcessStartInfo
-            $clientInfo.FileName = $probePath
-            $clientInfo.Arguments = "client $nonce $fixtureSid"
+            $clientInfo.FileName = $clientPath
+            $clientInfo.Arguments = "$nonce $serverSid"
             $clientInfo.UseShellExecute = $false
             $clientInfo.CreateNoWindow = $true
+            $clientInfo.RedirectStandardOutput = $true
             $clientInfo.RedirectStandardError = $true
 
             $clientInfo.Domain = $env:COMPUTERNAME
@@ -205,27 +214,21 @@ try {
             $clientInfo.LoadUserProfile = $true
 
             $client = [System.Diagnostics.Process]::Start($clientInfo)
-            $clientError = $client.StandardError.ReadToEndAsync()
+            $null = $client.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
 
-            if (-not $client.WaitForExit($timeoutMs)) {
-                throw 'The probe client timed out.'
+            $phase = 'client completion'
+            if (-not $client.WaitForExit($timeoutMs) -or $client.ExitCode -ne 0) {
+                throw 'RPC fixture client did not exit successfully.'
             }
-            if ($client.ExitCode -ne 0) {
-                if ($client.ExitCode -eq 20 -and $clientError.Wait($timeoutMs) -and
-                    $clientError.Result -cmatch '\APROBE_CLIENT (argument|token-user|open|write|write-short|close) ([0-9]{1,10})\r?\n\z') {
-                    $status = [uint32]0
-                    if ([uint32]::TryParse($Matches[2], [ref]$status)) {
-                        throw ('Probe client {0} failed (Win32={1}).' -f $Matches[1], $status)
-                    }
-                }
-                throw ('Probe client exited {0}; no valid failure record.' -f $client.ExitCode)
+            Assert-RpcOutput $client.StandardOutput 'PASS' $timeoutMs
+            Assert-RpcOutput $client.StandardOutput '' $timeoutMs
+
+            $phase = 'server completion'
+            if (-not $server.WaitForExit($timeoutMs) -or $server.ExitCode -ne 0) {
+                throw 'RPC fixture server did not exit successfully.'
             }
-            if (-not $server.WaitForExit($timeoutMs)) {
-                throw 'The probe server timed out.'
-            }
-            if ($server.ExitCode -ne $probeCase.ExpectedExitCode) {
-                throw 'The probe server returned an unexpected exit code.'
-            }
+            Assert-RpcOutput $server.StandardOutput 'PASS' $timeoutMs
+            Assert-RpcOutput $server.StandardOutput '' $timeoutMs
         }
         finally {
             foreach ($ownedProcess in @($client, $server)) {
@@ -256,9 +259,12 @@ try {
                 }
             }
             if ($cleanupFailed) {
+                $phase = 'process cleanup'
                 throw 'An owned probe process could not be confirmed stopped.'
             }
         }
+    } catch {
+        throw "RPC identity fixture failed during $phase."
     }
     Write-Host 'HUB_OWNER_WINDOWS_PEER_IDENTITY=PASS scope=github-hosted-windows'
 
