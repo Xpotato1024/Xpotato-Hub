@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "xpotato-hub-readonly": {
+      "command": "C:/Program Files/nodejs/node.exe",
+      "args": [
+        "C:/path/to/repo/apps/local-hub/mcp/stdio-readonly.mjs",
+        "--data",
+        "C:/path/to/local/hub-snapshot.json",
+        "--task-id",
+        "example-task-01"
+      ]
+    }
+  }
+}

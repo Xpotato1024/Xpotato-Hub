@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read
@@ -14,15 +14,31 @@ concurrency:
 
 jobs:
   test:
+    # 既存のチェック名を維持し、失敗した検証をステップ名で示す。
     name: npm test
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '24'
+          node-version: '24.14.0'
           package-manager-cache: false
-      - run: npm test
+      - name: ルートの開発依存をロックからインストール
+        run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - name: Project Overview の開発依存をロックからインストール
+        run: npm --prefix project-overview ci --include=dev --ignore-scripts --no-audit --no-fund
+      - name: ESLint（ローカル Hub の本番コードと色の検査器）
+        run: npm run lint
+      - name: TypeScript（作業取得の共有契約）
+        run: npm run typecheck
+      - name: CSS の共有カラートークン
+        run: npm run check:css-tokens
+      - name: Tailwind CSS の生成一致
+        run: npm --prefix project-overview run check:css
+      - name: テキストの文字コード・改行
+        run: node scripts/check-text.mjs
+      - name: Node.js テスト全件
+        run: npm test

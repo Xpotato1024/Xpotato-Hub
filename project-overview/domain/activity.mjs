@@ -1,5 +1,5 @@
 const HEARTBEAT_TTL_MS = 60_000;
-const REGISTERED_PROVIDERS = new Set(["codex", "claude", "gemini"]);
+const REGISTERED_PROVIDERS = new Set(["codex", "claude", "gemini", "local"]);
 const REGISTERED_RUN_STATUSES = new Set(["active", "waiting-approval", "completed"]);
 const PLACEMENTS = new Map([
   ["llm-01", "LLM-01"],

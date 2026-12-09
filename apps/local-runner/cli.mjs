@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+import { X509Certificate } from 'node:crypto';
+import { closeSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { launchCodex, runOnce } from './runner.mjs';
+import { httpsEndpoint, runnerRequest } from './transport.mjs';
+import { openOutbox } from './sqlite.mjs';
+import { fields } from './protocol.mjs';
+import { watchRunner } from './watch.mjs';
+import { createGitPreflight } from './git-preflight.mjs';
+import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs';
+import { workspaceAllocation } from './workspace-allocation.mjs';
+import { inspect, localPath } from './workspace-paths.mjs';
+
+const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
+  node cli.mjs <absolute Runner config JSON> workspace-config
+  node cli.mjs <absolute Runner config JSON> workspace-inventory <attempt UUID>
+  join reads the invitation token from stdin. run handles one assignment.
+  watch polls in the foreground until Ctrl+C or an uncertain start.`;
+
+function absolute(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('Config paths must be absolute');
+  return path;
+}
+
+function readConfig(path, localOnly = false) {
+  const configPath = localOnly ? localPath(path) : absolute(path);
+  if (localOnly) inspect(configPath, 'isFile');
+  const data = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/u, ''));
+  const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'codexHome', 'workspaceRoot', 'stateDir'];
+  const optional = ['gitPreflight', 'workspaceBudgetBytes'].filter((name) => Object.hasOwn(data ?? {}, name));
+  fields(data, ['url', ...paths, ...optional]);
+  for (const name of paths) absolute(data[name]);
+  return data;
+}
+
+function loadCredentials(data) {
+  const url = httpsEndpoint(data.url).origin;
+  const ca = readFileSync(data.caFile);
+  const cert = readFileSync(data.certFile);
+  const key = readFileSync(data.keyFile);
+  const fingerprint = new X509Certificate(cert).fingerprint256;
+  return { ...data, url, ca, cert, key, fingerprint };
+}
+
+function prepareOutbox(config) {
+  if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
+    throw new Error('Use a fixed Codex .exe path');
+  }
+  const path = join(config.stateDir, runnerOutboxName(config));
+  try {
+    closeSync(openSync(path, 'wx', 0o600));
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
+  return openOutbox(path);
+}
+
+async function invitationFromStdin() {
+  if (process.stdin.isTTY) throw new Error('Pipe the invitation securely through stdin');
+  let input = '';
+  for await (const chunk of process.stdin.setEncoding('utf8')) {
+    input += chunk;
+    if (input.length > 64) throw new Error('Invalid invitation input');
+  }
+  const token = input.trim();
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(token)) throw new Error('Invalid invitation input');
+  return token;
+}
+
+async function main([configPath, command, ...extra]) {
+  if (configPath === '--help' || configPath === undefined) {
+    console.log(usage);
+    return;
+  }
+  if (command === 'workspace-inventory' && extra.length === 1) {
+    console.log(JSON.stringify(inventoryFromConfig(configPath, extra[0])));
+    return;
+  }
+  if (command === 'workspace-config' && !extra.length) {
+    let settings;
+    try {
+      settings = readConfig(configPath, true);
+    } catch {
+      throw new Error('Workspace configuration unavailable: check the local Runner config JSON');
+    }
+    const diagnostic = workspaceAllocation(settings, configPath).diagnose();
+    console.log(JSON.stringify(diagnostic));
+    if (!diagnostic.budgetSatisfied) process.exitCode = 1;
+    return;
+  }
+  if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch'].includes(command)) throw new Error(usage);
+  const running = command === 'run' || command === 'watch';
+  const settings = readConfig(configPath, running);
+  const allocation = running ? workspaceAllocation(settings, configPath) : undefined;
+  const config = loadCredentials({ ...settings, ...allocation?.paths });
+  const request = (action, body) => runnerRequest(config, action, body);
+  if (command === 'fingerprint') {
+    console.log(config.fingerprint);
+    return;
+  }
+  if (running) {
+    const launchGit = config.gitPreflight === undefined ? undefined : createGitPreflight(config.gitPreflight);
+    const outbox = prepareOutbox(config);
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    if (command === 'watch') process.on('SIGINT', stop);
+    try {
+      const { signal } = controller;
+      const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
+        launchGit, signal, beforeCodexStart: allocation.checkAttempt,
+      });
+      const report = (outcome) => console.log(JSON.stringify(outcome));
+      const outcome = command === 'watch' ? await watchRunner(step, { signal, report }) : await step();
+      report(outcome);
+      if (command === 'watch' && outcome.state === 'start-uncertain') process.exitCode = 2;
+      if (command === 'run' && outcome.state === 'waiting-for-workspace-capacity') process.exitCode = 1;
+    } finally {
+      outbox.close();
+      if (command === 'watch') process.off('SIGINT', stop);
+    }
+    return;
+  }
+  console.log(JSON.stringify(command === 'join' ? await request('join', { token: await invitationFromStdin() }) : await request('status')));
+}
+
+main(process.argv.slice(2)).catch((error) => {
+  console.error(error.startUncertain ? 'Start acknowledgement unavailable' : error.message);
+  process.exitCode = 1;
+});

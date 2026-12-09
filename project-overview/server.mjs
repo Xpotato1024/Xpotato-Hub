@@ -5,8 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoFrame, edges, projects, repositories, tasks } from "./demo.mjs";
 import { overviewSnapshot } from "./application/progress.mjs";
-import { probeGitHubCI } from "./adapters/github-readonly.mjs";
-import { parseGitHubPullNumber } from "./domain/github-review.mjs";
+import { probeGitHubCI, probeGitHubReviewFiles } from "./adapters/github-readonly.mjs";
+import { parseGitHubPullNumber, parseGitHubReviewFilesQuery } from "./domain/github-review.mjs";
+import { browserAssets } from "./browser-assets.mjs";
 import { githubCanaryOptions } from "./github-canary.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -15,42 +16,24 @@ const TICK_MS = 5_000;
 const catalog = {projects, repositories, tasks, edges};
 
 const ASSETS = new Map([
-  ["/index.html", ["index.html", "text/html; charset=utf-8"]],
-  ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
-  ["/app.mjs", ["app.mjs", "text/javascript; charset=utf-8"]],
-  ["/views.mjs", ["views.mjs", "text/javascript; charset=utf-8"]],
-  ["/demo.mjs", ["demo.mjs", "text/javascript; charset=utf-8"]],
-  ["/model.mjs", ["model.mjs", "text/javascript; charset=utf-8"]],
+  ...browserAssets,
+  ["/adapters/ui-fixture.mjs", ["adapters/ui-fixture.mjs", "text/javascript; charset=utf-8"]],
   ["/layout-check.html", ["layout-check.html", "text/html; charset=utf-8"]],
   ["/layout-check.mjs", ["layout-check.mjs", "text/javascript; charset=utf-8"]],
   ["/integration-check.html", ["integration-check.html", "text/html; charset=utf-8"]],
+  ["/review-check-link.mjs", ["review-check-link.mjs", "text/javascript; charset=utf-8"]],
   ["/integration-check.mjs", ["integration-check.mjs", "text/javascript; charset=utf-8"]],
-  ["/review.html", ["review.html", "text/html; charset=utf-8"]],
   ["/simulation/ui/index.html", ["simulation/ui/index.html", "text/html; charset=utf-8"]],
   ["/simulation/ui/layout-check.html", ["simulation/ui/layout-check.html", "text/html; charset=utf-8"]],
   ["/simulation/ui/layout-check.js", ["simulation/ui/layout-check.js", "text/javascript; charset=utf-8"]],
-  ["/simulation/ui/lab.css", ["simulation/ui/lab.css", "text/css; charset=utf-8"]],
-  ["/ui/progress.css", ["ui/progress.css", "text/css; charset=utf-8"]],
-  ["/ui/branch.css", ["ui/branch.css", "text/css; charset=utf-8"]],
-  ["/ui/github-review.css", ["ui/github-review.css", "text/css; charset=utf-8"]],
   ["/branch-check.html", ["branch-check.html", "text/html; charset=utf-8"]],
   ["/overview-check.html", ["overview-check.html", "text/html; charset=utf-8"]],
   ["/navigation-check.html", ["navigation-check.html", "text/html; charset=utf-8"]],
   ["/zoom-check.html", ["zoom-check.html", "text/html; charset=utf-8"]],
 ]);
-for (const module of [
-  "domain/activity.mjs", "domain/graph.mjs", "adapters/synthetic.mjs",
-  "domain/ci-evidence.mjs", "adapters/synthetic-ci.mjs",
-  "domain/history.mjs", "application/history.mjs", "ui/history.mjs", "adapters/history-demo.mjs",
-  "application/progress.mjs", "application/map-route.mjs", "application/review-route.mjs", "simulation/fixtures.mjs",
-  "ui/views.mjs", "ui/graph.mjs", "ui/panel.mjs", "ui/review-context.mjs",
-  "ui/navigation.mjs", "navigation-check.mjs",
-  "ui/branch-layout.mjs", "ui/branch-diagram.mjs", "branch-check.mjs", "overview-check.mjs",
-  "ui/branch-zoom.mjs", "ui/branch-pinch.mjs", "ui/branch-scale.mjs", "zoom-check.mjs",
-  "review.mjs", "ui/github-review.mjs", "domain/github-review.mjs",
-  "simulation/application.mjs", "simulation/domain.mjs", "simulation/session.mjs",
-  "simulation/ui/lab.mjs", "simulation/ui/labels.mjs",
-]) ASSETS.set("/" + module, [module, "text/javascript; charset=utf-8"]);
+for (const name of ["navigation", "branch", "overview", "zoom"]) {
+  ASSETS.set("/" + name + "-check.mjs", [name + "-check.mjs", "text/javascript; charset=utf-8"]);
+}
 
 function responseBytes(value) {
   return Buffer.isBuffer(value) ? value : Buffer.from(value, "utf8");
@@ -93,12 +76,12 @@ function writeResponse(req, res, status, body, contentType, {
   }
 }
 
-function expectedHost(req, server) {
-  const address = server.address();
+function expectedHost(req) {
+  const port = req.socket.localPort;
   const host = req.headers.host;
-  if (!address || typeof address !== "object" || typeof host !== "string") return false;
+  if (!Number.isInteger(port) || typeof host !== "string") return false;
   const normalized = host.toLowerCase();
-  return normalized === `127.0.0.1:${address.port}` || normalized === `localhost:${address.port}`;
+  return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
 }
 
 function pathFromTarget(target) {
@@ -112,30 +95,42 @@ function pathFromTarget(target) {
   return pathname === "/" ? "/index.html" : pathname;
 }
 
-function createGitHubReviewReader(env, fetchImpl, clock) {
+export function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility, includeIntakeEvidence = false) {
   const credentials = githubCanaryOptions(env);
   if (env.HUB_GITHUB_LIVE_REVIEW_ENABLED !== "1" || !credentials.binding.enabled) return null;
   let reading = false;
-  return async pr => {
-    if (reading) return null;
+  return async (pr, expectedFiles, expectedReview) => {
+    if (reading) return expectedReview ? {status: "unavailable", retryable: true} : null;
     reading = true;
     try {
-      const result = await probeGitHubCI({...credentials, pr, fetchImpl, now: clock});
-      if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) return null;
-      const {number, title, baseRef, baseSha, headRef, headSha} = result.pull;
+      const options = {...credentials, pr, fetchImpl, now: clock, expectedRepositorySlug: reviewRepo, expectedVisibility};
+      if (expectedFiles) return await probeGitHubReviewFiles(options, expectedFiles);
+      const result = await probeGitHubCI({...options, expectedReview});
+      if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) {
+        if (expectedReview) return {status: "unavailable", retryable: result.retryable === true};
+        return expectedVisibility !== undefined ? {status: "unavailable", reason: result.reason ?? "invalid-pull",
+          httpStatus: result.httpStatus, operation: result.operation} : null;
+      }
+      const {installationId, ownerId} = credentials.binding;
+      const {pullId, number, title, baseRef, baseSha, headRef, headSha} = result.pull;
       const checks = result.checkRuns.map(row => ({name: row.name, status: row.conclusion ?? "pending"}));
       for (const row of result.commitStatuses) {
         checks.push({name: row.context, status: row.state});
       }
       return {status: result.status, number, title, repository: result.repositorySlug,
-        baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks};
+        installationId, repositoryId: result.repositoryId, ownerId, pullId,
+        baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks,
+        ciTarget: result.pull.revision, expiresAt: result.expiresAt,
+        ...(expectedVisibility !== undefined || includeIntakeEvidence ? {pullState: result.pull.state} : {}),
+        ...(expectedVisibility !== undefined ? {
+          testMerge: result.testMerge, requiredChecks: result.requiredChecks} : {})};
     } finally {
       reading = false;
     }
   };
 }
 
-async function serveGitHubReview(req, res, readReview) {
+async function serveGitHubReview(req, res, readReview, filesRequest, target) {
   const unavailable = {status: "unavailable"};
   const reply = (status, body = unavailable, allow) => writeResponse(req, res, status,
     JSON.stringify(body), "application/json; charset=utf-8", {cacheControl: "no-store", allow});
@@ -148,23 +143,33 @@ async function serveGitHubReview(req, res, readReview) {
   if (!local || marker !== "1" || (origin !== undefined && origin !== `http://${req.headers.host.toLowerCase()}`) ||
     (fetchSite !== undefined && fetchSite !== "same-origin")) return reply(403);
 
+  if (filesRequest) {
+    const prefix = "/api/github-review-files?";
+    const expected = target.startsWith(prefix) ? parseGitHubReviewFilesQuery(target.slice(prefix.length)) : null;
+    if (expected === null) return reply(400);
+    const observation = await readReview(expected.number, expected);
+    if (observation?.status === "bounds-mismatch") return reply(409, observation);
+    return observation?.status === "observed" ? reply(200, observation) : reply(503);
+  }
+
   const prefix = "/api/github-review?pr=";
-  const pr = req.url.startsWith(prefix) ? parseGitHubPullNumber(req.url.slice(prefix.length)) : null;
+  const pr = target.startsWith(prefix) ? parseGitHubPullNumber(target.slice(prefix.length)) : null;
   if (pr === null) return reply(400);
   const observation = await readReview(pr);
-  return observation ? reply(200, observation) : reply(503);
+  return observation ? reply(observation.status === "unavailable" ? 503 : 200, observation) : reply(503);
 }
 
-async function handleRequest(req, res, server, startedAt, clock, readReview) {
-  if (!expectedHost(req, server)) {
+async function handleRequest(req, res, target, startedAt, clock, readReview) {
+  if (!expectedHost(req)) {
     req.resume();
     writeResponse(req, res, 400, "Invalid Host header", "text/plain; charset=utf-8", { cacheControl: "no-store", close: true });
     return;
   }
 
-  const pathname = pathFromTarget(req.url);
-  if (pathname === "/api/github-review") {
-    await serveGitHubReview(req, res, readReview);
+  const pathname = pathFromTarget(target);
+  const filesRequest = pathname === "/api/github-review-files";
+  if (pathname === "/api/github-review" || filesRequest) {
+    await serveGitHubReview(req, res, readReview, filesRequest, target);
     return;
   }
 
@@ -180,6 +185,24 @@ async function handleRequest(req, res, server, startedAt, clock, readReview) {
 
   if (pathname === null) {
     writeResponse(req, res, 400, "Invalid request target", "text/plain; charset=utf-8", { cacheControl: "no-store" });
+    return;
+  }
+
+  if (pathname === "/ui-source.json") {
+    if (target !== "/ui-source.json") {
+      writeResponse(req, res, 404, "Not found", "text/plain; charset=utf-8", {cacheControl: "no-store"});
+      return;
+    }
+    const origin = req.headers.origin;
+    const fetchSite = req.headers["sec-fetch-site"];
+    if ((origin !== undefined && origin !== `http://${req.headers.host.toLowerCase()}`) ||
+      (fetchSite !== undefined && !["same-origin", "none"].includes(fetchSite))) {
+      writeResponse(req, res, 403, JSON.stringify({version: 1, source: "unavailable"}),
+        "application/json; charset=utf-8", {cacheControl: "no-store"});
+      return;
+    }
+    writeResponse(req, res, 200, JSON.stringify({version: 1, source: "fixture"}),
+      "application/json; charset=utf-8", {cacheControl: "no-store"});
     return;
   }
 
@@ -209,7 +232,8 @@ async function handleRequest(req, res, server, startedAt, clock, readReview) {
     return;
   }
   const etag = etagFor(body);
-  const options = {etag, standalone: pathname === "/simulation/ui/index.html", reviewPage: pathname === "/review.html"};
+  const options = {etag, standalone: pathname === "/simulation/ui/index.html",
+    reviewPage: ["/index.html", "/work.html", "/review.html"].includes(pathname)};
   if (matchesEtag(req.headers["if-none-match"], etag)) {
     writeResponse(req, res, 304, Buffer.alloc(0), asset[1], options);
     return;
@@ -217,21 +241,24 @@ async function handleRequest(req, res, server, startedAt, clock, readReview) {
   writeResponse(req, res, 200, body, asset[1], options);
 }
 
-/** Create an unbound server. Callers choose the listener port; CLI startup binds only to 127.0.0.1. */
-export function createOverviewServer({ clock = Date.now, env = process.env, fetchImpl } = {}) {
+export function createOverviewRequestHandler({
+  clock = Date.now, env = process.env, fetchImpl, reviewRepo, expectedVisibility,
+  readReview = createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility),
+} = {}) {
   if (typeof clock !== "function") throw new TypeError("clock must be a function");
   const startedAt = clock();
-  const readReview = createGitHubReviewReader(env, fetchImpl, clock);
-  const server = createServer((req, res) => {
-    void handleRequest(req, res, server, startedAt, clock, readReview).catch(() => {
-      if (res.headersSent || res.destroyed) {
-        res.destroy();
-        return;
-      }
-      writeResponse(req, res, 500, "Internal server error", "text/plain; charset=utf-8", { cacheControl: "no-store" });
-    });
+  return (req, res, target = req.url) => handleRequest(req, res, target, startedAt, clock, readReview).catch(() => {
+    if (res.headersSent || res.destroyed) {
+      res.destroy();
+      return;
+    }
+    writeResponse(req, res, 500, "Internal server error", "text/plain; charset=utf-8", { cacheControl: "no-store" });
   });
-  return server;
+}
+
+/** Create an unbound server. Callers choose the listener port; CLI startup binds only to 127.0.0.1. */
+export function createOverviewServer(options) {
+  return createServer(createOverviewRequestHandler(options));
 }
 
 function parsePort(args) {
@@ -254,7 +281,7 @@ if (isMain) {
       process.exitCode = 1;
     });
     server.listen(port, "127.0.0.1", () => {
-      process.stdout.write(`Xpotato Hub demo listening at http://127.0.0.1:${port}/\n`);
+      process.stdout.write(`Xpotato Hub demo (synthetic data) listening at http://127.0.0.1:${port}/\n`);
     });
   }
 }

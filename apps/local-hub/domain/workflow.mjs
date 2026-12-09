@@ -89,6 +89,7 @@ function safeUrl(value) {
 function ownedRun(item, request, actor, now) {
   const run = item.runs.at(-1);
   if (!run || run.id !== request.runId || run.fence !== request.fence || run.actor.id !== actor.id || run.actor.kind !== actor.kind) fail('run所有者またはfenceが一致しません', 403);
+  if (Object.hasOwn(actor, 'allowedEnvironments') && run.environment !== item.environment) fail('runと実行項目の環境が一致しません', 403);
   if (run.result || run.reconciledAt || Date.parse(run.leaseUntil) <= now) fail('runは閉じたか期限切れです。自動再実行せず本人が回復確認してください', 409);
   return run;
 }
@@ -114,6 +115,11 @@ export function applyCommand(data, request, actor, now = new Date()) {
     planning(item, request); w.items.push(item);
   } else {
     if (!item) fail('実行台帳への明示登録が必要です', 409);
+    if (['claim', 'progress', 'result'].includes(request.operation) &&
+        Object.hasOwn(actor, 'allowedEnvironments') &&
+        (!Array.isArray(actor.allowedEnvironments) || !actor.allowedEnvironments.includes(item.environment))) {
+      fail('この実行環境への権限がありません', 403);
+    }
     if (request.operation === 'plan') {
       if (!['ready', 'waiting'].includes(executionState(item, now.getTime())) || item.runs.at(-1) && !item.runs.at(-1).result && !item.runs.at(-1).reconciledAt) fail('活動中runの計画は変更できません。回復確認が必要です', 409);
       planning(item, request);

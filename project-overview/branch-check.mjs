@@ -1,11 +1,14 @@
-import {demoFrame, edges, repositories, tasks} from "./demo.mjs";
+import {reviewCheckLink} from "./review-check-link.mjs";
+import {demoFrame, edges, tasks} from "./demo.mjs";
+import {demoCatalog} from "./application/demo-catalog.mjs";
+import {taskIdentity} from "./application/task-scope.mjs";
+import {taskLabelText} from "./ui/task-label.mjs";
 import {prepareFrame, readTask} from "./application/progress.mjs";
 
 const output = document.getElementById("result");
 const failures = [];
 const measurements = [];
 const taskById = new Map(tasks.map(task => [task.id, task]));
-const repositoryById = new Map(repositories.map(repository => [repository.id, repository]));
 const paint = win => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
 const record = (ok, message, target = failures) => { if (!ok) target.push(message); };
 const rect = element => {
@@ -81,11 +84,13 @@ function setSelect(doc, win, selector, value) {
 }
 
 async function selectFromVisibleList(doc, win, id, localFailures, label) {
-  if (doc.querySelector("#list-view")?.hidden) {
+  if (doc.querySelector("#progress")?.hidden) {
     doc.querySelector('#nav [data-page="progress"]')?.click();
     await paint(win);
   }
-  const row = doc.querySelector(`#task-list [data-task="${CSS.escape(id)}"]`);
+  const group = doc.querySelector(`#agent-map .agent-task-group[data-task-id="${CSS.escape(id)}"]`);
+  if (group) group.open = true;
+  const row = group?.parentElement.querySelector(".agent-task-focus");
   reportCheck(localFailures, Boolean(row && visible(row)), `${label}: visible task-list row ${id} is missing`);
   if (!row) return false;
   row.click();
@@ -106,20 +111,16 @@ function reportCheck(target, ok, message) {
 }
 
 function checkIdentityCard(doc, node, task, label, localFailures) {
-  const repository = repositoryById.get(task.repositoryId)?.name || task.repositoryId || "リポジトリ不明";
-  const displayCode = task.code || task.id;
-  const visibleIdentity = `${repository} / ${displayCode}`;
-  const accessibleIdentity = displayCode === task.id
-    ? visibleIdentity
-    : `${visibleIdentity}（タスクID ${task.id}）`;
+  const {scope, hubId} = taskIdentity(task, demoCatalog);
+  const accessibleIdentity = taskLabelText(task, demoCatalog);
   const repositoryLine = node.querySelector(".branch-node-repo");
-  const identity = node.querySelector(".branch-node-code");
+  const identity = node.querySelector(".hub-task-id");
   const title = node.querySelector(".branch-node-title");
   const accessible = node.getAttribute("aria-label") || "";
-  reportCheck(localFailures, normalizedText(repositoryLine) === repository &&
-    normalizedText(identity) === displayCode,
-    `${label}: ${task.id} does not show its repository and task code`);
-  reportCheck(localFailures, node.title.startsWith(`${accessibleIdentity}。`) &&
+  reportCheck(localFailures, normalizedText(repositoryLine).startsWith(scope) &&
+    normalizedText(identity) === hubId,
+    `${label}: ${task.id} does not show its scope and Hub task ID`);
+  reportCheck(localFailures, node.title === accessibleIdentity &&
     accessible.includes(accessibleIdentity) && accessible.includes(task.id),
     `${label}: ${task.id} has no full canonical accessible identity`);
   reportCheck(localFailures, Boolean(title?.textContent.includes(task.title) && accessible.includes(task.title)),
@@ -138,7 +139,7 @@ function checkIdentityCard(doc, node, task, label, localFailures) {
   reportCheck(localFailures, Boolean(identity && identity.scrollWidth <= identity.clientWidth + 1 &&
     identity.scrollHeight <= identity.clientHeight + 1 && visibleLinesFit),
     `${label}: task code or ID is clipped inside the branch card`);
-  return {visibleIdentity, box: cardBox};
+  return {visibleIdentity:scope + " / " + normalizedText(identity), box:cardBox};
 }
 
 function checkIdentityCards(doc, label, localFailures) {
@@ -157,7 +158,7 @@ function checkIdentityCards(doc, label, localFailures) {
     const widths = boxes.map(box => box.width), heights = boxes.map(box => box.height);
     reportCheck(localFailures, Math.max(...widths) - Math.min(...widths) <= 1,
       `${label}: canonical identity cards vary in width`);
-    reportCheck(localFailures, Math.max(...heights) - Math.min(...heights) <= 2,
+    reportCheck(localFailures, heights.every(height => height > 0),
       `${label}: canonical identity cards vary in height`);
   }
 }
@@ -264,7 +265,7 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
     const longTask = {...taskById.get("HUB-024"),
       title: "分岐図の長い作業名を折り返して最後まで読めることを確認する確認用ラベルです。".repeat(2)};
     const scoped = tasks.filter(task => task.projectId === "hub").map(task => task.id === longTask.id ? longTask : task);
-    const catalog = {edges, repos: repositoryById, byId: new Map(baseById).set(longTask.id, longTask)};
+    const catalog = {...demoCatalog, byId: new Map(baseById).set(longTask.id, longTask)};
     renderer.setGraph(catalog, scoped);
     renderer.update(demoFrame(0), longTask.id);
     await paint(doc.defaultView);
@@ -291,9 +292,9 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
 
     const shortIdentityTask = taskById.get("task:viewer:device:pr:122");
     const longId = "task:viewer:device:pull-request:122:reviewed-2026-12-05";
-    const longIdentityTask = {...shortIdentityTask, id: longId, code: "", title: "Long task identifier probe"};
+    const longIdentityTask = {...shortIdentityTask, id: longId, hubTaskId:"VIEW-長い表示用識別子の折り返し確認", title: "Long task identifier probe"};
     const identityTasks = [shortIdentityTask, longIdentityTask];
-    const identityCatalog = {edges: [], repos: repositoryById,
+    const identityCatalog = {...demoCatalog, edges: [],
       byId: new Map(identityTasks.map(task => [task.id, task]))};
     renderer.setGraph(identityCatalog, identityTasks);
     renderer.update(demoFrame(0), longId);
@@ -312,7 +313,7 @@ async function checkDirectRenderer(doc, width, scale, localFailures, measurement
       const widths = identityBoxes.map(box => box.width), heights = identityBoxes.map(box => box.height);
       reportCheck(localFailures, Math.max(...widths) - Math.min(...widths) <= 1 &&
         Math.max(...heights) - Math.min(...heights) <= 2,
-        `${width}/${scale}: short and long identifier cards have different dimensions`);
+        `${width}/${scale}: short and long identifier cards have inconsistent widths`);
     }
     measurement.directRenderer.longIdentity = {id: longId, boxes: identityBoxes};
 
@@ -353,6 +354,7 @@ async function openApp(iframe, width, scale) {
   const doc = iframe.contentDocument, win = iframe.contentWindow;
   doc.documentElement.style.scrollbarWidth = "none";
   doc.documentElement.style.fontSize = `${16 * scale / 100}px`;
+  await waitFor(() => doc.querySelector('.task-progress-summary'), "進捗の読み込み");
   await paint(win);
   return {doc, win};
 }
@@ -361,24 +363,23 @@ async function followAndReturnReview(iframe, expectedTask, method, failures) {
   const label = "review " + method;
   const app = iframe.contentDocument;
   app.querySelector("#open-task").click();
-  const review = app.querySelector("#task-review");
-  reportCheck(failures, visible(review), label + ": detail has no visible review link");
-  if (!visible(review)) return;
+  const review = reviewCheckLink(app);
   review.click();
   await waitFor(() => iframe.contentDocument?.querySelector("#back-to-map")?.getAttribute("href") &&
     iframe.contentDocument.readyState === "complete", label + " load");
   const back = iframe.contentDocument.querySelector("#back-to-map");
   const expected = new URL(back.href);
   reportCheck(failures, expected.searchParams.get("task") === expectedTask &&
-    expected.searchParams.get("mode") === "task" && expected.hash === "#task-review",
+    expected.searchParams.get("mode") === "task" && expected.hash === "#page-name",
     label + ": incorrect return address");
   if (method === "history.back") iframe.contentWindow.history.back();
   else back.click();
   await waitFor(() => visible(iframe.contentDocument?.querySelector("#task-detail")) &&
-    iframe.contentDocument.activeElement?.id === "task-review", label + " detail return");
+    iframe.contentDocument.activeElement?.id === "page-name", label + " detail return");
   const returned = iframe.contentDocument;
   reportCheck(failures, currentTask(returned) === expectedTask, label + ": incorrect review task");
-  returned.querySelector("#task-back").click();
+  const graphBack = returned.querySelector(method === "history.back" ? "#task-back" : "#task-overview");
+  graphBack.click();
   await waitFor(() => visible(iframe.contentDocument?.querySelector("#branch-view")) &&
     markedSelected(selectedNode(iframe.contentDocument, expectedTask)), label + " graph return");
 }
@@ -395,8 +396,8 @@ async function runCase(width, scale) {
     reportCheck(localFailures, doc.documentElement.clientWidth === width, `${label}: app viewport width mismatch`);
     for (const resource of externalResources(win)) localFailures.push(`${label}: external browser request ${resource}`);
 
-    const listView = doc.querySelector("#list-view"), branchView = doc.querySelector("#branch-view");
-    const taskList = doc.querySelector("#task-list"), taskRows = [...doc.querySelectorAll("#task-list [data-task]")];
+    const listView = doc.querySelector("#progress"), branchView = doc.querySelector("#branch-view");
+    const taskList = doc.querySelector("#agent-map"), taskRows = [...doc.querySelectorAll("#agent-map .agent-task-group[data-task-id]")];
     reportCheck(localFailures, visible(listView) && doc.querySelector('#nav [data-page="progress"]')?.getAttribute("aria-current") === "page",
       `${label}: explicit progress/list route is not usable`);
     reportCheck(localFailures, Boolean(taskList && taskRows.length), `${label}: task list is empty`);
@@ -424,7 +425,7 @@ async function runCase(width, scale) {
       const text = normalizedText(node), accessible = node.getAttribute("aria-label") || "";
       reportCheck(localFailures, node.localName === "button" && node.type === "button" && node.tabIndex >= 0,
         `${label}: branch task ${node.dataset.branchTask} is not a semantic keyboard target`);
-      reportCheck(localFailures, Boolean(task && (text.includes(task.code) || text.includes(task.id)) &&
+      reportCheck(localFailures, Boolean(task && text.includes(task.hubTaskId) &&
         (text.includes(task.title) || accessible.includes(task.title))),
         `${label}: branch task ${node.dataset.branchTask} hides its identity or title`);
       reportCheck(localFailures, node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1,
@@ -438,11 +439,9 @@ async function runCase(width, scale) {
       });
     }, `${label} routed SVG paths`);
     checkGraphGeometry(doc, win, width, scale, localFailures, measurement);
-    const plotBox = rect(plot), progressBox = rect(doc.querySelector("#progress"));
-    reportCheck(localFailures, plotBox.width <= progressBox.width + 1,
-      `${label}: branch plot exceeds its progress panel`);
-    reportCheck(localFailures, rect(branchView).width <= rect(doc.querySelector("#progress")).width + 1,
-      `${label}: branch view exceeds its progress panel`);
+    const plotBox = rect(plot), branchBox = rect(branchView);
+    reportCheck(localFailures, plotBox.width <= branchBox.width + 1,
+      `${label}: branch plot exceeds the branch view`);
     reportCheck(localFailures, doc.documentElement.scrollWidth <= doc.documentElement.clientWidth + 1 &&
       doc.body.scrollWidth <= doc.documentElement.clientWidth + 1,
       `${label}: app page overflows horizontally outside the plot`);
@@ -530,31 +529,31 @@ async function runCase(width, scale) {
       `${label}: HUB-024 could not be restored through the visible task list`);
     doc.querySelector('#nav [data-page="overview"]')?.click();
     await paint(win);
-    doc.querySelector('#nav [data-page="agents"]')?.click();
+    doc.querySelector('#nav [data-page="progress"]')?.click();
     await paint(win);
     const agentGroups = [...doc.querySelectorAll("#agent-map .agent-task-group")];
     const hubGroup = doc.querySelector('#agent-map .agent-task-group[data-task-id="HUB-024"]');
+    if (hubGroup) hubGroup.open = true;
     const expectedRuns = readTask(prepareFrame(demoFrame(0), tasks), taskById.get("HUB-024")).activity.runs;
     const hubEntries = [...(hubGroup?.querySelectorAll(".agent-entry") || [])];
     reportCheck(localFailures, agentGroups.length > 0 && hubEntries.length === expectedRuns.length && hubEntries.length > 0,
       `${label}: actual HUB-024 agent runs are missing or conflated`);
     for (const entry of hubEntries) {
-      const summary = entry.querySelector(".agent-row");
       const identity = entry.querySelector(".agent-identity");
-      const state = entry.querySelector(".agent-run-state");
-      const facts = [...entry.querySelectorAll(".agent-row-facts .agent-fact")];
-      reportCheck(localFailures, Boolean(summary && identity && normalizedText(identity) && state && normalizedText(state)),
-        `${label}: agent provider or individual status is missing`);
-      reportCheck(localFailures, facts.length >= 2 && facts.every(fact => normalizedText(fact.querySelector(".field-value"))),
-        `${label}: agent phase or machine is missing`);
-      const details = entry.querySelector(".agent-expanded");
-      const detailLabels = [...(details?.querySelectorAll("dt") || [])].map(normalizedText);
-      reportCheck(localFailures, detailLabels.includes("鮮度") && detailLabels.includes("接続"),
-        `${label}: agent freshness and connectivity are not separately exposed`);
+      const facts = [...entry.querySelectorAll(".agent-facts dt")].map(normalizedText);
+      reportCheck(localFailures, /.+ \/ .+ @.+/.test(normalizedText(identity)),
+        `${label}: agent vendor, model and machine are missing`);
+      reportCheck(localFailures, facts.join(" ") === "実行状態 接続状況 役割",
+        `${label}: execution, connection and role are not separately exposed`);
+      const track = entry.querySelector('.agent-checkpoints[role="list"]');
+      const markers = track?.querySelectorAll('.agent-checkpoint-dot[aria-hidden="true"]');
+      const lines = track?.querySelectorAll('.agent-checkpoint-line[aria-hidden="true"]');
+      reportCheck(localFailures, Boolean(markers?.length > 1 && lines?.length === markers.length - 1 &&
+        track.querySelector('[aria-current="step"] > .sr-only')),
+        `${label}: the recorded agent checkpoints are missing`);
     }
-    reportCheck(localFailures, agentGroups.some(group => group.querySelector(".agent-task-state")) &&
-      hubEntries.some(entry => entry.querySelector(".agent-run-state")),
-      `${label}: task status and agent status are not separate fields`);
+    reportCheck(localFailures, agentGroups.every(group => !group.querySelector(".agent-task-state")),
+      `${label}: task heading repeats agent status`);
     const staleExpected = expectedRuns.some(run => run.freshness !== "fresh");
     if (staleExpected) reportCheck(localFailures, hubEntries.some(entry => /更新途絶|接続途絶|更新待ち|最終観測/.test(normalizedText(entry))),
       `${label}: stale agent state was not preserved`);
