@@ -15,6 +15,16 @@ The committed config is limited to the five fixture settings, including both pub
 
 On success, inspect `bundle/worker.js` under `$CandidateDir` and retain the Wrangler version and fixture revision with the review evidence. Keep the candidate disposable. A failed run exits nonzero and removes the candidate directory it created. A pre-existing output directory is rejected and preserved.
 
+## Local review Worker runtime smoke
+
+Run this optional check from the repository root with network access disabled. Point `$WranglerEntry` to the `bin/wrangler.js` from the existing locked Wrangler installation. The script resolves Miniflare from that installation.
+
+```powershell
+node --experimental-import-meta-resolve ./scripts/cloudflare/review-worker-runtime.smoke.mjs "$WranglerEntry"
+```
+
+The smoke uses a disposable loopback emulator with inert settings and no credentials. It checks denial on both fixture routes, empty HEAD responses, `Cache-Control: no-store`, and the Worker’s 404 and 405 responses. Actual Cloudflare Access behavior requires separate staging verification.
+
 ## Staging gate
 
 1. From `infra/cloudflare/staging`, use OpenTofu 1.10.7 and run `tofu fmt -check`, `tofu init -backend=false -lockfile=readonly -input=false`, `tofu validate`, and `tofu test -no-color` in order. `staging.tftest.hcl` is the only committed test file and uses mock providers and plan mode. The tests check the planned configuration for the existing staging Worker ID. Live hostname DNS and hosted Access and D1 are outside their scope. Stop if any command fails or the test totals differ from 3 passed, 0 failed, and 0 skipped.
