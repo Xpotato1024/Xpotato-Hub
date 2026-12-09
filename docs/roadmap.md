@@ -8,21 +8,28 @@
 
 ## 現行の受入状況
 
-2026年12月10日 06:00 JST 時点の受入状況です。main の基準コミットは `712765d8` です。
+2026年12月10日 07:24 JST 時点の受入状況です。main の基準コミットは `f2c2e65f` です。
 
 | 機能 | 検証済み | 未達 |
 | --- | --- | --- |
-| Windows | main の Windows 通常テストが合格。main を対象とする [#131](https://github.com/Xpotato1024/Xpotato-Hub/pull/131) の head コミットでは Windows インストーラー CI も合格。未署名の実行ファイルで起票候補の記録と参照をローカルと CI で確認。[#121](https://github.com/Xpotato1024/Xpotato-Hub/pull/121) | 公開配布用の署名と正式配布は未確認。ステージングの [#103](https://github.com/Xpotato1024/Xpotato-Hub/pull/103) と [#122](https://github.com/Xpotato1024/Xpotato-Hub/pull/122) ではインストーラー CI の一部の操作が失敗。#122 では導入後のプロジェクト画面と管理画面に接続できたが、任意プロバイダーの明示登録はボリュームルートの所有者検査で拒否された。 |
-| iPhone での配布版の受入 | — | iPhone のみで公式ログインから Runner の実行結果の受領までを通す検証は、Codex・Gemini・Claude のいずれも未実施。 |
-| CI | 現在の head SHA に対する CI 失敗の修正候補を画面に表示。実行試行ごとに候補の重複を除き、GitHub 上の現在の試行とジョブを読み取り専用で照合。[#111](https://github.com/Xpotato1024/Xpotato-Hub/pull/111) [#115](https://github.com/Xpotato1024/Xpotato-Hub/pull/115) [#120](https://github.com/Xpotato1024/Xpotato-Hub/pull/120) | 修復作業の自動引き渡しは未実装。 |
+| Windows | main の Windows 通常テストと [#131](https://github.com/Xpotato1024/Xpotato-Hub/pull/131) の head のインストーラー CI が合格。未署名の実行ファイルで起票候補の記録・参照をローカルと CI で確認。[#121](https://github.com/Xpotato1024/Xpotato-Hub/pull/121) [#122](https://github.com/Xpotato1024/Xpotato-Hub/pull/122) の該当 head の CI で、インストール後に `/project/` と `/management` へ到達できたことを確認。[#135](https://github.com/Xpotato1024/Xpotato-Hub/pull/135) は Windows インストーラー CI が合格し、架空データを使ったオフラインの実 Edge で、保存済み証明書に基づく期限切れの表示を確認。 | 署名付きの正式配布は未確認。[#103](https://github.com/Xpotato1024/Xpotato-Hub/pull/103) の該当 head の GitHub ホスト型インストーラー CI（`48350225339`）は失敗。#122 は同じ head の GitHub ホスト型 Windows インストーラージョブで、任意のプロバイダー登録時にボリュームルートの所有者チェックで失敗。#135 での実プロバイダー認証は未検証。 |
+| iPhone での配布版の受入 | — | 基準の main には、再訪時にオーナーを認証してセッションを確立するフローがない。Codex・Gemini・Claude とも、iPhone での公式ログインから Runner の結果受領までの通し検証は未実施。 |
+| CI | 現在の head SHA に対する CI 失敗の修正候補を画面に表示し、試行単位で重複を除く。[#111](https://github.com/Xpotato1024/Xpotato-Hub/pull/111) [#115](https://github.com/Xpotato1024/Xpotato-Hub/pull/115) [#120](https://github.com/Xpotato1024/Xpotato-Hub/pull/120) [#134](https://github.com/Xpotato1024/Xpotato-Hub/pull/134) の読み取り専用アダプターは現行 head の失敗だけを対象とする。GitHub コネクターで実ジョブのメタデータを別途照合し、その読み取り結果を #134 の正規化処理に入力して確認。 | #134 のアダプターを GitHub App 経由で実際の GitHub に直接接続する試験は未実施。バックグラウンド処理に未接続。修復作業の自動引き渡しは未実装。 |
 | 定期実行 | 画面で履歴が必要になった時点で最新 50 件まで取得。[#114](https://github.com/Xpotato1024/Xpotato-Hub/pull/114) 明示的に有効化したメモリ計測プロファイル 1 件を、モデルを使わず Runner CLI で実行し、ループバックの mTLS 接続で結果を受領。[#117](https://github.com/Xpotato1024/Xpotato-Hub/pull/117) [#126](https://github.com/Xpotato1024/Xpotato-Hub/pull/126) ローカル Hub に HTTP 経由でスケジュールを作成し、同プロファイルの定期実行を確認。[#128](https://github.com/Xpotato1024/Xpotato-Hub/pull/128) | 汎用スケジューリングと製品版の複数端末運用。 |
 | 定期実行の一時停止・再開 | 一時停止・再開は別途検証。停止中に過ぎた予定回は実行せず、再開時点より後の予定回だけが実行対象になることを確認。[#129](https://github.com/Xpotato1024/Xpotato-Hub/pull/129) | — |
 | Runner の資源表示 | 利用可能な論理コア数を端末プロファイルへ出力。端末 JSON に手動で指定する `workspaceStorageLimitBytes` は表示用。Runner は別の設定 `workspaceBudgetBytes` を使って最低空き容量を確認。[#127](https://github.com/Xpotato1024/Xpotato-Hub/pull/127) | OS による CPU 割当上限の強制、GUI からの設定書き込み。 |
 | 完了タスクの経過時間 | 開始許可から結果までの経過時間を読み取り専用で表示。CPU 時間は計測対象外。[#131](https://github.com/Xpotato1024/Xpotato-Hub/pull/131) | — |
-| バックアップ・受付 | 隔離したメモリ内で論理バックアップを復元。本人の起票候補をローカル CLI から記録・参照。[#110](https://github.com/Xpotato1024/Xpotato-Hub/pull/110) [#124](https://github.com/Xpotato1024/Xpotato-Hub/pull/124) [#118](https://github.com/Xpotato1024/Xpotato-Hub/pull/118) | 実環境への復元、DB の切り替え、共有受付。 |
+| バックアップ・受付 | メモリ内で論理バックアップを復元し、起票候補をローカル CLI で記録・参照。[#110](https://github.com/Xpotato1024/Xpotato-Hub/pull/110) [#124](https://github.com/Xpotato1024/Xpotato-Hub/pull/124) [#118](https://github.com/Xpotato1024/Xpotato-Hub/pull/118) [#133](https://github.com/Xpotato1024/Xpotato-Hub/pull/133) は以前に自動生成された JSON スナップショットの隔離コピーを、別に起動した実際のローカル Hub で開いて確認。[#136](https://github.com/Xpotato1024/Xpotato-Hub/pull/136) は `validate-backup` が明示指定ファイルを書き込みなしで検証することを Windows の CLI 試験と Linux CI で確認。 | 稼働中の Hub への復元と本番復元は未実施。DB 切り替えと共有受付は未確認。 |
 | クラウド | OpenTofu のモックと Worker のドライラン、Miniflare 上の D1、ローカルの Worker 実行時の境界を確認。[#46](https://github.com/Xpotato1024/Xpotato-Hub/pull/46) [#113](https://github.com/Xpotato1024/Xpotato-Hub/pull/113) [#123](https://github.com/Xpotato1024/Xpotato-Hub/pull/123) `/runner/v1` 配下に限定した Access 設定を OpenTofu に追加。設定は既定で無効。モックの plan 検証 11 件が合格。[#130](https://github.com/Xpotato1024/Xpotato-Hub/pull/130) | 実環境での OpenTofu の適用、Worker 配備、DNS・Access 設定、D1 の構成・接続。 |
 
 2 台での分散実行は、[#61](https://github.com/Xpotato1024/Xpotato-Hub/pull/61) の隔離環境で算術タスクを確認済みです。製品版の GUI・Runner 常駐・実リポジトリでの運用は、この試験の合格には含みません。旧 PR の検証経緯は以下に残します。
+
+### 次の受入条件
+
+1. 版とハッシュで識別できる Windows インストーラーを使い、標準ユーザーでの導入から初回オーナー登録までの引き渡しを確認する。保護された HTTPS 経由で iPhone から Runner を登録し、再訪時にパスキーでオーナーセッションを確立する。再起動後も同じ登録済み Runner が接続でき、失効後はその Runner の接続が拒否されることを確認する。
+2. 標準ユーザーでの導入と初期準備を済ませた後、Codex・Gemini・Claude それぞれで、PC を操作せず iPhone から公式ログインし、同じ登録済み Runner で実用的な試験を 1 件だけ実行して結果を受領する。受入記録は各プロバイダーで確認した 1 件の範囲に限る。
+
+Cloudflare の実環境への展開は未実施です。
 
 ## main と作業中の PR（2026-12-06）
 
