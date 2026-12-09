@@ -454,6 +454,30 @@ test('Stock Windows Hub and Runner SEA diagnose live provider registration', {
   const dir = mkdtempSync(join(realpathSync.native(providerScratch), 'provider-sea-'));
   try {
     const env = fixtureEnvironment(dir);
+    let defaultFailure;
+    if (providerCase === 'installed') {
+      const defaultHub = start(t, hubExe, ['--data', dataPath, '--port', '0'], dir, env);
+      try {
+        const [, origin] = await defaultHub.wait(/^Xpotato Hub: (http:\/\/127\.0\.0\.1:[0-9]+)\/project\/$/u);
+        const project = await fetch(origin + '/project/', { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+        assert.equal(project.status, 200, 'Installed default /project/');
+        assert.match(await project.text(), /<script type="module" src="\.\/app\.mjs">/u);
+        const management = await fetch(origin + '/management', { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+        assert.equal(management.status, 200, 'Installed default /management');
+        assert.equal(management.headers.get('X-Hub-Local-Management'), 'available');
+        assert.equal(management.headers.get('X-Hub-Provider-Startup'),
+          'v1; runner-review=not-configured; owner-binding=unverified; provider-grants=unverified; observations=unavailable');
+        assert.match(await management.text(), /<script type="module" src="\/management\.mjs">/u);
+      } catch (error) {
+        defaultFailure = error;
+        console.error('[installed-default] Loopback Web check failed.', error);
+      } finally {
+        await defaultHub.stop();
+      }
+      if (!defaultFailure) {
+        console.log('[installed-default] Passed loopback Web checks for /project/ and /management.');
+      }
+    }
     const file = (name, content) => {
       const path = join(dir, name);
       writeFileSync(path, content, { flag: 'wx' });
@@ -540,6 +564,7 @@ test('Stock Windows Hub and Runner SEA diagnose live provider registration', {
     } finally {
       queue.close();
     }
+    if (defaultFailure) throw defaultFailure;
   } finally {
     rmSync(dir, { recursive: true, maxRetries: 10, retryDelay: 100 });
   }

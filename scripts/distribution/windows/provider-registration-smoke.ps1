@@ -180,6 +180,10 @@ function Invoke-FixtureNode([string]$Phase, [string[]]$Arguments, [hashtable]$Va
             }
             throw "[$Phase] Fixture Node process failed (exit $($process.ExitCode))."
         }
+        if ($Phase -ceq 'installed' -and
+            $out -cmatch '(?m)^\[installed-default\] Passed loopback Web checks for /project/ and /management\.\r?$') {
+            Write-Host ($Matches[0].TrimEnd())
+        }
         Write-Host "[$Phase] Passed."
     } finally {
         $process.Dispose()
