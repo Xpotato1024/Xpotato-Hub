@@ -19,9 +19,28 @@ test('対象ごとに導入と公式ログインの根拠を使い、表示に�
   ]);
   assert.deepEqual(rows, [
     { id: 'codex', name: 'Codex', installation: '導入済み', officialLogin: '不要' },
-    { id: 'google-antigravity', name: 'Google Antigravity CLI', installation: '導入済み', officialLogin: '必要' },
+    { id: 'google-antigravity', name: 'Google Antigravity CLI', installation: '導入済み', officialLogin: '必要', loginHint: '公式 CLI 側の操作が必要' },
     { id: 'anthropic', name: 'Claude Code', installation: '利用可能な CLI なし', officialLogin: '未確認' },
   ]);
+});
+
+test('ログインが必要な場合だけ案内し、Codex は同じ登録対象のログイン欄に案内する', () => {
+  const target = { runnerId: 'runner-fixture', endpointId: 'device-fixture', profileId: 'profile-fixture' };
+  const results = ['codex', 'google-antigravity', 'anthropic'].map(provider => ({
+    provider, installation: 'installed', account: 'auth-required', loginHint: 'iPhone 認証完了',
+  }));
+  const group = { target, registration: 'active', results };
+  const html = renderProviderOnboarding([group], target);
+  assert.match(html, /<td>必要<br><small>この Runner の公式ログイン欄へ<\/small><\/td>/u);
+  assert.match(html, /<td>必要<br><small>公式 CLI 側の操作が必要<\/small><\/td>/u);
+  assert.match(html, /<td>必要<br><small>公式 CLI で状態を確認<\/small><\/td>/u);
+  assert.doesNotMatch(html, /iPhone|認証完了/u);
+  for (const field of ['runnerId', 'endpointId', 'profileId']) {
+    assert.doesNotMatch(renderProviderOnboarding([group], { ...target, [field]: 'other' }), /公式ログイン欄へ|id="management-codex-login"/u);
+  }
+  for (const registration of ['unknown', 'revoked', 'expired']) {
+    assert.doesNotMatch(renderProviderOnboarding([{ ...group, registration }], target), /公式ログイン欄へ|公式 CLI 側の操作が必要|公式 CLI で状態を確認/u);
+  }
 });
 
 test('認証結果を判定できない場合も、確認できた導入状態は表示する', () => {
@@ -29,6 +48,7 @@ test('認証結果を判定できない場合も、確認できた導入状態�
     const [row] = providerOnboardingRows([{ provider: 'codex', installation: 'installed', account }]);
     assert.equal(row.installation, '導入済み', account);
     assert.equal(row.officialLogin, '未確認', account);
+    assert.equal(row.loginHint, undefined, account);
   }
 });
 

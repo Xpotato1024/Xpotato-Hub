@@ -666,7 +666,7 @@ test('installed Hub startup reads bound Antigravity and Claude observations thro
   assert.equal(await recheck('google-antigravity'), 'auth-required');
   assert.equal(await recheck('anthropic'), 'account-verified');
   assert.equal(await recheck('codex'), 'account-verified');
-  const needsLogin = ['導入済み', '必要'];
+  const needsLogin = ['導入済み', '必要<br><small>公式 CLI 側の操作が必要</small>'];
   const verified = ['導入済み', '不要'];
   const unknownLogin = ['導入済み', '未確認'];
   await expectRows(needsLogin, verified, verified);
@@ -859,7 +859,7 @@ async function checkInstalledObservations(t, providerMode) {
     noPreview.mock.restore();
   }
   assert.equal(sideEffects.probes, 2);
-  await expectRows(['導入済み', '必要'], ['導入済み', '不要']);
+  await expectRows(['導入済み', '必要<br><small>公式 CLI 側の操作が必要</small>'], ['導入済み', '不要']);
   accountRevoked = true;
   await expectRows(['導入済み', '未確認'], ['導入済み', '未確認']);
   accountRevoked = false;

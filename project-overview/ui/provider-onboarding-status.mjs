@@ -1,7 +1,7 @@
 const providers = [
-  { id: 'codex', name: 'Codex' },
-  { id: 'google-antigravity', name: 'Google Antigravity CLI' },
-  { id: 'anthropic', name: 'Claude Code' },
+  { id: 'codex', name: 'Codex', loginHint: 'この Runner の公式ログイン欄へ' },
+  { id: 'google-antigravity', name: 'Google Antigravity CLI', loginHint: '公式 CLI 側の操作が必要' },
+  { id: 'anthropic', name: 'Claude Code', loginHint: '公式 CLI で状態を確認' },
 ];
 
 export const providerIds = Object.freeze(providers.map(({ id }) => id));
@@ -13,7 +13,7 @@ export const providerIds = Object.freeze(providers.map(({ id }) => id));
  * @param {ReadonlyArray<{provider: string, installation: string, account: string}>} results
  */
 export function providerOnboardingRows(results = []) {
-  return providers.map(({ id, name }) => {
+  return providers.map(({ id, name, loginHint }) => {
     const matches = results.filter(result => result.provider === id);
     const result = matches.length === 1 ? matches[0] : undefined;
     let installation = '未確認';
@@ -27,7 +27,7 @@ export function providerOnboardingRows(results = []) {
       if (result.account === 'auth-required') officialLogin = '必要';
     }
 
-    return { id, name, installation, officialLogin };
+    return { id, name, installation, officialLogin, ...(result?.installation === 'installed' && result.account === 'auth-required' ? { loginHint } : {}) };
   });
 }
 
@@ -61,14 +61,16 @@ export function renderProviderOnboarding(targets, codexLoginTarget) {
   <div class="management-details-body">${heading}<span class="management-registration">${label}</span></div>
 </details>`;
     }
-    const rows = providerOnboardingRows(results).map(({ id, name, installation, officialLogin }) => {
-      const approval = registration === 'active' && setupApprovedProvider === id
-        ? '<br><small>セットアップと認証確認の承認あり</small>' : '';
-      return `<tr><th scope="row">${name}${approval}</th><td>${installation}</td><td>${officialLogin}</td></tr>`;
-    }).join('');
     const login = target && registration === 'active' && codexLoginTarget && ['runnerId', 'endpointId', 'profileId'].every(
       field => target[field] === codexLoginTarget[field],
     ) ? renderCodexLoginForm(target) : '';
+    const rows = providerOnboardingRows(results).map(({ id, name, installation, officialLogin, loginHint }) => {
+      const approval = registration === 'active' && setupApprovedProvider === id
+        ? '<br><small>セットアップと認証確認の承認あり</small>' : '';
+      const hint = loginHint && registration === 'active' && (id !== 'codex' || login)
+        ? `<br><small>${loginHint}</small>` : '';
+      return `<tr><th scope="row">${name}${approval}</th><td>${installation}</td><td>${officialLogin}${hint}</td></tr>`;
+    }).join('');
     return `${heading}<table><thead><tr><th scope="col">プロバイダー</th><th scope="col">CLI の導入</th><th scope="col">公式ログイン</th></tr></thead><tbody>${rows}</tbody></table>${login}`;
   }).join('');
 }

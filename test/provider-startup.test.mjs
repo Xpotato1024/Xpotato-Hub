@@ -1294,7 +1294,7 @@ test('the existing registered review listener serves redacted provider status to
       assert.deepEqual(await send(action, { phase: 'finish', provider: antigravity.provider,
         ticket, installation: 'installed', account: 'auth-required' }), { recorded: true });
       const { body } = await request(managementServer, { method: 'GET' });
-      assert.match(body, /Google Antigravity CLI<br><small>セットアップと認証確認の承認あり<\/small><\/th><td>導入済み<\/td><td>必要<\/td>/u);
+      assert.match(body, /Google Antigravity CLI<br><small>セットアップと認証確認の承認あり<\/small><\/th><td>導入済み<\/td><td>必要<br><small>公式 CLI 側の操作が必要<\/small><\/td>/u);
       assert.ok(![ticket, fingerprint, antigravity.digest, protectedDirectory].some(value => body.includes(value)));
       antigravityGrants = [];
       await expectManagementTarget('active');
