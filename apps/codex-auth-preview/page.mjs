@@ -185,7 +185,7 @@ function screen(window, document) {
     'account-verified': 'セットアップ時の照会で既存のアカウント認証を確認しました。その時点でログイン操作は不要でした。',
     'account-denied': 'CLI が対象外の認証方式を報告しました。Runner で使用中の認証方式を確認してください。',
     'account-unknown': 'アカウントは未確認です。対象 Runner で認証状態を確認してください。',
-    'account-consent-required': 'CLI がログインの必要を報告しました。次に公式ログインの案内を確認してください。',
+    'account-consent-required': 'CLI の準備ができました。認証状態を確認するには、別途承認してください。',
     declined: 'セットアップを見送りました。',
     running: '対象 Runner で処理中…',
     planning: '対象 Runner を確認中…',

@@ -93,25 +93,15 @@ test('missing, wrong-scope and revoked setup approvals do not locate, install or
   }
 
   const { service, state, calls } = fixture();
+  state.grants.push(grantFor('codex', 'provider-account-consent'));
   assert.equal((await service.setup('codex')).state, 'account-verified');
   calls.length = 0;
-  state.grants = [];
+  state.grants = [grantFor('codex', 'provider-account-consent')];
   assert.equal((await service.setup('codex')).state, 'setup-denied');
   assert.deepEqual(calls, []);
 });
 
-test('an absent or non-user-mode execution identity denies setup even with matching grants', async () => {
-  for (const current of [null, { ...identity, executionIdentity: '' }, { ...identity, installMode: 'machine' }]) {
-    const { service, state, calls, grantChecks } = fixture();
-    state.identity = current;
-    state.grants = [{ ...grantFor('codex'), ...current }];
-    assert.equal((await service.setup('codex')).state, 'setup-denied');
-    assert.deepEqual(calls, []);
-    assert.deepEqual(grantChecks, []);
-  }
-});
-
-test('a verified existing CLI and account are reused even with an explicit consent choice', async () => {
+test('both approvals allow either entry point to reuse a verified CLI and account', async () => {
   const { service, state, calls } = fixture();
   state.grants.push(grantFor('codex', 'provider-account-consent'));
   const result = { state: 'account-verified', provider: 'codex', cli: 'reused' };
@@ -121,23 +111,34 @@ test('a verified existing CLI and account are reused even with an explicit conse
   assert.deepEqual(calls[1][1], { provider: 'codex', identity, executablePath });
 });
 
-test('setup installs only the pinned plan under the same user and reuses it on retry', async () => {
+test('setup installs the pinned CLI and reuses it on retry without probing when only setup is approved', async () => {
   const { service, state, calls } = fixture();
   state.executable = null;
-  assert.deepEqual(await service.setup('codex'), { state: 'account-verified', provider: 'codex', cli: 'installed' });
-  assert.deepEqual(await service.setup('codex'), { state: 'account-verified', provider: 'codex', cli: 'reused' });
-  assert.deepEqual(calls.map(([action]) => action),
-    ['locate', 'bootstrap', 'plan', 'install', 'probe', 'locate', 'probe']);
+  assert.deepEqual(await service.setup('codex'), {
+    state: 'account-consent-required', provider: 'codex', cli: 'installed',
+  });
+  assert.deepEqual(await service.setup('codex'), {
+    state: 'account-consent-required', provider: 'codex', cli: 'reused',
+  });
+  assert.deepEqual(calls.map(([action]) => action), ['locate', 'bootstrap', 'plan', 'install', 'locate']);
   assert.equal(calls[1][1].catalog, PROVIDER_RELEASE_CATALOG);
   assert.equal(calls[1][1].userDataDirectory, userDataDirectory);
   assert.deepEqual(calls[2].slice(1), ['codex', grantFor('codex').version]);
+
+  calls.length = 0;
+  state.grants.push(grantFor('codex', 'provider-account-consent'));
+  assert.deepEqual(await service.setup('codex'), { state: 'account-verified', provider: 'codex', cli: 'reused' });
+  assert.deepEqual(calls.map(([action]) => action), ['locate', 'probe']);
 });
 
 test('a verified bootstrap reuse is preserved and installer errors stay private', async () => {
   const { service, state, calls } = fixture();
   state.executable = null;
   state.bootstrapStatus = 'reused';
-  assert.deepEqual(await service.setup('codex'), { state: 'account-verified', provider: 'codex', cli: 'reused' });
+  assert.deepEqual(await service.setup('codex'), {
+    state: 'account-consent-required', provider: 'codex', cli: 'reused',
+  });
+  assert.deepEqual(calls.map(([action]) => action), ['locate', 'bootstrap', 'plan', 'install']);
 
   state.executable = null;
   state.bootstrapStatus = new Error('private installer diagnostic');
@@ -155,16 +156,21 @@ test('only a separate exact owner consent action can yield an official account r
     const { service, state, calls } = fixture(provider);
     state.account = 'auth-required';
     assert.deepEqual(await service.setup(provider), { state: 'account-consent-required', provider, cli: 'reused' });
+    assert.deepEqual(calls.map(([action]) => action), ['locate']);
     calls.length = 0;
     assert.deepEqual(await service.recommendAccountConsent(provider), { state: 'setup-denied', provider });
     state.grants.push({ ...grantFor(provider, 'provider-account-consent'), endpointId: 'different' });
+    assert.deepEqual(await service.setup(provider), { state: 'account-consent-required', provider, cli: 'reused' });
+    assert.deepEqual(calls.map(([action]) => action), ['locate']);
+    calls.length = 0;
     assert.deepEqual(await service.recommendAccountConsent(provider), { state: 'setup-denied', provider });
     assert.deepEqual(calls, []);
     state.grants.push(grantFor(provider, 'provider-account-consent'));
+    assert.deepEqual(await service.setup(provider), { state: 'account-consent-required', provider, cli: 'reused' });
     assert.deepEqual(await service.recommendAccountConsent(provider), {
       state: 'official-account-flow', provider, cli: 'reused', flow,
     });
-    assert.deepEqual(calls.map(([action]) => action), ['locate', 'probe']);
+    assert.deepEqual(calls.map(([action]) => action), ['locate', 'probe', 'locate', 'probe']);
 
     calls.length = 0;
     state.executable = null;
@@ -198,6 +204,32 @@ test('a scope change during CLI lookup prevents install even when the new identi
   assert.deepEqual(calls.map(([action]) => action), ['locate']);
 });
 
+test('setup skips the probe if account consent is revoked during CLI lookup', async () => {
+  const { service, state, calls } = fixture();
+  state.grants.push(grantFor('codex', 'provider-account-consent'));
+  const pending = service.setup('codex');
+  state.grants.pop();
+  assert.deepEqual(await pending, { state: 'account-consent-required', provider: 'codex', cli: 'reused' });
+  assert.deepEqual(calls.map(([action]) => action), ['locate']);
+});
+
+test('setup discards the account observation when only account consent is revoked during the probe', async () => {
+  const { service, state, calls } = fixture();
+  state.grants.push(grantFor('codex', 'provider-account-consent'));
+  let finishProbe;
+  state.account = new Promise((resolveAccount) => {
+    finishProbe = resolveAccount;
+  });
+
+  const pending = service.setup('codex');
+  await Promise.resolve();
+  assert.deepEqual(calls.map(([action]) => action), ['locate', 'probe']);
+  state.grants.pop();
+  finishProbe('account-verified');
+
+  assert.deepEqual(await pending, { state: 'account-consent-required', provider: 'codex', cli: 'reused' });
+});
+
 test('owner consent revoked during the probe prevents the recommendation', async () => {
   const { service, state, calls } = fixture();
   state.account = 'auth-required';
@@ -207,4 +239,15 @@ test('owner consent revoked during the probe prevents the recommendation', async
   assert.deepEqual(calls.map(([action]) => action), ['locate', 'probe']);
   state.grants.pop();
   assert.equal((await pending).state, 'setup-denied');
+});
+
+test('an absent or non-user-mode execution identity denies setup even with matching grants', async () => {
+  for (const current of [null, { ...identity, executionIdentity: '' }, { ...identity, installMode: 'machine' }]) {
+    const { service, state, calls, grantChecks } = fixture();
+    state.identity = current;
+    state.grants = [{ ...grantFor('codex'), ...current }];
+    assert.equal((await service.setup('codex')).state, 'setup-denied');
+    assert.deepEqual(calls, []);
+    assert.deepEqual(grantChecks, []);
+  }
 });

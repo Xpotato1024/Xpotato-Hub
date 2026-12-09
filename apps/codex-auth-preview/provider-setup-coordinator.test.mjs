@@ -263,18 +263,20 @@ test('only exact provider consent probes the approved local account binding', as
   assert.deepEqual(state.probes, []);
   const replacement = (await client.post(route('plan'))).body.token;
   assert.equal((await client.post(route('confirm'), { token: replacement, consent: true })).status, 202);
-  assert.deepEqual(await client.result(), { state: 'account-verified', cli: 'reused', plan: plan.body.plan });
+  const installed = await client.result();
+  assert.equal(installed.state, 'account-consent-required');
+  assert.equal(installed.cli, 'reused');
+  assert.notEqual(installed.token, replacement);
+  assert.deepEqual(installed.plan, plan.body.plan);
   assert.equal((await client.post(route('confirm'), { token: replacement, consent: true })).status, 409);
 
   const binding = { provider: release.provider, identity };
   assert.deepEqual(state.reads, Array(3).fill(binding));
   assert.deepEqual(state.verifications, Array(3).fill({ ...binding, executablePath, release }));
-  assert.equal(state.probes.length, 1);
-  const [{ signal, ...probe }] = state.probes;
-  assert.ok(signal instanceof AbortSignal);
-  assert.deepEqual(probe, { ...binding, executablePath });
-  assert.ok(state.grants.length > 0);
-  assert.deepEqual(state.grants, state.grants.map(() => ({ ...releaseScope, operation: 'provider-setup' })));
+  assert.deepEqual(state.probes, []);
+  assert.ok(state.grants.some(grant => grant.operation === 'provider-setup'));
+  assert.ok(state.grants.some(grant => grant.operation === 'provider-account-consent'));
+  for (const grant of state.grants) assert.deepEqual(grant, { ...releaseScope, operation: grant.operation });
   assert.deepEqual(state.downloads, []);
 });
 
@@ -329,6 +331,7 @@ test('unverified or changed executable cannot yield a verified account', async t
 
   state.approved = executablePath;
   const next = (await client.post(route('plan'))).body;
+  state.accountGrant = true;
   state.duringProbe = () => { state.fileVersion++; };
   assert.equal((await client.post(route('confirm'), { token: next.token, consent: true })).status, 202);
   assert.equal((await client.result()).state, 'account-unknown');
@@ -342,6 +345,7 @@ test('probe results keep private output local and are discarded after live revoc
   const client = await start(t, fixture);
   await client.unlock();
 
+  state.accountGrant = true;
   state.account = { state: 'account-verified', secret: 'fixture-local-secret' };
   const plan = (await client.post(route('plan'))).body;
   assert.equal((await client.post(route('confirm'), { token: plan.token, consent: true })).status, 202);

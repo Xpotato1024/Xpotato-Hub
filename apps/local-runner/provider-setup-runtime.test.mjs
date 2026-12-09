@@ -107,11 +107,11 @@ function fixture(options = {}) {
         assert.deepEqual(identity, registered);
         return state.verified;
       },
-      probeAccount: ({ provider, identity, executablePath }) => {
+      probeAccount: ({ provider, identity, executablePath, signal }) => {
         assert.equal(provider, release.provider);
         assert.deepEqual(identity, registered);
         state.probes.push(executablePath);
-        return state.account;
+        return typeof state.account === 'function' ? state.account(signal) : state.account;
       },
     }, {
       platform: 'win32', arch: 'x64', files, ...options,
@@ -164,6 +164,7 @@ function fixture(options = {}) {
 
 test('installs the exact planned release and reuses the published version across runtime instances', async () => {
   const { state, entries, runtime, assertClean } = fixture();
+  state.consentGrant = true;
   const run = runtime();
   assert.deepEqual(run.plan('codex'), { state: 'setup-plan', provider: 'codex', version: release.version,
     platform: 'win32', arch: 'x64', installMode: 'user', origin: release.origin, size: release.size });
@@ -260,18 +261,41 @@ test('account checks only return account state and consent requires a separate c
   const { state, runtime } = fixture();
   const run = runtime();
   state.approved = approvedPath;
+  assert.equal((await run.setup('codex')).state, 'account-consent-required');
+  assert.deepEqual(state.probes, []);
+  assert.equal((await run.recommendAccountConsent('codex')).state, 'setup-denied');
+  state.consentGrant = true;
   state.account = { state: 'account-verified', output: 'private fixture output' };
   assert.deepEqual(await run.setup('codex'), { state: 'account-unknown', provider: 'codex', cli: 'reused' });
   state.account = 'api-key-verified';
   assert.equal((await run.setup('codex')).state, 'account-unknown');
   state.account = 'auth-required';
   assert.equal((await run.setup('codex')).state, 'account-consent-required');
-  assert.equal((await run.recommendAccountConsent('codex')).state, 'setup-denied');
-  state.consentGrant = true;
   assert.deepEqual(await run.recommendAccountConsent('codex'), { state: 'official-account-flow',
     provider: 'codex', cli: 'reused', flow: 'codex-chatgpt-device-code' });
   state.approved = null;
   assert.equal((await run.recommendAccountConsent('codex')).state, 'cli-required');
+  assert.deepEqual(state.downloads, []);
+  assert.deepEqual(state.publications, []);
+});
+
+test('revoking account consent aborts an in-flight status check without changing the installed CLI', async () => {
+  const { state, runtime } = fixture();
+  state.approved = approvedPath;
+  state.consentGrant = true;
+  let cancelled = false;
+  state.account = (signal) => new Promise((resolveProbe, rejectProbe) => {
+    const deadline = setTimeout(() => resolveProbe('account-verified'), 1500);
+    signal.addEventListener('abort', () => {
+      cancelled = true;
+      clearTimeout(deadline);
+      rejectProbe(signal.reason);
+    }, { once: true });
+    state.consentGrant = false;
+  });
+  assert.equal((await runtime().setup('codex')).state, 'setup-denied');
+  assert.equal(cancelled, true);
+  assert.deepEqual(state.probes, [approvedPath]);
   assert.deepEqual(state.downloads, []);
   assert.deepEqual(state.publications, []);
 });

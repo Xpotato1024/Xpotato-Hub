@@ -960,7 +960,7 @@ test('setup screen waits for a plan, then for separate setup and login guidance 
   await until(() => elements.get('setup-status').textContent.includes('処理中'));
   await timers[1]();
   assert.equal(elements.get('setup-account').hidden, false);
-  assert.match(elements.get('setup-status').textContent, /既存の CLI を再利用.*ログインの必要.*案内を確認/);
+  assert.match(elements.get('setup-status').textContent, /既存の CLI を再利用.*認証状態を確認.*別途承認/);
   assert.ok(!requests.includes(setupRoute(provider, 'account')));
 
   handlers.get('setup-account:click')();

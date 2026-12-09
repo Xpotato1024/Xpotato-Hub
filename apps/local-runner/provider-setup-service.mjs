@@ -36,18 +36,22 @@ export function createProviderSetupService({
     return Object.freeze(identity);
   }
 
-  function permits(identity, release, accountConsent) {
+  function grantFailure(identity, release, requireAccountConsent) {
+    let failure = 'setup-denied';
     try {
       const current = readIdentity();
-      if (!current || !IDENTITY_FIELDS.every((field) => current[field] === identity[field])) return false;
+      if (!current || !IDENTITY_FIELDS.every((field) => current[field] === identity[field])) return failure;
       const scope = {
         ...identity, provider: release.provider, version: release.version, digest: release.digest,
       };
-      return evaluateGrant(Object.freeze({ ...scope, operation: 'provider-setup' })) === true
-        && (!accountConsent
-          || evaluateGrant(Object.freeze({ ...scope, operation: 'provider-account-consent' })) === true);
+      if (evaluateGrant(Object.freeze({ ...scope, operation: 'provider-setup' })) !== true) return failure;
+      if (requireAccountConsent) {
+        failure = 'account-consent-required';
+        if (evaluateGrant(Object.freeze({ ...scope, operation: 'provider-account-consent' })) !== true) return failure;
+      }
+      return null;
     } catch {
-      return false;
+      return failure;
     }
   }
 
@@ -58,7 +62,7 @@ export function createProviderSetupService({
     return { state: 'setup-plan', provider, version, platform, arch, origin, size, installMode: 'user' };
   }
 
-  async function run(provider, accountConsent) {
+  async function run(provider, recommendLogin) {
     const release = RELEASES.get(provider);
     if (!release) return { state: 'unsupported-provider' };
 
@@ -69,22 +73,22 @@ export function createProviderSetupService({
     } catch {
       return denied;
     }
-    if (!identity || !permits(identity, release, accountConsent)) return denied;
+    if (!identity || grantFailure(identity, release, recommendLogin)) return denied;
 
     let executablePath;
     let cli = 'reused';
     try {
       executablePath = await findExistingCli({ provider, identity });
-      if (!permits(identity, release, accountConsent)) return denied;
+      if (grantFailure(identity, release, recommendLogin)) return denied;
       if (executablePath === null) {
-        if (accountConsent) return { state: 'cli-required', provider };
+        if (recommendLogin) return { state: 'cli-required', provider };
         const bootstrap = createBootstrap({
           catalog: PROVIDER_RELEASE_CATALOG, userDataDirectory: identity.userDataDirectory,
           fetchArtifact, verifySigner,
         });
         const approvedPlan = bootstrap.plan(provider, release.version);
         const installed = await bootstrap.install(approvedPlan);
-        if (!permits(identity, release, accountConsent)) return denied;
+        if (grantFailure(identity, release, recommendLogin)) return denied;
         if (installed.status !== 'installed' && installed.status !== 'reused') {
           return { state: 'cli-unavailable', provider };
         }
@@ -96,18 +100,30 @@ export function createProviderSetupService({
       return { state: 'cli-unavailable', provider };
     }
 
+    const consentRequired = { state: 'account-consent-required', provider, cli };
+    function accountBlock() {
+      const failure = grantFailure(identity, release, true);
+      if (!failure) return null;
+      return failure === 'setup-denied' || recommendLogin ? denied : consentRequired;
+    }
+
+    const beforeProbe = accountBlock();
+    if (beforeProbe) return beforeProbe;
+
     let account;
     try {
       account = await probeAccount({ provider, identity, executablePath });
     } catch {
       account = 'unknown';
     }
-    if (!permits(identity, release, accountConsent)) return denied;
+    const afterProbe = accountBlock();
+    if (afterProbe) return afterProbe;
+
     if (account === 'account-verified') return { state: 'account-verified', provider, cli };
     if (account === 'auth-rejected') return { state: 'account-denied', provider, cli };
     if (account !== 'auth-required') return { state: 'account-unknown', provider, cli };
-    if (accountConsent) return { state: 'official-account-flow', provider, cli, flow: ACCOUNT_FLOW[provider] };
-    return { state: 'account-consent-required', provider, cli };
+    if (recommendLogin) return { state: 'official-account-flow', provider, cli, flow: ACCOUNT_FLOW[provider] };
+    return consentRequired;
   }
 
   return Object.freeze({

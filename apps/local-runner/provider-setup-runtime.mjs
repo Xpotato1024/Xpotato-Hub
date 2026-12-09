@@ -99,6 +99,7 @@ export function createProviderSetupRuntime({
     let rootStamp;
     let executableStamp;
     let timer;
+    let checkingAccount = accountConsent;
 
     function readIdentity() {
       if (controller.signal.aborted) return null;
@@ -112,7 +113,7 @@ export function createProviderSetupRuntime({
         if (identity) {
           const scope = { ...identity, provider, version: release.version, digest: release.digest };
           if (evaluateGrant(Object.freeze({ ...scope, operation: 'provider-setup' })) === true
-            && (!accountConsent
+            && (!checkingAccount
               || evaluateGrant(Object.freeze({ ...scope, operation: 'provider-account-consent' })) === true)) return;
         }
       } catch {
@@ -179,7 +180,12 @@ export function createProviderSetupRuntime({
         checkRoot();
         const current = inspectPath(executablePath, 'isFile');
         if (fileVersion(current) !== fileVersion(executableStamp)) throw new Error('Provider executable changed');
+        checkingAccount = true;
         requireGrant();
+        if (timer === undefined) {
+          timer = setInterval(checkGrant, GRANT_CHECK_MS);
+          timer.unref();
+        }
         const state = await probeAccount({ provider, identity, executablePath, signal: controller.signal });
         return ACCOUNT_STATES.has(state) ? state : 'unknown';
       },

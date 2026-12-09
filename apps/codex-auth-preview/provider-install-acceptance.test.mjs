@@ -205,7 +205,7 @@ test('Windows x64 の固定版 CLI は公開時点で有効な承認がある場
         assert.deepEqual(f.entries.get(f.executablePath).bytes, f.bytes);
         assert.deepEqual(f.names(f.parent), [version]);
         assert.deepEqual(f.names(f.destination), [executable]);
-        assert.deepEqual(f.probes, [{ provider, executablePath: f.executablePath, identity: f.identity }]);
+        assert.deepEqual(f.probes, [], 'setup approval alone does not authorize an account check');
       });
 
       await t.test('版・ダイジェストが異なる承認と無承認では計画と配置を拒否する', async t => {
