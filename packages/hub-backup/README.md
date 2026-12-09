@@ -12,4 +12,8 @@
 
 保管時の暗号化はこの形式の外で提供します。ユーザーデータを既定でアップロードすることはありません。
 
-`node --test packages/hub-backup/index.test.mjs` でインメモリストアと模擬実行系を検証できます。実ストアや既存実行系への接続はこのパッケージの範囲外です。
+`sqlite-reconciliation.mjs` は復元リハーサル用の専用ストアです。呼び出し側が新規の使い捨て SQLite データベースを用意し、`RECONCILIATION_SCHEMA` を適用した `DatabaseSync` を `openReconciliationStore(db)` に渡します。ファイルの作成、初期化、接続の終了は呼び出し側が行います。本番のユーザーデータベースは使用しません。
+
+専用ストアは、空の復元先1件を管理し、ワークスペースIDと照合資料を保存します。`BEGIN IMMEDIATE` で書き込みを確保し、空状態と世代の一致を条件に復元を確定します。
+
+`node --test packages/hub-backup/index.test.mjs packages/hub-backup/sqlite-reconciliation.test.mjs` で、インメモリストアと模擬実行系に加え、SQLite の再オープン後の永続化と接続間の競合を検証できます。
