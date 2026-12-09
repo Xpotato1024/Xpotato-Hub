@@ -119,12 +119,16 @@ export function createServer(dataPath = defaultDataPath, {
       }
       const url = new URL(req.url, `http://${host}`);
       if (url.pathname === '/api/local/schedules') {
-        if (req.url !== url.pathname) return reply(404, '{"error":"見つかりません"}');
+        const scheduleId = req.method === 'GET' ? url.searchParams.get('scheduleId') : null;
+        if (req.url !== url.pathname && (!scheduleId
+          || req.url !== `${url.pathname}?${new URLSearchParams({ scheduleId })}`)) {
+          return reply(404, '{"error":"見つかりません"}');
+        }
         if (!['GET', 'POST', 'PATCH'].includes(req.method)) {
           res.setHeader('Allow', 'GET, POST, PATCH');
           return reply(405, '{"error":"不正なmethod"}');
         }
-        return reply(200, JSON.stringify(await manageSchedules(req, runnerScheduleDbPath, runnerSnapshotPath)));
+        return reply(200, JSON.stringify(await manageSchedules(req, runnerScheduleDbPath, runnerSnapshotPath, scheduleId)));
       }
       if (req.url === '/management/schedules' || req.url === '/management/schedules.mjs') {
         if (!['GET', 'HEAD'].includes(req.method)) {
