@@ -113,6 +113,7 @@ test('Codex accepts only the exact ChatGPT marker with a successful exit', async
 });
 
 test('Claude requires first-party subscription evidence and excludes key and token modes', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-09T03:00:00.000Z'));
   const subscription = {
     loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty',
     subscriptionType: 'pro', email: 'fixture@example.test', orgName: privateText, token: privateText,
@@ -120,11 +121,19 @@ test('Claude requires first-party subscription evidence and excludes key and tok
   const json = (fields, other) => ({ stdout: JSON.stringify({ ...subscription, ...fields }), ...other });
   await checkCases(t, 'anthropic', [
     ...['pro', 'max', 'team', 'enterprise'].map((plan) => [plan, 'account-verified', json({ subscriptionType: plan })]),
+    ['past expiry', 'unknown', json({ loginExpiresAt: '2026-12-09T02:59:59.999Z' })],
+    ['expiry at the current time', 'unknown', json({ loginExpiresAt: '2026-12-09T03:00:00.000Z' })],
+    ['future expiry', 'account-verified', json({ loginExpiresAt: '2026-12-09T03:00:00.001Z' })],
+    ['future expiry with offset', 'account-verified', json({ loginExpiresAt: '2026-12-09T12:00:01+09:00' })],
+    ['null expiry', 'account-verified', json({ loginExpiresAt: null })],
+    ['expiry without a time zone', 'unknown', json({ loginExpiresAt: '2027-01-01T00:00:00' })],
+    ['impossible expiry date', 'unknown', json({ loginExpiresAt: '2027-02-29T00:00:00.000Z' })],
+    ['non-string expiry', 'unknown', json({ loginExpiresAt: 0 })],
     ['signed out', 'auth-required', {
       code: 1, stdout: JSON.stringify({ loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }),
     }],
     ...['api_key', 'api_key_helper', 'oauth_token', 'third_party'].map((method) =>
-      [method, 'auth-rejected', json({ authMethod: method })]),
+      [method, 'auth-rejected', json({ authMethod: method, loginExpiresAt: 0 })]),
     ['key takes precedence', 'unknown', json({ apiKeySource: 'ANTHROPIC_API_KEY' })],
     ['managed console key', 'unknown', json({ apiKeySource: '/login managed key', subscriptionType: null })],
     ['missing plan', 'unknown', json({ subscriptionType: undefined })],

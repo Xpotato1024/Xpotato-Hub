@@ -56,17 +56,30 @@ function cleanRecord(value) {
     && !(typeof value.status === 'string' && ERROR_STATUS.test(value.status));
 }
 
+function parseIsoTime(value) {
+  if (typeof value !== 'string') return NaN;
+  const date = RESET_TIME.exec(value)?.[1];
+  const timestamp = Date.parse(value);
+  if (!date || !Number.isFinite(timestamp)) return NaN;
+  const midnight = new Date(`${date}T00:00:00Z`);
+  return Number.isFinite(midnight.getTime()) && midnight.toISOString().startsWith(date) ? timestamp : NaN;
+}
+
 function claudeState(code, stdout, stderr) {
   if (stderr || (code !== 0 && code !== 1)) return 'unknown';
   const reply = JSON.parse(stdout);
   if (!cleanRecord(reply)) return 'unknown';
-  const { loggedIn, authMethod, apiProvider, apiKeySource, subscriptionType } = reply;
+  const { loggedIn, authMethod, apiProvider, apiKeySource, subscriptionType, loginExpiresAt } = reply;
   if (code === 1 && loggedIn === false && authMethod === 'none'
     && apiKeySource == null && subscriptionType == null) return 'auth-required';
   if (code !== 0 || loggedIn !== true) return 'unknown';
   if (CLAUDE_OTHER_AUTH.has(authMethod)) return 'auth-rejected';
   if (authMethod === 'claude.ai' && apiProvider === 'firstParty' && apiKeySource == null
-    && CLAUDE_SUBSCRIPTIONS.has(subscriptionType)) return 'account-verified';
+    && CLAUDE_SUBSCRIPTIONS.has(subscriptionType)) {
+    // The CLI reports an expected end time, not an explicit signed-out state.
+    if (loginExpiresAt != null && !(parseIsoTime(loginExpiresAt) > Date.now())) return 'unknown';
+    return 'account-verified';
+  }
   return 'unknown';
 }
 
@@ -77,13 +90,8 @@ function nonBlankString(value) {
 function validBucket(bucket) {
   if (!cleanRecord(bucket)
     || !nonBlankString(bucket.id) || !nonBlankString(bucket.name) || !nonBlankString(bucket.window)
-    || !Number.isFinite(bucket.remaining_fraction) || bucket.remaining_fraction < 0 || bucket.remaining_fraction > 1
-    || typeof bucket.reset_time !== 'string') return false;
-
-  const date = RESET_TIME.exec(bucket.reset_time)?.[1];
-  if (!date || !Number.isFinite(Date.parse(bucket.reset_time))) return false;
-  const midnight = new Date(`${date}T00:00:00Z`);
-  return Number.isFinite(midnight.getTime()) && midnight.toISOString().startsWith(date);
+    || !Number.isFinite(bucket.remaining_fraction) || bucket.remaining_fraction < 0 || bucket.remaining_fraction > 1) return false;
+  return Number.isFinite(parseIsoTime(bucket.reset_time));
 }
 
 function antigravityState(code, stdout, stderr) {
