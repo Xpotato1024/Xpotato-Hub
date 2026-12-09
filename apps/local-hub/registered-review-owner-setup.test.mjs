@@ -8,10 +8,41 @@ import { createOwnerPasskeyStore } from '../local-runner/owner-passkey-store.mjs
 import { openDatabase } from '../local-runner/sqlite.mjs';
 import { createOwnerConsentSession } from './owner-consent-session.mjs';
 import { createInstalledHubStartup } from './registered-review-lifecycle.mjs';
+import { loadLocalReviewOptions } from './server.mjs';
 
 const launch = { dataPath: 'synthetic-data', executable: 'synthetic-hub', port: 0 };
 const origin = 'https://hub-owner.invalid';
 const entry = '/management/owner-setup';
+
+test('installed Hub skips the provider selector without valid registered review settings', async t => {
+  const reviewEnv = Object.entries(process.env).filter(([key]) =>
+    /^(?:HUB_LOCAL_REVIEW_REPOSITORY$|HUB_REVIEW_(?:INTAKE|CORRECTION|REGISTERED)_)/u.test(key));
+  t.after(() => {
+    delete process.env.HUB_LOCAL_REVIEW_REPOSITORY;
+    delete process.env.HUB_REVIEW_REGISTERED_QUEUE_DB;
+    for (const [key, value] of reviewEnv) process.env[key] = value;
+  });
+  for (const [key] of reviewEnv) delete process.env[key];
+
+  const selectorAccess = t.mock.fn(() => assert.fail('Unexpected provider selector access'));
+  const windowsOptions = new Proxy({}, { get: selectorAccess });
+  const installedLaunch = new Proxy(launch, { get: selectorAccess });
+  const loadOptions = () => loadLocalReviewOptions({ installedLaunch }, windowsOptions);
+  const diagnostic = 'v1; runner-review=not-configured; owner-binding=unverified; provider-grants=unverified; observations=unavailable';
+
+  assert.deepEqual(await loadOptions(), { providerStartupDiagnostic: diagnostic });
+
+  process.env.HUB_LOCAL_REVIEW_REPOSITORY = 'fixture/review';
+  const review = await loadOptions();
+  assert.equal(review.reviewRepo, 'fixture/review');
+  assert.equal(typeof review.reviewHandler, 'function');
+  assert.equal(review.providerStartupDiagnostic, diagnostic);
+  assert.equal(review.providerRegistration, undefined);
+
+  process.env.HUB_REVIEW_REGISTERED_QUEUE_DB = 'synthetic-queue';
+  await assert.rejects(loadOptions(), /登録 Runner 連携には/u);
+  assert.equal(selectorAccess.mock.callCount(), 0);
+});
 
 function der(tag, ...parts) {
   const body = Buffer.concat(parts);

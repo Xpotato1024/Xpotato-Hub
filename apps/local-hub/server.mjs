@@ -328,10 +328,8 @@ export async function validateInstalledProviderData(dataPath) {
 }
 
 export async function loadLocalReviewOptions({ requireRegistered = false, installedLaunch } = {}, windowsOptions) {
-  const installed = installedLaunch && await readInstalledProviderSelector(installedLaunch, windowsOptions);
-  const selectorValidated = Boolean(installed);
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
-  const providerStartupDiagnostic = providerStartupCheck('not-configured', selectorValidated);
+  const providerStartupDiagnostic = providerStartupCheck('not-configured', false);
   if (requireRegistered && reviewRepo === undefined) throw new Error('Expected a local review repository');
   if (reviewRepo === undefined) return { providerStartupDiagnostic };
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
@@ -375,12 +373,14 @@ export async function loadLocalReviewOptions({ requireRegistered = false, instal
     registered = { runner, fingerprint, repoId, expectedSha256, expectedBytes: Number(approvedBytes),
       openQueue: () => openExistingCorrectionQueue(queuePath) };
   }
+  const reviewIntake = createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered });
+  const installed = registered && installedLaunch && await readInstalledProviderSelector(installedLaunch, windowsOptions);
   const providerRegistration = registered && installedProviderRegistration(installed, { runner, fingerprint, queuePath }, windowsOptions);
   return { reviewHandler, reviewRepo, providerRegistration,
     verifyCodexOwner: providerRegistration && createCodexOwnerVerifier(process.env.HUB_CODEX_LOGIN_OWNER_KEY),
-    providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated', selectorValidated) : providerStartupDiagnostic,
+    providerStartupDiagnostic: registered ? providerStartupCheck('settings-validated', Boolean(installed)) : providerStartupDiagnostic,
     openRegisteredQueue: registered?.openQueue,
-    reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered }) };
+    reviewIntake };
 }
 
 export async function startServer(deviceProfilesPath) {
