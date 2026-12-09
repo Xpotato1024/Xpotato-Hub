@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { validCertificateFingerprint, validId } from '../local-runner/protocol.mjs';
+import { validCertificateFingerprint, validId } from './protocol.mjs';
 
 const ttlMs = 120_000;
 const isCounter = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
@@ -85,7 +85,7 @@ export function createOwnerPasskeyStore({ verifiedDb: db, queueId, clock = Date.
     WHERE ${credentialScope} AND c.active = 1
       AND ch.id = :challengeId AND ch.action = :action AND ch.case_id = :caseId
       AND ch.queue_id = :queueId AND ch.runner = :runner AND ch.fingerprint = :fingerprint
-      AND ch.spent = 0 AND ch.expires_at > :now AND ${currentTarget}
+      AND ch.spent = :spent AND ch.expires_at > :now AND ${currentTarget}
   `);
   const spend = db.prepare('UPDATE main.owner_passkey_challenges SET spent = 1 WHERE id = ? AND spent = 0');
   const advance = db.prepare(`
@@ -119,13 +119,19 @@ export function createOwnerPasskeyStore({ verifiedDb: db, queueId, clock = Date.
     if (!selected) return;
     const now = clock();
     if (!isTime(now)) return;
-    const row = find.get({ ...selected, now });
+    const row = find.get({ ...selected, now, spent: 0 });
     if (!row) return;
     const { value, expiresAt, version, publicKey, counter } = row;
     return {
       challenge: challenge(selected, selected.challengeId, value, expiresAt),
       credential: { id: selected.credentialId, version, publicKey, counter },
     };
+  }
+
+  function isConsumedChallengeCurrent(scope) {
+    const selected = selection(scope);
+    const now = clock();
+    return Boolean(selected && isTime(now) && find.get({ ...selected, now, spent: 1 }));
   }
 
   function consume({ scope, expectedChallenge, expiresAt, credentialVersion, counter, newCounter } = {}) {
@@ -136,7 +142,7 @@ export function createOwnerPasskeyStore({ verifiedDb: db, queueId, clock = Date.
     return immediate(db, () => {
       const now = clock();
       if (!isTime(now) || now >= expiresAt) return false;
-      const row = find.get({ ...selected, now });
+      const row = find.get({ ...selected, now, spent: 0 });
       if (!row || row.value !== expectedChallenge || row.expiresAt !== expiresAt ||
           row.version !== credentialVersion || row.counter !== counter) return false;
 
@@ -152,14 +158,13 @@ export function createOwnerPasskeyStore({ verifiedDb: db, queueId, clock = Date.
 
   // The private caller supplies a verified owner case and independent target
   // binding. A request's selectors alone are insufficient to call this method.
-  function issueForVerifiedCase(scope) {
+  function issueForVerifiedCase(scope, caseExpiresAt = Number.MAX_SAFE_INTEGER) {
     const target = binding(scope);
-    if (!target) return;
+    if (!target || !isTime(caseExpiresAt)) return;
     return immediate(db, () => {
       const now = clock();
-      if (!isTime(now)) return;
-      const expiresAt = now + ttlMs;
-      if (!isTime(expiresAt)) return;
+      if (!isTime(now) || now >= caseExpiresAt) return;
+      const expiresAt = Math.min(now + ttlMs, caseExpiresAt);
       const id = randomUUID();
       const value = randomBytes(32).toString('base64url');
       if (insert.run({ ...target, challengeId: id, value, expiresAt }).changes !== 1) return;
@@ -167,5 +172,5 @@ export function createOwnerPasskeyStore({ verifiedDb: db, queueId, clock = Date.
     });
   }
 
-  return Object.freeze({ read, consume, issueForVerifiedCase });
+  return Object.freeze({ read, consume, issueForVerifiedCase, isConsumedChallengeCurrent });
 }

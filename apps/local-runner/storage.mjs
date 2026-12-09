@@ -7,6 +7,7 @@ import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { encodeResult, encodeWindowsProviderTarget, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS,
   SCOPE, sumBrief, validCertificateFingerprint, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
+import { createOwnerPasskeyStore } from './owner-passkey-store.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
 import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrectionResult, encodeGitResult,
@@ -342,6 +343,12 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
   return {
     close: () => db.close(),
     createOwnerEnrollmentService,
+    openOwnerPasskeyStore() {
+      if (readOnly) fail(503, 'Owner enrollment requires a writable Runner queue');
+      const id = queueId();
+      const store = createOwnerPasskeyStore({ verifiedDb: db, queueId: id, clock });
+      return Object.freeze({ queueId: id, store, clock });
+    },
     // The caller supplies the fingerprint from the verified owner installation handoff.
     invite(runner, expectedFingerprint) {
       if (!validId(runner)) fail(400, 'Invalid Runner name');

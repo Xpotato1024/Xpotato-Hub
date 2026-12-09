@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { openDatabase } from '../local-runner/sqlite.mjs';
-import { createOwnerPasskeyStore } from './owner-passkey-store.mjs';
+import { openExistingCorrectionQueue, openHub } from '../local-runner/storage.mjs';
+import { createOwnerPasskeyStore } from '../local-runner/owner-passkey-store.mjs';
+import { openOwnerEnrollmentCeremony } from './owner-enrollment.mjs';
 import { createOwnerWebAuthnVerifier } from './owner-webauthn.mjs';
 
 const fingerprint = 'AB:'.repeat(31) + 'AB';
@@ -35,17 +38,19 @@ const queueFixture = `
   INSERT INTO runners VALUES ('runner-1', '${fingerprint}', 999999, 'pending', NULL);
 `;
 
+function seedCredential(db) {
+  db.prepare(`
+    INSERT INTO owner_passkey_credentials
+      (issuer, origin, rp_id, credential_id, version, public_key, counter, active)
+    VALUES (?, ?, ?, ?, 'v1', ?, 0, 1)
+  `).run(target.issuer, target.origin, target.rpID, target.credentialId, Uint8Array.of(1, 2));
+}
+
 function fixture(t, { seed = true, db = openDatabase(':memory:', queueFixture) } = {}) {
   t.after(() => db.close());
   const time = { now: 1000 };
   const store = createOwnerPasskeyStore({ verifiedDb: db, queueId: target.queueId, clock: () => time.now });
-  if (seed) {
-    db.prepare(`
-      INSERT INTO owner_passkey_credentials
-        (issuer, origin, rp_id, credential_id, version, public_key, counter, active)
-      VALUES (?, ?, ?, ?, 'v1', ?, 0, 1)
-    `).run(target.issuer, target.origin, target.rpID, target.credentialId, Uint8Array.of(1, 2));
-  }
+  if (seed) seedCredential(db);
   return { store, time, db };
 }
 
@@ -56,6 +61,104 @@ function assertion(store, scope, newCounter) {
     credentialVersion: credential.version, counter: credential.counter, newCounter,
   };
 }
+
+test('private owner enrollment rechecks authorization and spends each proof once on the verified queue', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'hub-owner-enrollment-')));
+  const file = join(root, 'queue.sqlite');
+  let hub;
+  let writer;
+  t.after(() => {
+    writer?.close();
+    hub?.close();
+    rmSync(file, { force: true });
+    rmdirSync(root);
+  });
+  openHub(file).close();
+  hub = openExistingCorrectionQueue(file, { initialize: false });
+  writer = openDatabase(file, 'PRAGMA trusted_schema = OFF;');
+
+  const now = Date.now();
+  const expiresAt = now + 60_000;
+  const peer = Object.freeze({ fingerprint, validFrom: now - 1, validTo: expiresAt });
+  const invitation = hub.invite(binding.runner, fingerprint);
+  assert.equal(hub.join(peer, invitation.token).state, 'pending');
+  const queueId = hub.correctionQueueId();
+  assert.equal(writer.prepare('SELECT id FROM correction_queue_identity WHERE singleton = 1').get().id, queueId);
+  const selected = { caseId: binding.caseId, queueId, runner: binding.runner, fingerprint };
+  const { origin, rpID, issuer, credentialId } = target;
+  const owner = Object.freeze({});
+  let hasAccess = true;
+  let matchingCase = true;
+  let signatureCalls = 0;
+  let duringVerification = () => {};
+  const cases = [
+    { ...selected, issuer, action: 'approve' },
+    { ...selected, issuer, action: 'approve', caseId: 'case-2' },
+    { ...selected, issuer, action: 'revoke' },
+  ];
+  const ceremony = openOwnerEnrollmentCeremony(hub, {
+    origin, rpID, issuer, ownerCredentialIds: [credentialId],
+    verifyOwnerAccess: (context, scope) => hasAccess && context === owner &&
+      scope.credentialId === credentialId && scope.issuer === issuer,
+    readVerifiedCase: ({ action, caseId }) => ({
+      ...cases.find(entry => entry.action === action && entry.caseId === caseId),
+      expiresAt, fingerprint: matchingCase ? fingerprint : otherFingerprint, peer,
+    }),
+    async verifyAuthenticationResponse(options) {
+      signatureCalls++;
+      assert.equal(options.requireUserVerification, true);
+      assert.equal(options.credential.id, credentialId);
+      duringVerification();
+      return {
+        verified: true,
+        authenticationInfo: {
+          credentialID: credentialId, origin, rpID, userVerified: true, newCounter: options.credential.counter + 1,
+        },
+      };
+    },
+  });
+  const issue = (action = 'approve') => ceremony.issue(owner, action, selected, credentialId);
+  const apply = (action, options, selection = selected, context = owner) => {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(selection))]), {
+      method: 'POST', url: `/api/local/owner-enrollment/${action}`,
+      headersDistinct: { origin: [origin], 'content-type': ['application/json'], 'sec-fetch-site': ['same-origin'] },
+    });
+    return ceremony.handle(req, context, { challengeId: options.challengeId, response: { id: credentialId } });
+  };
+  const state = () => writer.prepare('SELECT state FROM runners WHERE runner = ?').get(selected.runner).state;
+  const denial = /所有者と登録対象を確認できません/u;
+
+  assert.throws(() => issue(), denial);
+  seedCredential(writer);
+  assert.throws(() => ceremony.issue(undefined, 'approve', selected, credentialId), denial);
+  await assert.rejects(apply('approve', { challengeId: 'missing' }, selected, {}), denial);
+  const approval = issue();
+  assert.equal(approval.expiresAt, expiresAt);
+  matchingCase = false;
+  await assert.rejects(apply('approve', approval), denial);
+  matchingCase = true;
+  await assert.rejects(apply('approve', approval, { ...selected, caseId: 'case-2' }), denial);
+  assert.equal(signatureCalls, 0);
+  assert.equal(state(), 'pending');
+
+  duringVerification = () => { hasAccess = false; };
+  await assert.rejects(apply('approve', approval), /Owner enrollment authorization unavailable/u);
+  assert.equal(state(), 'pending');
+  hasAccess = true;
+  duringVerification = () => {};
+  await assert.rejects(apply('approve', approval), denial);
+
+  const approved = issue();
+  assert.deepEqual(await apply('approve', approved), { runner: selected.runner, state: 'active' });
+  await assert.rejects(apply('approve', approved), denial);
+  assert.equal(state(), 'active');
+  const revocation = issue('revoke');
+  await assert.rejects(apply('approve', revocation), denial);
+  assert.equal(state(), 'active');
+  assert.deepEqual(await apply('revoke', revocation), { runner: selected.runner, state: 'revoked' });
+  await assert.rejects(apply('revoke', revocation), denial);
+  assert.equal(writer.prepare('SELECT counter FROM owner_passkey_credentials').get().counter, 3);
+});
 
 test('the store requires the verified queue handle and an independently enrolled owner', t => {
   const { store, db } = fixture(t, { seed: false });
@@ -107,6 +210,7 @@ test('read and consume reject foreign scope, mismatched assertions, and a change
   `);
   const scope = { ...target, challengeId: store.issueForVerifiedCase(target).id };
   const request = assertion(store, scope, 1);
+  assert.equal(store.isConsumedChallengeCurrent(scope), false);
   for (const [key, value] of Object.entries({
     issuer: 'foreign-owner', origin: 'https://foreign.example.test', rpID: 'foreign.test',
     credentialId: 'foreign-credential', action: 'revoke', caseId: 'case-2', queueId: 'queue-2',
@@ -127,6 +231,9 @@ test('read and consume reject foreign scope, mismatched assertions, and a change
   assert.equal(store.consume(request), false);
   db.prepare('UPDATE invitations SET expected_fingerprint = ?').run(fingerprint);
   assert.equal(store.consume(request), true);
+  assert.equal(store.isConsumedChallengeCurrent(scope), true);
+  db.exec("UPDATE owner_passkey_credentials SET version = 'v2' WHERE issuer = 'owner-fixture'");
+  assert.equal(store.isConsumedChallengeCurrent(scope), false);
 });
 
 test('consume uses its transaction clock and rejects expired, disabled and rotated credentials', t => {
