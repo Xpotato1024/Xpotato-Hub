@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createOwnerPasskeyStore } from '../../apps/local-runner/owner-passkey-store.mjs';
@@ -24,12 +25,14 @@ test('first-owner passkey store produces the shared wire messages', async t => {
   const store = createOwnerPasskeyStore({ verifiedDb: db, queueId: 'queue-test', clock: () => now });
   const origin = 'https://hub.example';
   const rpID = 'hub.example';
+  const session = Object.freeze({ id: randomUUID(), signal: new AbortController().signal });
   let exchange;
   let verificationCalls = 0;
   const registration = store.createFirstOwnerRegistration({
     issuer: 'fixture',
     origin,
     rpID,
+    readVerifiedInstalledStartupSession: () => session,
     verifyRegistrationResponse({ response, expectedChallenge }) {
       verificationCalls++;
       return {

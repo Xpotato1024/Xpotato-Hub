@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -152,7 +152,12 @@ async function qualifyFirstOwner(t, { verifyRegistrationResponse, verifyAuthenti
   const ownerOrigin = `https://${rpID}:8443`;
   const wrongOrigin = `https://${rpID}:9443`;
   const config = { issuer: 'fixture-issuer', origin: ownerOrigin, rpID };
-  const setup = openFirstOwnerRegistration(queue, { ...config, verifyRegistrationResponse });
+  const session = Object.freeze({ id: randomUUID(), signal: new AbortController().signal });
+  const setup = openFirstOwnerRegistration(queue, {
+    ...config,
+    verifyRegistrationResponse,
+    readVerifiedInstalledStartupSession: () => session,
+  });
   const grant = setup.authorize();
   assert.ok(grant, 'Expected a first-owner grant for an empty queue');
   const options = setup.browser.exchange(grant.secret);

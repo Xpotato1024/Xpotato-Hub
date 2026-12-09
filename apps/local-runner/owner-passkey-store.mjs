@@ -189,16 +189,26 @@ const randomToken = () => randomBytes(32).toString('base64url');
 const isToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(value);
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, verifyRegistrationResponse } = {}) {
+const disabledRegistration = Object.freeze({
+  authorize: () => undefined,
+  browser: Object.freeze({ exchange: () => undefined, finish: async () => undefined }),
+});
+
+function firstOwnerRegistration(db, queueId, clock, {
+  issuer, origin, rpID, verifyRegistrationResponse, readVerifiedInstalledStartupSession,
+} = {}) {
   const url = typeof origin === 'string' && URL.canParse(origin) ? new URL(origin) : null;
   if (typeof issuer !== 'string' || !issuer.trim() || url?.protocol !== 'https:' || url.origin !== origin ||
       typeof rpID !== 'string' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/u.test(rpID) ||
       (url.hostname !== rpID && !url.hostname.endsWith('.' + rpID)) ||
-      typeof verifyRegistrationResponse !== 'function') {
+      typeof verifyRegistrationResponse !== 'function' ||
+      (readVerifiedInstalledStartupSession !== undefined && typeof readVerifiedInstalledStartupSession !== 'function')) {
     throw new TypeError('Expected trusted owner registration configuration');
   }
+  if (readVerifiedInstalledStartupSession === undefined) return disabledRegistration;
 
-  immediate(db, () => db.exec(`
+  const initialized = immediate(db, () => {
+    db.exec(`
     CREATE TABLE IF NOT EXISTS main.owner_passkey_registration_binding (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       queue_id TEXT NOT NULL, issuer TEXT NOT NULL, origin TEXT NOT NULL, rp_id TEXT NOT NULL,
@@ -209,16 +219,28 @@ function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, veri
       challenge_id TEXT UNIQUE, challenge_digest TEXT UNIQUE,
       CHECK ((challenge_id IS NULL) = (challenge_digest IS NULL))
     ) STRICT;
-    -- Older attempts have no ordering information. Require a fresh grant if
-    -- more than one survived, and discard any residue of a completed setup.
-    DELETE FROM main.owner_passkey_registration_attempts
-    WHERE (SELECT count(*) FROM main.owner_passkey_registration_attempts) > 1
-      OR EXISTS (SELECT 1 FROM main.owner_passkey_registration_binding WHERE completed = 1);
-    CREATE UNIQUE INDEX IF NOT EXISTS main.owner_passkey_registration_single_attempt
-      ON owner_passkey_registration_attempts ((1));
-  `));
+    `);
+    if (db.prepare('SELECT 1 FROM main.owner_passkey_registration_attempts LIMIT 1 OFFSET 1').get()) {
+      return false;
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS main.owner_passkey_registration_single_attempt
+        ON owner_passkey_registration_attempts ((1))
+    `);
+    return true;
+  });
+  if (!initialized) return disabledRegistration;
 
   const scope = { queueId, issuer, origin, rpID };
+
+  function currentStartupSession() {
+    const session = readVerifiedInstalledStartupSession();
+    if (typeof session?.id === 'string' && session.id && session.signal instanceof AbortSignal &&
+        !session.signal.aborted) return session;
+  }
+
+  const sessionKey = session => digest(JSON.stringify([queueId, issuer, origin, rpID, session.id]));
+  const scopedDigest = (key, purpose, value) => digest(JSON.stringify([key, purpose, value]));
   const verifiedQueueWithoutCredentials = `
     EXISTS (SELECT 1 FROM main.correction_queue_identity WHERE singleton = 1 AND id = :queueId)
     AND NOT EXISTS (SELECT 1 FROM main.owner_passkey_credentials)
@@ -236,8 +258,12 @@ function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, veri
     ON CONFLICT (singleton) DO NOTHING
   `);
   const grant = db.prepare(`
-    INSERT OR REPLACE INTO main.owner_passkey_registration_attempts (secret_digest, expires_at)
+    INSERT INTO main.owner_passkey_registration_attempts (secret_digest, expires_at)
     SELECT :secretDigest, :expiresAt WHERE ${firstOwnerAvailable}
+    ON CONFLICT DO UPDATE SET
+      secret_digest = excluded.secret_digest, expires_at = excluded.expires_at,
+      challenge_id = NULL, challenge_digest = NULL
+    WHERE substr(secret_digest, 1, length(:prefix)) = :prefix OR expires_at <= :now
   `);
   const redeem = db.prepare(`
     UPDATE main.owner_passkey_registration_attempts
@@ -254,7 +280,9 @@ function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, veri
   const complete = db.prepare(`
     UPDATE main.owner_passkey_registration_binding SET completed = 1 WHERE singleton = 1 AND completed = 0
   `);
-  const clearAttempt = db.prepare('DELETE FROM main.owner_passkey_registration_attempts');
+  const clearAttempt = db.prepare(`
+    DELETE FROM main.owner_passkey_registration_attempts WHERE challenge_id = ?
+  `);
   const enroll = db.prepare(`
     INSERT INTO main.owner_passkey_credentials
       (issuer, origin, rp_id, credential_id, version, public_key, counter, active)
@@ -266,11 +294,16 @@ function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, veri
   function authorize() {
     return immediate(db, () => {
       const now = clock();
-      if (!isTime(now) || !isTime(now + ttlMs)) return;
+      const session = currentStartupSession();
+      if (!session || !isTime(now) || !isTime(now + ttlMs)) return;
       const expiresAt = now + ttlMs;
       const secret = randomToken();
+      const key = sessionKey(session);
+      const prefix = `${key}:`;
       pin.run(scope);
-      if (grant.run({ ...scope, secretDigest: digest(secret), expiresAt }).changes === 1) {
+      if (grant.run({
+        ...scope, prefix, secretDigest: prefix + scopedDigest(key, 'grant', secret), expiresAt, now,
+      }).changes === 1) {
         return { secret, expiresAt };
       }
     });
@@ -280,11 +313,16 @@ function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, veri
     if (!isOwnerBootstrapExchangeRequest({ secret })) return;
     return immediate(db, () => {
       const now = clock();
-      if (!isTime(now)) return;
+      const session = currentStartupSession();
+      if (!session || !isTime(now)) return;
+      const key = sessionKey(session);
       const challengeId = randomToken();
       const challenge = randomToken();
-      const row = redeem.get({ ...scope, secretDigest: digest(secret), challengeId,
-        challengeDigest: digest(challenge), now });
+      const row = redeem.get({
+        ...scope, secretDigest: `${key}:${scopedDigest(key, 'grant', secret)}`,
+        challengeId: scopedDigest(key, 'challenge-id', challengeId),
+        challengeDigest: scopedDigest(key, 'challenge', challenge), now,
+      });
       if (!row) return;
       const result = {
         challengeId, expiresAt: row.expiresAt,
@@ -313,13 +351,18 @@ function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, veri
   async function finish(request) {
     if (!isOwnerBootstrapFinishRequest(request)) return;
     const { challengeId, response } = request;
-    const attempt = readPending(challengeId);
+    const session = currentStartupSession();
+    if (!session) return;
+    const key = sessionKey(session);
+    const storedChallengeId = scopedDigest(key, 'challenge-id', challengeId);
+    const attempt = readPending(storedChallengeId);
     if (!attempt) return;
     let verification;
     try {
       verification = await verifyRegistrationResponse({
         response, expectedOrigin: origin, expectedRPID: rpID, expectedType: 'webauthn.create',
-        expectedChallenge: value => isToken(value) && digest(value) === attempt.challengeDigest,
+        expectedChallenge: value => isToken(value) &&
+          scopedDigest(key, 'challenge', value) === attempt.challengeDigest,
         requireUserPresence: true, requireUserVerification: true,
         supportedAlgorithmIDs: [...registrationAlgorithms],
       });
@@ -337,13 +380,14 @@ function firstOwnerRegistration(db, queueId, clock, { issuer, origin, rpID, veri
         credential.publicKey.length === 0 || !isCounter(credential.counter)) return;
 
     return immediate(db, () => {
-      const current = readPending(challengeId);
-      if (!current || current.challengeDigest !== attempt.challengeDigest || current.expiresAt !== attempt.expiresAt) return;
+      const current = readPending(storedChallengeId);
+      if (currentStartupSession() !== session || !current ||
+          current.challengeDigest !== attempt.challengeDigest || current.expiresAt !== attempt.expiresAt) return;
       if (complete.run().changes !== 1 ||
           enroll.run(issuer, origin, rpID, credential.id, randomUUID(), credential.publicKey, credential.counter).changes !== 1) {
         throw new Error('Owner passkey state changed during registration');
       }
-      clearAttempt.run();
+      clearAttempt.run(storedChallengeId);
       return result;
     });
   }

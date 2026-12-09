@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
 import test from 'node:test';
@@ -161,12 +162,14 @@ for (const { title, skew, remaining } of [
     const rpID = new URL(origin).hostname;
     let hubNow = 1_800_000_000_000;
     const store = createOwnerPasskeyStore({ verifiedDb: db, queueId: 'queue-test', clock: () => hubNow });
+    const session = Object.freeze({ id: randomUUID(), signal: new AbortController().signal });
     let issued;
     let verificationCalls = 0;
     const registration = store.createFirstOwnerRegistration({
       issuer: 'fixture',
       origin,
       rpID,
+      readVerifiedInstalledStartupSession: () => session,
       verifyRegistrationResponse({ response, expectedChallenge }) {
         verificationCalls++;
         return {

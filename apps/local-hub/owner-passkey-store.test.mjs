@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,8 +72,10 @@ function registrationFixture(t) {
     credential, origin: registrationOrigin, rpID: target.rpID, userVerified: true, credentialType: 'public-key',
   };
   const checks = { duringVerification: async () => {} };
+  const session = Object.freeze({ id: randomUUID(), signal: new AbortController().signal });
   const open = config => store.createFirstOwnerRegistration({
     issuer: target.issuer, origin: registrationOrigin, rpID: target.rpID,
+    readVerifiedInstalledStartupSession: () => session,
     async verifyRegistrationResponse(options) {
       assert.equal(options.expectedOrigin, registrationOrigin);
       assert.equal(options.expectedRPID, target.rpID);
@@ -106,7 +109,7 @@ test('first owner registration exchanges explicit consent once and pins the full
   assert.equal(options.publicKey.authenticatorSelection.userVerification, 'required');
   assert.notEqual(options.publicKey.challenge, consent.secret);
   const row = db.prepare('SELECT * FROM owner_passkey_registration_attempts').get();
-  assert.match(row.secret_digest, /^[0-9a-f]{64}$/u);
+  assert.match(row.secret_digest, /^(?:[0-9a-f]{64}:)[0-9a-f]{64}$/u);
   assert.match(row.challenge_digest, /^[0-9a-f]{64}$/u);
   assert.equal(Object.values(row).includes(consent.secret), false);
   assert.equal(Object.values(row).includes(options.publicKey.challenge), false);
