@@ -476,6 +476,33 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         return scheduleView({ ...row, enabled: 0 });
       });
     },
+    resumeSchedule(scheduleId) {
+      return tx((now) => {
+        const row = requireSchedule(scheduleId);
+        if (!runnerAvailable(row.runner, now)) fail(403, 'Runner is not active');
+        if (schedulePlan(scheduleId) && !hostMemoryAvailable(byRunner(row.runner), now)) {
+          fail(403, 'Runner でメモリ採取が有効になっていません');
+        }
+        if (row.enabled) return scheduleView(row);
+
+        const { firstDueMs, intervalMs, nextDueMs } = row;
+        const maxDateMs = 8.64e15;
+        if (![firstDueMs, nextDueMs, now].every(value => Number.isSafeInteger(value) && Math.abs(value) <= maxDateMs) ||
+            !Number.isSafeInteger(intervalMs) || intervalMs < 60_000 || intervalMs > 86_400_000 ||
+            intervalMs % 1000 !== 0 || nextDueMs < firstDueMs) {
+          fail(409, '予定の時刻または間隔が不正です');
+        }
+        const interval = BigInt(intervalMs);
+        const next = BigInt(nextDueMs);
+        if ((next - BigInt(firstDueMs)) % interval !== 0n) fail(409, '予定の時刻または間隔が不正です');
+        const elapsed = BigInt(now) - next;
+        const resumeDue = elapsed < 0n ? next : next + (elapsed / interval + 1n) * interval;
+        if (resumeDue > BigInt(maxDateMs)) fail(409, '再開後の予定時刻が範囲外です');
+        const dueMs = Number(resumeDue);
+        run('UPDATE runner_schedules SET enabled = 1, next_due_ms = ? WHERE schedule_id = ?', dueMs, scheduleId);
+        return scheduleView({ ...row, enabled: 1, nextDueMs: dueMs });
+      });
+    },
     tickSchedules() {
       return tx((now) => {
         expireUnstarted(now);

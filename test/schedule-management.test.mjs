@@ -34,6 +34,7 @@ test('localhost schedule management persists through the Runner assignment and r
   const db = join(temp, 'runner ledger.sqlite');
   const due = Math.ceil(Date.now() / 1000) * 1000 + 60_000;
   let now = due;
+  t.mock.method(Date, 'now', () => now);
   const hub = openHub(db, () => now);
   const outbox = openOutbox(':memory:');
   try {
@@ -173,6 +174,25 @@ test('localhost schedule management persists through the Runner assignment and r
     const pausedHistory = await history();
     assert.deepEqual(pausedHistory.occurrences[0], { dueMs: second.dueMs, status: 'result-recorded' });
 
+    const resume = { scheduleId: args.scheduleId, action: 'resume' };
+    for (const malformed of [
+      null, [], { action: 'resume' },
+      { ...resume, action: 'stop' }, { ...resume, action: null },
+      { ...resume, runner: args.runner }, { ...resume, ...hostMemoryPlan },
+    ]) {
+      assert.equal((await request('PATCH', malformed)).status, 400);
+    }
+    const duplicateAction = command(origin, 'PATCH', resume);
+    duplicateAction.body = '{"scheduleId":"fixed-sum","action":"stop","action":"resume"}';
+    assert.equal((await fetch(endpoint, duplicateAction)).status, 400);
+    assert.equal((await request('PATCH', { ...resume, scheduleId: 'missing' })).status, 404);
+    assert.equal((await fetch(endpoint, command('http://outside.test', 'PATCH', resume))).status, 403);
+    const crossSiteResume = command(origin, 'PATCH', resume);
+    crossSiteResume.headers['Sec-Fetch-Site'] = 'cross-site';
+    assert.equal((await fetch(endpoint, crossSiteResume)).status, 403);
+    assert.equal((await fetch(historyUrl, command(origin, 'PATCH', resume))).status, 404);
+    assert.deepEqual((await overview()).schedules[0], item);
+
     const otherDue = now;
     hub.createSchedule('other', 'approved', new Date(otherDue).toISOString(), '60');
     for (let index = 0; index < 51; index++) {
@@ -183,6 +203,26 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.deepEqual(otherHistory.occurrences.map(({ dueMs }) => dueMs),
       Array.from({ length: 50 }, (_, index) => otherDue + (50 - index) * 60_000));
     assert.deepEqual(await history(), pausedHistory);
+
+    hub.disableSchedule('other');
+    const response = await request('PATCH', resume);
+    assert.equal(response.status, 200);
+    const resumed = await response.json();
+    assert.deepEqual(resumed, { ...paused, enabled: true, nextDueMs: now + 60_000 });
+    assert.deepEqual(hub.tickSchedules(), []);
+    assert.deepEqual(await history(), pausedHistory);
+    assert.deepEqual((await overview()).schedules[0].lastResult, item.lastResult);
+    now = resumed.nextDueMs;
+    assert.deepEqual(await (await request('PATCH', resume)).json(), resumed);
+    const [next] = hub.tickSchedules();
+    assert.equal(next.scheduleId, args.scheduleId);
+    assert.equal(next.dueMs, resumed.nextDueMs);
+    assert.equal(next.earlierSkipped, 0);
+    assert.deepEqual(hub.tickSchedules(), []);
+    assert.deepEqual((await history()).occurrences, [
+      { dueMs: next.dueMs, status: 'assigned' },
+      ...pausedHistory.occurrences,
+    ]);
 
     const hostMemoryRunner = 'host-memory';
     const hostMemoryIdentity = enroll(hostMemoryRunner, now + 3600_000, true, Array(32).fill('AB').join(':'));
@@ -253,6 +293,14 @@ test('host-memory scheduling requires a current opt-in and preserves typed resul
     { dueMs: skipped.dueMs, status: 'skipped-runner-unavailable' },
     { dueMs: firstDue, status: 'result-recorded' },
   ]);
+  const previousHistory = hub.scheduleHistory(args[0]);
+  const stopped = hub.disableSchedule(args[0]);
+  assert.throws(() => hub.resumeSchedule(args[0]), { status: 403 });
+  hub.setHostMemoryCapability(identity);
+  assert.deepEqual(hub.createSchedule(...args, plan), stopped);
+  assert.deepEqual(hub.resumeSchedule(args[0]), { ...stopped, enabled: true });
+  assert.deepEqual(hub.tickSchedules(), []);
+  assert.deepEqual(hub.scheduleHistory(args[0]), previousHistory);
 });
 
 test('revoking a host-memory Runner after claim blocks start and receipt', (t) => {
@@ -274,6 +322,7 @@ test('revoking a host-memory Runner after claim blocks start and receipt', (t) =
   assert.deepEqual(hub.scheduleOverview().hostMemoryRunners, [runner]);
   hub.revoke(runner);
   assert.throws(() => hub.start(identity, workId, attemptId), { status: 403 });
+  assert.throws(() => hub.resumeSchedule(scheduleId), { status: 403 });
   const sample = { status: 'completed', totalBytes: 4096, freeBytes: 1024, collectedAtMs: now };
   assert.throws(() => hub.result(identity, workId, attemptId, sample), { status: 403 });
   assert.deepEqual(hub.scheduleOverview().hostMemoryRunners ?? [], []);
@@ -345,6 +394,7 @@ test('Tailnet and the read-only backend block schedule routes even with a live f
   for (const [method, body] of [
     ['POST', { scheduleId: 'new', runner: 'approved', firstUtc, intervalSeconds: '60' }],
     ['PATCH', { scheduleId: 'existing' }],
+    ['PATCH', { scheduleId: 'existing', action: 'resume' }],
   ]) {
     assert.equal(await tailnetStatus(api, method, body), 403);
     assert.equal((await fetch(readOnly + api, command(readOnly, method, body))).status, 404);
