@@ -153,7 +153,30 @@ bool isDialog(HWND dialog, DWORD pid) {
     wchar_t title[64]{};
     return dialog && GetWindowThreadProcessId(dialog, &ownerPid) && ownerPid == pid &&
         windowClass(dialog, L"#32770") && GetWindowTextW(dialog, title, ARRAYSIZE(title)) &&
-        equals(title, dialogTitle) && IsWindowVisible(dialog);
+        equals(title, dialogTitle);
+}
+
+bool isOwnedVisibleDialog(HWND dialog, DWORD pid) {
+    return isDialog(dialog, pid) && GetAncestor(dialog, GA_ROOT) == dialog &&
+        !GetWindow(dialog, GW_OWNER) && IsWindowVisible(dialog) && IsWindowEnabled(dialog);
+}
+
+struct FixtureWindows {
+    DWORD pid;
+    unsigned matched = 0;
+    unsigned visible = 0;
+    HWND visibleDialog = nullptr;
+};
+
+BOOL CALLBACK countFixtureWindows(HWND window, LPARAM context) {
+    auto& windows = *reinterpret_cast<FixtureWindows*>(context);
+    if (!isDialog(window, windows.pid)) return TRUE;
+    if (windows.matched < 2) ++windows.matched;
+    if (IsWindowVisible(window)) {
+        if (windows.visible < 2) ++windows.visible;
+        windows.visibleDialog = windows.visible == 1 ? window : nullptr;
+    }
+    return TRUE;
 }
 
 bool validButton(HWND button, HWND dialog, DWORD pid, int id) {
@@ -164,23 +187,49 @@ bool validButton(HWND button, HWND dialog, DWORD pid, int id) {
         windowClass(button, L"Button") && IsWindowVisible(button) && IsWindowEnabled(button);
 }
 
-int exercise(HANDLE process, DWORD pid, int buttonId) {
+int exercise(HANDLE process, DWORD pid, int buttonId, const wchar_t* package,
+             const wchar_t* exe, PSID sid, const wchar_t* aumid) {
+    const auto verifiedIdentity = [&] {
+        DWORD fixtureSession = 0;
+        DWORD callerSession = 0;
+        return ProcessIdToSessionId(pid, &fixtureSession) &&
+            ProcessIdToSessionId(GetCurrentProcessId(), &callerSession) &&
+            fixtureSession == callerSession && verifyProcess(process, pid, package, exe, sid, aumid);
+    };
+    FixtureWindows windows{pid};
+    bool foregroundAttempted = false;
+    bool foregroundAccepted = false;
     const ULONGLONG start = GetTickCount64();
     while (GetTickCount64() - start < 10000) {
         if (!interactiveDefaultDesktop()) return fail(L"foreground input desktop is unavailable or changed");
         if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return fail(L"fixture stopped before the click");
-        const HWND dialog = GetForegroundWindow();
-        if (isDialog(dialog, pid)) {
+        windows = FixtureWindows{pid};
+        if (!EnumWindows(countFixtureWindows, reinterpret_cast<LPARAM>(&windows))) return fail(L"fixture window enumeration failed");
+        const HWND dialog = windows.visible == 1 ? windows.visibleDialog : nullptr;
+        if (dialog && !foregroundAttempted && GetForegroundWindow() != dialog) {
+            if (!verifiedIdentity() || !interactiveDefaultDesktop() ||
+                WaitForSingleObject(process, 0) != WAIT_TIMEOUT || !isOwnedVisibleDialog(dialog, pid)) {
+                return fail(L"fixture identity, desktop, or dialog changed before foreground request");
+            }
+            if (GetTickCount64() - start >= 10000) break;
+            if (GetForegroundWindow() != dialog) {
+                foregroundAttempted = true;
+                foregroundAccepted = SetForegroundWindow(dialog) != FALSE;
+            }
+        }
+        if (dialog && GetForegroundWindow() == dialog) {
             const HWND button = GetDlgItem(dialog, buttonId);
-            if (GetAncestor(dialog, GA_ROOT) != dialog || GetWindow(dialog, GW_OWNER) ||
-                !IsWindowEnabled(dialog) || !button || !validButton(button, dialog, pid, buttonId)) {
+            if (!isOwnedVisibleDialog(dialog, pid) || !button ||
+                !validButton(button, dialog, pid, buttonId)) {
                 return fail(L"fixture dialog or button ownership, visibility, or enabled state mismatch");
             }
-            if (!interactiveDefaultDesktop() || WaitForSingleObject(process, 0) != WAIT_TIMEOUT ||
-                !isDialog(dialog, pid) || !validButton(button, dialog, pid, buttonId) ||
-                GetWindow(dialog, GW_OWNER) || !IsWindowEnabled(dialog) || GetForegroundWindow() != dialog) {
+            if (!verifiedIdentity() || !interactiveDefaultDesktop() ||
+                WaitForSingleObject(process, 0) != WAIT_TIMEOUT || !isOwnedVisibleDialog(dialog, pid) ||
+                GetDlgItem(dialog, buttonId) != button || !validButton(button, dialog, pid, buttonId) ||
+                GetForegroundWindow() != dialog) {
                 return fail(L"fixture dialog changed before the click");
             }
+            if (GetTickCount64() - start >= 10000) break;
             DWORD_PTR ignored = 0;
             if (!SendMessageTimeoutW(button, BM_CLICK, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &ignored)) {
                 return fail(L"fixture button click failed or timed out");
@@ -195,7 +244,16 @@ int exercise(HANDLE process, DWORD pid, int buttonId) {
         }
         Sleep(25);
     }
-    return fail(L"verified fixture dialog did not become visible and foreground");
+    std::fwprintf(stderr,
+        L"Owner consent CI: fixture windows (counts capped at 2) matched=%u visible=%u focus_attempted=%d focus_returned_true=%d\n",
+        windows.matched, windows.visible, foregroundAttempted, foregroundAccepted);
+    if (!windows.matched) return fail(L"no verified fixture dialog present at deadline");
+    if (!windows.visible) return fail(L"verified fixture dialog was hidden at deadline");
+    if (windows.visible > 1) return fail(L"multiple verified fixture dialogs were visible at deadline");
+    if (GetForegroundWindow() != windows.visibleDialog) {
+        return fail(L"verified fixture dialog was visible without foreground at deadline");
+    }
+    return fail(L"deadline expired before the verified foreground fixture could be clicked");
 }
 
 int activate(const wchar_t* package, const wchar_t* exe, PSID sid, int buttonId) {
@@ -222,7 +280,7 @@ int activate(const wchar_t* package, const wchar_t* exe, PSID sid, int buttonId)
     }
     std::wprintf(L"MSIX_OWNER_CONSENT_VERIFIED_PID=%lu\n", pid);
     std::fflush(stdout);
-    return exercise(process.get(), pid, buttonId);
+    return exercise(process.get(), pid, buttonId, package, exe, sid, aumid.c_str());
 }
 
 struct Activation {
