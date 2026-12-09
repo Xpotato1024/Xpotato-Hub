@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { isAbsolute, join } from 'node:path';
+import { mkdtempSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
@@ -15,30 +17,35 @@ if (!isAbsolute(directory ?? '') || (extra.length && !ownerAudit)) {
 // PowerShell, with $generated set to the absolute build-passkey-verifier.mjs output root:
 // node --no-global-search-paths scripts/distribution/check-passkey-verifier.mjs (Join-Path $generated 'passkey-verifier') --owner
 // The full checkout supplies apps/local-hub/passkey-verifier-source.mjs,
-// apps/local-hub/owner-webauthn.mjs and its relative imports, including
-// apps/local-runner/protocol.mjs. The Windows staging helper also runs with --owner.
+// owner enrollment, and verified queue storage. Windows release staging runs
+// with --owner, which requires real registration and assertion in all formats.
 
 const rpID = 'hub.example.test';
 const origin = `https://${rpID}`;
 const id = Buffer.from('hub-fixture-credential').toString('base64url');
 
-function makeAssertion(challenge, { publicKey, privateKey }, {
-  clientOrigin = origin, authenticatorRPID = rpID, flags = 0x05,
-} = {}) {
+function encodeES256Key(publicKey) {
   const { x, y } = publicKey.export({ format: 'jwk' });
   // COSE EC2 key for ES256, with a 32-byte x and y coordinate.
-  const coseKey = Buffer.concat([
+  return Buffer.concat([
     Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x, 'base64url'),
     Buffer.from('225820', 'hex'), Buffer.from(y, 'base64url'),
   ]);
+}
+
+function makeAssertion(challenge, { publicKey, privateKey }, {
+  clientOrigin = origin, authenticatorRPID = rpID, flags = 0x05, counter = 1,
+} = {}) {
   const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: clientOrigin }));
-  // RP ID hash, authenticator flags, and a sign count of one.
+  const flagsAndCounter = Buffer.alloc(5);
+  flagsAndCounter[0] = flags;
+  flagsAndCounter.writeUInt32BE(counter, 1);
   const authenticatorData = Buffer.concat([
-    createHash('sha256').update(authenticatorRPID).digest(), Buffer.from([flags, 0, 0, 0, 1]),
+    createHash('sha256').update(authenticatorRPID).digest(), flagsAndCounter,
   ]);
   const signed = Buffer.concat([authenticatorData, createHash('sha256').update(clientData).digest()]);
   return {
-    credential: { id, publicKey: coseKey, counter: 0 },
+    credential: { id, publicKey: encodeES256Key(publicKey), counter: 0 },
     response: {
       id, rawId: id, type: 'public-key', clientExtensionResults: {},
       response: {
@@ -56,7 +63,7 @@ const variants = [
   ['ESM', () => import(pathToFileURL(join(directory, 'passkey-verifier.mjs')))],
 ];
 for (const [name, load] of variants) {
-  test(name, async () => {
+  test(name, async t => {
     const verifier = await load();
     const registration = await verifier.generateRegistrationOptions({
       rpID, rpName: 'Hub fixture', userName: 'fixture', userID: Buffer.from('fixture'),
@@ -94,8 +101,103 @@ for (const [name, load] of variants) {
     }), /challenge/iu);
     if (ownerAudit) {
       await checkOwner(verifier.verifyAuthenticationResponse, authentication.challenge, assertion, keyPair);
+      await qualifyFirstOwner(t, verifier, keyPair);
     }
   });
+}
+
+function makeRegistration(challenge, publicKey, clientOrigin) {
+  const credentialId = Buffer.from(id, 'base64url');
+  const length = Buffer.alloc(2);
+  length.writeUInt16BE(credentialId.length);
+  const authData = Buffer.concat([
+    createHash('sha256').update(rpID).digest(),
+    Buffer.from([0x45, 0, 0, 0, 0]), // UP, UV, AT, and a zero sign count
+    Buffer.alloc(16), // Zero AAGUID for none attestation
+    length, credentialId, encodeES256Key(publicKey),
+  ]);
+  // CTAP2 CBOR map containing fmt="none", attStmt={}, and the authData byte string.
+  const attestationObject = Buffer.concat([
+    Buffer.from('a363666d74646e6f6e656761747453746d74a0686175746844617461', 'hex'),
+    Buffer.from([0x58, authData.length]),
+    authData,
+  ]);
+  const clientData = Buffer.from(JSON.stringify({
+    type: 'webauthn.create', challenge, origin: clientOrigin, crossOrigin: false,
+  }));
+  return {
+    id, rawId: id, type: 'public-key', clientExtensionResults: {},
+    response: {
+      clientDataJSON: clientData.toString('base64url'),
+      attestationObject: attestationObject.toString('base64url'),
+    },
+  };
+}
+
+async function qualifyFirstOwner(t, { verifyRegistrationResponse, verifyAuthenticationResponse }, keyPair) {
+  const { openFirstOwnerRegistration, openOwnerEnrollmentCeremony } =
+    await import('../../apps/local-hub/owner-enrollment.mjs');
+  const { openExistingCorrectionQueue, openHub } = await import('../../apps/local-runner/storage.mjs');
+  const root = realpathSync.native(mkdtempSync(join(dirname(directory), 'hub-owner-qualification-')));
+  const file = join(root, 'queue.sqlite');
+  let queue;
+  t.after(() => {
+    queue?.close();
+    rmSync(file, { force: true });
+    rmdirSync(root);
+  });
+  openHub(file).close();
+  queue = openExistingCorrectionQueue(file, { initialize: false });
+
+  const ownerOrigin = `https://${rpID}:8443`;
+  const wrongOrigin = `https://${rpID}:9443`;
+  const config = { issuer: 'fixture-issuer', origin: ownerOrigin, rpID };
+  const setup = openFirstOwnerRegistration(queue, { ...config, verifyRegistrationResponse });
+  const grant = setup.authorize();
+  assert.ok(grant, 'Expected a first-owner grant for an empty queue');
+  const options = setup.browser.exchange(grant.secret);
+  assert.ok(options, 'Expected registration options from the first-owner grant');
+  const register = clientOrigin => setup.browser.finish({
+    challengeId: options.challengeId,
+    response: makeRegistration(options.publicKey.challenge, keyPair.publicKey, clientOrigin),
+  });
+  assert.equal(await register(wrongOrigin), undefined);
+  const receipt = await register(ownerOrigin);
+  assert.deepEqual(receipt, { credentialId: id }, 'Expected a verified and persisted P-256 credential');
+  assert.equal(setup.authorize(), undefined);
+  queue.close();
+  queue = undefined;
+  queue = openExistingCorrectionQueue(file, { initialize: false });
+
+  const now = Date.now();
+  const expiresAt = now + 60_000;
+  const fingerprint = 'AB:'.repeat(31) + 'AB';
+  const peer = { fingerprint, validFrom: now - 1, validTo: expiresAt };
+  const target = { caseId: 'fixture-case', queueId: queue.correctionQueueId(), runner: 'fixture-runner', fingerprint };
+  const invitation = queue.invite(target.runner, fingerprint);
+  assert.equal(queue.join(peer, invitation.token).state, 'pending');
+  const owner = {};
+  const ceremony = openOwnerEnrollmentCeremony(queue, {
+    ...config, verifyAuthenticationResponse, ownerCredentialIds: [receipt.credentialId],
+    verifyOwnerAccess: context => context === owner,
+    readVerifiedCase: ({ action }) => ({ ...target, issuer: config.issuer, action, expiresAt, peer }),
+  });
+  const apply = (action, issued, counter, clientOrigin = ownerOrigin) => {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(target))]), {
+      method: 'POST', url: `/api/local/owner-enrollment/${action}`,
+      headersDistinct: { origin: [ownerOrigin], 'content-type': ['application/json'], 'sec-fetch-site': ['same-origin'] },
+    });
+    const { response } = makeAssertion(issued.publicKey.challenge, keyPair, { clientOrigin, counter });
+    return ceremony.handle(req, owner, { challengeId: issued.challengeId, response });
+  };
+  const denied = /所有者と登録対象を確認できません/u;
+  const approval = ceremony.issue(owner, 'approve', target, receipt.credentialId);
+  await assert.rejects(apply('approve', approval, 1, wrongOrigin), denied);
+  assert.deepEqual(await apply('approve', approval, 1), { runner: target.runner, state: 'active' });
+  await assert.rejects(apply('approve', approval, 1), denied);
+  const revocation = ceremony.issue(owner, 'revoke', target, receipt.credentialId);
+  await assert.rejects(apply('revoke', revocation, 1), denied);
+  assert.deepEqual(await apply('revoke', revocation, 2), { runner: target.runner, state: 'revoked' });
 }
 
 async function checkOwner(verifyAuthenticationResponse, value, { credential, response }, keyPair) {

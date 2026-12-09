@@ -62,6 +62,132 @@ function assertion(store, scope, newCounter) {
   };
 }
 
+const registrationOrigin = 'https://hub.example.test:8443';
+
+function registrationFixture(t) {
+  const { store, db, time } = fixture(t, { seed: false });
+  const credential = { id: 'new-owner', publicKey: Uint8Array.of(3, 4), counter: 0 };
+  const registered = {
+    credential, origin: registrationOrigin, rpID: target.rpID, userVerified: true, credentialType: 'public-key',
+  };
+  const checks = { duringVerification: async () => {} };
+  const open = config => store.createFirstOwnerRegistration({
+    issuer: target.issuer, origin: registrationOrigin, rpID: target.rpID,
+    async verifyRegistrationResponse(options) {
+      assert.equal(options.expectedOrigin, registrationOrigin);
+      assert.equal(options.expectedRPID, target.rpID);
+      assert.equal(options.expectedType, 'webauthn.create');
+      assert.equal(options.requireUserPresence, true);
+      assert.equal(options.requireUserVerification, true);
+      assert.deepEqual(options.supportedAlgorithmIDs, [-7, -257]);
+      const { response } = options;
+      if (!options.expectedChallenge(response.challenge)) throw new Error('Wrong challenge');
+      await checks.duringVerification();
+      return { verified: true, registrationInfo: { ...registered, origin: response.origin } };
+    },
+    ...config,
+  });
+  const input = (options, overrides) => ({
+    challengeId: options.challengeId,
+    response: { id: credential.id, challenge: options.publicKey.challenge, origin: registrationOrigin, ...overrides },
+  });
+  const count = () => db.prepare('SELECT count(*) AS total FROM owner_passkey_credentials').get().total;
+  return { open, db, time, input, count, checks, credential };
+}
+
+test('first owner registration exchanges explicit consent once and pins the full HTTPS origin', async t => {
+  const { open, db, input, count, credential } = registrationFixture(t);
+  const store = open();
+  assert.equal(store.browser.exchange('A'.repeat(43)), undefined);
+  const consent = store.authorize();
+  const options = store.browser.exchange(consent.secret);
+  assert.equal(options.expiresAt, consent.expiresAt);
+  assert.equal(options.publicKey.rp.id, target.rpID);
+  assert.equal(options.publicKey.authenticatorSelection.userVerification, 'required');
+  assert.notEqual(options.publicKey.challenge, consent.secret);
+  const row = db.prepare('SELECT * FROM owner_passkey_registration_attempts').get();
+  assert.match(row.secret_digest, /^[0-9a-f]{64}$/u);
+  assert.match(row.challenge_digest, /^[0-9a-f]{64}$/u);
+  assert.equal(Object.values(row).includes(consent.secret), false);
+  assert.equal(Object.values(row).includes(options.publicKey.challenge), false);
+  assert.equal(store.browser.exchange(consent.secret), undefined);
+
+  for (const origin of ['https://hub.example.test:9443', 'https://other.example.test:8443']) {
+    const changed = open({ origin });
+    assert.equal(changed.authorize(), undefined);
+    assert.equal(await changed.browser.finish(input(options)), undefined);
+    assert.equal(await store.browser.finish(input(options, { origin })), undefined);
+  }
+  assert.equal(await store.browser.finish(input(options, { challenge: consent.secret })), undefined);
+  assert.equal(count(), 0);
+  assert.deepEqual(await open().browser.finish(input(options)), { credentialId: credential.id });
+  assert.equal(await store.browser.finish(input(options)), undefined);
+  assert.equal(store.authorize(), undefined);
+  assert.equal(db.prepare('SELECT count(*) AS total FROM owner_passkey_registration_attempts').get().total, 0);
+  const saved = db.prepare('SELECT * FROM owner_passkey_credentials').get();
+  assert.deepEqual({ ...saved, version: undefined }, {
+    issuer: target.issuer, origin: registrationOrigin, rp_id: target.rpID, credential_id: credential.id,
+    version: undefined, public_key: credential.publicKey, counter: credential.counter, active: 1,
+  });
+  assert.ok(saved.version);
+});
+
+test('expired consent and a challenge expiring during WebAuthn verification cannot enroll', async t => {
+  const { open, time, input, count, checks } = registrationFixture(t);
+  const store = open();
+  const consent = store.authorize();
+  time.now = consent.expiresAt;
+  assert.equal(store.browser.exchange(consent.secret), undefined);
+
+  const options = store.browser.exchange(store.authorize().secret);
+  checks.duringVerification = async () => { time.now = options.expiresAt; };
+  assert.equal(await store.browser.finish(input(options)), undefined);
+  assert.equal(count(), 0);
+});
+
+test('redisplay replaces the grant and prevents an in-flight registration from committing', async t => {
+  const { open, db, input, count, checks, credential } = registrationFixture(t);
+  const first = open();
+  const second = open();
+  const staleGrant = first.authorize();
+  const firstInput = input(first.browser.exchange(first.authorize().secret));
+  assert.equal(first.browser.exchange(staleGrant.secret), undefined);
+  let resume;
+  const paused = new Promise(resolve => { resume = resolve; });
+  let started = false;
+  checks.duringVerification = () => {
+    started = true;
+    return paused;
+  };
+  const competing = first.browser.finish(firstInput);
+  try {
+    assert.equal(started, true);
+    const replacement = second.authorize();
+    assert.equal(db.prepare('SELECT count(*) AS total FROM owner_passkey_registration_attempts').get().total, 1);
+    checks.duringVerification = async () => {};
+    assert.equal(await first.browser.finish(firstInput), undefined);
+    const secondInput = input(second.browser.exchange(replacement.secret));
+    assert.deepEqual(await second.browser.finish(secondInput), { credentialId: credential.id });
+  } finally {
+    resume();
+  }
+  assert.equal(await competing, undefined);
+  assert.equal(count(), 1);
+});
+
+test('any pre-existing credential blocks initial registration, including an inactive foreign credential', async t => {
+  const { open, db, input, count, checks } = registrationFixture(t);
+  const store = open();
+  const options = store.browser.exchange(store.authorize().secret);
+  checks.duringVerification = async () => {
+    seedCredential(db);
+    db.exec("UPDATE owner_passkey_credentials SET active = 0, issuer = 'foreign-owner'");
+  };
+  assert.equal(await store.browser.finish(input(options)), undefined);
+  assert.equal(store.authorize(), undefined);
+  assert.equal(count(), 1);
+});
+
 test('private owner enrollment rechecks authorization and spends each proof once on the verified queue', async t => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'hub-owner-enrollment-')));
   const file = join(root, 'queue.sqlite');

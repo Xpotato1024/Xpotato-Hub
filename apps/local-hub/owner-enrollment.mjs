@@ -71,6 +71,16 @@ export function createOwnerEnrollmentHandler({
   };
 }
 
+// Trusted setup supplies the registration verifier from the same package or
+// bundle used for assertions. Only pass browser to the HTTPS ingress.
+export function openFirstOwnerRegistration(queue, { origin, rpID, issuer, verifyRegistrationResponse } = {}) {
+  if (typeof queue?.openOwnerPasskeyStore !== 'function' || typeof verifyRegistrationResponse !== 'function') {
+    throw new TypeError('Private first-owner registration deployment is required');
+  }
+  const { store } = queue.openOwnerPasskeyStore();
+  return store.createFirstOwnerRegistration({ origin, rpID, issuer, verifyRegistrationResponse });
+}
+
 // Private deployments supply their verified queue, the official WebAuthn
 // verifier, and synchronous readers for current owner access and independent consent.
 export function openOwnerEnrollmentCeremony(queue, {
