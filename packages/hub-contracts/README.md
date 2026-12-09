@@ -22,10 +22,18 @@ node --test packages/hub-contracts/work-claim-d1.test.ts
 
 SQLite のテスト用 binding は `batch()` をトランザクションで模擬します。固定したストレージ時刻で #24 の `decideWorkClaim` と SQL の新規要求の判定を照合し、別接続での競合、書き込み後の中断、コミット後の応答消失、DB を開き直した後の再送を検証します。
 
-Miniflare が既に解決可能な環境では、OS の一時ディレクトリをタスク専用の一時ディレクトリに向けて、ローカル D1 binding のスモークテストも実行できます。
+Node 24 と Wrangler のロックに合わせた Miniflare `5.20261207.1` で、ローカル D1 binding のスモークテストを実行します。`HUB_MINIFLARE_TEMP_ROOT` に作成済みの空のタスク専用一時ディレクトリの絶対パスを設定し、リポジトリのルートから実行します。依存パッケージはその一時ディレクトリにインストールします。設定の変換には Wrangler と同じ `convertV4MiniflareOptions` を使います。永続化設定を省略したローカル D1 に合成データを投入します。
 
 ```sh
-node packages/hub-contracts/work-claim-d1-miniflare.smoke.mjs
+(
+  set -e
+  : "${HUB_MINIFLARE_TEMP_ROOT:?Set the absolute path to an empty task temporary directory}"
+  export TMPDIR="$HUB_MINIFLARE_TEMP_ROOT" TMP="$HUB_MINIFLARE_TEMP_ROOT" TEMP="$HUB_MINIFLARE_TEMP_ROOT"
+  mkdir "$HUB_MINIFLARE_TEMP_ROOT/packages"
+  cp -R packages/hub-contracts "$HUB_MINIFLARE_TEMP_ROOT/packages/"
+  npm install --prefix "$HUB_MINIFLARE_TEMP_ROOT" --cache "$HUB_MINIFLARE_TEMP_ROOT/npm-cache" --ignore-scripts --no-audit --no-fund --save-exact miniflare@5.20261207.1
+  node "$HUB_MINIFLARE_TEMP_ROOT/packages/hub-contracts/work-claim-d1-miniflare.smoke.mjs"
+)
 ```
 
-スモークテストの範囲は grant の期限判定、claim、grant 削除後の再送です。SQLite の競合・中断テストで保証できる範囲はローカルの shim までです。ホストされた D1 での競合や障害時の挙動、スナップショット復元、判定からコミットまでに期限をまたぐ場合の lease 同等性は未検証です。今回の変更案と両コマンドは未実行で、#33 の現在の head との照合も未実施です。
+スモークテストの範囲は grant の期限判定、claim、grant 削除後の再送です。`Local Miniflare D1 smoke passed` が出力され、コマンドが終了コード `0` を返した場合に限り、対象リビジョンのローカル互換性を確認済みと記録します。Miniflare 5.20261207.1 でローカル D1 のスモークテストが通過しました。SQLite の競合・中断テストの範囲はローカルの shim までです。ホストされた D1 での競合や障害時の挙動、スナップショット復元、判定からコミットまでに期限をまたぐ場合の lease 同等性は未検証です。

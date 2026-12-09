@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import { Miniflare } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { claimWithD1Proof, d1ProofSchema } from './work-claim-d1.proof.ts';
 
-const miniflare = new Miniflare({
+const miniflare = new Miniflare(convertV4MiniflareOptions({
   modules: true,
   script: 'export default { fetch() { return new Response(null, { status: 204 }); } };',
   d1Databases: { DB: 'hub-work-claim-proof' },
-  d1Persist: false,
-});
+}));
 try {
   const db = await miniflare.getD1Database('DB');
   const scope = { workspaceId: 'workspace-a', projectId: 'project-a', repoId: 'repo-a' };
