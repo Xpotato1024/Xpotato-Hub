@@ -65,6 +65,11 @@ test('binding requires an active exact enrollment and cannot change the approved
   const { token } = hub.invite(runner);
   const pending = hub.join(peer, token);
   assert.equal(pending.state, 'pending');
+  const snapshot = (fingerprint = peer.fingerprint, selector) =>
+    hub.readWindowsProviderEnrollmentSnapshot(runner, fingerprint, selector);
+  assert.deepEqual(snapshot(), { schemaVersion: 1, state: 'pending', loginReady: false });
+  assert.equal(snapshot(peer.fingerprint, boundTarget), null);
+  assert.equal(hub.readWindowsProviderEnrollmentForDisplay(runner, peer.fingerprint, boundTarget), null);
   assert.throws(() => bind(...bindingArgs), { status: 409 });
   const approved = hub.approve(runner, peer.fingerprint);
   assert.throws(() => bind(runner, otherFingerprint, endpointId, profileId), { status: 409 });
@@ -74,14 +79,25 @@ test('binding requires an active exact enrollment and cannot change the approved
   assert.deepEqual(hub.status(peer), approved);
   assert.deepEqual(bind(...bindingArgs), boundTarget);
   assert.deepEqual(bind(...bindingArgs), boundTarget);
+  const display = () => hub.readWindowsProviderEnrollmentForDisplay(runner, peer.fingerprint, boundTarget);
+  assert.equal(display(), 'active');
+  assert.deepEqual(snapshot(peer.fingerprint, boundTarget), { schemaVersion: 1, state: 'active', loginReady: false });
+  assert.equal(snapshot(otherFingerprint, boundTarget), null);
+  for (const mismatch of [
+    { runnerId: 'other-runner' }, { endpointId: 'other-endpoint' }, { profileId: 'other-profile' },
+  ]) assert.equal(snapshot(peer.fingerprint, { ...boundTarget, ...mismatch }), null);
   assert.throws(() => bind(runner, peer.fingerprint, 'other-endpoint', profileId), { status: 409 });
   assert.throws(() => bind(runner, peer.fingerprint, endpointId, 'other-profile'), { status: 409 });
   assert.deepEqual(hub.join(peer, token), approved);
   assert.deepEqual(hub.dispatch(runner, 'fixture-work', sumBrief('1, 2')), { runner, workId: 'fixture-work' });
   now = peer.validTo;
+  assert.equal(display(), 'expired');
+  assert.equal(snapshot(peer.fingerprint, boundTarget)?.state, 'expired');
   assert.throws(() => bind(...bindingArgs), { status: 409 });
   now = peer.validTo - 1;
   hub.revoke(runner);
+  assert.equal(display(), 'revoked');
+  assert.equal(snapshot(peer.fingerprint, boundTarget)?.state, 'revoked');
   assert.throws(() => bind(...bindingArgs), { status: 409 });
 });
 
@@ -106,6 +122,19 @@ test('the local admin CLI migrates a legacy queue and the cold reader rechecks t
   // certificate is intentionally checked with its own synthetic clock.
   editQueue(`ALTER TABLE runners DROP COLUMN windows_provider_target;
     UPDATE runners SET cert_until = ${Date.now() + 60 * 60 * 1000};`);
+  const checkSnapshot = expected => {
+    const before = readFileSync(dbPath);
+    const queue = openHub(dbPath, clock, { existing: true, readOnly: true });
+    try {
+      assert.deepEqual(queue.readWindowsProviderEnrollmentSnapshot(runner, peer.fingerprint),
+        { schemaVersion: 1, state: 'active', loginReady: false });
+      assert.deepEqual(queue.readWindowsProviderEnrollmentSnapshot(runner, peer.fingerprint, boundTarget), expected);
+    } finally {
+      queue.close();
+    }
+    assert.deepEqual(readFileSync(dbPath), before);
+  };
+  checkSnapshot(null);
   const read = createWindowsProviderTargetReader({ ...options, endpointId, profileId }, { clock });
   const legacy = createProviderRegistrationReader(options, { clock });
   assert.deepEqual(legacy(key), active);
@@ -128,6 +157,7 @@ test('the local admin CLI migrates a legacy queue and the cold reader rechecks t
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), boundTarget);
   }
+  checkSnapshot({ schemaVersion: 1, state: 'active', loginReady: false });
   assert.equal(bind(dbPath, runner, peer.fingerprint, endpointId, 'other-profile').status, 1);
   assert.equal(bind(dbPath, ...bindingArgs, 'unexpected.exe').status, 1);
   const before = readFileSync(dbPath);

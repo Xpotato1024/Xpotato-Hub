@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { projectEnrollmentSnapshot } from '../../packages/hub-contracts/enrollment-snapshot.ts';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { encodeResult, encodeWindowsProviderTarget, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS,
   SCOPE, sumBrief, validId } from './protocol.mjs';
@@ -148,6 +149,21 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     throw error;
   }
   const byRunner = (runner) => get('SELECT * FROM runners JOIN invitations USING (runner) WHERE runner = ?', runner);
+  const readEnrollmentSnapshot = (runner, fingerprint, selector, includePending = true) => {
+    let targetBinding;
+    if (selector !== undefined) {
+      if (!selector || selector.runnerId !== runner) return null;
+      targetBinding = encodeWindowsProviderTarget(fingerprint, selector.endpointId, selector.profileId);
+      if (targetBinding === null) return null;
+    }
+    const row = byRunner(runner);
+    if (!row || (!includePending && row.state === 'pending')) return null;
+    return projectEnrollmentSnapshot({
+      runnerId: row.runner, fingerprint: row.fingerprint, state: row.state,
+      certificateExpiresAt: row.cert_until, invitationExpiresAt: row.expires,
+      targetBinding: row.windows_provider_target,
+    }, { runnerId: runner, fingerprint, targetBinding }, row.state === 'revoked' ? undefined : clock());
+  };
   const runnerAvailable = (runner, now) => {
     const row = byRunner(runner);
     return row?.state === 'active' && now < row.cert_until;
@@ -347,18 +363,12 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     status(identity) {
       return view(authorized(identity, clock(), false));
     },
+    readWindowsProviderEnrollmentSnapshot(runner, fingerprint, selector) {
+      return readEnrollmentSnapshot(runner, fingerprint, selector);
+    },
     readWindowsProviderEnrollmentForDisplay(runner, fingerprint, selector) {
-      // Require the same pinned binding for historical and current registrations.
-      if (!selector || selector.runnerId !== runner) return null;
-      const binding = encodeWindowsProviderTarget(fingerprint, selector.endpointId, selector.profileId);
-      if (binding === null) return null;
-      const row = byRunner(runner);
-      if (!row || row.fingerprint !== fingerprint || row.windows_provider_target !== binding) return null;
-      if (row.state === 'revoked') return 'revoked';
-      const now = clock();
-      if (row.state !== 'active' || !Number.isSafeInteger(now) || now < 0 ||
-          !Number.isSafeInteger(row.cert_until) || row.cert_until <= 0) return null;
-      return now >= row.cert_until ? 'expired' : 'active';
+      if (!selector) return null;
+      return readEnrollmentSnapshot(runner, fingerprint, selector, false)?.state ?? null;
     },
     isWindowsProviderRegistered(identity, runner, selector) {
       const now = clock();

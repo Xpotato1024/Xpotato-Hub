@@ -7,5 +7,5 @@
     "types": [],
     "noEmit": true
   },
-  "files": ["work-claim.ts"]
+  "files": ["work-claim.ts", "enrollment-snapshot.ts"]
 }
