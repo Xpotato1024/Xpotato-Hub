@@ -26,11 +26,20 @@ async function readCommand(req) {
     if (size > MAX_BODY) fail(413, '入力が大きすぎます');
     chunks.push(chunk);
   }
+  let source;
+  let command;
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    source = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+    command = JSON.parse(source);
   } catch {
     fail(400, 'UTF-8 の JSON を指定してください');
   }
+  if (req.method === 'PATCH' && command && typeof command === 'object' && !Array.isArray(command)) {
+    // Count JSON member names in the source because JSON.parse collapses duplicates.
+    const members = [...source.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/gu)].filter(([, colon]) => colon);
+    if (members.length !== Object.keys(command).length) fail(400, '予定の操作には重複のない項目を指定してください');
+  }
+  return command;
 }
 
 export async function manageSchedules(req, path, snapshotPath, scheduleId = null) {
@@ -65,8 +74,10 @@ export async function manageSchedules(req, path, snapshotPath, scheduleId = null
       } else {
         fields(command, scheduleFields);
       }
+    } else if (req.method === 'PATCH') {
+      fields(command, command?.action === 'resume' ? ['scheduleId', 'action'] : ['scheduleId']);
     } else {
-      fields(command, ['scheduleId']);
+      fail(405, '未対応の操作です');
     }
   }
   let hub;
@@ -87,8 +98,11 @@ export async function manageSchedules(req, path, snapshotPath, scheduleId = null
       return { status: 'ready', occurrences: hub.scheduleHistory(scheduleId) };
     }
     const { runner, firstUtc, intervalSeconds } = command;
-    return req.method === 'POST'
-      ? hub.createSchedule(command.scheduleId, runner, firstUtc, intervalSeconds, exactPlan)
+    if (req.method === 'POST') {
+      return hub.createSchedule(command.scheduleId, runner, firstUtc, intervalSeconds, exactPlan);
+    }
+    return command.action === 'resume'
+      ? hub.resumeSchedule(command.scheduleId)
       : hub.disableSchedule(command.scheduleId);
   } catch (error) {
     if (readOnly && hub && scheduleId !== null && error.status === 404) fail(404, '予定が見つかりません');

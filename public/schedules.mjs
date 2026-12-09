@@ -113,11 +113,22 @@ function scheduleCard(schedule) {
     pause.className = 'hub-control schedule-pause';
     pause.setAttribute('aria-label', `${scheduleId} を停止する`);
     pause.addEventListener('click', () => {
-      if (window.confirm(`${scheduleId} の今後の割り当てを停止しますか？ 既存の割り当ては継続します。再開には別の予定 ID で登録してください。`)) {
+      if (window.confirm(`${scheduleId} の今後の割り当てを停止しますか？ 既存の割り当ては継続します。`)) {
         void update('PATCH', { scheduleId });
       }
     });
     item.append(pause);
+  } else {
+    const resume = element('button', '再開する');
+    resume.type = 'button';
+    resume.className = 'hub-control';
+    resume.setAttribute('aria-label', `${scheduleId} を再開する`);
+    resume.addEventListener('click', () => {
+      if (window.confirm(`${scheduleId} を同じ Runner と実行間隔で再開しますか？ 停止中に過ぎた予定回は実行されません。`)) {
+        void update('PATCH', { scheduleId, action: 'resume' });
+      }
+    });
+    item.append(resume);
   }
   item.append(scheduleHistory(scheduleId));
   return item;
@@ -157,7 +168,7 @@ async function refresh() {
 function busy(value) {
   reload.disabled = value;
   fields.disabled = value;
-  for (const button of list.querySelectorAll('.schedule-pause')) button.disabled = value;
+  for (const button of list.querySelectorAll('button')) button.disabled = value;
 }
 
 async function update(method = 'GET', body) {
@@ -168,7 +179,8 @@ async function update(method = 'GET', body) {
   try {
     if (method !== 'GET') {
       const schedule = await request(method, body);
-      saved = schedule.enabled ? '予定を登録しました。' : '予定は停止済みです。';
+      const enabledMessage = body.action === 'resume' ? '予定を再開しました。' : '予定を登録しました。';
+      saved = schedule.enabled ? enabledMessage : '予定は停止済みです。';
       if (method === 'POST') form.elements.namedItem('scheduleId').value = '';
     }
     const notice = await refresh();
