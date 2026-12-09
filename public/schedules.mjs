@@ -33,14 +33,45 @@ function utc(ms) {
   return new Date(ms).toISOString().replace('T', ' ').replace(/(?:\.000)?Z$/, ' UTC');
 }
 
-async function request(method, body) {
-  const response = await fetch(endpoint, {
+async function request(method, body, scheduleId) {
+  const url = scheduleId === undefined ? endpoint : `${endpoint}?${new URLSearchParams({ scheduleId })}`;
+  const response = await fetch(url, {
     method,
     ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
   return data;
+}
+
+function scheduleHistory(scheduleId) {
+  const details = document.createElement('details');
+  details.setAttribute('name', 'schedule-history');
+  const message = element('p', '');
+  message.setAttribute('role', 'status');
+  const entries = document.createElement('ol');
+  entries.hidden = true;
+  details.append(element('summary', '最近の実行・見送り履歴'), message, entries);
+  let loading = false;
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loading) return;
+    loading = true;
+    entries.hidden = true;
+    message.textContent = '履歴を読み込んでいます…';
+    try {
+      const { occurrences } = await request('GET', undefined, scheduleId);
+      if (!occurrences) throw new Error();
+      entries.replaceChildren(...occurrences.map(({ dueMs, status }) =>
+        element('li', `${utc(dueMs)} · ${labels[status]}`)));
+      entries.hidden = occurrences.length === 0;
+      message.textContent = occurrences.length ? '' : '履歴はありません。';
+    } catch {
+      message.textContent = '履歴を読み込めませんでした。';
+    } finally {
+      loading = false;
+    }
+  });
+  return details;
 }
 
 function scheduleCard(schedule) {
@@ -65,6 +96,7 @@ function scheduleCard(schedule) {
     });
     item.append(pause);
   }
+  item.append(scheduleHistory(scheduleId));
   return item;
 }
 

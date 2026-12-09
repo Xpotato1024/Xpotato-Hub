@@ -32,7 +32,7 @@ async function readCommand(req) {
   }
 }
 
-export async function manageSchedules(req, path, snapshotPath) {
+export async function manageSchedules(req, path, snapshotPath, scheduleId = null) {
   const readOnly = req.method === 'GET';
   const origin = req.headersDistinct.origin ?? [];
   const site = req.headersDistinct['sec-fetch-site'] ?? [];
@@ -58,10 +58,14 @@ export async function manageSchedules(req, path, snapshotPath) {
   try {
     const { openHub } = await import('../local-runner/storage.mjs');
     hub = openHub(databaseUrl(path, snapshotPath, readOnly), Date.now, { existing: true, readOnly });
-    if (readOnly) return { status: 'ready', ...hub.scheduleOverview() };
-    const { scheduleId, runner, firstUtc, intervalSeconds } = command;
-    return req.method === 'POST' ? hub.createSchedule(scheduleId, runner, firstUtc, intervalSeconds) : hub.disableSchedule(scheduleId);
+    if (readOnly) {
+      if (scheduleId === null) return { status: 'ready', ...hub.scheduleOverview() };
+      return { status: 'ready', occurrences: hub.scheduleHistory(scheduleId) };
+    }
+    const { runner, firstUtc, intervalSeconds } = command;
+    return req.method === 'POST' ? hub.createSchedule(command.scheduleId, runner, firstUtc, intervalSeconds) : hub.disableSchedule(command.scheduleId);
   } catch (error) {
+    if (readOnly && hub && scheduleId !== null && error.status === 404) fail(404, '予定が見つかりません');
     if (!readOnly && hub && [400, 403, 404, 409].includes(error.status)) throw error;
     fail(503, 'Runner の定期実行データベースを利用できません。設定を確認し、再試行してください');
   } finally {
