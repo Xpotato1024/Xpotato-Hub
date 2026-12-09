@@ -63,6 +63,24 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.match(await (await fetch(origin + page + '.mjs')).text(), /\/api\/local\/schedules/);
     assert.deepEqual(await overview(), { status: 'ready', profile: PROFILE, runners: ['approved'], schedules: [] });
     const args = { scheduleId: 'fixed-sum', runner: 'approved', firstUtc: new Date(due).toISOString(), intervalSeconds: '60' };
+    const historyUrl = endpoint + '?scheduleId=fixed-sum';
+    const history = async (url = historyUrl) => {
+      const response = await fetch(url, { headers: { Origin: origin, 'Sec-Fetch-Site': 'same-origin' } });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    assert.equal((await fetch(historyUrl)).status, 404);
+    assert.equal((await fetch(historyUrl, { headers: { Origin: 'http://outside.test' } })).status, 403);
+    assert.equal((await fetch(historyUrl, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+    for (const query of [
+      '?scheduleId=', '?scheduleId=fixed-sum&scheduleId=fixed-sum',
+      '?scheduleId=fixed-sum&limit=1', '?scheduleId=%66ixed-sum', '?runner=approved',
+    ]) {
+      assert.equal((await fetch(endpoint + query)).status, 404, query);
+    }
+    assert.equal((await fetch(historyUrl, command(origin, 'POST', args))).status, 404);
+    assert.equal((await fetch(historyUrl, command(origin, 'PATCH', { scheduleId: args.scheduleId }))).status, 404);
+
     assert.equal((await fetch(endpoint, command('http://outside.test', 'POST', args))).status, 403);
     const missingOrigin = command(origin, 'POST', args);
     delete missingOrigin.headers.Origin;
@@ -89,9 +107,11 @@ test('localhost schedule management persists through the Runner assignment and r
       scheduleId: args.scheduleId, runner: args.runner, intervalMs: 60_000, enabled: true, nextDueMs: due,
       latestOccurrence: null, lastResult: null,
     }]);
+    assert.deepEqual(await history(), { status: 'ready', occurrences: [] });
 
     const [first] = hub.tickSchedules();
     assert.equal((await overview()).schedules[0].latestOccurrence.status, 'assigned');
+    assert.deepEqual((await history()).occurrences, [{ dueMs: due, status: 'assigned' }]);
     const send = async (action, body) => {
       if (action === 'claim') return hub.claim(identity);
       if (action === 'start') return hub.start(identity, body.workId, body.attemptId);
@@ -114,6 +134,13 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.equal(skipped.latestOccurrence.status, 'skipped-busy');
     assert.deepEqual(skipped.lastResult, lastResult);
     assert.equal(skipped.nextDueMs, due + 120_000);
+    assert.deepEqual(await history(), {
+      status: 'ready',
+      occurrences: [
+        { dueMs: due + 60_000, status: 'skipped-busy' },
+        { dueMs: due, status: 'result-recorded' },
+      ],
+    });
     const manual = hub.claim(identity);
     hub.start(identity, manual.workId, manual.attemptId);
     hub.result(identity, manual.workId, manual.attemptId, { status: 'completed', answer: 3 });
@@ -135,6 +162,20 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.deepEqual(item.lastResult, { dueMs: second.dueMs, workId: second.workId, completedAt: second.dueMs, result: failure });
     assert.equal(JSON.stringify(item).includes(identity.fingerprint), false);
     assert.equal(JSON.stringify(item).includes('attemptId'), false);
+    const pausedHistory = await history();
+    assert.deepEqual(pausedHistory.occurrences[0], { dueMs: second.dueMs, status: 'result-recorded' });
+
+    const otherDue = now;
+    hub.createSchedule('other', 'approved', new Date(otherDue).toISOString(), '60');
+    for (let index = 0; index < 51; index++) {
+      now = otherDue + index * 60_000;
+      assert.equal(hub.tickSchedules().length, 1);
+    }
+    const otherHistory = await history(endpoint + '?scheduleId=other');
+    assert.deepEqual(otherHistory.occurrences.map(({ dueMs }) => dueMs),
+      Array.from({ length: 50 }, (_, index) => otherDue + (50 - index) * 60_000));
+    assert.deepEqual(await history(), pausedHistory);
+
   } finally {
     outbox.close();
     hub.close();
@@ -211,7 +252,9 @@ test('Tailnet and the read-only backend block schedule routes even with a live f
     assert.equal(await tailnetStatus(api, method, body), 403);
     assert.equal((await fetch(readOnly + api, command(readOnly, method, body))).status, 404);
   }
-  for (const url of [api, page, page + '.mjs']) {
+  const history = api + '?scheduleId=existing';
+  assert.deepEqual(await (await fetch(local + history)).json(), { status: 'ready', occurrences: [] });
+  for (const url of [api, history, page, page + '.mjs']) {
     assert.equal(await tailnetStatus(url), 404);
     assert.equal((await fetch(readOnly + url)).status, 404);
   }

@@ -11,6 +11,12 @@ const INVITE_TTL_MS = 10 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
 const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL AND expired_at_ms IS NULL';
 const SCHEDULE_BRIEF = sumBrief('17, 25');
+const SCHEDULE_HISTORY_LIMIT = 50;
+const SCHEDULE_OCCURRENCE_STATUS = `CASE WHEN t.completed_at IS NOT NULL THEN 'result-recorded'
+  WHEN t.reconciliation IS NOT NULL THEN 'reconciled'
+  WHEN t.expired_at_ms IS NOT NULL THEN 'expired-unstarted'
+  WHEN t.started_at IS NOT NULL THEN 'start-authorized'
+  ELSE o.status END`;
 const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS firstDueMs,
   interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
 const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
@@ -328,8 +334,18 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           CASE WHEN expired_at_ms IS NULL THEN status ELSE 'expired-unstarted' END AS status,
           o.work_id AS workId, expired_at_ms AS expiredAtMs
           FROM runner_schedule_occurrences o LEFT JOIN tasks ON tasks.work_id = o.work_id
-          WHERE schedule_id = ? ORDER BY due_ms DESC LIMIT 50`, scheduleId).map((row) => ({ ...row })),
+          WHERE schedule_id = ? ORDER BY due_ms DESC LIMIT ?`, scheduleId, SCHEDULE_HISTORY_LIMIT).map((row) => ({ ...row })),
       }), true);
+    },
+    scheduleHistory(scheduleId) {
+      return tx(() => {
+        if (!validId(scheduleId) || !findSchedule(scheduleId)) fail(404, 'Schedule not found');
+        return all(`SELECT o.due_ms AS dueMs,
+          ${SCHEDULE_OCCURRENCE_STATUS} AS status
+          FROM runner_schedule_occurrences o LEFT JOIN tasks t ON t.work_id = o.work_id
+          WHERE o.schedule_id = ? ORDER BY o.due_ms DESC LIMIT ?`, scheduleId, SCHEDULE_HISTORY_LIMIT)
+          .map(({ dueMs, status }) => ({ dueMs, status }));
+      }, true);
     },
     scheduleOverview() {
       return tx((now) => {
@@ -338,11 +354,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         const schedules = all(`
           SELECT s.schedule_id AS scheduleId, s.runner, s.interval_ms AS intervalMs,
             s.next_due_ms AS nextDueMs, s.enabled, o.due_ms AS latestDueMs, o.work_id AS latestWorkId,
-            CASE WHEN t.completed_at IS NOT NULL THEN 'result-recorded'
-              WHEN t.reconciliation IS NOT NULL THEN 'reconciled'
-              WHEN t.expired_at_ms IS NOT NULL THEN 'expired-unstarted'
-              WHEN t.started_at IS NOT NULL THEN 'start-authorized'
-              ELSE o.status END AS latestStatus,
+            ${SCHEDULE_OCCURRENCE_STATUS} AS latestStatus,
             finished.due_ms AS resultDueMs, finished.work_id AS resultWorkId,
             result.completed_at AS completedAt, result.result AS resultJson
           FROM runner_schedules s
