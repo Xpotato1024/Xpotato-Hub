@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import test from "node:test";
 import {runGitHubCanary} from "../github-canary.mjs";
-import {probeGitHubCI, readGitHubProjectV2} from "./github-readonly.mjs";
+import {observeGitHubFailedJob, probeGitHubCI, readGitHubProjectV2} from "./github-readonly.mjs";
 
 const now = 1_800_000_000_000;
 const head = "a".repeat(40);
@@ -305,4 +305,66 @@ test("operator CLI only outputs normalized evidence, never credentials, raw resp
   }}), 1);
   assertUncertain(JSON.parse(output), "provider-error");
   assert.ok(!output.includes(token) && !output.includes(raw));
+});
+
+const failedRunPath = repoPath + "/actions/runs/301";
+const attemptJobsPath = failedRunPath + "/attempts/2/jobs";
+const jobRepo = {...repo, name: "example-repo", owner: {...repo.owner, login: "example-owner"}};
+const failedRun = {id: 301, run_attempt: 2, workflow_id: 501, head_sha: head,
+  repository: repo, pull_requests: [pull]};
+const failedCheck = {...check(401, 51, "failure"),
+  url: "https://api.github.com/repos/example-owner/example-repo/check-runs/401"};
+const failedJob = {id: 307, run_id: 301, head_sha: head, name: "ci",
+  check_run_url: failedCheck.url, status: "completed", conclusion: "failure"};
+
+function failedJobTransport(override = () => undefined) {
+  return transport((url, count) => {
+    const supplied = override(url.pathname, count);
+    if (supplied !== undefined) return supplied;
+    if (url.pathname === repoPath) return jobRepo;
+    if (url.pathname === failedRunPath) return failedRun;
+    if (url.pathname === attemptJobsPath) return {total_count: 2, jobs: [{...failedJob, id: 308}, failedJob]};
+    if (url.pathname === checksPath) return {total_count: 2, check_runs: [failedCheck, check(402)]};
+  });
+}
+
+function observeJob(fake, selection = {}) {
+  return observeGitHubFailedJob({binding, pr: 1, runId: 301, jobId: 307, headSha: head,
+    fetchImpl: fake.fetchImpl, now: () => now, getInstallationToken: async () => credential, ...selection});
+}
+
+test("observes one failed job by ID and rechecks the current PR and run", async () => {
+  const fake = failedJobTransport();
+  assert.deepEqual(await observeJob(fake), {
+    repo_id: "21", pr_id: "41", pr_number: 1, head_sha: head,
+    run_id: "301", run_attempt: 2, job_id: "307", check_run_id: "401",
+    job_status: "completed", job_conclusion: "failure",
+    check_status: "completed", check_conclusion: "failure", classification: "unknown",
+  });
+  assert.deepEqual(fake.calls.map(call => call.path), [installationPath, repoPath, pullsPath + "1",
+    failedRunPath, attemptJobsPath, commitsPath + "/check-suites", checksPath,
+    pullsPath + "1", failedRunPath, installationPath, repoPath]);
+  for (const {url, options} of fake.calls) {
+    assert.equal(new URL(url).origin, "https://api.github.com");
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+  }
+  assert.equal(new URL(fake.calls[6].url).searchParams.get("filter"), "all");
+});
+
+test("discards missing, truncated, or stale job evidence", async () => {
+  const cases = [
+    ["missing job", attemptJobsPath, 1, {total_count: 0, jobs: []}],
+    ["truncated jobs", attemptJobsPath, 1, {total_count: 2, jobs: [failedJob]}],
+    ["missing check", checksPath, 1, {total_count: 1, check_runs: [check(402)]}],
+    ["truncated checks", checksPath, 1, {total_count: 2, check_runs: [failedCheck]}],
+    ["changed PR", pullsPath + "1", 2, {...pull, head: {...pull.head, sha: base}}],
+    ["new attempt", failedRunPath, 2, {...failedRun, run_attempt: 3}],
+  ];
+  for (const [label, path, occurrence, body] of cases) {
+    const fake = failedJobTransport((candidate, count) => candidate === path && count === occurrence ? body : undefined);
+    assert.equal(await observeJob(fake), null, label);
+    assert.equal(fake.calls.at(-1)?.path, path, label);
+    assert.equal(fake.calls.filter(call => call.path === path).length, occurrence, label);
+  }
 });

@@ -1,3 +1,4 @@
+import {normalizeCiJobObservation} from "../../apps/local-hub/ci-job-observation.mjs";
 import {githubReviewFilesQuery, isGitHubRepositorySlug} from "../domain/github-review.mjs";
 import {isProjectV2NodeId, projectKey} from "../domain/project-origin.mjs";
 
@@ -104,6 +105,17 @@ async function readPages(get, path, {key, filter, operation} = {}) {
     // A full page without a total or a next link must still be checked for a following page.
     requireEvidence(page < MAX_PAGES, "incomplete-pagination");
   }
+}
+
+async function readCommitCheckRuns(get, commitPath) {
+  const {body: suites} = await get(commitPath + "/check-suites", {per_page: "1"}, "check-suites");
+  // GitHub's per-ref endpoint caps check runs at the most recent 1,000 suites.
+  requireEvidence(Number.isSafeInteger(suites?.total_count) &&
+    suites.total_count >= 0 && suites.total_count <= 1_000 &&
+    Array.isArray(suites.check_suites) && suites.check_suites.length === Math.min(1, suites.total_count),
+  "incomplete-pagination");
+  return readPages(get, commitPath + "/check-runs",
+    {key: "check_runs", filter: "all", operation: "check-runs"});
 }
 
 const CONCLUSIONS = ["success", "failure", "neutral", "cancelled", "skipped", "timed_out",
@@ -354,14 +366,7 @@ export async function probeGitHubCI(options) {
     const pull = await readCurrentPull();
     const policy = smoke ? await readRequiredPolicy(get, repositorySlug, pull) : null;
     const commitPath = repoPath + "/commits/" + pull.headSha;
-    const {body: suites} = await get(commitPath + "/check-suites", {per_page: "1"}, "check-suites");
-    // GitHub's per-ref endpoint caps check runs at the most recent 1,000 suites.
-    requireEvidence(Number.isSafeInteger(suites?.total_count) &&
-      suites.total_count >= 0 && suites.total_count <= 1_000 &&
-      Array.isArray(suites.check_suites) && suites.check_suites.length === Math.min(1, suites.total_count),
-    "incomplete-pagination");
-    const checks = await readPages(get, commitPath + "/check-runs",
-      {key: "check_runs", filter: "all", operation: "check-runs"});
+    const checks = await readCommitCheckRuns(get, commitPath);
     const checkRuns = checks.map(row => {
       if (policy) requireEvidence(row.head_sha === pull.headSha, "stale-ci");
       requireEvidence(row.head_sha === pull.headSha && id(row.app?.id) &&
@@ -457,5 +462,55 @@ export async function probeGitHubReviewFiles(options, expected) {
   } catch (error) {
     return error instanceof ProbeError && BOUNDS_ERRORS.has(error.message) ?
       {status: "bounds-mismatch", phase} : {status: "unavailable"};
+  }
+}
+
+export async function observeGitHubFailedJob(options) {
+  const {runId, jobId, headSha} = options ?? {};
+  try {
+    requireEvidence(id(runId) && id(jobId) && sha(headSha), "invalid-job-selection");
+    const {approved: {repositoryId}, get, repoPath, verifyBinding, verifyPull, verifyFreshness} =
+      await openGitHubRead(options, {bounded: true});
+    const repositorySlug = await verifyBinding();
+    requireEvidence(repositorySlug !== null, "invalid-repository-slug");
+    const {pull} = await verifyPull();
+    requireEvidence(pull.headSha === headSha, "stale-revision");
+
+    const runPath = repoPath + "/actions/runs/" + runId;
+    const readRun = async () => {
+      const {body} = await get(runPath, undefined, "workflow-run");
+      requireEvidence(body?.id === runId && id(body.run_attempt) &&
+        body.repository?.id === repositoryId && body.head_sha === headSha, "invalid-workflow-run");
+      return body;
+    };
+    const latestRun = await readRun();
+    const {run_attempt: attempt} = latestRun;
+    const jobs = await readPages(get, runPath + "/attempts/" + attempt + "/jobs",
+      {key: "jobs", operation: "attempt-jobs"});
+    const job = jobs.find(row => row.id === jobId);
+    requireEvidence(typeof job?.check_run_url === "string", "missing-job-check");
+    const checks = await readCommitCheckRuns(get, repoPath + "/commits/" + headSha);
+    const matchedChecks = checks.filter(row => row.url === job.check_run_url);
+    requireEvidence(matchedChecks.length === 1, "missing-job-check");
+
+    const snapshot = {
+      currentPr: {id: pull.pullId, number: pull.number, head: {sha: pull.headSha},
+        base: {repo: {id: repositoryId, full_name: repositorySlug}}},
+      latestRun,
+      attemptJobs: {repo_id: repositoryId, run_id: runId, run_attempt: attempt, jobs},
+      checkRead: {repo_id: repositoryId, check_run: matchedChecks[0]},
+    };
+    requireEvidence(normalizeCiJobObservation(snapshot, jobId), "invalid-job-observation");
+
+    const {pull: current} = await verifyPull();
+    requireEvidence(pull.title === current.title && Object.keys(pull).every(key => pull[key] === current[key]),
+      "pull-changed");
+    const currentRun = await readRun();
+    requireEvidence(currentRun.run_attempt === attempt, "stale-ci");
+    requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
+    verifyFreshness();
+    return normalizeCiJobObservation({...snapshot, latestRun: currentRun}, jobId);
+  } catch {
+    return null;
   }
 }
