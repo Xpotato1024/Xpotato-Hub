@@ -17,6 +17,14 @@ $env:HUB_RUNNER_SCHEDULE_DB = 'C:\path\outside-repo\runner.sqlite'
 
 設定と SQLite ファイルは信頼済み OS ユーザーの管理下に置きます。端末一覧用の `HUB_RUNNER_PILOT_SNAPSHOT` には従来どおり別の読み取り専用コピーを指定します。画面は Runner 台帳の新規作成やスキーマ更新を行いません。管理ポートはローカルの OS セッションから使い、プロキシで公開しないでください。Tailnet 閲覧入口では定期実行画面と API を公開しません。解除は起動用シェルで `Remove-Item Env:HUB_RUNNER_SCHEDULE_DB` を実行し、次回の Hub 起動に反映します。
 
+## ホストメモリの定期実行
+
+ホストの総メモリと空きメモリだけを採取します。単発は `& $Node $Runner $Config run-host-memory`、定期実行の待機は `& $Node $Runner $Config watch-host-memory` をそれぞれ前景で起動します。設定項目は `url`、`caFile`、`certFile`、`keyFile`、`stateDir` です。その Runner 自身の登録済み証明書と対応する鍵を再利用します。プロバイダー認証や Codex 関連のパス設定は不要です。既存のプライベートなループバック経路または承認済みの通信経路のみを使います。OS サービスの登録や Tailnet の変更は不要です。
+
+所有者は、Hub と同じ localhost から既存の定期実行 API に `POST` します。従来の 4 項目（予定 ID、Runner、初回 UTC 時刻、間隔）に `"taskKind": "host-memory"` と `"planRevision": 1` を加えます。管理画面での登録は引き続き `pilot-codex-sum-v1` 固定です。
+
+スモークテストでは一時的なローカルの Hub と Runner を使い、ハンドラーが子プロセスを起動せずに動作することを確認しました。実運用の DB や端末間の割り当ては未検証です。
+
 ## 管理 CLI で試す
 
 LLM-01 の試験用 Hub から、承認済みの WS-01 Runner 一台へ定期的に割り当てます。固定プロファイル `pilot-codex-sum-v1` の入力は架空の整数 `17, 25` で、期待結果は 42 です。Runner は従来どおり、端末に導入済みで認証済みの Codex CLI の GPT-6.2 Sol を起動します。

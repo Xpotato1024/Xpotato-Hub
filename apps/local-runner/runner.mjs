@@ -4,6 +4,7 @@ import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } fr
 import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrectionResult, encodeGitResult,
   GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
 import { InsufficientWorkspaceCapacity } from './workspace-allocation.mjs';
+import { collectHostMemory, hostMemoryTask, isHostMemoryResult } from './host-memory-task.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
@@ -127,8 +128,10 @@ async function postResult(request, outbox, envelope) {
 
 export async function runOnce(request, outbox, launch, {
   reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, selectCorrection, clock = Date.now,
+  hostMemoryEnabled = false,
 } = {}) {
   const correctionMode = Boolean(correction || selectCorrection);
+  const allowHostMemory = hostMemoryEnabled === true && !correctionMode && !reviewEnabled && !launchGit;
   const stopped = { state: 'stopped' };
   let replayed = 0;
   for (const envelope of outbox.pending()) {
@@ -139,21 +142,27 @@ export async function runOnce(request, outbox, launch, {
   if (signal?.aborted) return stopped;
   const task = await request('claim', correctionMode ? { correctionProfile: CORRECTION_PROFILE }
     : reviewEnabled ? { reviewProfile: REVIEW_PROFILE }
-    : launchGit ? { gitProfile: GIT_PROFILE } : undefined);
+    : launchGit ? { gitProfile: GIT_PROFILE }
+    : allowHostMemory ? { hostMemoryProfile: hostMemoryTask.wireProfile } : undefined);
   if (signal?.aborted) return stopped;
   if (task === null) return { state: 'idle', replayed };
+  if (allowHostMemory && task?.profile !== hostMemoryTask.wireProfile) {
+    fail(400, 'Invalid Hub assignment');
+  }
   const release = correctionMode ? correctionRelease(task?.release) : null;
   if (selectCorrection) correction = selectCorrection(task);
   if (release && !correction) fail(403, 'Correction assignment does not match local approval');
   const approved = correction && correctionRelease(correction.release);
   const review = reviewEnabled && task?.profile === REVIEW_PROFILE;
   const git = launchGit && !reviewEnabled && task?.profile === GIT_PROFILE;
+  const hostMemory = allowHostMemory && task?.profile === hostMemoryTask.wireProfile;
   const scope = release ? gitScope(approved.repoId) : git ? gitScope(task.scope?.repoId) : review ? REVIEW_SCOPE : SCOPE;
   fields(task, ['workId', 'attemptId', 'profile', 'scope', 'receipt', 'startedAt',
     release ? 'release' : git ? 'expectedSha' : review ? 'snapshot' : 'brief']);
   fields(task.scope, Object.keys(scope));
   if (!validId(task.workId) || !validId(task.attemptId) ||
-    task.profile !== (release ? CORRECTION_PROFILE : git ? GIT_PROFILE : review ? REVIEW_PROFILE : PROFILE)
+    task.profile !== (release ? CORRECTION_PROFILE : git ? GIT_PROFILE : review ? REVIEW_PROFILE
+      : hostMemory ? hostMemoryTask.wireProfile : PROFILE)
     || Object.keys(scope).some((key) => task.scope[key] !== scope[key])
     || task.receipt?.status !== 'claimed' || task.receipt.requestId !== task.attemptId
     || task.receipt.expectedRevision !== 0 || task.receipt.revision !== 1
@@ -168,7 +177,9 @@ export async function runOnce(request, outbox, launch, {
     gitInput(task.scope.repoId, task.expectedSha);
   }
   else if (review) validateSnapshot(task.snapshot);
-  else expectedAnswer(task.brief);
+  else if (hostMemory) {
+    if (task.brief !== hostMemoryTask.wireProfile) fail(400, 'Invalid Hub assignment');
+  } else expectedAnswer(task.brief);
   const { workId, attemptId } = task;
   const uncertain = { state: 'start-uncertain', workId };
   if (task.startedAt !== null) return uncertain;
@@ -179,7 +190,7 @@ export async function runOnce(request, outbox, launch, {
     prepared = await correction.prepare(approved, signal);
     if (signal?.aborted) return stopped;
     if (!prepared || !correctionIsFresh(release, clock())) return { state: 'correction-preflight-rejected', workId };
-  } else if (!git && !review && beforeCodexStart) {
+  } else if (!git && !review && !hostMemory && beforeCodexStart) {
     if (outbox.hasStart(attemptId)) return uncertain;
     try {
       beforeCodexStart(attemptId);
@@ -221,6 +232,16 @@ export async function runOnce(request, outbox, launch, {
       result = JSON.parse(encodeGitResult(result, task.expectedSha));
     } catch {
       result = { status: 'error', code: 'invalid-output' };
+    }
+  } else if (hostMemory) {
+    result = { status: 'worker-failed' };
+    if (!signal?.aborted) {
+      try {
+        const collected = await collectHostMemory();
+        if (!signal?.aborted && isHostMemoryResult(collected)) result = collected;
+      } catch {
+        // Collector errors can contain host details.
+      }
     }
   } else {
     result = signal?.aborted ? { status: 'worker-failed' } : await launch(task);

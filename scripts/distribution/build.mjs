@@ -28,6 +28,7 @@ export const hubAssets = [
   'apps/local-hub/schedule-management.mjs',
   'apps/local-hub/device-profiles.mjs',
   'apps/local-runner/protocol.mjs',
+  'apps/local-runner/host-memory-task.mjs',
   'apps/local-runner/codex-app-server.mjs',
   'apps/local-runner/codex-device-login.mjs',
   'apps/local-runner/provider-codex-login-contract.mjs',

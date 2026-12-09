@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { X509Certificate } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, parse } from 'node:path';
 import { launchCodex, runOnce } from './runner.mjs';
 import { httpsEndpoint, runnerRequest } from './transport.mjs';
 import { openOutbox } from './sqlite.mjs';
-import { fields } from './protocol.mjs';
+import { fields, validId } from './protocol.mjs';
+import { hostMemoryTask } from './host-memory-task.mjs';
 import { watchRunner } from './watch.mjs';
 import { createGitPreflight } from './git-preflight.mjs';
 import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs';
@@ -16,24 +17,34 @@ import { createCodexLoginPoll, prepareCodexLogin } from './provider-codex-login.
 import { isRunnerObservationProvider, runWindowsProviderObservation } from './provider-observe-windows.mjs';
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
+  node cli.mjs <absolute Runner config JSON> <run-host-memory|watch-host-memory>
   node cli.mjs <absolute Runner config JSON> provider-registration-status
   node cli.mjs provider-observe <google-antigravity|anthropic>
   node cli.mjs <absolute Runner config JSON> workspace-config
   node cli.mjs <absolute Runner config JSON> workspace-inventory <attempt UUID>
   fingerprint, join and status accept a config with only url, caFile, certFile and keyFile.
+  Host-memory commands require only url, caFile, certFile, keyFile and stateDir.
   join reads the invitation token from stdin. run handles one assignment.
-  watch polls in the foreground until Ctrl+C or an uncertain start.`;
+  run-host-memory handles one host-memory assignment.
+  watch and watch-host-memory poll in the foreground until Ctrl+C or an uncertain start.`;
 
 function absolute(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('Config paths must be absolute');
   return path;
 }
 
-function readConfig(path, localOnly = false, enrollment = false) {
+function readConfig(path, localOnly = false, enrollment = false, hostMemory = false) {
   const configPath = localOnly ? localPath(path) : absolute(path);
   if (localOnly) inspect(configPath, 'isFile');
   const data = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/u, ''));
   const transportPaths = ['caFile', 'certFile', 'keyFile'];
+  if (hostMemory) {
+    const paths = [...transportPaths, 'stateDir'];
+    fields(data, ['url', ...paths]);
+    for (const name of paths) data[name] = localPath(data[name]);
+    for (const name of transportPaths) inspect(data[name], 'isFile');
+    return data;
+  }
   const executionPaths = ['executable', 'codexHome', 'workspaceRoot', 'stateDir'];
   const optional = ['gitPreflight', 'workspaceBudgetBytes', 'registeredCorrection']
     .filter((name) => Object.hasOwn(data ?? {}, name));
@@ -54,8 +65,11 @@ function loadCredentials(data) {
   return { ...data, url, ca, cert, key, fingerprint };
 }
 
-function prepareOutbox(config) {
-  if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
+function prepareOutbox(config, hostMemory = false) {
+  if (hostMemory) {
+    if (parse(config.stateDir).root === config.stateDir) throw new Error('Unsafe or changed Runner path');
+    inspect(config.stateDir, 'isDirectory');
+  } else if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
     throw new Error('Use a fixed Codex .exe path');
   }
   const name = runnerOutboxName(config);
@@ -65,7 +79,8 @@ function prepareOutbox(config) {
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
-  if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
+  if (hostMemory) inspect(path, 'isFile');
+  else if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
   try {
     return openOutbox(path);
   } catch (error) {
@@ -122,12 +137,14 @@ async function main([configPath, command, ...extra]) {
     return;
   }
   const providerStatus = command === 'provider-registration-status';
-  if (extra.length || !['fingerprint', 'join', 'status', 'run', 'watch', 'provider-registration-status'].includes(command)) {
+  const hostMemory = command === 'run-host-memory' || command === 'watch-host-memory';
+  if (extra.length || (!hostMemory &&
+      !['fingerprint', 'join', 'status', 'run', 'watch', 'provider-registration-status'].includes(command))) {
     throw new Error(usage);
   }
   const running = command === 'run' || command === 'watch';
   const enrollment = ['fingerprint', 'join', 'status'].includes(command);
-  const settings = readConfig(configPath, running, enrollment);
+  const settings = readConfig(configPath, running || hostMemory, enrollment, hostMemory);
   if (providerStatus && httpsEndpoint(settings.url).hostname !== '127.0.0.1') {
     throw new Error('Expected the local registered review HTTPS listener on 127.0.0.1');
   }
@@ -138,30 +155,50 @@ async function main([configPath, command, ...extra]) {
     console.log(config.fingerprint);
     return;
   }
-  if (running) {
+  if (running || hostMemory) {
     const selectCorrection = config.registeredCorrection === undefined ? undefined
       : createConfiguredCorrection(config, localPath(configPath));
     const launchGit = config.gitPreflight === undefined ? undefined : createGitPreflight(config.gitPreflight);
-    const outbox = prepareOutbox(config);
+    const outbox = prepareOutbox(config, hostMemory);
     const controller = new AbortController();
     const stop = () => controller.abort();
-    const watch = command === 'watch';
+    const watch = command === 'watch' || command === 'watch-host-memory';
     const signals = watch ? ['SIGINT', 'SIGTERM', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])] : [];
     for (const signal of signals) process.on(signal, stop);
     try {
       const { signal } = controller;
-      const step = () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
-        launchGit, signal, beforeCodexStart: allocation.checkAttempt, selectCorrection,
-      });
+      let capability;
+      const step = hostMemory
+        ? async () => {
+          if (!capability || capability.expiresAt <= Date.now() + 60_000) {
+            try {
+              const reply = await request('host-memory-opt-in', {
+                hostMemoryProfile: hostMemoryTask.wireProfile,
+              });
+              fields(reply, ['runner', 'profile', 'expiresAt']);
+              if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
+                  !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
+                throw new Error('Invalid host-memory capability');
+              }
+              capability = reply;
+            } catch {
+              throw new Error('Host-memory opt-in unavailable');
+            }
+          }
+          return runOnce(request, outbox, undefined, { hostMemoryEnabled: true, signal });
+        }
+        : () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
+          launchGit, signal, beforeCodexStart: allocation.checkAttempt, selectCorrection,
+        });
       const report = (outcome) => console.log(JSON.stringify(outcome));
-      const pollCodexLogin = watch && process.platform === 'win32' && process.arch === 'x64' &&
+      const pollCodexLogin = command === 'watch' && process.platform === 'win32' && process.arch === 'x64' &&
         httpsEndpoint(config.url).hostname === '127.0.0.1'
         ? createCodexLoginPoll((action, body) => runnerRequest(config, action, body, false, signal),
           profile => prepareCodexLogin(settings, profile, signal), { signal, report })
         : undefined;
       const outcome = watch ? await watchRunner(step, { signal, report, pollCodexLogin }) : await step();
       report(outcome);
-      if (command === 'watch' && outcome.state === 'start-uncertain') process.exitCode = 2;
+      if (watch && outcome.state === 'start-uncertain') process.exitCode = 2;
       if (command === 'run' && outcome.state === 'waiting-for-workspace-capacity') process.exitCode = 1;
     } finally {
       outbox.close();

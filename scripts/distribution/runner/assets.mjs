@@ -6,6 +6,7 @@ import vm from 'node:vm';
 // Preserve the app source directories and their relative imports.
 export const runnerAssets = [
   'cli.mjs', 'runner.mjs', 'transport.mjs', 'sqlite.mjs', 'protocol.mjs',
+  'host-memory-task.mjs',
   'watch.mjs', 'document-review.mjs', 'git-preflight.mjs', 'git-contract.mjs',
   'workspace-inventory.mjs', 'workspace-paths.mjs', 'workspace-allocation.mjs', 'registered-correction.mjs',
   'codex-app-server.mjs', 'codex-device-login.mjs', 'provider-codex-login.mjs',

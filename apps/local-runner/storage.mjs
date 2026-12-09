@@ -12,20 +12,42 @@ import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } fr
 import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
 import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrectionResult, encodeGitResult,
   GIT_PROFILE, gitInput, gitScope, isReviewBridgeRelease } from './git-contract.mjs';
+import { hostMemoryTask, isHostMemoryResult } from './host-memory-task.mjs';
 
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const CODEX_LOGIN_INTENT_TTL_MS = 60_000;
+const HOST_MEMORY_CAPABILITY_TTL_MS = 5 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
 const OPEN_TASK = 'result IS NULL AND reconciliation IS NULL AND expired_at_ms IS NULL';
 const SCHEDULE_BRIEF = sumBrief('17, 25');
 const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS firstDueMs,
   interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
-const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
+const {
+  kind: HOST_MEMORY_KIND, planRevision: HOST_MEMORY_REVISION, wireProfile: HOST_MEMORY_PROFILE,
+} = hostMemoryTask;
+const isHostMemoryAssignment = (task) => task.brief === HOST_MEMORY_PROFILE;
 
 const pinnedPeerIsCurrent = (fingerprint, identity, now) =>
   validCertificateFingerprint(fingerprint) && identity?.fingerprint === fingerprint &&
   [now, identity.validFrom, identity.validTo].every(Number.isSafeInteger) &&
   now >= identity.validFrom && now < identity.validTo;
+
+const encodeHostMemoryResult = (value) => {
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const status = Object.getOwnPropertyDescriptor(value, 'status');
+    if (status && Object.hasOwn(status, 'value') && status.value === 'worker-failed' &&
+        Reflect.ownKeys(value).length === 1) {
+      return JSON.stringify({ status: 'worker-failed' });
+    }
+  }
+  if (!isHostMemoryResult(value)) fail(400, 'Invalid host memory result');
+  return JSON.stringify({
+    status: 'completed',
+    collectedAtMs: value.collectedAtMs,
+    totalBytes: value.totalBytes,
+    freeBytes: value.freeBytes,
+  });
+};
 
 export function openExistingCorrectionQueue(path, { readOnly = false, initialize = !readOnly } = {}) {
   if (!isAbsolute(path) || !lstatSync(path).isFile() || normalize(path) !== normalize(realpathSync.native(path))) {
@@ -101,6 +123,15 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS runner_schedules_due ON runner_schedules(next_due_ms, schedule_id) WHERE enabled = 1;
+    CREATE TABLE IF NOT EXISTS runner_schedule_plans (
+      schedule_id TEXT PRIMARY KEY REFERENCES runner_schedules(schedule_id),
+      kind TEXT NOT NULL CHECK (kind = '${HOST_MEMORY_KIND}'),
+      plan_revision INTEGER NOT NULL CHECK (plan_revision = ${HOST_MEMORY_REVISION})
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS runner_host_memory_capabilities (
+      runner TEXT PRIMARY KEY REFERENCES runners(runner),
+      fingerprint TEXT NOT NULL, expires_at_ms INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS runner_schedule_occurrences (
       schedule_id TEXT NOT NULL REFERENCES runner_schedules(schedule_id), due_ms INTEGER NOT NULL,
       first_due_ms INTEGER NOT NULL, earlier_skipped INTEGER NOT NULL, decided_at_ms INTEGER NOT NULL,
@@ -158,6 +189,9 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     db.close();
     throw error;
   }
+  const hasHostMemorySchema = !existing || get(`SELECT COUNT(*) AS count FROM sqlite_schema
+    WHERE type = 'table' AND name IN ('runner_schedule_plans', 'runner_host_memory_capabilities')`).count === 2;
+
   const byRunner = (runner) => get('SELECT * FROM runners JOIN invitations USING (runner) WHERE runner = ?', runner);
   const enrollmentSnapshot = (row, runner, fingerprint, targetBinding, now) => projectEnrollmentSnapshot({
     runnerId: row.runner, fingerprint: row.fingerprint, state: row.state,
@@ -179,6 +213,14 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     const row = byRunner(runner);
     return row?.state === 'active' && now < row.cert_until;
   };
+  const hostMemoryAvailable = (row, now) => hasHostMemorySchema &&
+    row?.state === 'active' && now < row.cert_until && Boolean(get(`
+      SELECT 1 FROM runner_host_memory_capabilities
+      WHERE runner = ? AND fingerprint = ? AND expires_at_ms > ?
+    `, row.runner, row.fingerprint, now));
+  const hostMemoryPeerAvailable = (row, identity, now) =>
+    pinnedPeerIsCurrent(row.fingerprint, identity, now) && hostMemoryAvailable(row, now);
+
   const openTask = (runner) => get(`SELECT * FROM tasks WHERE runner = ? AND ${OPEN_TASK}`, runner);
   const expireUnstarted = (now, scope = '1', ...args) => run(`
     UPDATE tasks SET expired_at_ms = ?
@@ -188,6 +230,17 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
   `, now, ...args, now, now).changes;
   const insertAssignment = (runner, workId, brief) => {
     run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
+  };
+  const schedulePlan = (scheduleId) => hasHostMemorySchema ? get(`
+    SELECT kind, plan_revision AS planRevision FROM runner_schedule_plans WHERE schedule_id = ?
+  `, scheduleId) : undefined;
+  const schedulePlanFields = (scheduleId) => {
+    const plan = schedulePlan(scheduleId);
+    return plan ? { plan: { ...plan } } : {};
+  };
+  const scheduleView = (row) => {
+    const fields = schedulePlanFields(row.scheduleId);
+    return { ...row, enabled: Boolean(row.enabled), profile: fields.plan ? HOST_MEMORY_PROFILE : PROFILE, ...fields };
   };
   const findSchedule = (scheduleId) => get(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules WHERE schedule_id = ?`, scheduleId);
   const requireSchedule = (scheduleId) => {
@@ -255,7 +308,8 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
   const bridgeReady = workId => Boolean(get('SELECT 1 FROM correction_bridge_ready WHERE work_id = ?', workId));
   const assignment = (task, snapshot, git, release, includeText = true) => ({
     workId: task.work_id, attemptId: task.attempt_id,
-    profile: release ? CORRECTION_PROFILE : git ? GIT_PROFILE : snapshot ? REVIEW_PROFILE : PROFILE,
+    profile: release ? CORRECTION_PROFILE : git ? GIT_PROFILE : snapshot ? REVIEW_PROFILE
+      : isHostMemoryAssignment(task) ? HOST_MEMORY_PROFILE : PROFILE,
     scope: release ? gitScope(release.repoId) : git ? gitScope(git.repoId) : snapshot ? REVIEW_SCOPE : SCOPE,
     ...(release ? { release } : git ? { expectedSha: git.expectedSha } : snapshot ? { snapshot: includeText ? snapshot : {
       version: snapshot.version, bytes: snapshot.bytes, sha256: snapshot.sha256,
@@ -452,6 +506,21 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     status(identity) {
       return view(authorized(identity, clock(), false));
     },
+    // Called by trusted ingress after explicit support is reported by the authenticated peer.
+    setHostMemoryCapability(identity) {
+      return tx((now) => {
+        const row = authorized(identity, now);
+        if (!pinnedPeerIsCurrent(row.fingerprint, identity, now)) fail(403, 'Runner is not authorized');
+        if (readOnly || !hasHostMemorySchema) fail(503, 'Host memory capability requires an initialized writable queue');
+        const expiresAt = Math.min(now + HOST_MEMORY_CAPABILITY_TTL_MS, row.cert_until, identity.validTo);
+        run(`INSERT INTO runner_host_memory_capabilities (runner, fingerprint, expires_at_ms)
+          VALUES (?, ?, ?)
+          ON CONFLICT(runner) DO UPDATE SET
+            fingerprint = excluded.fingerprint, expires_at_ms = excluded.expires_at_ms`,
+        row.runner, row.fingerprint, expiresAt);
+        return { runner: row.runner, profile: HOST_MEMORY_PROFILE, expiresAt };
+      });
+    },
     readWindowsProviderEnrollmentSnapshot(runner, fingerprint, selector) {
       return readEnrollmentSnapshot(runner, fingerprint, selector);
     },
@@ -551,24 +620,37 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         run('INSERT OR IGNORE INTO correction_bridge_ready VALUES (?)', workId);
       });
     },
-    createSchedule(scheduleId, runner, firstUtc, intervalSeconds) {
+    createSchedule(scheduleId, runner, firstUtc, intervalSeconds, plan) {
       if (![scheduleId, runner].every(validId)) fail(400, 'Invalid schedule or Runner ID');
+      if (plan !== undefined && (!plan || typeof plan !== 'object' || Array.isArray(plan) ||
+        Object.keys(plan).length !== 2 || !Object.hasOwn(plan, 'kind') || !Object.hasOwn(plan, 'planRevision') ||
+        plan.kind !== HOST_MEMORY_KIND || plan.planRevision !== HOST_MEMORY_REVISION)) {
+        fail(400, 'Invalid schedule plan');
+      }
       const { firstDueMs, intervalMs } = parseScheduleTiming(firstUtc, intervalSeconds);
       return tx((now) => {
         const prior = findSchedule(scheduleId);
-        if (prior && (prior.runner !== runner || prior.firstDueMs !== firstDueMs || prior.intervalMs !== intervalMs)) {
+        if (prior && (prior.runner !== runner || prior.firstDueMs !== firstDueMs || prior.intervalMs !== intervalMs ||
+            Boolean(schedulePlan(scheduleId)) !== (plan !== undefined))) {
           fail(409, 'Schedule ID already used');
         }
         if (!runnerAvailable(runner, now)) fail(403, 'Runner is not active');
+        if (plan !== undefined && !hostMemoryAvailable(byRunner(runner), now)) {
+          fail(403, 'Runner does not support host memory assignments');
+        }
         if (prior) return scheduleView(prior);
         run(`INSERT INTO runner_schedules (schedule_id, runner, first_due_ms, interval_ms, next_due_ms)
           VALUES (?, ?, ?, ?, ?)`, scheduleId, runner, firstDueMs, intervalMs, firstDueMs);
+        if (plan !== undefined) {
+          run('INSERT INTO runner_schedule_plans (schedule_id, kind, plan_revision) VALUES (?, ?, ?)',
+            scheduleId, HOST_MEMORY_KIND, HOST_MEMORY_REVISION);
+        }
         return scheduleView(findSchedule(scheduleId));
       });
     },
     listSchedules(scheduleId) {
       if (scheduleId === undefined) {
-        return all(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules ORDER BY schedule_id`).map(scheduleView);
+        return tx(() => all(`SELECT ${SCHEDULE_COLUMNS} FROM runner_schedules ORDER BY schedule_id`).map(scheduleView), true);
       }
       return tx(() => ({
         schedule: scheduleView(requireSchedule(scheduleId)),
@@ -593,7 +675,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
               WHEN t.started_at IS NOT NULL THEN 'start-authorized'
               ELSE o.status END AS latestStatus,
             finished.due_ms AS resultDueMs, finished.work_id AS resultWorkId,
-            result.completed_at AS completedAt, result.result AS resultJson
+            result.completed_at AS completedAt, result.result AS resultJson, result.brief AS resultBrief
           FROM runner_schedules s
           LEFT JOIN runner_schedule_occurrences o ON o.schedule_id = s.schedule_id
             AND o.due_ms = (SELECT MAX(due_ms) FROM runner_schedule_occurrences WHERE schedule_id = s.schedule_id)
@@ -606,11 +688,14 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           LEFT JOIN tasks result ON result.work_id = finished.work_id
           ORDER BY s.schedule_id
         `).map(({ scheduleId, runner, intervalMs, nextDueMs, enabled, latestDueMs, latestWorkId, latestStatus,
-          resultDueMs, resultWorkId, completedAt, resultJson }) => ({
+          resultDueMs, resultWorkId, completedAt, resultJson, resultBrief }) => ({
           scheduleId, runner, intervalMs, enabled: Boolean(enabled), nextDueMs: enabled ? nextDueMs : null,
+          ...schedulePlanFields(scheduleId),
           latestOccurrence: latestDueMs === null ? null : { dueMs: latestDueMs, workId: latestWorkId, status: latestStatus },
           lastResult: completedAt === null ? null : { dueMs: resultDueMs, workId: resultWorkId, completedAt,
-            result: JSON.parse(encodeResult(JSON.parse(resultJson), SCHEDULE_BRIEF)) },
+            result: JSON.parse(resultBrief === HOST_MEMORY_PROFILE
+              ? encodeHostMemoryResult(JSON.parse(resultJson))
+              : encodeResult(JSON.parse(resultJson), SCHEDULE_BRIEF)) },
         }));
         return { profile: PROFILE, runners, schedules };
       }, true);
@@ -629,14 +714,16 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           WHERE enabled = 1 AND next_due_ms <= ? ORDER BY next_due_ms, schedule_id LIMIT ?`, now, SCHEDULE_BATCH_SIZE);
         return due.map(({ scheduleId, runner, nextDueMs: firstDueMs, intervalMs }) => {
           const { dueMs, earlierSkipped, nextDueMs, latestStartMs, late } = planScheduleOccurrence(firstDueMs, intervalMs, now);
+          const plan = schedulePlan(scheduleId);
           let status = 'assigned';
           let workId = null;
-          if (!runnerAvailable(runner, now)) status = 'skipped-runner-unavailable';
+          const available = plan ? hostMemoryAvailable(byRunner(runner), now) : runnerAvailable(runner, now);
+          if (!available) status = 'skipped-runner-unavailable';
           else if (late) status = 'skipped-late';
           else if (openTask(runner)) status = 'skipped-busy';
           else {
             workId = randomUUID();
-            insertAssignment(runner, workId, SCHEDULE_BRIEF);
+            insertAssignment(runner, workId, plan ? HOST_MEMORY_PROFILE : SCHEDULE_BRIEF);
           }
           run(`INSERT INTO runner_schedule_occurrences
             (schedule_id, due_ms, first_due_ms, earlier_skipped, decided_at_ms, latest_start_ms, status, work_id)
@@ -663,14 +750,19 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         return { runner, workId, attemptId, ...reconciliation };
       });
     },
-    claim(identity, reviewProfile, gitProfile, correctionProfile, bridgeEnabled = false, legacyEnabled = true) {
+    claim(identity, reviewProfile, gitProfile, correctionProfile, bridgeEnabled = false, legacyEnabled = true,
+      hostMemoryProfile) {
       if (reviewProfile !== undefined && reviewProfile !== REVIEW_PROFILE) fail(400, 'Unknown review profile');
       if (gitProfile !== undefined && gitProfile !== GIT_PROFILE) fail(400, 'Unknown Git preflight profile');
+      if (hostMemoryProfile !== undefined && hostMemoryProfile !== HOST_MEMORY_PROFILE) fail(400, 'Unknown host memory profile');
       return tx((now) => {
         const row = authorized(identity, now);
         expireUnstarted(now, 'runner = ?', row.runner);
         const task = openTask(row.runner);
         if (!task) return null;
+        const hostMemory = isHostMemoryAssignment(task);
+        if (hostMemory !== (hostMemoryProfile === HOST_MEMORY_PROFILE) ||
+            (hostMemory && !hostMemoryPeerAvailable(row, identity, now))) return null;
         const release = correctionFor(task);
         if (correctionProfile === CORRECTION_PROFILE && !release) return null;
         if (release && (correctionProfile !== CORRECTION_PROFILE || !correctionApproved(row, release)
@@ -709,6 +801,9 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
           if (task.expired_at_ms !== null) return { expiredAtMs: task.expired_at_ms };
           if (expireUnstarted(now, 'work_id = ?', workId)) return { expiredAtMs: now };
+          if (isHostMemoryAssignment(task) && !hostMemoryPeerAvailable(row, identity, now)) {
+            fail(403, 'Runner does not support host memory assignments');
+          }
           if (release && !correctionIsFresh(release, now)) fail(409, 'Correction release is not fresh');
           if (task.reconciliation !== null) fail(409, 'Assignment reconciled');
           if (!task.claim_receipt || task.started_at !== null) fail(409, 'Start already recorded or not claimed');
@@ -762,7 +857,8 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         if (task.started_at === null) fail(409, 'Start was not recorded');
         const snapshot = snapshotFor(task);
         const payload = release ? encodeCorrectionResult(result, release) : git ? encodeGitResult(result, git.expectedSha)
-          : snapshot ? encodeReviewResult(result, snapshot) : encodeResult(result, task.brief);
+          : snapshot ? encodeReviewResult(result, snapshot)
+          : isHostMemoryAssignment(task) ? encodeHostMemoryResult(result) : encodeResult(result, task.brief);
         if (task.result !== null && task.result !== payload) fail(409, 'Conflicting result');
         if (task.result === null) {
           if (bridged) {

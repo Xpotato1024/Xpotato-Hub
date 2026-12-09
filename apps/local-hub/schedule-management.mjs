@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { fields, fail, MAX_BODY } from '../local-runner/protocol.mjs';
+import { hostMemoryTask } from '../local-runner/host-memory-task.mjs';
 import { localPath } from './device-profiles.mjs';
 
 function databaseUrl(path, snapshotPath, readOnly) {
@@ -46,13 +47,27 @@ export async function manageSchedules(req, path, snapshotPath) {
     fail(503, '定期実行の保存先が未設定です');
   }
   let command;
+  let exactPlan;
   if (!readOnly) {
     const contentType = req.headersDistinct['content-type'];
     if (contentType?.length !== 1 || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(contentType[0])) {
       fail(415, 'application/json を指定してください');
     }
     command = await readCommand(req);
-    fields(command, req.method === 'POST' ? ['scheduleId', 'runner', 'firstUtc', 'intervalSeconds'] : ['scheduleId']);
+    if (req.method === 'POST') {
+      const scheduleFields = ['scheduleId', 'runner', 'firstUtc', 'intervalSeconds'];
+      if (command?.taskKind !== undefined || command?.planRevision !== undefined) {
+        fields(command, [...scheduleFields, 'taskKind', 'planRevision']);
+        if (command.taskKind !== hostMemoryTask.kind || command.planRevision !== hostMemoryTask.planRevision) {
+          fail(400, '未対応の定期実行プランです');
+        }
+        exactPlan = { kind: hostMemoryTask.kind, planRevision: hostMemoryTask.planRevision };
+      } else {
+        fields(command, scheduleFields);
+      }
+    } else {
+      fields(command, ['scheduleId']);
+    }
   }
   let hub;
   try {
@@ -60,7 +75,7 @@ export async function manageSchedules(req, path, snapshotPath) {
     hub = openHub(databaseUrl(path, snapshotPath, readOnly), Date.now, { existing: true, readOnly });
     if (readOnly) return { status: 'ready', ...hub.scheduleOverview() };
     const { scheduleId, runner, firstUtc, intervalSeconds } = command;
-    return req.method === 'POST' ? hub.createSchedule(scheduleId, runner, firstUtc, intervalSeconds) : hub.disableSchedule(scheduleId);
+    return req.method === 'POST' ? hub.createSchedule(scheduleId, runner, firstUtc, intervalSeconds, exactPlan) : hub.disableSchedule(scheduleId);
   } catch (error) {
     if (!readOnly && hub && [400, 403, 404, 409].includes(error.status)) throw error;
     fail(503, 'Runner の定期実行データベースを利用できません。設定を確認し、再試行してください');

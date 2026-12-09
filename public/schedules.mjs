@@ -43,16 +43,37 @@ async function request(method, body) {
   return data;
 }
 
+const gibFormat = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 });
+
+function resultCaption(plan, lastResult) {
+  if (!lastResult?.result) return '記録なし';
+  const { completedAt, result } = lastResult;
+  const label = labels[result.status] ?? '不明';
+  const received = `${utc(completedAt)} · ${label}`;
+  if (result.status !== 'completed') return received;
+
+  if (plan?.kind === 'host-memory') {
+    const { collectedAtMs, totalBytes, freeBytes } = result;
+    if (plan.planRevision !== 1 ||
+      !Number.isSafeInteger(collectedAtMs) || collectedAtMs < 0 || collectedAtMs > 8.64e15 ||
+      !Number.isSafeInteger(totalBytes) || totalBytes <= 0 ||
+      !Number.isSafeInteger(freeBytes) || freeBytes < 0 || freeBytes > totalBytes) {
+      return received;
+    }
+    const free = gibFormat.format(freeBytes / 2 ** 30);
+    const total = gibFormat.format(totalBytes / 2 ** 30);
+    return `${utc(collectedAtMs)} · ${label}（空き ${free} / 合計 ${total} GiB）`;
+  }
+  return Number.isFinite(result.answer) ? `${received}（合計 ${result.answer}）` : received;
+}
+
 function scheduleCard(schedule) {
-  const { scheduleId, runner, intervalMs, enabled, nextDueMs, latestOccurrence, lastResult } = schedule;
+  const { scheduleId, runner, intervalMs, enabled, nextDueMs, latestOccurrence, lastResult, plan } = schedule;
   const item = document.createElement('li');
   item.append(element('h3', scheduleId), element('p', `${runner} · ${intervalMs / 1000} 秒間隔 · ${enabled ? '有効' : '停止済み'}`),
     element('p', `次回予定　${nextDueMs === null ? 'なし' : utc(nextDueMs)}`),
     element('p', `直近の予定回　${latestOccurrence ? `${utc(latestOccurrence.dueMs)} · ${labels[latestOccurrence.status]}` : '記録なし'}`));
-  const result = lastResult
-    ? `${utc(lastResult.completedAt)} · ${labels[lastResult.result.status]}${lastResult.result.status === 'completed' ? `（合計 ${lastResult.result.answer}）` : ''}`
-    : '記録なし';
-  item.append(element('p', `最後に受領した結果　${result}`));
+  item.append(element('p', `最後に受領した結果　${resultCaption(plan, lastResult)}`));
   if (enabled) {
     const pause = element('button', '停止する');
     pause.type = 'button';

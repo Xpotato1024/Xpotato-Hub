@@ -4,6 +4,7 @@ import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE } from './git-contract.mjs';
 import { codexLoginAction } from './provider-codex-login-contract.mjs';
+import { hostMemoryTask } from './host-memory-task.mjs';
 
 async function readJson(stream, limit) {
   const chunks = [];
@@ -40,7 +41,9 @@ async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProvi
   const codexLoginClaim = action === 'codex-login-claim';
   const login = action === codexLoginAction;
   if (providerOnly && !providerStatus && !observation && !login) fail(404, 'Runner route not found');
-  if (!providerStatus && !observation && !codexLoginClaim && !login && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
+  const hostMemoryOptIn = action === 'host-memory-opt-in';
+  if (hostMemoryOptIn && correctionOnly) fail(404, 'Runner route not found');
+  if (!providerStatus && !observation && !codexLoginClaim && !login && !hostMemoryOptIn && !['join', 'status', 'claim', 'start', 'result'].includes(action)) fail(404, 'Runner route not found');
   if (providerStatus && (!loopback || typeof checkProviderRegistration !== 'function')) fail(404, 'Runner route not found');
   if (observation && (!loopback || typeof providerObservation !== 'function')) fail(404, 'Runner route not found');
   if (codexLoginClaim && (!loopback || !syntheticCodexLoginTarget)) fail(404, 'Runner route not found');
@@ -69,6 +72,11 @@ async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProvi
     fields(body, ['token']);
     return hub.join(identity, body.token);
   }
+  if (hostMemoryOptIn) {
+    fields(body, ['hostMemoryProfile']);
+    if (body.hostMemoryProfile !== hostMemoryTask.wireProfile) fail(400, 'Unknown host memory profile');
+    return hub.setHostMemoryCapability(identity);
+  }
   if (action === 'claim' && body?.correctionProfile !== undefined) {
     fields(body, ['correctionProfile']);
     if (body.correctionProfile !== CORRECTION_PROFILE) fail(400, 'Unknown correction profile');
@@ -76,6 +84,11 @@ async function handle(hub, req, { checkCorrection, checkReviewBridge, checkProvi
     return hub.claim(identity, undefined, undefined, CORRECTION_PROFILE, bridgeEnabled, correctionEnabled);
   }
   if (action === 'claim' && correctionOnly) fail(403, 'Expected the registered correction profile');
+  if (action === 'claim' && body?.hostMemoryProfile !== undefined) {
+    fields(body, ['hostMemoryProfile']);
+    if (body.hostMemoryProfile !== hostMemoryTask.wireProfile) fail(400, 'Unknown host memory profile');
+    return hub.claim(identity, undefined, undefined, undefined, false, false, hostMemoryTask.wireProfile);
+  }
   if (action === 'claim' && body?.reviewProfile !== undefined) {
     fields(body, ['reviewProfile']);
     return hub.claim(identity, body.reviewProfile);
