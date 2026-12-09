@@ -21,6 +21,11 @@ const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS fir
   interval_ms AS intervalMs, next_due_ms AS nextDueMs, enabled`;
 const scheduleView = (row) => ({ ...row, enabled: Boolean(row.enabled), profile: PROFILE });
 
+const pinnedPeerIsCurrent = (fingerprint, identity, now) =>
+  validCertificateFingerprint(fingerprint) && identity?.fingerprint === fingerprint &&
+  [now, identity.validFrom, identity.validTo].every(Number.isSafeInteger) &&
+  now >= identity.validFrom && now < identity.validTo;
+
 export function openExistingCorrectionQueue(path, { readOnly = false, initialize = !readOnly } = {}) {
   if (!isAbsolute(path) || !lstatSync(path).isFile() || normalize(path) !== normalize(realpathSync.native(path))) {
     fail(503, 'Expected the canonical path of an existing Runner queue');
@@ -153,6 +158,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     throw error;
   }
   const byRunner = (runner) => get('SELECT * FROM runners JOIN invitations USING (runner) WHERE runner = ?', runner);
+  const enrollmentSnapshot = (row, runner, fingerprint, targetBinding, now) => projectEnrollmentSnapshot({
+    runnerId: row.runner, fingerprint: row.fingerprint, state: row.state,
+    certificateExpiresAt: row.cert_until, invitationExpiresAt: row.expires,
+    targetBinding: row.windows_provider_target,
+  }, { runnerId: runner, fingerprint, targetBinding }, now);
   const readEnrollmentSnapshot = (runner, fingerprint, selector, includePending = true) => {
     let targetBinding;
     if (selector !== undefined) {
@@ -162,11 +172,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     }
     const row = byRunner(runner);
     if (!row || (!includePending && row.state === 'pending')) return null;
-    return projectEnrollmentSnapshot({
-      runnerId: row.runner, fingerprint: row.fingerprint, state: row.state,
-      certificateExpiresAt: row.cert_until, invitationExpiresAt: row.expires,
-      targetBinding: row.windows_provider_target,
-    }, { runnerId: runner, fingerprint, targetBinding }, row.state === 'revoked' ? undefined : clock());
+    return enrollmentSnapshot(row, runner, fingerprint, targetBinding, row.state === 'revoked' ? undefined : clock());
   };
   const runnerAvailable = (runner, now) => {
     const row = byRunner(runner);
@@ -282,8 +288,58 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     });
   }
 
+  const setEnrollmentState = (runner, state) => run('UPDATE runners SET state = ? WHERE runner = ?', state, runner);
+  const queueId = () => get('SELECT id FROM correction_queue_identity WHERE singleton = 1').id;
+
+  // The trusted ingress installs a synchronous verifier. It reauthenticates
+  // the owner for this action and reads the current independent device record.
+  // Its proof binds queueId, runner and fingerprint, with an expiresAt in ms.
+  // Include the existing encoded targetBinding when the device has one.
+  // Approval also needs peer identity from trusted TLS or from the independently
+  // verified public certificate pinned to the authenticated join.
+  function createOwnerEnrollmentService(verifyOwnerBinding) {
+    const decide = (action, ownerContext, runner, fingerprint) => {
+      if (!validId(runner) || !validCertificateFingerprint(fingerprint)) fail(400, 'Invalid enrollment binding');
+      if (typeof verifyOwnerBinding !== 'function') fail(403, 'Owner enrollment authorization unavailable');
+      return tx((startedAt) => {
+        const id = queueId();
+        let proof;
+        try {
+          proof = verifyOwnerBinding(ownerContext, Object.freeze({ action, queueId: id, runner, fingerprint }), startedAt);
+        } catch {
+          fail(403, 'Owner enrollment authorization unavailable');
+        }
+        const now = clock();
+        if (!proof || !id || proof.queueId !== id || proof.runner !== runner || proof.fingerprint !== fingerprint ||
+            !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(proof.expiresAt) || now >= proof.expiresAt) {
+          fail(403, 'Owner enrollment authorization unavailable');
+        }
+        const row = byRunner(runner);
+        if (row?.expected_fingerprint !== fingerprint || row.fingerprint !== fingerprint ||
+            (row.windows_provider_target ?? null) !== (proof.targetBinding ?? null)) {
+          fail(409, 'Enrollment binding rejected');
+        }
+        if (action === 'approve') {
+          if (!pinnedPeerIsCurrent(fingerprint, proof.peer, now)) fail(403, 'Enrollment peer proof unavailable');
+          if (enrollmentSnapshot(row, runner, fingerprint, undefined, now)?.state !== 'pending') {
+            fail(409, 'Approval rejected');
+          }
+        }
+        // Revocation also works for offline or expired peers with current owner proof.
+        const state = action === 'approve' ? 'active' : 'revoked';
+        setEnrollmentState(runner, state);
+        return { runner, state };
+      });
+    };
+    return Object.freeze({
+      approve: (ownerContext, runner, fingerprint) => decide('approve', ownerContext, runner, fingerprint),
+      revoke: (ownerContext, runner, fingerprint) => decide('revoke', ownerContext, runner, fingerprint),
+    });
+  }
+
   return {
     close: () => db.close(),
+    createOwnerEnrollmentService,
     // The caller supplies the fingerprint from the verified owner installation handoff.
     invite(runner, expectedFingerprint) {
       if (!validId(runner)) fail(400, 'Invalid Runner name');
@@ -313,12 +369,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         if (!invite) fail(403, 'Invitation rejected');
         // The join caller supplies the authenticated TLS peer identity.
         const pin = invite.expected_fingerprint;
-        if (pin !== undefined && pin !== null && (!validCertificateFingerprint(pin) ||
-            identity?.fingerprint !== pin || !Number.isSafeInteger(now) ||
-            !Number.isSafeInteger(identity.validFrom) || !Number.isSafeInteger(identity.validTo))) {
+        if (pin !== undefined && pin !== null) {
+          if (!pinnedPeerIsCurrent(pin, identity, now)) fail(403, 'Invitation rejected');
+        } else if (now < identity.validFrom || now >= identity.validTo) {
           fail(403, 'Invitation rejected');
         }
-        if (now < identity.validFrom || now >= identity.validTo) fail(403, 'Invitation rejected');
         const existing = byRunner(invite.runner);
         if (existing) {
           if (existing.fingerprint !== identity.fingerprint) fail(403, 'Invitation rejected');
@@ -335,9 +390,10 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     approve(runner, fingerprint) {
       return tx((now) => {
         const row = byRunner(runner);
-        if (!row || row.fingerprint !== fingerprint || row.state !== 'pending'
+        if (!row || (row.expected_fingerprint ?? null) !== null
+          || row.fingerprint !== fingerprint || row.state !== 'pending'
           || now >= row.expires || now >= row.cert_until) fail(409, 'Approval rejected');
-        run("UPDATE runners SET state = 'active' WHERE runner = ?", runner);
+        setEnrollmentState(runner, 'active');
         return view(byRunner(runner));
       });
     },
@@ -380,7 +436,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     revoke(runner) {
       return tx(() => {
         if (!byRunner(runner)) fail(404, 'Runner not found');
-        run("UPDATE runners SET state = 'revoked' WHERE runner = ?", runner);
+        setEnrollmentState(runner, 'revoked');
         return view(byRunner(runner));
       });
     },
@@ -436,9 +492,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     dispatchGit(runner, workId, repoId, expectedSha) {
       return dispatch(runner, workId, GIT_PROFILE, { git: gitInput(repoId, expectedSha) });
     },
-    correctionQueueId() {
-      return get('SELECT id FROM correction_queue_identity WHERE singleton = 1').id;
-    },
+    correctionQueueId: queueId,
     releaseCorrection(workId, value, fresh) {
       if (!validId(workId)) fail(400, 'Invalid work ID');
       const bridged = isReviewBridgeRelease(value);

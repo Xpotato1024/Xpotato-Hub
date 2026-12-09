@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { sumBrief } from './protocol.mjs';
+import { encodeWindowsProviderTarget, sumBrief } from './protocol.mjs';
 import { createProviderRegistrationReader, createRunnerObservationRegistrationReader,
   createWindowsProviderTargetReader } from './provider-registration-reader.mjs';
 import { openHub } from './storage.mjs';
@@ -98,6 +98,80 @@ test('expired owner-bound invitations reject first joins and pending retries', t
   assert.deepEqual(hub.inspect().runners.map(row => row.runner), [runner]);
 });
 
+test('owner enrollment requires current independent proof for the exact queue, Runner and pin', t => {
+  let now = peer.validFrom;
+  const hub = openHub(':memory:', () => now);
+  t.after(() => hub.close());
+  const { token, expiresAt } = hub.invite(runner, peer.fingerprint);
+  const pending = hub.join(peer, token);
+  const owner = {};
+  const binding = { queueId: hub.correctionQueueId(), ...key, expiresAt: peer.validTo };
+  const verified = { ...binding, peer };
+  let proof = verified;
+  let ownerAction = 'approve';
+  const service = hub.createOwnerEnrollmentService((context, selection) =>
+    context === owner && selection.action === ownerAction ? proof : null);
+  const approve = () => service.approve(owner, runner, peer.fingerprint);
+  const revoke = () => service.revoke(owner, runner, peer.fingerprint);
+
+  assert.throws(() => hub.createOwnerEnrollmentService().approve(owner, runner, peer.fingerprint), { status: 403 });
+  assert.throws(() => hub.createOwnerEnrollmentService(() => { throw new Error('unavailable'); })
+    .approve(owner, runner, peer.fingerprint), { status: 403, message: 'Owner enrollment authorization unavailable' });
+  assert.throws(() => service.approve({}, runner, peer.fingerprint), { status: 403 });
+  for (const invalid of [
+    null, { ...verified, queueId: 'different-queue' }, { ...verified, runner: 'other-runner' },
+    { ...verified, fingerprint: otherFingerprint }, { ...verified, expiresAt: now },
+    { ...verified, peer: undefined }, { ...verified, peer: { ...peer, fingerprint: otherFingerprint } },
+    { ...verified, peer: { ...peer, validFrom: now + 1 } }, { ...verified, peer: { ...peer, validTo: now } },
+  ]) {
+    proof = invalid;
+    assert.throws(approve, { status: 403 });
+    assert.deepEqual(hub.status(peer), pending);
+  }
+
+  proof = verified;
+  assert.throws(revoke, { status: 403 });
+  assert.throws(() => hub.approve(runner, peer.fingerprint), { status: 409 });
+  assert.equal(hub.status(peer).state, 'pending');
+  assert.deepEqual(hub.status(peer), pending);
+  assert.deepEqual(approve(), { runner, state: 'active' });
+  assert.equal(hub.join(peer, token).state, 'active');
+  assert.throws(approve, { status: 409 });
+
+  ownerAction = 'revoke';
+  proof = null;
+  assert.throws(revoke, { status: 403 });
+  assert.equal(hub.status(peer).state, 'active');
+  proof = binding;
+  now = expiresAt;
+  assert.deepEqual(revoke(), { runner, state: 'revoked' });
+  assert.deepEqual(revoke(), { runner, state: 'revoked' });
+  assert.throws(() => hub.join(peer, token), { status: 403 });
+  ownerAction = 'approve';
+  proof = verified;
+  assert.throws(approve, { status: 409 });
+});
+
+test('owner enrollment checks pending expiry and the stored pin', t => {
+  let now = peer.validFrom;
+  const hub = openHub(':memory:', () => now);
+  t.after(() => hub.close());
+  const proof = { queueId: hub.correctionQueueId(), ...key, expiresAt: peer.validTo, peer };
+  const service = hub.createOwnerEnrollmentService(() => proof);
+  const { token, expiresAt } = hub.invite(runner, otherFingerprint);
+  hub.join({ ...peer, fingerprint: otherFingerprint }, token);
+  assert.throws(() => service.approve({}, runner, peer.fingerprint), { status: 409 });
+  assert.throws(() => service.revoke({}, runner, peer.fingerprint), { status: 409 });
+
+  const secondRunner = 'second-runner';
+  const invitation = hub.invite(secondRunner, peer.fingerprint);
+  hub.join(peer, invitation.token);
+  proof.runner = secondRunner;
+  now = expiresAt;
+  assert.throws(() => service.approve({}, secondRunner, peer.fingerprint), { status: 409 });
+  assert.equal(hub.inspect().runners.find(row => row.runner === secondRunner).state, 'pending');
+});
+
 test('an old on-disk queue preserves legacy invitations and persists new bindings across reopen', diskFixture, t => {
   const { dbPath, clock, keepOpen } = fixture(t);
   const original = openHub(dbPath, clock);
@@ -115,6 +189,14 @@ test('an old on-disk queue preserves legacy invitations and persists new binding
   try {
     assert.throws(() => oldQueue.invite(runner, peer.fingerprint), { status: 503 });
     legacyInvitation = oldQueue.invite('legacy-runner');
+    const legacyPeer = { ...peer, fingerprint: otherFingerprint };
+    oldQueue.join(legacyPeer, legacyInvitation.token);
+    const owner = oldQueue.createOwnerEnrollmentService(() => ({
+      queueId, runner: 'legacy-runner', fingerprint: otherFingerprint, expiresAt: peer.validTo, peer: legacyPeer,
+    }));
+    assert.throws(() => owner.approve({}, 'legacy-runner', otherFingerprint), { status: 409 });
+    assert.throws(() => owner.revoke({}, 'legacy-runner', otherFingerprint), { status: 409 });
+    assert.equal(oldQueue.status(legacyPeer).state, 'pending');
   } finally {
     oldQueue.close();
   }
@@ -141,9 +223,36 @@ test('an old on-disk queue preserves legacy invitations and persists new binding
   assert.equal(reopened.correctionQueueId(), queueId);
   const wrongPeer = { ...peer, fingerprint: otherFingerprint };
   assert.throws(() => reopened.join(wrongPeer, boundInvitation.token), { status: 403 });
-  assert.deepEqual(reopened.inspect().runners, []);
+  assert.deepEqual(reopened.inspect().runners.map(row => row.runner), ['legacy-runner']);
   assert.equal(reopened.join(wrongPeer, legacyInvitation.token).state, 'pending');
   assert.equal(reopened.join(peer, boundInvitation.token).state, 'pending');
+  const competing = new DatabaseSync(dbPath);
+  try {
+    competing.exec('PRAGMA busy_timeout = 0');
+    const setPin = competing.prepare('UPDATE invitations SET expected_fingerprint = ? WHERE runner = ?');
+    let targetBinding;
+    const owner = reopened.createOwnerEnrollmentService((context, { runner: selected }) => {
+      assert.throws(() => competing.exec('BEGIN IMMEDIATE'), /database is locked/u);
+      return selected === runner
+        ? { queueId, ...key, expiresAt: peer.validTo, peer, targetBinding }
+        : { queueId, runner: 'legacy-runner', fingerprint: otherFingerprint, expiresAt: peer.validTo, peer: wrongPeer };
+    });
+    assert.throws(() => owner.approve({}, 'legacy-runner', otherFingerprint), { status: 409 });
+    assert.throws(() => owner.revoke({}, 'legacy-runner', otherFingerprint), { status: 409 });
+    assert.equal(reopened.approve('legacy-runner', otherFingerprint).state, 'active');
+    assert.equal(reopened.revoke('legacy-runner').state, 'revoked');
+    setPin.run(otherFingerprint, runner);
+    assert.throws(() => owner.approve({}, runner, peer.fingerprint), { status: 409 });
+    assert.throws(() => owner.revoke({}, runner, peer.fingerprint), { status: 409 });
+    setPin.run(peer.fingerprint, runner);
+    assert.deepEqual(owner.approve({}, runner, peer.fingerprint), { runner, state: 'active' });
+    reopened.bindWindowsProviderTarget(...bindingArgs);
+    assert.throws(() => owner.revoke({}, runner, peer.fingerprint), { status: 409 });
+    targetBinding = encodeWindowsProviderTarget(peer.fingerprint, endpointId, profileId);
+    assert.deepEqual(owner.revoke({}, runner, peer.fingerprint), { runner, state: 'revoked' });
+  } finally {
+    competing.close();
+  }
 });
 
 test('binding requires an active exact enrollment and cannot change the approved target', t => {
