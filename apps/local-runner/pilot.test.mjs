@@ -5,7 +5,8 @@ import { constants, createReadStream, existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Duplex } from 'node:stream';
+import { Duplex, Readable } from 'node:stream';
+import { createServer as createHttpServer } from 'node:http';
 import { Agent } from 'node:https';
 import { connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +19,7 @@ import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
 import { PROFILE, sumBrief } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE, gitScope } from './git-contract.mjs';
+import { createOwnerEnrollmentHandler } from '../local-hub/owner-enrollment.mjs';
 import { createSupervisedCorrection } from '../local-hub/supervised-correction.mjs';
 import { createPublicCorrectionCheck, createRegisteredCorrection } from './registered-correction.mjs';
 import { identity, inspect, localPath, version } from './workspace-paths.mjs';
@@ -64,6 +66,132 @@ function memoryAgent(server) {
   };
   return agent;
 }
+
+test('private owner decisions apply only to the exact mTLS enrollment in the queue', {
+  skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
+}, async (t) => {
+  const hub = openHub(':memory:');
+  t.after(() => hub.close());
+  const tls = certificate();
+  async function listen(server) {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+    return server.address().port;
+  }
+  const runnerPort = await listen(createRunnerServer(hub, tls, { enrollmentOnly: true }));
+  const endpoint = { url: `https://127.0.0.1:${runnerPort}`, ca: tls.cert };
+  const queueId = hub.correctionQueueId();
+  const issuer = 'owner-fixture';
+  const origin = 'https://hub.example.test';
+  const cases = new WeakMap();
+  const config = { queue: hub, origin, issuer, verifyPrivateOwnerCase: context => cases.get(context) };
+  assert.throws(() => createOwnerEnrollmentHandler({ queue: hub, origin, issuer }), TypeError);
+  assert.throws(() => createOwnerEnrollmentHandler({ ...config, origin: 'http://localhost' }), TypeError);
+  const handle = createOwnerEnrollmentHandler(config);
+
+  function request(action, body, context, options = {}) {
+    const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+    Object.assign(req, {
+      method: options.method ?? 'POST',
+      url: '/api/local/owner-enrollment/' + action,
+      headersDistinct: {
+        origin: options.origins ?? [origin],
+        'content-type': ['application/json'],
+        'tailscale-user-login': ['owner@example.test'],
+        authorization: ['Bearer fixture'],
+      },
+    });
+    return handle(req, context);
+  }
+
+  async function join(runner, bound = true) {
+    const credentials = certificate();
+    const cert = new X509Certificate(credentials.cert);
+    const fingerprint = cert.fingerprint256;
+    const peer = { fingerprint, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
+    const { token } = hub.invite(runner, bound ? fingerprint : undefined);
+    const send = (action, body) => runnerRequest({ ...endpoint, ...credentials }, action, body);
+    if (bound) {
+      await assert.rejects(runnerRequest({ ...endpoint, ...tls }, 'join', { token }), { status: 403 });
+    }
+    assert.equal((await send('join', { token })).state, 'pending');
+    const target = { caseId: 'case-' + runner, queueId, runner, fingerprint };
+    function verified(action, overrides = {}) {
+      const context = {};
+      cases.set(context, { ...target, issuer, action, expiresAt: peer.validTo,
+        peer: action === 'approve' ? peer : undefined, ...overrides });
+      return context;
+    }
+    return { target, send, verified };
+  }
+
+  const { target, send, verified } = await join('owner-bound');
+  const approve = verified('approve');
+  const revoke = verified('revoke', { caseId: 'case-revoke' });
+  const revokeTarget = { ...target, caseId: 'case-revoke' };
+  const ownerPort = await listen(createHttpServer(async (req, res) => {
+    try {
+      await handle(req);
+      res.writeHead(200);
+    } catch (error) {
+      res.writeHead(error.status ?? 500);
+    }
+    res.end();
+  }));
+  const unauthorized = await fetch(`http://127.0.0.1:${ownerPort}/api/local/owner-enrollment/approve`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json', 'tailscale-user-login': 'owner@example.test',
+      authorization: 'Bearer fixture', connection: 'close' },
+    body: JSON.stringify(target),
+  });
+  assert.equal(unauthorized.status, 403);
+  await assert.rejects(request('approve', target, {}), { status: 403 });
+  await assert.rejects(request('approve', target, approve, { method: 'GET' }), { status: 405 });
+  await assert.rejects(request('approve?case=other', target, approve), { status: 404 });
+  await assert.rejects(request('approve', target, approve, { origins: [origin, origin] }), { status: 403 });
+  await assert.rejects(request('approve', { ...target, peer: {} }, approve), { status: 400 });
+  await assert.rejects(request('approve', { ...target, caseId: 'x'.repeat(512) }, approve), { status: 413 });
+  await assert.rejects(request('revoke', target, approve), { status: 403 });
+  await assert.rejects(request('approve', { ...target, caseId: 'other' }, approve), { status: 403 });
+  await assert.rejects(request('approve', { ...target, queueId: 'other' }, approve), { status: 403 });
+  await assert.rejects(request('approve', { ...target, runner: 'other' }, approve), { status: 403 });
+  await assert.rejects(request('approve', target, verified('approve', { issuer: 'other' })), { status: 403 });
+  await assert.rejects(request('approve', target, verified('approve', { expiresAt: 0 })), { status: 403 });
+  await assert.rejects(request('approve', target, verified('approve', { peer: undefined })), { status: 403 });
+  await assert.rejects(request('approve', target, verified('approve', { targetBinding: 'other' })), { status: 409 });
+  assert.equal((await send('status')).state, 'pending');
+
+  const legacy = await join('owner-legacy', false);
+  for (const action of ['approve', 'revoke']) {
+    await assert.rejects(request(action, legacy.target, legacy.verified(action)), { status: 409 });
+  }
+  assert.equal((await legacy.send('status')).state, 'pending');
+  await assert.rejects(request('approve', { ...target, fingerprint: legacy.target.fingerprint }, approve),
+    { status: 403 });
+
+  assert.equal((await request('approve', target, approve)).state, 'active');
+  assert.equal((await send('status')).state, 'active');
+  await assert.rejects(request('approve', target, approve), { status: 409 });
+  assert.equal((await request('revoke', revokeTarget, revoke)).state, 'revoked');
+  assert.equal((await request('revoke', revokeTarget, revoke)).state, 'revoked');
+  await assert.rejects(send('status'), { status: 403 });
+
+  const racing = await join('owner-race');
+  const raceRevokeTarget = { ...racing.target, caseId: 'case-race-revoke' };
+  const [revoked, approved] = await Promise.allSettled([
+    request('revoke', raceRevokeTarget, racing.verified('revoke', { caseId: raceRevokeTarget.caseId })),
+    request('approve', racing.target, racing.verified('approve')),
+  ]);
+  assert.equal(revoked.status, 'fulfilled');
+  assert.equal(revoked.value.state, 'revoked');
+  if (approved.status === 'fulfilled') assert.equal(approved.value.state, 'active');
+  else assert.equal(approved.reason.status, 409);
+  await assert.rejects(racing.send('status'), { status: 403 });
+  await assert.rejects(request('approve', racing.target, racing.verified('approve')), { status: 409 });
+});
 
 test('Runner enrollment-only listener isolates loopback mTLS enrollment', {
   skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',

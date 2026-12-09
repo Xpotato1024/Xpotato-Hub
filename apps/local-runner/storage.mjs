@@ -326,6 +326,8 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           }
         }
         // Revocation also works for offline or expired peers with current owner proof.
+        // A verified repeat returns the terminal state without writing again.
+        if (row.state === 'revoked') return { runner, state: 'revoked' };
         const state = action === 'approve' ? 'active' : 'revoked';
         setEnrollmentState(runner, state);
         return { runner, state };
