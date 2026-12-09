@@ -39,7 +39,11 @@ Gemini の個人向けアカウント経路は Antigravity を使います。所
 
 アカウントの認証情報は公式のクライアントが管理します。Hub は認証ストアを読み取らず、認証ファイルやトークンを移しません。API キーの確認には、利用者が実行環境で対象アダプター向けに設定したキーを、その方式を選んだリクエストでだけ供給します。Hub の認証画面、台帳、モバイル経路でキーを預かりません。
 
+Claude Code は公式バイナリを改変せず、本人が公式 CLI で認証します。Team を使う場合は、自分に割り当てられた席を使います。Hub は Claude.ai OAuth を実装せず、認証情報を推論の代理実行に再利用しません。導入や席の利用権限は個別に確認します。[Anthropic の認証・資格情報の利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
+
 Gemini の公式ログインが必要な場合は、本人が対象 Runner の同じ承認済み実行環境の端末で `agy acp --login` を実行します。公式ブラウザー画面で認証し、確認コードは同じ CLI の端末に手入力します。Hub はコードを受け取らず、OAuth を中継しません。Windows 版の実ファイルで `agy --version` が `1.5.25` を返し、`agy acp --help` に対話的な Google ログイン後に終了する `--login` があることを確認しました。
+
+Google の公式 SSH 手順では、対応する SSH 環境で `agy` を起動し、CLI が表示する URL をブラウザーで開きます。本人がログイン後に表示されたコードを、同じリモートの公式 CLI に直接貼り付けます。ブラウザーと SSH クライアントは同じスマホで使えると考えられますが、Hub 連携と iPhone での動作は未確認です。[Antigravity CLI のリモート SSH 認証](https://antigravity.google/docs/install/?tab=cli#remote-ssh-oauth-flow)
 
 ### LLM-01 の Gemini アカウント実行
 
