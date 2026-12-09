@@ -51,6 +51,27 @@ P1の `prepareBy` はプロジェクトのタイムゾーン（個人受信箱�
 
 ## 4. 書込契約、再送と停止後の回復
 
+### 本人の一言を保存・照会するローカル CLI
+
+Hub をローカルで管理する本人が、リポジトリのルートから `node scripts/task-intake.mjs` を実行する。引数は `capture PRIVATE_DIR COMMAND_ID`、`get PRIVATE_DIR CANDIDATE_ID`、`list PRIVATE_DIR [AFTER_ID]` のいずれか。インストーラーと SEA への接続は未実装。
+`PRIVATE_DIR` には、OS の権限で本人だけがアクセスできる既存のローカルディレクトリを絶対パスで指定する。共有フォルダー、UNC パス、公開用ディレクトリは使わない。Windows では既存の ACL による保護が前提で、CLI は ACL の確認や作成を行わない。
+
+```powershell
+$privateDir = Read-Host 'Existing private directory (absolute path)'
+$saved = 'Revise the sample guide' | node scripts/task-intake.mjs capture "$privateDir" synthetic-1 | ConvertFrom-Json
+node scripts/task-intake.mjs get "$privateDir" $saved.candidate.candidateId
+$page = node scripts/task-intake.mjs list "$privateDir" | ConvertFrom-Json
+if ($null -ne $page.nextCursor) { node scripts/task-intake.mjs list "$privateDir" $page.nextCursor }
+```
+
+`capture` は標準入力の UTF-8 一行を指定先の `intake.sqlite` に P0 候補として保存する。入力は末尾の改行一つを除いて最大 500 バイト。同じ保存先に同じコマンド ID と本文を再送すると同じ候補 ID が返る。同じコマンド ID で本文を変えると競合になる。
+`capture` と `get` は標準出力の JSON にメモの抜粋 `candidate.excerpt` を含むため、出力も非公開として扱う。
+
+`list` の標準出力は昇順で最大 100 件の候補 ID を格納した `candidateIds` と `nextCursor` のみ。`nextCursor` が `null` なら末尾に達している。続きは `nextCursor` を `AFTER_ID` に渡す。
+この CLI は候補の保存と照会に限る。HTTP 経由の受付や通信、作業の起動、順位の変更、正式な担当割り当ては行わない。
+
+### 今後の HTTP 入口と処理契約
+
 P0の抽出とP1の資料整理は、正式タスク化の前にも起動できる。受付時に同じトランザクションで処理要求を保存し、ローカルの処理担当が「入力版・処理種別・解析器/プロファイル版」を単位に取得する。本文の取得やAI呼び出しの前に処理先への許可を確認する。リース切れ・停止後に古い結果が届いても、処理世代と入力版が一致した結果だけを採用する。外部呼び出しの結果が不明な場合は元の要求を照合する。外部処理を設定していない環境では、本人が同じ資料をChatGPTに渡し、仕様案を受領IDに紐付けてインポートできる。必須の出典参照と出力構造を照合し、未解決事項を提示する。いずれも準備のために業務タスクをもう一件作る必要はない。
 
 新しい入口は localhost 専用の `/api/intake/v1/` 配下とする。既存のルートで自動的に付く `localHuman` をアダプターに継承させない。本人は同一オリジンのセッションと操作保護、取込アダプターは入力元・プロジェクト限定資格、Runnerは試行限定の能力で識別する。外部サービスの資格はワーカーに渡さない。
