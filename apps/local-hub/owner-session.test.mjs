@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { createOwnerCredentialCounter } from './owner-credential-counter.mjs';
 import { createOwnerCredentialReader } from './owner-credential-reader.mjs';
 import { createOwnerSession } from './owner-session.mjs';
 
@@ -87,13 +88,7 @@ test('opens and logs out a read-only owner session with a signed passkey asserti
   db.prepare('INSERT INTO owner_passkey_credentials VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(scope.issuer, origin, rpID, credentialId, 'v1', coseKey, 1, 1);
   const readOwnerCredential = createOwnerCredentialReader(db);
-  const update = db.prepare(`
-    UPDATE main.owner_passkey_credentials SET counter = :newCounter
-    WHERE issuer = :issuer AND origin = :origin AND rp_id = :rpID AND credential_id = :credentialId
-      AND active = 1 AND version = :credentialVersion AND counter = :counter
-  `);
-  const updateOwnerCounter = ({ scope: binding, credentialVersion, counter, newCounter }) =>
-    update.run({ ...binding, credentialVersion, counter, newCounter }).changes === 1;
+  const updateOwnerCounter = createOwnerCredentialCounter(db);
   const ingress = new Map([[context, { origin, browser }], [otherContext, { origin, browser: {} }]]);
   const api = createOwnerSession({
     ...scope, wallClock: () => 1_000, readOwnerCredential, updateOwnerCounter,
