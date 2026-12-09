@@ -23,7 +23,7 @@ export const isDeviceLabel = value => typeof value === 'string' && value.length 
   && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,+@()_–-]*$/u.test(value);
 const integer = (max, min = 0) => value => Number.isSafeInteger(value) && value >= min && value <= max;
 const bytes = integer(Number.MAX_SAFE_INTEGER);
-const cores = integer(65536, 1);
+export const isDeviceCoreCount = integer(65536, 1);
 const percentage = value => Number.isFinite(value) && value >= 0 && value <= 100;
 const optional = (value, validator) => requireValid(value === undefined || validator(value));
 
@@ -31,8 +31,8 @@ function hardware(profile) {
   optional(profile.label, isDeviceLabel);
   optional(profile.os, isDeviceLabel);
   optional(profile.cpuModel, isDeviceLabel);
-  optional(profile.logicalCores, cores);
-  optional(profile.allocatedLogicalCores, cores);
+  optional(profile.logicalCores, isDeviceCoreCount);
+  optional(profile.allocatedLogicalCores, isDeviceCoreCount);
   optional(profile.memoryCapacityBytes, bytes);
   optional(profile.memoryQuotaBytes, bytes);
   optional(profile.workspaceStorageLimitBytes, bytes);

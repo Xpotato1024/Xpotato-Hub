@@ -27,12 +27,30 @@ test('local export includes observed inventory only and emits a valid optional p
   assert.throws(() => inventoryProfile('fixture-laptop', 'invalid', inventory));
 });
 
+test('export includes available logical core counts within the supported range', () => {
+  for (const logicalCores of [1, 8, 65536]) {
+    assert.deepEqual(inventoryProfile('fixture-laptop', 'laptop', {
+      models: [], logicalCores, allocatedLogicalCores: 2,
+    }).devices, [{ id: 'fixture-laptop', kind: 'laptop', logicalCores }]);
+  }
+});
+
+test('export omits absent and unusable available logical core counts', () => {
+  const inventory = { models: ['Fixture CPU', 'Fixture CPU'], allocatedLogicalCores: 2 };
+  const expected = [{ id: 'fixture-laptop', kind: 'laptop', cpuModel: 'Fixture CPU' }];
+  assert.deepEqual(inventoryProfile('fixture-laptop', 'laptop', inventory).devices, expected);
+  for (const logicalCores of [undefined, null, 0, -1, 1.5, 65537, NaN, Infinity, '8']) {
+    assert.deepEqual(inventoryProfile('fixture-laptop', 'laptop', { ...inventory, logicalCores }).devices,
+      expected);
+  }
+});
+
 test('exported hostname preserves case and joins the desktop by its registered Runner ID', () => {
   const document = inventoryProfile('ws-01', 'desktop', {
-    host: 'WS-01', models: [], credential: 'fixture-secret',
+    host: 'WS-01', models: [], logicalCores: 8, credential: 'fixture-secret',
   });
   assert.deepEqual(document, {
-    version: 1, devices: [{ id: 'ws-01', kind: 'desktop', label: 'WS-01' }],
+    version: 1, devices: [{ id: 'ws-01', kind: 'desktop', label: 'WS-01', logicalCores: 8 }],
   });
   const db = createLedger(':memory:');
   try {
@@ -42,6 +60,7 @@ test('exported hostname preserves case and joins the desktop by its registered R
     assert.deepEqual(endpoints.map(({ name }) => name), ['fixture-desktop', 'fixture-unknown', 'ws-01']);
     assert.equal(endpoints[2].registration, 'active');
     assert.equal(endpoints[2].profile.label, 'WS-01');
+    assert.equal(endpoints[2].profile.logicalCores, 8);
   } finally {
     db.close();
   }

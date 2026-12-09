@@ -1,9 +1,9 @@
-import { cpus, hostname, release, totalmem, type } from 'node:os';
+import { availableParallelism, cpus, hostname, release, totalmem, type } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeviceLabel, parseDeviceProfiles } from '../apps/local-hub/device-profiles.mjs';
+import { isDeviceCoreCount, isDeviceLabel, parseDeviceProfiles } from '../apps/local-hub/device-profiles.mjs';
 
-export function inventoryProfile(id, kind, { host, os, models, memoryCapacityBytes }) {
+export function inventoryProfile(id, kind, { host, os, models, logicalCores, memoryCapacityBytes }) {
   const cpuModel = models[0]?.trim();
   const device = { id, kind };
   if (isDeviceLabel(host) && !/^unknown$/i.test(host) &&
@@ -14,6 +14,7 @@ export function inventoryProfile(id, kind, { host, os, models, memoryCapacityByt
   if (isDeviceLabel(cpuModel) && !/^unknown$/i.test(cpuModel) && models.every(model => model.trim() === cpuModel)) {
     device.cpuModel = cpuModel;
   }
+  if (isDeviceCoreCount(logicalCores)) device.logicalCores = logicalCores;
   if (Number.isSafeInteger(memoryCapacityBytes) && memoryCapacityBytes > 0) device.memoryCapacityBytes = memoryCapacityBytes;
   const document = { version: 1, devices: [device] };
   parseDeviceProfiles(JSON.stringify(document));
@@ -26,6 +27,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (extra.length) throw new Error();
     const document = inventoryProfile(id, kind, {
       host: hostname(),
+      logicalCores: availableParallelism(),
       os: `${type()} ${release()}`, models: cpus().map(cpu => cpu.model), memoryCapacityBytes: totalmem(),
     });
     console.log(JSON.stringify(document, null, 2));
