@@ -61,7 +61,7 @@ function fixture(payload = body) {
   }) };
 }
 
-test('owner binding policy inspection reports only verification and the rejected entry role', () => {
+test('owner binding policy inspection reports the rejected entry role and first reason', () => {
   const policy = {
     protectedDirectory: applicationRoot,
     expectedOwnerSid,
@@ -71,15 +71,21 @@ test('owner binding policy inspection reports only verification and the rejected
   delete entries.at(-1).payload;
   const snapshot = { fixedLocalVolume, entries };
   assert.deepEqual(inspectProviderOwnerBindingPolicyFixture(policy, snapshot),
-    { verified: true, rejectedEntry: undefined });
+    { verified: true, rejectedEntry: undefined, rejectedReason: undefined });
 
-  entries[0].aces.push({ type: 'allow', sid: 'S-1-1-0', mask: 2, flags: 0 });
+  const volumeRoot = entries[0];
+  const originalOwnerSid = volumeRoot.ownerSid;
+  volumeRoot.ownerSid = 'S-1-1-0';
+  volumeRoot.aces.push({ type: 'allow', sid: 'S-1-1-0', mask: 2, flags: 0 });
   assert.deepEqual(inspectProviderOwnerBindingPolicyFixture(policy, snapshot),
-    { verified: false, rejectedEntry: 'volume-root' });
-  entries[0].aces.pop();
+    { verified: false, rejectedEntry: 'volume-root', rejectedReason: 'owner' });
+  volumeRoot.ownerSid = originalOwnerSid;
+  assert.deepEqual(inspectProviderOwnerBindingPolicyFixture(policy, snapshot),
+    { verified: false, rejectedEntry: 'volume-root', rejectedReason: 'ace' });
+  volumeRoot.aces.pop();
   entries.at(-1).reparsePoint = true;
   assert.deepEqual(inspectProviderOwnerBindingPolicyFixture(policy, snapshot),
-    { verified: false, rejectedEntry: 'selector' });
+    { verified: false, rejectedEntry: 'selector', rejectedReason: 'reparse' });
 });
 
 function observed(result) {

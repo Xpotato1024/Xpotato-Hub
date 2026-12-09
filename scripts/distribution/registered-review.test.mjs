@@ -412,8 +412,8 @@ async function diagnoseInstalledSelector(executable, dataPath) {
   if (!result) return `native-snapshot-unavailable (${stage})`;
   const policy = { protectedDirectory: applicationRoot, expectedOwnerSid: ownerSid,
     trustedSids: ['S-1-5-18', 'S-1-5-32-544'] };
-  const { verified, rejectedEntry } = inspectProviderOwnerBindingPolicyFixture(policy, result.snapshot);
-  if (!verified) return rejectedEntry ? `owner-acl-policy-rejected (${rejectedEntry})`
+  const { verified, rejectedEntry, rejectedReason } = inspectProviderOwnerBindingPolicyFixture(policy, result.snapshot);
+  if (!verified) return rejectedEntry ? `owner-acl-policy-rejected (${rejectedEntry}) [${rejectedReason}]`
     : 'owner-acl-policy-rejected';
   const binding = parseProviderOwnerBinding(result.bytes);
   return binding?.runnerId === runner && binding.endpointId === 'fixture-device' && binding.profileId === 'fixture-profile'

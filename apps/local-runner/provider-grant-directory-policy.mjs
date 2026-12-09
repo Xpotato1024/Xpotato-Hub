@@ -51,19 +51,21 @@ function safeAce(ace, trusted, { directory, daclProtected, managed }) {
   return ace.type === 'deny' || trusted.has(ace.sid) || (ace.mask & ~readAndTraverse) === 0;
 }
 
-function safeEntry(entry, path, kind, trusted, expectedOwnerSid, managed) {
+function entryRejectionReason(entry, path, kind, trusted, expectedOwnerSid, managed) {
   const protectedEntry = expectedOwnerSid !== undefined;
-  if (!exactFields(entry, ['path', 'kind', 'reparsePoint', 'ownerSid', 'daclProtected', 'daclCanonical', 'aces']) ||
-      entry.path !== path || entry.kind !== kind || entry.reparsePoint !== false ||
-      !trusted.has(entry.ownerSid) || (protectedEntry && entry.ownerSid !== expectedOwnerSid) ||
-      typeof entry.daclProtected !== 'boolean' || (protectedEntry && !managed && !entry.daclProtected) ||
-      entry.daclCanonical !== true || !Array.isArray(entry.aces) || entry.aces.length === 0) return false;
+  if (!exactFields(entry, ['path', 'kind', 'reparsePoint', 'ownerSid', 'daclProtected', 'daclCanonical', 'aces'])) {
+    return 'entry-shape';
+  }
+  if (entry.path !== path || entry.kind !== kind) return 'path-or-kind';
+  if (entry.reparsePoint !== false) return 'reparse';
+  if (!trusted.has(entry.ownerSid) || (protectedEntry && entry.ownerSid !== expectedOwnerSid)) return 'owner';
+  if (typeof entry.daclProtected !== 'boolean' || (protectedEntry && !managed && !entry.daclProtected) ||
+      entry.daclCanonical !== true || !Array.isArray(entry.aces) || entry.aces.length === 0) return 'dacl';
 
   const inheritance = { directory: kind === 'directory', daclProtected: entry.daclProtected, managed };
   for (const ace of entry.aces) {
-    if (!safeAce(ace, trusted, inheritance)) return false;
+    if (!safeAce(ace, trusted, inheritance)) return 'ace';
   }
-  return true;
 }
 
 // Pure integrity check for normalized, plain-data snapshots. A collector must
@@ -82,13 +84,15 @@ export function verifyProviderOwnerBindingPolicy(policy, snapshot) {
 
 export function inspectProviderOwnerBindingPolicyFixture(policy, snapshot) {
   let rejectedEntry;
-  const verified = verifyDirectoryPolicy(policy, snapshot, ownerBindingFilename, false, (index, count) => {
+  let rejectedReason;
+  const verified = verifyDirectoryPolicy(policy, snapshot, ownerBindingFilename, false, (index, count, reason) => {
     if (index === 0) rejectedEntry = 'volume-root';
     else if (index === count - 2) rejectedEntry = 'app directory';
     else if (index === count - 1) rejectedEntry = 'selector';
     else rejectedEntry = `profile-ancestor-${index}`;
+    rejectedReason = reason;
   });
-  return { verified, rejectedEntry };
+  return { verified, rejectedEntry, rejectedReason };
 }
 
 export function verifyProviderLaunchPolicy(policy, snapshot) {
@@ -128,8 +132,9 @@ function verifyDirectoryPolicy(policy, snapshot, filename, managed = false, onRe
   for (const [index, path] of paths.reverse().entries()) {
     const isFile = index === paths.length - 1;
     const owner = index >= paths.length - 2 ? expectedOwnerSid : undefined;
-    if (!safeEntry(snapshot.entries[index], path, isFile ? 'file' : 'directory', trusted, owner, managed)) {
-      onRejectedEntry?.(index, paths.length);
+    const reason = entryRejectionReason(snapshot.entries[index], path, isFile ? 'file' : 'directory', trusted, owner, managed);
+    if (reason !== undefined) {
+      onRejectedEntry?.(index, paths.length, reason);
       return false;
     }
   }
