@@ -66,7 +66,17 @@ function prepareOutbox(config) {
     if (error.code !== 'EEXIST') throw error;
   }
   if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
-  return openOutbox(path);
+  try {
+    return openOutbox(path);
+  } catch (error) {
+    if (process.platform === 'win32' &&
+        error?.code === 'ERR_SQLITE_ERROR' &&
+        Number.isInteger(error.errcode) &&
+        (error.errcode & 0xff) === 14) { // SQLITE_CANTOPEN, including extended codes
+      error.message = 'Unable to open the Runner database. Choose a shorter approved Runner state location or check its permissions.';
+    }
+    throw error;
+  }
 }
 
 async function invitationFromStdin() {
