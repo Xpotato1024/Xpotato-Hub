@@ -5,8 +5,13 @@ const list = document.querySelector('#schedule-list');
 const reload = document.querySelector('#schedule-reload');
 const form = document.querySelector('#schedule-create');
 const fields = form.querySelector('fieldset');
+const planSelect = form.elements.namedItem('plan');
 const runner = form.elements.namedItem('runner');
+const submit = form.querySelector('button[type="submit"]');
 const targetNote = document.querySelector('#schedule-target-note');
+let runners = [];
+let hostMemoryRunners = [];
+let hostMemoryPlan;
 const labels = {
   assigned: '割り当て済み',
   'start-authorized': '開始許可済み',
@@ -74,16 +79,34 @@ function scheduleHistory(scheduleId) {
   return details;
 }
 
+const gibFormat = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 });
+
+function resultCaption(plan, lastResult) {
+  if (!lastResult?.result) return '記録なし';
+  const { completedAt, result } = lastResult;
+  const label = labels[result.status] ?? '不明';
+  const received = `${utc(completedAt)} · ${label}`;
+  if (result.status !== 'completed') return received;
+  if (!plan) return `${received}（合計 ${result.answer}）`;
+
+  const { collectedAtMs, totalBytes, freeBytes } = result;
+  if (!Number.isSafeInteger(collectedAtMs) || collectedAtMs <= 0 || collectedAtMs > 8.64e15 ||
+      !Number.isSafeInteger(totalBytes) || totalBytes <= 0 ||
+      !Number.isSafeInteger(freeBytes) || freeBytes < 0 || freeBytes > totalBytes) {
+    return received;
+  }
+  const free = gibFormat.format(freeBytes / 2 ** 30);
+  const total = gibFormat.format(totalBytes / 2 ** 30);
+  return `${utc(collectedAtMs)} · ${label}（空き ${free} / 合計 ${total} GiB）`;
+}
+
 function scheduleCard(schedule) {
-  const { scheduleId, runner, intervalMs, enabled, nextDueMs, latestOccurrence, lastResult } = schedule;
+  const { scheduleId, runner, intervalMs, enabled, nextDueMs, latestOccurrence, lastResult, plan } = schedule;
   const item = document.createElement('li');
   item.append(element('h3', scheduleId), element('p', `${runner} · ${intervalMs / 1000} 秒間隔 · ${enabled ? '有効' : '停止済み'}`),
     element('p', `次回予定　${nextDueMs === null ? 'なし' : utc(nextDueMs)}`),
     element('p', `直近の予定回　${latestOccurrence ? `${utc(latestOccurrence.dueMs)} · ${labels[latestOccurrence.status]}` : '記録なし'}`));
-  const result = lastResult
-    ? `${utc(lastResult.completedAt)} · ${labels[lastResult.result.status]}${lastResult.result.status === 'completed' ? `（合計 ${lastResult.result.answer}）` : ''}`
-    : '記録なし';
-  item.append(element('p', `最後に受領した結果　${result}`));
+  item.append(element('p', `最後に受領した結果　${resultCaption(plan, lastResult)}`));
   if (enabled) {
     const pause = element('button', '停止する');
     pause.type = 'button';
@@ -100,16 +123,29 @@ function scheduleCard(schedule) {
   return item;
 }
 
+function renderRunners() {
+  const memory = planSelect.value === 'memory';
+  const eligible = memory ? hostMemoryRunners : runners;
+  const previous = runner.value;
+  runner.replaceChildren(...eligible.map(id => new Option(id, id)));
+  if (eligible.includes(previous)) runner.value = previous;
+  submit.disabled = eligible.length === 0;
+  targetNote.textContent = memory
+    ? 'メモリ採取を有効にした承認済み Runner がありません。'
+    : '登録先にできる承認済み Runner がありません。';
+  targetNote.hidden = eligible.length !== 0;
+}
+
 async function refresh() {
   const data = await request('GET');
   if (data.status === 'not-configured') {
     controls.hidden = true;
     return '定期実行の保存先が未設定です。運用手順に従って Runner データベースを指定してください。';
   }
-  const previous = runner.value;
-  runner.replaceChildren(...data.runners.map(id => new Option(id, id)));
-  if (data.runners.includes(previous)) runner.value = previous;
-  targetNote.hidden = data.runners.length !== 0;
+  runners = data.runners;
+  hostMemoryPlan = data.hostMemoryPlan;
+  hostMemoryRunners = hostMemoryPlan ? (data.hostMemoryRunners ?? []) : [];
+  renderRunners();
   const entries = document.createElement('ul');
   entries.className = 'schedule-list';
   for (const schedule of data.schedules) entries.append(scheduleCard(schedule));
@@ -120,7 +156,7 @@ async function refresh() {
 
 function busy(value) {
   reload.disabled = value;
-  fields.disabled = value || !runner.value;
+  fields.disabled = value;
   for (const button of list.querySelectorAll('.schedule-pause')) button.disabled = value;
 }
 
@@ -147,8 +183,12 @@ async function update(method = 'GET', body) {
 }
 
 reload.addEventListener('click', () => void update());
+planSelect.addEventListener('change', renderRunners);
 form.addEventListener('submit', event => {
   event.preventDefault();
-  void update('POST', Object.fromEntries(new FormData(form)));
+  if (fields.disabled || submit.disabled || !runner.value) return;
+  const { scheduleId, runner: runnerId, firstUtc, intervalSeconds } = Object.fromEntries(new FormData(form));
+  const body = { scheduleId, runner: runnerId, firstUtc, intervalSeconds };
+  void update('POST', planSelect.value === 'memory' ? { ...body, ...hostMemoryPlan } : body);
 });
 void update();
