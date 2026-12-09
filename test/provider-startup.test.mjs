@@ -632,7 +632,7 @@ test('the protected launch reader accepts only a current, protected synthetic re
   }
 });
 
-test('stock Windows shortcut reaches the protected selector check through the SEA launcher', { timeout: 5000 }, async t => {
+test('stock Windows shortcut checks the protected selector only with registered review settings', { timeout: 5000 }, async t => {
   const [installer, launcher] = await Promise.all([
     readFile(new URL('../scripts/distribution/windows/hub.iss', import.meta.url), 'utf8'),
     readFile(new URL('../scripts/distribution/launcher.cjs', import.meta.url), 'utf8'),
@@ -659,9 +659,10 @@ test('stock Windows shortcut reaches the protected selector check through the SE
   t.after(() => { process.env = env; });
   const realRequire = createRequire(import.meta.url);
   const ownerKey = 'c'.repeat(64);
+  const listenerSettings = { port: 4319, key: 'C:\\Fixture\\tls.key', cert: 'C:\\Fixture\\tls.crt' };
 
   for (const [scenario, expected, expectedReads] of [
-    ['protected selector', 'selector-validated', 2],
+    ['default with protected selector', 'unverified', 0],
     ['registered bridge', 'selector-validated', 2],
     ['registered bridge with owner', 'selector-validated', 2],
     ['other profile', 'unverified', 1],
@@ -673,9 +674,15 @@ test('stock Windows shortcut reaches the protected selector check through the SE
     ['unprotected binding', 'unverified', 2],
     ['unavailable profile', 'unverified', 1],
   ]) {
-    const registered = scenario.startsWith('registered bridge');
+    const registered = scenario !== 'default with protected selector';
+    const selectorValidated = expected === 'selector-validated';
     const owner = scenario === 'registered bridge with owner';
-    process.env = registered ? registeredReviewEnv(Array(32).fill('1A').join(':')) : {};
+    process.env = registered ? {
+      ...registeredReviewEnv(Array(32).fill('1A').join(':')),
+      HUB_REVIEW_REGISTERED_PORT: String(listenerSettings.port),
+      HUB_REVIEW_REGISTERED_TLS_KEY: listenerSettings.key,
+      HUB_REVIEW_REGISTERED_TLS_CERT: listenerSettings.cert,
+    } : {};
     if (owner) process.env.HUB_CODEX_LOGIN_OWNER_KEY = ownerKey;
     Object.assign(process.env, { LOCALAPPDATA: 'D:\\Wrong-Profile', USERPROFILE: 'D:\\Wrong-Profile' });
     const runtime = Object.assign(new EventEmitter(), { argv: [executable, executable, '--data', dataPath, '--port', port],
@@ -694,9 +701,9 @@ test('stock Windows shortcut reaches the protected selector check through the SE
           if (scenario === 'unavailable profile') throw new Error('fixture profile unreadable');
           return Buffer.from(`${sid}\r\n${scenario === 'other profile' ? 'C:\\Other\\Local' : localAppData}\r\n`);
         }
-        if (scenario === 'missing binding') throw new Error('fixture binding absent');
         const [expectedSid, ...paths] = Buffer.from(input.trim(), 'base64').toString().split('\n');
         requestedPaths = [expectedSid, paths.at(-1)];
+        if (scenario === 'missing binding') throw new Error('fixture binding absent');
         return selectorSnapshot(paths, selector, scenario);
       },
     };
@@ -712,10 +719,18 @@ test('stock Windows shortcut reaches the protected selector check through the SE
         assert.equal(entry, './registered-review-lifecycle.mjs');
         return { createInstalledHubStartup: signal => createInstalledHubStartup(signal, {
           loadReviewOptions: options => loadLocalReviewOptions(options, windowsOptions),
-          createListener(path, options) {
+          createListener(path, options, registration) {
+            assert.equal(registered, true, scenario);
             assert.equal(path, dataPath);
-            assert.equal(options.providerRegistration.runner, selector.runnerId);
-            assert.equal(typeof options.providerRegistration.readLaunchRecord, 'function');
+            assert.deepEqual(registration, listenerSettings);
+            assert.equal(typeof options.openRegisteredQueue, 'function');
+            const { providerRegistration } = options;
+            if (selectorValidated) {
+              assert.equal(providerRegistration?.runner, selector.runnerId);
+              assert.equal(typeof providerRegistration.readLaunchRecord, 'function');
+            } else {
+              assert.equal(providerRegistration, undefined, scenario);
+            }
             const bridge = new EventEmitter();
             bridge.listen = address => {
               assert.deepEqual({ ...address }, { host: '127.0.0.1', port: 4319 });
@@ -723,8 +738,9 @@ test('stock Windows shortcut reaches the protected selector check through the SE
               return bridge;
             };
             bridge.address = () => ({ port: 4319 });
-            return { server: bridge, port: 4319, readRegisteredProviderTarget: readTarget,
-              startCodexLogin: startLogin, closeQueue() {}, startReconciliation() {} };
+            return { server: bridge, port: registration.port,
+              readRegisteredProviderTarget: providerRegistration && readTarget,
+              startCodexLogin: providerRegistration && startLogin, closeQueue() {}, startReconciliation() {} };
           },
           createWebServer(path, options) {
             assert.equal(path, dataPath);
@@ -751,11 +767,12 @@ test('stock Windows shortcut reaches the protected selector check through the SE
         assert.equal(result.status, 200, scenario);
         const reviewDiagnostic = registered ? 'settings-validated' : 'not-configured';
         assert.equal(result.headers[header], `v1; runner-review=${reviewDiagnostic}; ${missing.replace('unverified', expected)}`, scenario);
-        assert.equal(result.body.includes('端末 fixture-device'), registered && method === 'GET');
-        assert.equal(result.body.includes('management-codex-login'), owner && method === 'GET');
-        assert.doesNotMatch(result.body, /導入済み|ログインが必要/u);
+        if (method === 'HEAD') assert.equal(result.body, '', scenario);
+        assert.equal(result.body.includes('端末 fixture-device'), selectorValidated && method === 'GET', scenario);
+        assert.equal(result.body.includes('management-codex-login'), owner && method === 'GET', scenario);
+        assert.doesNotMatch(result.body, /導入済み|利用可能な CLI なし|ログインが必要|<td>(必要|不要)<\/td>/u, scenario);
       }
-      assert.equal(readTarget.mock.callCount(), registered ? 1 : 0);
+      assert.equal(readTarget.mock.callCount(), selectorValidated ? 1 : 0, scenario);
       assert.equal(startLogin.mock.callCount(), owner ? 1 : 0);
       if (registered) {
         const localOrigin = 'http://127.0.0.1:4317';
@@ -777,7 +794,7 @@ test('stock Windows shortcut reaches the protected selector check through the SE
       }
       assert.equal((await request(server, { method: 'POST', url: '/api/provider-setup/codex/recheck' })).status, 405);
       assert.equal(reads, expectedReads, scenario);
-      if (expectedReads === 2 && scenario !== 'missing binding') assert.deepEqual(requestedPaths, [sid, leaf]);
+      assert.deepEqual(requestedPaths, expectedReads === 2 ? [sid, leaf] : undefined, scenario);
     } finally {
       runtime.emit('SIGINT');
       await exited;
