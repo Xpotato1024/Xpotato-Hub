@@ -1,10 +1,17 @@
 import { once } from 'node:events';
-import { createRegisteredReviewListener, readRegisteredListenerSettings } from './registered-review-listener.mjs';
+import { createRegisteredProviderDiagnosticListener, createRegisteredReviewListener, readRegisteredListenerSettings } from './registered-review-listener.mjs';
 import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, validateInstalledProviderData } from './server.mjs';
 
 /**
+ * @typedef {object} HubDiagnosticSettings
+ * @property {number} port
+ * @property {Parameters<typeof createRegisteredProviderDiagnosticListener>[1]} tls
+ * @property {Parameters<typeof createRegisteredProviderDiagnosticListener>[2]} pinnedTarget
+ * @property {() => Parameters<typeof createRegisteredProviderDiagnosticListener>[0] & {close(): void}} openQueue
+ *
  * @typedef {object} HubStartupSettings
  * @property {import('./registered-review-listener.mjs').RegisteredListenerSettings | null} registration
+ * @property {HubDiagnosticSettings} [diagnostic]
  * @property {NonNullable<Parameters<typeof createServer>[1]> & Partial<Pick<Awaited<ReturnType<typeof loadLocalReviewOptions>>, 'openRegisteredQueue' | 'providerRegistration'>> & {readBoundProviderObservations?: Parameters<typeof createRegisteredReviewListener>[1]['readBoundProviderObservations']}} webOptions
  */
 
@@ -13,6 +20,7 @@ export function createInstalledHubStartup(signal, {
   loadProviderOptions = loadInstalledProviderOptions,
   validateProviderData = validateInstalledProviderData,
   createListener = createRegisteredReviewListener,
+  createDiagnosticListener = createRegisteredProviderDiagnosticListener,
   createWebServer = createServer,
 } = {}) {
   const lifecycle = createRegisteredReviewLifecycle(signal);
@@ -28,6 +36,16 @@ export function createInstalledHubStartup(signal, {
       const registered = providerMode || (settings === undefined
         ? Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name))
         : settings.registration !== null);
+      const diagnostic = settings?.diagnostic;
+      if (diagnostic !== undefined) {
+        failureMessage = 'Could not configure the local provider diagnostic listener.';
+        if (registered || !diagnostic || !Number.isInteger(diagnostic.port) ||
+            (diagnostic.port !== 0 && (diagnostic.port < 1024 || diagnostic.port > 65535)) ||
+            typeof diagnostic.openQueue !== 'function' ||
+            !diagnostic.tls?.key || !diagnostic.tls?.cert) {
+          throw new Error(failureMessage);
+        }
+      }
       failureMessage = providerMode
         ? 'Could not start installed provider mode. Check protected provisioning, active Runner enrollment and existing owner/TLS settings.'
         : registered
@@ -64,6 +82,26 @@ export function createInstalledHubStartup(signal, {
         readRegisteredProviderTarget: bridge?.readRegisteredProviderTarget,
         codexLogin,
       });
+      if (diagnostic) {
+        let started = false;
+        try {
+          failureMessage = 'Could not start the local provider diagnostic listener.';
+          const queue = diagnostic.openQueue();
+          lifecycle.setDiagnosticQueueCleanup(() => queue.close());
+          if (signal.aborted) return;
+          const diagnosticServer = createDiagnosticListener(queue, diagnostic.tls, diagnostic.pinnedTarget);
+          if (signal.aborted) return;
+          await lifecycle.listen(diagnosticServer, diagnostic.port);
+          if (signal.aborted) return;
+          failureMessage = 'Could not serve the application on the requested loopback port.';
+          await lifecycle.listen(server, port);
+          if (signal.aborted) return;
+          started = true;
+          return { server, bridge, diagnosticServer, lifetime: lifecycle.waitForClose() };
+        } finally {
+          if (!started) await this.stop();
+        }
+      }
       await lifecycle.listen(server, port);
       lifecycle.startReconciliation();
       return { server, bridge, lifetime: lifecycle.waitForClose() };
@@ -81,10 +119,15 @@ export function createInstalledHubStartup(signal, {
 export function createRegisteredReviewLifecycle(signal) {
   let listener;
   let stopReconciliation;
+  let closeDiagnosticQueue;
+  let stopping;
   const servers = [];
+  const pendingBindings = new Set();
   const listen = async (server, port) => {
     servers.push(server);
-    await once(server.listen({ host: '127.0.0.1', port }), 'listening');
+    const binding = once(server.listen({ host: '127.0.0.1', port }), 'listening');
+    pendingBindings.add(binding);
+    try { await binding; } finally { pendingBindings.delete(binding); }
   };
 
   return {
@@ -96,20 +139,32 @@ export function createRegisteredReviewLifecycle(signal) {
       if (!signal.aborted) await listen(listener.server, listener.port);
     },
     listen,
+    setDiagnosticQueueCleanup(cleanup) { closeDiagnosticQueue = cleanup; },
     startReconciliation() {
       if (!signal.aborted) stopReconciliation = listener?.startReconciliation();
     },
     waitForClose() {
       return Promise.race(servers.map(server => once(server, 'close', { signal })));
     },
-    async stop() {
-      const results = await Promise.allSettled([(async () => stopReconciliation?.())(), ...servers.filter(server => server.listening).map(server =>
-        new Promise(resolve => server.close(resolve)))]);
-      return results.map(result => {
-        if (result.status === 'rejected') throw result.reason;
-        return result.value;
-      });
+    stop() {
+      stopping ??= (async () => {
+        if (pendingBindings.size) await Promise.allSettled(pendingBindings);
+        const results = await Promise.allSettled([(async () => stopReconciliation?.())(), ...servers.filter(server => server.listening).map(server =>
+          new Promise(resolve => server.close(resolve)))]);
+        return results.map(result => {
+          if (result.status === 'rejected') throw result.reason;
+          return result.value;
+        });
+      })();
+      return stopping;
     },
-    closeQueue() { listener?.closeQueue(); },
+    closeQueue() {
+      if (closeDiagnosticQueue) {
+        const cleanup = closeDiagnosticQueue;
+        closeDiagnosticQueue = undefined;
+        cleanup();
+      }
+      listener?.closeQueue();
+    },
   };
 }

@@ -93,6 +93,96 @@ test('Installed Hub closes both servers before releasing the queue when reconcil
   }
 });
 
+test('Installed Hub binds the diagnostic and Web listeners on loopback and releases the queue last', async t => {
+  for (const scenario of ['running', 'failed diagnostic bind', 'failed Web bind', 'aborted bind']) {
+    await t.test(scenario, async () => {
+      const controller = new AbortController();
+      const events = [];
+      const failure = new Error('fixture bind failed');
+      const makeServer = (name, fail) => Object.assign(new EventEmitter(), {
+        listening: false,
+        listen(options) {
+          events.push(['listen', name, options]);
+          setImmediate(() => {
+            if (fail) return this.emit('error', failure);
+            if (name === 'diagnostic' && scenario === 'aborted bind') controller.abort();
+            this.listening = true;
+            this.emit('listening');
+          });
+          return this;
+        },
+        close(done) {
+          setImmediate(() => {
+            this.listening = false;
+            events.push('closed ' + name);
+            this.emit('close');
+            done();
+          });
+        },
+      });
+      const diagnosticServer = makeServer('diagnostic', scenario === 'failed diagnostic bind');
+      const webServer = makeServer('Web', scenario === 'failed Web bind');
+      const queue = { close() { events.push('closed queue'); } };
+      const tls = { key: 'fixture-key', cert: 'fixture-cert' };
+      const pinnedTarget = { ...selector, certificateFingerprint: 'a'.repeat(64) };
+      const startup = createInstalledHubStartup(controller.signal, {
+        createListener: () => assert.fail('registered review listener'),
+        loadProviderOptions: () => assert.fail('installed provider settings'),
+        loadReviewOptions: () => assert.fail('environment review settings'),
+        createDiagnosticListener(...args) {
+          assert.deepEqual(args, [queue, tls, pinnedTarget]);
+          return diagnosticServer;
+        },
+        createWebServer(_dataPath, options) {
+          assert.deepEqual(options, { readRegisteredProviderTarget: undefined, codexLogin: undefined });
+          return webServer;
+        },
+      });
+      const launch = { dataPath: 'fixture.json', executable: 'fixture.exe', port: 4317 };
+      const settings = { registration: null, webOptions: {}, diagnostic: {
+        port: 0, tls, pinnedTarget, openQueue: () => queue,
+      } };
+      try {
+        await assert.rejects(startup.start({ ...launch, providerMode: true }, settings), /diagnostic listener/);
+        await assert.rejects(startup.start(launch, {
+          ...settings, registration: { port: 4319, key: tls.key, cert: tls.cert },
+        }), /diagnostic listener/);
+        await assert.rejects(startup.start(launch, {
+          ...settings, diagnostic: { ...settings.diagnostic, port: 1023 },
+        }), /diagnostic listener/);
+        assert.deepEqual(events, []);
+
+        const started = startup.start(launch, settings);
+        if (scenario.startsWith('failed')) {
+          await assert.rejects(started, error => error === failure);
+        } else if (scenario === 'aborted bind') {
+          assert.equal(await started, undefined);
+        } else {
+          const { server, bridge, diagnosticServer: boundDiagnostic, lifetime } = await started;
+          assert.equal(server, webServer);
+          assert.equal(bridge, undefined);
+          assert.equal(boundDiagnostic, diagnosticServer);
+          assert.equal(diagnosticServer.listening && webServer.listening, true);
+          assert.equal(diagnosticServer.listenerCount('close'), 1);
+          assert.equal(webServer.listenerCount('close'), 1);
+          await startup.stop();
+          await lifetime;
+        }
+      } finally {
+        await startup.stop();
+      }
+      assert.deepEqual(events, [
+        ['listen', 'diagnostic', { host: '127.0.0.1', port: 0 }],
+        ...(scenario === 'running' || scenario === 'failed Web bind'
+          ? [['listen', 'Web', { host: '127.0.0.1', port: 4317 }]] : []),
+        ...(scenario === 'failed diagnostic bind' ? [] : ['closed diagnostic']),
+        ...(scenario === 'running' ? ['closed Web'] : []),
+        'closed queue',
+      ]);
+    });
+  }
+});
+
 function launchRecord(fingerprint, queueId = fixtureQueueId) {
   return { ...selector, ownerSid: sid, certificateFingerprint: fingerprint,
     queuePath: fixtureQueuePath, queueId, grantOwnerId: 'fixture-owner' };
