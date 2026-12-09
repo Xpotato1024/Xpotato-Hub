@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { projectEnrollmentSnapshot } from '../../packages/hub-contracts/enrollment-snapshot.ts';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { encodeResult, encodeWindowsProviderTarget, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS,
-  SCOPE, sumBrief, validId } from './protocol.mjs';
+  SCOPE, sumBrief, validCertificateFingerprint, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
 import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } from './document-review.mjs';
 import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
@@ -46,7 +46,8 @@ export function openExistingCorrectionQueue(path, { readOnly = false, initialize
 export function openHub(path, clock = Date.now, { existing = false, readOnly = false } = {}) {
   const db = openDatabase(path, existing ? 'PRAGMA trusted_schema = OFF;' : `
     CREATE TABLE IF NOT EXISTS invitations (
-      runner TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL
+      runner TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL,
+      expected_fingerprint TEXT
     ) STRICT;
     CREATE TABLE IF NOT EXISTS runners (
       runner TEXT PRIMARY KEY REFERENCES invitations(runner),
@@ -121,10 +122,12 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
   const hasTaskColumn = (name) => get("SELECT name FROM pragma_table_info('tasks') WHERE name = ?", name);
   const hasDeadline = () => get("SELECT name FROM pragma_table_info('runner_schedule_occurrences') WHERE name = 'latest_start_ms'");
   const hasProviderTarget = () => get("SELECT name FROM pragma_table_info('runners') WHERE name = 'windows_provider_target'");
+  const hasInvitationFingerprint = () =>
+    get("SELECT name FROM pragma_table_info('invitations') WHERE name = 'expected_fingerprint'");
   try {
     if (!existing) run('INSERT OR IGNORE INTO correction_queue_identity VALUES (1, ?)', randomUUID());
     if (!hasTaskColumn('reconciliation') || !hasTaskColumn('expired_at_ms') || !hasDeadline() ||
-        (!existing && !hasProviderTarget())) {
+        (!existing && (!hasProviderTarget() || !hasInvitationFingerprint()))) {
       if (existing) fail(503, 'Runner schedule schema is unavailable');
       tx(() => {
         const needsReconciliation = !hasTaskColumn('reconciliation');
@@ -142,6 +145,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           run('UPDATE runner_schedule_occurrences SET latest_start_ms = due_ms + ?', SCHEDULE_GRACE_MS);
         }
         if (!hasProviderTarget()) db.exec('ALTER TABLE runners ADD COLUMN windows_provider_target TEXT');
+        if (!hasInvitationFingerprint()) db.exec('ALTER TABLE invitations ADD COLUMN expected_fingerprint TEXT');
       });
     }
   } catch (error) {
@@ -280,13 +284,25 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
 
   return {
     close: () => db.close(),
-    invite(runner) {
+    // The caller supplies the fingerprint from the verified owner installation handoff.
+    invite(runner, expectedFingerprint) {
       if (!validId(runner)) fail(400, 'Invalid Runner name');
+      const fingerprint = typeof expectedFingerprint === 'string'
+        ? expectedFingerprint.replace(/[a-f]/gu, digit => digit.toUpperCase()) : expectedFingerprint;
+      if (fingerprint !== undefined && !validCertificateFingerprint(fingerprint)) {
+        fail(400, 'Invalid invitation certificate fingerprint');
+      }
       return tx((now) => {
         if (get('SELECT runner FROM invitations WHERE runner = ?', runner)) fail(409, 'Runner name already reserved');
         const token = randomBytes(32).toString('base64url');
         const expiresAt = now + INVITE_TTL_MS;
-        run('INSERT INTO invitations VALUES (?, ?, ?)', runner, digest(token), expiresAt);
+        if (fingerprint === undefined) {
+          run('INSERT INTO invitations (runner, digest, expires) VALUES (?, ?, ?)', runner, digest(token), expiresAt);
+        } else {
+          if (existing && !hasInvitationFingerprint()) fail(503, 'Runner invitation binding schema is unavailable');
+          run('INSERT INTO invitations (runner, digest, expires, expected_fingerprint) VALUES (?, ?, ?, ?)',
+            runner, digest(token), expiresAt, fingerprint);
+        }
         return { runner, token, expiresAt, profile: PROFILE, scope: SCOPE };
       });
     },
@@ -294,7 +310,15 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(token)) fail(403, 'Invitation rejected');
       return tx((now) => {
         const invite = get('SELECT * FROM invitations WHERE digest = ?', digest(token));
-        if (!invite || now < identity.validFrom || now >= identity.validTo) fail(403, 'Invitation rejected');
+        if (!invite) fail(403, 'Invitation rejected');
+        // The join caller supplies the authenticated TLS peer identity.
+        const pin = invite.expected_fingerprint;
+        if (pin !== undefined && pin !== null && (!validCertificateFingerprint(pin) ||
+            identity?.fingerprint !== pin || !Number.isSafeInteger(now) ||
+            !Number.isSafeInteger(identity.validFrom) || !Number.isSafeInteger(identity.validTo))) {
+          fail(403, 'Invitation rejected');
+        }
+        if (now < identity.validFrom || now >= identity.validTo) fail(403, 'Invitation rejected');
         const existing = byRunner(invite.runner);
         if (existing) {
           if (existing.fingerprint !== identity.fingerprint) fail(403, 'Invitation rejected');

@@ -56,6 +56,96 @@ test('invalid pinned launch inputs leave the registration reader unavailable', (
   assert.equal(createProviderRegistrationReader({ ...key, certificate, dbPath: ':memory:' }), null);
 });
 
+test('owner-bound invitations reject other peers before recording pending enrollment', t => {
+  const hub = openHub(':memory:', () => peer.validFrom);
+  t.after(() => hub.close());
+  for (const fingerprint of [null, 42, '', ' AA', peer.fingerprint.replaceAll(':', ''), peer.fingerprint + '\n']) {
+    assert.throws(() => hub.invite(runner, fingerprint), { status: 400 });
+  }
+
+  const { token } = hub.invite(runner, peer.fingerprint.toLowerCase());
+  assert.throws(() => hub.join(peer, 'invalid-token'), { status: 403 });
+  const wrongPeer = { ...peer, fingerprint: otherFingerprint };
+  for (const identity of [undefined, wrongPeer, { ...peer, fingerprint: '' },
+    { ...peer, validFrom: peer.validFrom + 1 }, { ...peer, validTo: peer.validFrom }, { ...peer, validTo: NaN }]) {
+    assert.throws(() => hub.join(identity, token), { status: 403 });
+  }
+  assert.deepEqual(hub.inspect().runners, []);
+  const pending = hub.join(peer, token);
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.fingerprint, peer.fingerprint);
+  assert.deepEqual(hub.join(peer, token), pending);
+  assert.throws(() => hub.join(wrongPeer, token), { status: 403 });
+  assert.throws(() => hub.claim(peer), { status: 403 });
+  hub.revoke(runner);
+  assert.throws(() => hub.join(peer, token), { status: 403 });
+  assert.throws(() => hub.approve(runner, peer.fingerprint), { status: 409 });
+});
+
+test('expired owner-bound invitations reject first joins and pending retries', t => {
+  let now = peer.validFrom;
+  const hub = openHub(':memory:', () => now);
+  t.after(() => hub.close());
+  const unused = hub.invite('unused-runner', otherFingerprint);
+  const pending = hub.invite(runner, peer.fingerprint);
+  hub.join(peer, pending.token);
+  now = pending.expiresAt;
+  assert.throws(() => hub.join(peer, pending.token), { status: 403 });
+  assert.throws(() => hub.approve(runner, peer.fingerprint), { status: 409 });
+  const unusedPeer = { ...peer, fingerprint: otherFingerprint };
+  // Use an otherwise eligible certificate so the deadline is the deciding condition.
+  assert.throws(() => hub.join(unusedPeer, unused.token), { status: 403 });
+  assert.deepEqual(hub.inspect().runners.map(row => row.runner), [runner]);
+});
+
+test('an old on-disk queue preserves legacy invitations and persists new bindings across reopen', diskFixture, t => {
+  const { dbPath, clock, keepOpen } = fixture(t);
+  const original = openHub(dbPath, clock);
+  const queueId = original.correctionQueueId();
+  original.close();
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('ALTER TABLE invitations DROP COLUMN expected_fingerprint');
+  } finally {
+    db.close();
+  }
+
+  const oldQueue = openHub(dbPath, clock, { existing: true });
+  let legacyInvitation;
+  try {
+    assert.throws(() => oldQueue.invite(runner, peer.fingerprint), { status: 503 });
+    legacyInvitation = oldQueue.invite('legacy-runner');
+  } finally {
+    oldQueue.close();
+  }
+
+  const before = readFileSync(dbPath);
+  const reader = openHub(dbPath, clock, { existing: true, readOnly: true });
+  try {
+    assert.equal(reader.correctionQueueId(), queueId);
+  } finally {
+    reader.close();
+  }
+  assert.deepEqual(readFileSync(dbPath), before);
+
+  const migrated = openHub(dbPath, clock);
+  let boundInvitation;
+  try {
+    boundInvitation = migrated.invite(runner, peer.fingerprint);
+  } finally {
+    migrated.close();
+  }
+
+  const reopened = openHub(dbPath, clock);
+  keepOpen(reopened);
+  assert.equal(reopened.correctionQueueId(), queueId);
+  const wrongPeer = { ...peer, fingerprint: otherFingerprint };
+  assert.throws(() => reopened.join(wrongPeer, boundInvitation.token), { status: 403 });
+  assert.deepEqual(reopened.inspect().runners, []);
+  assert.equal(reopened.join(wrongPeer, legacyInvitation.token).state, 'pending');
+  assert.equal(reopened.join(peer, boundInvitation.token).state, 'pending');
+});
+
 test('binding requires an active exact enrollment and cannot change the approved target', t => {
   let now = peer.validFrom;
   const hub = openHub(':memory:', () => now);
