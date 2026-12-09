@@ -82,6 +82,10 @@ sudo -n -u nobody -- /bin/bash -p -c '
 phase=integrity
 printf '%s\n' 'synthetic-marker' | cmp -s -- "$marker" - || fail
 
+phase=peer-identity
+/usr/bin/python3 -I -B -S scripts/distribution/owner-peer-identity-ci.py "$root" "$other" >/dev/null || fail
+printf '%s\n' 'HUB_OWNER_LOCAL_PEER_IDENTITY=PASS scope=github-hosted-linux'
+
 phase=consent-revoke
 node scripts/distribution/owner-consent-lifecycle-fixture.mjs revoke "$db" >/dev/null || fail
 
