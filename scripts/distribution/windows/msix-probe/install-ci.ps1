@@ -139,6 +139,118 @@ try {
     foreach ($path in $activator, $childScript) { Grant-FixtureAccess $path ReadAndExecute }
     Grant-FixtureAccess $childLog 'Read, Write'
 
+    $stage = 'OWNER_PEER_IDENTITY'
+    $probePath = Join-Path $root.FullName 'OwnerPeerIdentityProbe.exe'
+    $ownerIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $serverSid = $ownerIdentity.User.Value
+    }
+    finally {
+        $ownerIdentity.Dispose()
+    }
+    $fixtureSid = $fixture.SID.Value
+    if ([string]::IsNullOrEmpty($serverSid) -or
+        [string]::IsNullOrEmpty($fixtureSid) -or
+        $serverSid -eq $fixtureSid) {
+        throw 'The probe requires distinct server and fixture identities.'
+    }
+
+    Grant-FixtureAccess $probePath ReadAndExecute
+
+    $timeoutMs = 15000
+    $probeCases = @(
+        @{ ExpectedSid = $fixtureSid; ExpectedExitCode = 0 }
+        @{ ExpectedSid = $serverSid; ExpectedExitCode = 10 }
+    )
+
+    foreach ($probeCase in $probeCases) {
+        $nonce = [Guid]::NewGuid().ToString('N')
+        $server = $null
+        $client = $null
+        $cleanupFailed = $false
+
+        try {
+            $serverInfo = New-Object System.Diagnostics.ProcessStartInfo
+            $serverInfo.FileName = $probePath
+            $serverInfo.Arguments = "server $nonce $serverSid $fixtureSid $($probeCase.ExpectedSid)"
+            $serverInfo.UseShellExecute = $false
+            $serverInfo.CreateNoWindow = $true
+            $serverInfo.RedirectStandardOutput = $true
+            $serverInfo.RedirectStandardError = $true
+
+            $server = [System.Diagnostics.Process]::Start($serverInfo)
+            $server.BeginErrorReadLine()
+            $ready = $server.StandardOutput.ReadLineAsync()
+            if (-not $ready.Wait($timeoutMs) -or
+                -not [string]::Equals($ready.Result, 'READY', [StringComparison]::Ordinal)) {
+                throw 'The probe server did not emit READY within the deadline.'
+            }
+
+            $clientInfo = New-Object System.Diagnostics.ProcessStartInfo
+            $clientInfo.FileName = $probePath
+            $clientInfo.Arguments = "client $nonce"
+            $clientInfo.UseShellExecute = $false
+            $clientInfo.CreateNoWindow = $true
+
+
+            $clientInfo.Domain = $env:COMPUTERNAME
+            $clientInfo.UserName = $fixture.Name
+            $clientInfo.Password = $password
+            $clientInfo.WorkingDirectory = $env:SystemRoot
+            $clientInfo.LoadUserProfile = $true
+
+            $client = [System.Diagnostics.Process]::Start($clientInfo)
+
+
+
+            if (-not $client.WaitForExit($timeoutMs)) {
+                throw 'The probe client timed out.'
+            }
+            if ($client.ExitCode -ne 0) {
+                throw 'The probe client returned an unexpected exit code.'
+            }
+            if (-not $server.WaitForExit($timeoutMs)) {
+                throw 'The probe server timed out.'
+            }
+            if ($server.ExitCode -ne $probeCase.ExpectedExitCode) {
+                throw 'The probe server returned an unexpected exit code.'
+            }
+        }
+        finally {
+            foreach ($ownedProcess in @($client, $server)) {
+                if ($null -eq $ownedProcess) {
+                    continue
+                }
+
+                try {
+                    if (-not $ownedProcess.HasExited) {
+                        try {
+                            $ownedProcess.Kill()
+                        }
+                        catch {
+                            if (-not $ownedProcess.HasExited) {
+                                throw
+                            }
+                        }
+                        if (-not $ownedProcess.WaitForExit($timeoutMs)) {
+                            $cleanupFailed = $true
+                        }
+                    }
+                }
+                catch {
+                    $cleanupFailed = $true
+                }
+                finally {
+                    $ownedProcess.Dispose()
+                }
+            }
+            if ($cleanupFailed) {
+                throw 'An owned probe process could not be confirmed stopped.'
+            }
+        }
+    }
+    Write-Host 'HUB_OWNER_WINDOWS_PEER_IDENTITY=PASS scope=github-hosted-windows'
+
     $stage = 'FIXTURE_LOGON'
     # ProcessStartInfo uses CreateProcessWithLogonW with LOGON_WITH_PROFILE.
     # Leave the environment unset so the process receives the fixture's environment.

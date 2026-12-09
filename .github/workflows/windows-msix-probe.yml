@@ -127,6 +127,8 @@ jobs:
 
             & cl.exe /nologo /W4 /O2 /MT /EHsc /FoActivateHubProbe.obj /FeActivateHubProbe.exe (Join-Path $source 'activate.cpp') ole32.lib uuid.lib advapi32.lib
             if ($LASTEXITCODE -ne 0) { throw 'MSIX activation helper compilation failed.' }
+            & cl.exe /nologo /W4 /O2 /MT /EHsc /FoOwnerPeerIdentityProbe.obj /FeOwnerPeerIdentityProbe.exe (Join-Path $source 'owner-peer-identity.cpp') advapi32.lib
+            if ($LASTEXITCODE -ne 0) { throw 'Owner peer identity probe compilation failed.' }
             # Use the OS-native Appx and PKI modules in Windows PowerShell.
             & powershell.exe -NoLogo -NoProfile -NonInteractive -File (Join-Path $source 'install-ci.ps1') -Publisher $publisher
             if ($LASTEXITCODE -ne 0) { throw "Signed MSIX probe exited $LASTEXITCODE." }
