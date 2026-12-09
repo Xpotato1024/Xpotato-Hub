@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
@@ -76,7 +76,31 @@ test('HTTP: 読取・同一origin保存・作成・不正origin/Host・秘密フ
     const saved = await r.json(); assert.equal(saved.tasks.find(t => t.id === task.id).verifiedAt, null);
     assert.equal(saved.tasks.length, seed.tasks.length + 1);
     r = await fetch(`${origin}/api/tasks`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: origin }, body }); assert.equal(r.status, 409);
-    const latest = await loadData(path); assert.equal(latest.tasks.length, seed.tasks.length + 1);
+
+    const backupDir = join(dir, 'backups');
+    const backups = await readdir(backupDir);
+    assert.equal(backups.length, 1);
+    const snapshotPath = join(backupDir, backups[0]);
+    const snapshotBytes = await readFile(snapshotPath);
+    const copyPath = join(dir, 'snapshot-copy.json');
+    await copyFile(snapshotPath, copyPath);
+    const snapshotServer = createServer(copyPath);
+    await new Promise(r => snapshotServer.listen(0, '127.0.0.1', r));
+    try {
+      const snapshotOrigin = `http://127.0.0.1:${snapshotServer.address().port}`;
+      const snapshot = await fetch(`${snapshotOrigin}/api/tasks`);
+      assert.equal(snapshot.status, 200);
+      assert.deepEqual(await snapshot.json(), initial);
+    } finally {
+      await new Promise(r => snapshotServer.close(r));
+    }
+    assert.deepEqual(await readFile(snapshotPath), snapshotBytes);
+
+    r = await fetch(`${origin}/api/tasks`);
+    assert.equal(r.status, 200);
+    const latest = await r.json();
+    assert.equal(latest.revision, initial.revision + 1);
+    assert.deepEqual(latest, saved);
     const request = { revision: latest.revision, task: { ...task, title: '日本語の更新' }, reason: 'UTF-8分割境界の確認' };
     const payload = Buffer.from(JSON.stringify(request)); const split = payload.indexOf(Buffer.from('日')) + 1;
     const fragmented = await new Promise((resolve, reject) => {
