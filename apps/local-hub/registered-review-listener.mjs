@@ -14,6 +14,18 @@ export function readRegisteredListenerSettings(env) {
   return { port: /^(?:0|[1-9][0-9]{3,4})$/u.test(port ?? '') ? Number(port) : NaN, key, cert };
 }
 
+export function createRegisteredProviderStatusCheck(queue, { runner, fingerprint, readTarget }) {
+  return async identity => {
+    if (identity.fingerprint !== fingerprint) fail(403, 'Runner is not authorized');
+    const enrollment = queue.status(identity);
+    if (enrollment.runner !== runner || enrollment.state !== 'active') fail(403, 'Runner is not authorized');
+    const target = await readTarget();
+    // Recheck enrollment after the asynchronous read, even when the target
+    // is null, so revocation during the read still applies.
+    return queue.isWindowsProviderRegistered(identity, runner, target);
+  };
+}
+
 /** @param {RegisteredListenerSettings} settings */
 export function createRegisteredReviewListener(dataPath, {
   reviewIntake, openRegisteredQueue, providerRegistration, verifyCodexOwner, readBoundProviderObservations, providerOnly = false,
@@ -41,20 +53,18 @@ export function createRegisteredReviewListener(dataPath, {
         if (providerRegistration && (verifyCodexOwner || codexLogin)) return runnerCodexLogin;
       },
       checkReviewBridge: !providerOnly ? (...args) => reviewIntake.checkReviewBridge(...args, readTasks) : undefined,
-      checkProviderRegistration: providerRegistration && (async identity => {
-        const { runner, fingerprint, readSelector } = providerRegistration;
+      checkProviderRegistration: providerRegistration && (providerOnly ? async identity => {
+        const { runner, fingerprint } = providerRegistration;
         if (identity.fingerprint !== fingerprint) fail(403, 'Runner is not authorized');
         const enrollment = queue.status(identity);
         if (enrollment.runner !== runner || enrollment.state !== 'active') fail(403, 'Runner is not authorized');
-        if (providerOnly) {
-          const record = await readProviderLaunchRecord();
-          return record !== null && queue.isWindowsProviderRegistered(identity, runner, record);
-        }
-        const selector = await readSelector();
-        // Use the queue that already backs this listener. Check enrollment after
-        // the asynchronous selector read so revocation during it still applies.
-        return queue.isWindowsProviderRegistered(identity, runner, selector);
-      }),
+        const record = await readProviderLaunchRecord();
+        return record !== null && queue.isWindowsProviderRegistered(identity, runner, record);
+      } : createRegisteredProviderStatusCheck(queue, {
+        runner: providerRegistration.runner,
+        fingerprint: providerRegistration.fingerprint,
+        readTarget: () => providerRegistration.readSelector(),
+      })),
       get providerObservation() { return inbox?.receive; },
     };
     const readEnrollment = providerRegistration && (async () => {

@@ -15,7 +15,7 @@ import { runInNewContext } from 'node:vm';
 import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions } from '../apps/local-hub/server.mjs';
 import { readProviderLaunchRecord, writeProviderLaunchRecord } from '../apps/local-hub/provider-launch-record.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
-import { createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
+import { createRegisteredProviderStatusCheck, createRegisteredReviewListener } from '../apps/local-hub/registered-review-listener.mjs';
 import { createInstalledHubStartup } from '../apps/local-hub/registered-review-lifecycle.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 import { createRunnerServer, runnerRequest } from '../apps/local-runner/transport.mjs';
@@ -674,10 +674,11 @@ test('Runner reports registration for the bound Windows provider target', { time
   const pinned = Object.freeze({ ...selector });
   let candidateSelector = pinned;
   const server = createRunnerServer(queue, tls, {
-    checkProviderRegistration(identity) {
-      if (identity.fingerprint !== fingerprint) return false;
-      return queue.isWindowsProviderRegistered(identity, pinned.runnerId, candidateSelector);
-    },
+    checkProviderRegistration: createRegisteredProviderStatusCheck(queue, {
+      runner: pinned.runnerId,
+      fingerprint,
+      readTarget: () => candidateSelector,
+    }),
   });
   server.prependListener('secureConnection', socket => {
     Object.defineProperties(socket, { localAddress: { value: '127.0.0.1' }, remoteAddress: { value: '127.0.0.1' } });
