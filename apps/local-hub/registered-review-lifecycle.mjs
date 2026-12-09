@@ -1,4 +1,4 @@
-import { X509Certificate } from 'node:crypto';
+import { randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer as createHttpsServer } from 'node:https';
 import { TLSSocket } from 'node:tls';
@@ -47,9 +47,12 @@ export function createInstalledHubStartup(signal, {
   createWebServer = createServer,
 } = {}) {
   const lifecycle = createRegisteredReviewLifecycle(signal);
+  const ownerStartupController = new globalThis.AbortController();
   let failureMessage;
   let ownerSetup;
-  return {
+  let stopping;
+  const stopOnAbort = () => { void startup.stop().catch(() => {}); };
+  const startup = {
     get failureMessage() { return failureMessage; },
     /**
      * Pass settings already verified by the caller. Omit them for SEA environment configuration.
@@ -132,11 +135,17 @@ export function createInstalledHubStartup(signal, {
         if (typeof openVerifiedOwnerSetup !== 'function' || ownerSetupTlsContext === undefined) return result;
         // Abort can reject the lifetime while the adapter is still opening.
         void lifetime.catch(() => {});
+        if (signal.aborted || stopping) {
+          await this.stop();
+          return;
+        }
+        signal.addEventListener('abort', stopOnAbort, { once: true });
         ownerSetup ??= Promise.resolve().then(() => startOwnerSetup(
           openVerifiedOwnerSetup,
           ownerSetupTlsContext,
           { dataPath, executable, signal },
-          () => !signal.aborted && !lifecycle.stopping,
+          () => !signal.aborted && !stopping && !lifecycle.stopping,
+          ownerStartupController,
         ));
         const session = await ownerSetup;
         if (signal.aborted || lifecycle.stopping) {
@@ -185,20 +194,26 @@ export function createInstalledHubStartup(signal, {
       lifecycle.startReconciliation();
       return completeStartup();
     },
-    async stop() {
-      try {
-        const results = await Promise.allSettled([
-          lifecycle.stop(),
-          ownerSetup?.then(session => session?.close()),
-        ]);
-        for (const result of results) {
-          if (result.status === 'rejected') throw result.reason;
+    stop() {
+      stopping ??= Promise.resolve().then(async () => {
+        try {
+          const results = await Promise.allSettled([
+            lifecycle.stop(),
+            ownerSetup?.then(session => session?.close()),
+          ]);
+          for (const result of results) {
+            if (result.status === 'rejected') throw result.reason;
+          }
+        } finally {
+          lifecycle.closeQueue();
         }
-      } finally {
-        lifecycle.closeQueue();
-      }
+      });
+      ownerStartupController.abort();
+      signal.removeEventListener('abort', stopOnAbort);
+      return stopping;
     },
   };
+  return startup;
 }
 
 /**
@@ -212,16 +227,20 @@ export function createInstalledHubStartup(signal, {
  */
 
 /**
- * The trusted adapter owns installer consent. The listener verifies ingress on each request.
+ * The installed lifecycle owns the startup session. The trusted adapter passes
+ * its reader to openFirstOwnerRegistration and owns installer consent.
+ * The listener verifies ingress on each request.
  * Register cleanup immediately after each acquisition, before open can fail.
  * @param {(launch: {dataPath: string, executable: string, signal: AbortSignal},
- *   onCleanup: (cleanup: () => void | Promise<void>) => void) =>
+ *   onCleanup: (cleanup: () => void | Promise<void>) => void,
+ *   readStartupSession: () => Readonly<{id: string, signal: AbortSignal}> | undefined) =>
  *   VerifiedOwnerSetup | undefined | Promise<VerifiedOwnerSetup | undefined>} open
  * @param {OwnerSetupTlsContext} tls
  * @param {{dataPath: string, executable: string, signal: AbortSignal}} launch
  * @param {() => boolean} canBind
+ * @param {AbortController} startupController
  */
-async function startOwnerSetup(open, tls, launch, canBind) {
+async function startOwnerSetup(open, tls, launch, canBind, startupController) {
   if (!tls || !canBind()) return;
   const cleanups = [];
   /** @type {Set<import('node:net').Socket>} */
@@ -251,7 +270,10 @@ async function startOwnerSetup(open, tls, launch, canBind) {
         typeof clientCertificateFingerprint256 !== 'string' ||
         !/^[0-9A-F]{2}(?::[0-9A-F]{2}){31}$/.test(clientCertificateFingerprint256)) return;
     const trustedClientCA = new X509Certificate(ca).toString();
-    const setup = await open(launch, cleanup => { cleanups.push(cleanup); });
+    const startupSession = Object.freeze({ id: randomUUID(), signal: startupController.signal });
+    const readStartupSession = () =>
+      canBind() && !startupSession.signal.aborted ? startupSession : undefined;
+    const setup = await open(launch, cleanup => { cleanups.push(cleanup); }, readStartupSession);
     if (!setup || !canBind()) return;
     if (typeof setup.browser?.exchange !== 'function' || typeof setup.browser?.finish !== 'function') return;
     const handler = createOwnerSetupHandler(setup.browser, {
@@ -268,17 +290,22 @@ async function startOwnerSetup(open, tls, launch, canBind) {
       requestCert: true,
       rejectUnauthorized: true,
     }, handler);
+    server.once('close', () => startupController.abort());
     server.on('connection', socket => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
     });
     await once(server.listen({ host: '127.0.0.1', port: 0 }), 'listening');
+    if (!canBind()) return;
     started = true;
     return { server, close };
   } catch {
     // Keep the UI and Runner available. Adapter errors can contain installation details.
   } finally {
-    if (!started) await close().catch(() => {});
+    if (!started) {
+      startupController.abort();
+      await close().catch(() => {});
+    }
   }
 }
 

@@ -169,6 +169,60 @@ test('owner setup requires an authenticated TLS client with the exact certificat
   assert.equal(await get(ownerSetupServer, entry, trustedClient), 200);
 });
 
+test('each installed owner listener has its own stable startup session', async t => {
+  const readers = [];
+  for (let index = 0; index < 2; index += 1) {
+    const hub = fixture(t, {
+      openVerifiedOwnerSetup(launch, _onCleanup, readStartupSession) {
+        readers.push(readStartupSession);
+        assert.notEqual(readStartupSession().signal, launch.signal);
+        return ownerSettings();
+      },
+    });
+    const { ownerSetupServer } = await hub.start();
+    assert.equal(await get(ownerSetupServer, entry, trustedClient), 200);
+  }
+  const [readFirst, readSecond] = readers;
+  const first = readFirst();
+  const second = readSecond();
+  assert.equal(readFirst(), first);
+  assert.equal(readSecond(), second);
+  assert.equal(Object.isFrozen(first), true);
+  assert.equal(Object.isFrozen(second), true);
+  assert.notEqual(first.id, second.id);
+  assert.notEqual(first.signal, second.signal);
+});
+
+test('owner shutdown invalidates the startup session before a paused verifier resumes', async t => {
+  let readStartupSession;
+  const hub = fixture(t, {
+    openVerifiedOwnerSetup(_launch, _onCleanup, read) {
+      readStartupSession = read;
+      return ownerSettings();
+    },
+  });
+  const { ownerSetupServer } = await hub.start();
+  assert.equal(await get(ownerSetupServer, entry, trustedClient), 200);
+  const { promise: paused, resolve: resume } = Promise.withResolvers();
+  const verify = async () => {
+    const before = readStartupSession();
+    await paused;
+    return !before.signal.aborted && readStartupSession() === before;
+  };
+  const pending = verify();
+  const session = readStartupSession();
+  try {
+    const stopping = hub.stop();
+    assert.equal(readStartupSession(), undefined);
+    assert.equal(session.signal.aborted, true);
+    await stopping;
+    assert.equal(ownerSetupServer.listening, false);
+  } finally {
+    resume();
+  }
+  assert.equal(await pending, false);
+});
+
 test('private owner setup and Runner coexist with separate shutdown cleanup', async t => {
   let ownerCloses = 0;
   const hub = fixture(t, {
@@ -237,8 +291,10 @@ test('アダプターの応答前に中止すると所有者設定は待ち受�
   });
   let ownerCloses = 0;
   let webCloses = 0;
+  let readStartupSession;
   const hub = fixture(t, {
-    async openVerifiedOwnerSetup(_launch, onCleanup) {
+    async openVerifiedOwnerSetup(_launch, onCleanup, read) {
+      readStartupSession = read;
       onCleanup(() => { ownerCloses += 1; });
       markOpened();
       await new Promise(resolve => setImmediate(resolve));
@@ -255,9 +311,11 @@ test('アダプターの応答前に中止すると所有者設定は待ち受�
   const listen = t.mock.method(NetServer.prototype, 'listen', () => {
     assert.fail('中止後に待ち受けを開始しようとした');
   });
+  const session = readStartupSession();
   hub.abort();
-  const stopping = hub.stop();
-  const [running] = await Promise.all([starting, stopping]);
+  assert.equal(readStartupSession(), undefined);
+  assert.equal(session.signal.aborted, true);
+  const running = await starting;
   await hub.stop();
 
   assert.equal(running, undefined);
