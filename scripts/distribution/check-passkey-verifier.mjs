@@ -16,7 +16,7 @@ if (!isAbsolute(directory ?? '') || (extra.length && !ownerAudit)) {
 // node --no-global-search-paths scripts/distribution/check-passkey-verifier.mjs (Join-Path $generated 'passkey-verifier') --owner
 // The full checkout supplies apps/local-hub/passkey-verifier-source.mjs,
 // apps/local-hub/owner-webauthn.mjs and its relative imports, including
-// apps/local-runner/protocol.mjs. The staged Windows invocation omits --owner.
+// apps/local-runner/protocol.mjs. The Windows staging helper also runs with --owner.
 
 const rpID = 'hub.example.test';
 const origin = `https://${rpID}`;

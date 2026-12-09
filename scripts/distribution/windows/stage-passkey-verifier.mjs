@@ -30,7 +30,9 @@ try {
   for (const path of [
     'package.json',
     'package-lock.json',
+    'apps/local-hub/owner-webauthn.mjs',
     'apps/local-hub/passkey-verifier-source.mjs',
+    'apps/local-runner/protocol.mjs',
     'scripts/distribution/build-passkey-verifier.mjs',
     'scripts/distribution/check-passkey-verifier.mjs',
   ]) {
@@ -51,8 +53,8 @@ try {
     '--include=dev', '--include=optional', '--cache', join(work, 'npm-cache'),
     '--userconfig', join(work, 'user.npmrc'), '--globalconfig', join(work, 'global.npmrc')]);
   run('Passkey verifier generation', ['scripts/distribution/build-passkey-verifier.mjs', generated]);
-  run('Passkey verifier signature checks', ['scripts/distribution/check-passkey-verifier.mjs',
-    join(generated, 'passkey-verifier')]);
+  run('Passkey verifier signature checks and owner audit', ['scripts/distribution/check-passkey-verifier.mjs',
+    join(generated, 'passkey-verifier'), '--owner']);
   const bundled = join(destination, 'passkey-verifier');
   mkdirSync(bundled);
   try {
