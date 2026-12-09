@@ -70,7 +70,9 @@ Runner は要求 ID の消費を記録し、応答喪失後の再送で二重配
 | Google Antigravity（Agy） | `1.5.25` の既存セッションで `42` が返った記録がある。現行設計の記録では公式 SSH 手順が CLI への入力を求める。対応版で公式のスマホ完結手段を確認できない限り「スマホ完結は未対応」と表示する。Hub にコード入力欄を作らない。別製品の Gemini CLI に対応する際は、その公式手順と実機証跡を別に要求する。 |
 | Claude Code | `2.1.332` の照会 fixture と Team 席の提供までが記録されている。製品経由の導入・起動に適用される条件、公式の第一者認証、対象購読での状態照会、スマホ完結の可否を確認してから該当操作を開放する。 |
 
-同じプロファイルの既存ログインは公式照会で再利用できる。新規ログインの合格は別に記録する。公式の引渡しが成立しない場合はそこで止め、API キー、RustDesk、リモートシェルへの代替経路は持たない。Hub の台帳・ログ・成果物にトークン、認可コード、CLI 生出力を保存しない。Local のスマホ入口は Tailscale Serve の Tailnet 内限定 HTTPS で既存の Hub UI を提供し、Hub 自身が所有者を確認する。Serve の識別ヘッダーだけで承認せず、WFP による直接開放や公開 Funnel は使わない。localhost 編集と Tailnet IPv4 の GET/HEAD 閲覧を維持する。[Tailscale Serve の識別ヘッダー](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
+同じプロファイルの既存ログインは公式照会で再利用できる。新規ログインの合格は別に記録する。公式の引渡しが成立しない場合はそこで止め、API キー、RustDesk、リモートシェルへの代替経路は持たない。Hub の台帳・ログ・成果物にトークン、認可コード、CLI 生出力を保存しない。
+
+Local の初回登録用 HTTPS 入口は、別途承認した `tsnet` の登録専用入口を先に検証する。Hub 自身が所有者を確認する。現行 Serve は閲覧専用を維持し、公開 Funnel は使わない。localhost 編集、Tailnet IPv4 の GET/HEAD 閲覧、Cloudflare と現行プレビューの経路は維持する。WFP は旧来の Windows 直接 IPv4 経路を選ぶ場合の起動条件とする。[非公開入口の検証と受入条件](../runbooks/private-tailnet-ingress.md)
 
 | 対象 | 公式の認証経路 | 実機で未確認の範囲 |
 | --- | --- | --- |
