@@ -8,6 +8,18 @@ import { runnerAssets, runnerSource } from './assets.mjs';
 
 const executable = process.env.RUNNER_SEA_TEST_EXE;
 
+function stripSeaWarning(stderr, binary) {
+  const warning = /^\(node:[0-9]+\) ExperimentalWarning: Single executable application is an experimental feature and might change at any time\r?\n\(Use `(xpotato-runner|runner-fixture) --trace-warnings \.\.\.` to show where the warning was created\)\r?\n/u.exec(stderr);
+  return warning?.[1] === binary ? stderr.slice(warning[0].length) : stderr;
+}
+
+test('SEA stderr filtering preserves a warning for a different binary', () => {
+  const warning = '(node:17280) ExperimentalWarning: Single executable application is an experimental feature and might change at any time\r\n';
+  const stderr = warning + '(Use `runner-fixture --trace-warnings ...` to show where the warning was created)\r\nUnexpected stderr\n';
+  assert.equal(stripSeaWarning(stderr, 'runner-fixture'), 'Unexpected stderr\n');
+  assert.equal(stripSeaWarning(stderr, 'xpotato-runner'), stderr);
+});
+
 test('Runner SEA assets exactly cover CLI static imports', () => {
   const assets = new URL('./assets.mjs', import.meta.url).href;
   const result = spawnSync(process.execPath, ['--experimental-vm-modules', '--input-type=module', '-e',
@@ -83,7 +95,7 @@ test('Runner SEA help and argument rejection with an empty PATH', {
   ]) {
     const denied = invoke(args, 1);
     assert.equal(denied.stdout, '');
-    assert.equal(denied.stderr.trim(), 'Usage: provider-observe <google-antigravity|anthropic>');
+    assert.equal(stripSeaWarning(denied.stderr, 'xpotato-runner').trim(), 'Usage: provider-observe <google-antigravity|anthropic>');
   }
 });
 
@@ -123,5 +135,5 @@ export async function runWindowsProviderObservation(provider) {
   assert.ifError(claude.error);
   assert.equal(claude.status, 1);
   assert.equal(claude.stdout, '');
-  assert.equal(claude.stderr.trim(), 'Registered provider observation unavailable');
+  assert.equal(stripSeaWarning(claude.stderr, 'runner-fixture').trim(), 'Registered provider observation unavailable');
 });
