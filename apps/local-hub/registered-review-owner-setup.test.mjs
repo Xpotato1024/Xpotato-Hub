@@ -4,6 +4,8 @@ import { createServer as createHttpServer, request as requestHttp } from 'node:h
 import { createServer as createHttpsServer, request as requestHttps } from 'node:https';
 import { Server as NetServer } from 'node:net';
 import test from 'node:test';
+import { createOwnerPasskeyStore } from '../local-runner/owner-passkey-store.mjs';
+import { openDatabase } from '../local-runner/sqlite.mjs';
 import { createInstalledHubStartup } from './registered-review-lifecycle.mjs';
 
 const launch = { dataPath: 'synthetic-data', executable: 'synthetic-hub', port: 0 };
@@ -126,6 +128,110 @@ function ownerSettings() {
     },
   };
 }
+
+function postOwnerSetup(server, action, input, requestOrigin = origin) {
+  const payload = JSON.stringify(input);
+  return new Promise((resolve, reject) => {
+    const req = requestHttps({
+      ...trustedClient,
+      ca: authority.credentials.cert,
+      servername: 'hub-owner.invalid',
+      agent: false,
+      host: '127.0.0.1',
+      port: server.address().port,
+      path: `/api/local/owner-setup/${action}`,
+      method: 'POST',
+      headers: {
+        Host: 'hub-owner.invalid',
+        Origin: requestOrigin,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      },
+    }, async response => {
+      try {
+        let body = '';
+        response.setEncoding('utf8');
+        for await (const chunk of response) body += chunk;
+        resolve({ status: response.statusCode, body });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+test('authenticated owner setup registers the first owner with a single-use local consent secret', async t => {
+  let db;
+  let authorize;
+  const credential = { id: 'fixture-owner', publicKey: Uint8Array.of(3, 4), counter: 0 };
+  const hub = fixture(t, {
+    openVerifiedOwnerSetup(_launch, onCleanup, readStartupSession) {
+      db = openDatabase(':memory:', `
+        CREATE TABLE correction_queue_identity (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE invitations (
+          runner TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL,
+          expected_fingerprint TEXT
+        ) STRICT;
+        CREATE TABLE runners (
+          runner TEXT PRIMARY KEY REFERENCES invitations(runner), fingerprint TEXT UNIQUE NOT NULL,
+          cert_until INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'revoked')),
+          windows_provider_target TEXT
+        ) STRICT;
+        INSERT INTO correction_queue_identity VALUES (1, 'queue-1');
+      `);
+      onCleanup(() => db.close());
+      const store = createOwnerPasskeyStore({ verifiedDb: db, queueId: 'queue-1' });
+      const registration = store.createFirstOwnerRegistration({
+        issuer: 'owner-fixture',
+        origin,
+        rpID: 'hub-owner.invalid',
+        readVerifiedInstalledStartupSession: readStartupSession,
+        async verifyRegistrationResponse({ response, expectedOrigin, expectedRPID, expectedChallenge }) {
+          assert.equal(expectedOrigin, origin);
+          assert.equal(expectedRPID, 'hub-owner.invalid');
+          assert.equal(expectedChallenge(response.challenge), true);
+          return {
+            verified: true,
+            registrationInfo: {
+              credential,
+              origin: response.origin,
+              rpID: expectedRPID,
+              userVerified: true,
+              credentialType: 'public-key',
+            },
+          };
+        },
+      });
+      authorize = () => registration.authorize();
+      return { origin, browser: registration.browser };
+    },
+  });
+
+  const { ownerSetupServer } = await hub.start();
+  const consent = authorize();
+  assert.ok(consent?.secret);
+  const wrongOrigin = await postOwnerSetup(ownerSetupServer, 'exchange', { secret: consent.secret }, 'https://other.invalid');
+  assert.ok(wrongOrigin.status >= 400);
+  const exchange = await postOwnerSetup(ownerSetupServer, 'exchange', { secret: consent.secret });
+  assert.equal(exchange.status, 200);
+  const { challengeId, publicKey } = JSON.parse(exchange.body);
+  assert.equal(publicKey.rp.id, 'hub-owner.invalid');
+  assert.notEqual(publicKey.challenge, consent.secret);
+
+  const finish = await postOwnerSetup(ownerSetupServer, 'finish', {
+    challengeId,
+    response: { id: credential.id, challenge: publicKey.challenge, origin },
+  });
+  assert.ok(finish.status >= 200 && finish.status < 300, `Finish returned HTTP ${finish.status}`);
+  const stored = db.prepare('SELECT credential_id, active FROM owner_passkey_credentials').all();
+  assert.deepEqual(stored.map(row => [row.credential_id, row.active]), [[credential.id, 1]]);
+  const replay = await postOwnerSetup(ownerSetupServer, 'exchange', { secret: consent.secret });
+  assert.ok(replay.status >= 400);
+});
 
 test('installed startup leaves owner setup unbound by default', async t => {
   const hub = fixture(t);
