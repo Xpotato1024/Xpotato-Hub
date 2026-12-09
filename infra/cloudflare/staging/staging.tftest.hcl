@@ -20,11 +20,11 @@ run "owner_only_worker_and_staging_d1" {
   variables {
     enable_staging_access   = true
     create_staging_d1       = true
-    account_id              = format("%032x", 1)
-    staging_worker_id       = format("%032x", 2)
+    account_id              = "00000000000000000000000000000001"
+    staging_worker_id       = "00000000000000000000000000000002"
     staging_worker_verified = true
     operator_email          = "owner@example.invalid"
-    staging_idp_id          = format("%032x", 3)
+    staging_idp_id          = "00000000000000000000000000000003"
   }
 
   assert {
@@ -67,8 +67,8 @@ run "access_requires_explicit_identity_values" {
 
   variables {
     enable_staging_access   = true
-    account_id              = format("%032x", 1)
-    staging_worker_id       = format("%032x", 2)
+    account_id              = "00000000000000000000000000000001"
+    staging_worker_id       = "00000000000000000000000000000002"
     staging_worker_verified = true
   }
 
