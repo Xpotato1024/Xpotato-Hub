@@ -21,7 +21,7 @@ export async function prepareCodexLogin(config, offer, signal) {
       localPath(codexHome) !== codexHome || parse(codexHome).root === codexHome) throw unavailable();
   const windowsDirectory = process.env.SystemRoot;
   const powershell = join(localPath(windowsDirectory), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  if (realpathSync.native(String.raw`\\?\GLOBALROOT\SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`) !== powershell) {
+  if (realpathSync.native(String.raw`\\?\GLOBALROOT\SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`) !== realpathSync.native(powershell)) {
     throw unavailable();
   }
   const readExecution = createWindowsExecutionReader({ windowsDirectory, expectedExecution: {
