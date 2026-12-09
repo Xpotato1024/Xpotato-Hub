@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isOwnerBootstrapChallengeCurrent } from '../../packages/hub-contracts/owner-bootstrap.mjs';
+import { OWNER_CONSENT_NONCE_BYTES } from '../../packages/hub-contracts/owner-consent-wire.mjs';
 
 /**
  * Bind a consent receipt to a process-local target and startup session.
@@ -60,7 +61,10 @@ export function createOwnerConsentSession({
     if (!isOwnerBootstrapChallengeCurrent(expiresAt, now) ||
         (previous && isOwnerBootstrapChallengeCurrent(previous.expiresAt, now)) ||
         !isActive() || pending !== previous) return undefined;
-    pending = Object.freeze({ nonce: randomBytes(32).toString('base64url'), expiresAt });
+    pending = Object.freeze({
+      nonce: randomBytes(OWNER_CONSENT_NONCE_BYTES).toString('base64url'),
+      expiresAt,
+    });
     return pending;
   }
 
