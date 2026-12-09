@@ -107,3 +107,7 @@ Hub が実行するのは固定引数の読み取り専用 Git と組み込み�
 - 公開フィクスチャの PR #1、完全な head SHA `0e8c0a9c01d22e3c69f501977006fd81e2fe2e15` を、対象フィクスチャだけに読み取りアクセスを持つ実 GitHub App で照合しました。そのアクセスは確認後に取り消されました。[対象 PR](https://github.com/Xpotato1024/hub-github-fixture/pull/1)
 - 運用者の立ち会いのもと、MXC 上の native Codex がローカルの `integration-marker.txt` に `operator-supervised` の行を追加しました。同じ試行で三つの観測を測定し、diff SHA-256 は `f4ed56f665143ee39ee2dfd175b8a80556476bdfed2abdb4fea89a3bba3b49a1` でした。
 - 作業範囲はローカル checkout の一行修正と App による読み取り照合でした。リモートのフィクスチャへの書き込み、自動オンボーディング、Runner の起動は行われませんでした。
+
+#### 登録済み Runner の実タスク受入（2026-12-10）
+
+- 12月10日（JST）、LLM-01でPR #103（`a679fc9748c3a8548333404879b527c734f4a164`）を検証。一時プロファイル上の公式 Codex 0.172.0 を、Hub の画面を使わず、本人が OpenAI のデバイス認証ページで承認した。承認済みの1行指示で公開fixtureのPR #1を隔離ローカルチェックアウトし、登録済み修正をループバックmTLS経由で実行。HEAD・ファイル・差分を独立に照合し、成功レシートがSQLite 台帳を開き直した後も残ることを確認した。実環境テスト `registered correction release and receipt survive restart over loopback mTLS` は1/1合格。GitHubへの書き込み・リレー経路の利用はなく、一時プロファイルは削除済み。通常の配布版 GUI、実 GitHub App 連携、スマホの Hub 画面からの起動は今回の対象外。
