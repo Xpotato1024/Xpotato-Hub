@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -19,6 +20,7 @@ import { runOnce, codexInvocation, parseOutput } from './runner.mjs';
 import { PROFILE, sumBrief } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE, gitScope } from './git-contract.mjs';
+import { createServer } from '../local-hub/server.mjs';
 import { createSupervisedCorrection } from '../local-hub/supervised-correction.mjs';
 
 const briefA = sumBrief('17, 25');
@@ -61,7 +63,7 @@ function memoryAgent(server) {
   return agent;
 }
 
-test('the host-memory CLI opts in and completes scheduled work over loopback mTLS', {
+test('Local Hub schedules host-memory work completed by the Runner CLI over loopback mTLS', {
   skip: !opensslAvailable && 'OpenSSL is required for ephemeral TLS certificates',
 }, async () => {
   const fixtureParent = await realpath(tmpdir());
@@ -71,6 +73,7 @@ test('the host-memory CLI opts in and completes scheduled work over loopback mTL
   const database = join(root, 'hub.sqlite');
   const agent = new Agent({ maxCachedSessions: 0 });
   let hub;
+  let management;
   let server;
   let closed;
   let serverError;
@@ -134,8 +137,28 @@ test('the host-memory CLI opts in and completes scheduled work over loopback mTL
     await assert.rejects(request('host-memory-opt-in',
       { hostMemoryProfile: 'builtin-host-memory-v1' }), { status: 403 });
     hub.approve(runner, fingerprint);
-    assert.throws(() => hub.createSchedule(id, runner,
-      new Date(Date.now() + 60_000).toISOString(), '60', plan), { status: 403 });
+
+    management = createServer(join(root, 'tasks.json'), { runnerScheduleDbPath: database });
+    management.listen(0, '127.0.0.1');
+    await once(management, 'listening');
+    const origin = `http://127.0.0.1:${management.address().port}`;
+    const endpoint = `${origin}/api/local/schedules`;
+    const scheduleRequest = async (query = '', options = {}) => {
+      const response = await fetch(endpoint + query, {
+        ...options,
+        headers: { Origin: origin, 'Sec-Fetch-Site': 'same-origin', ...options.headers },
+        redirect: 'error',
+        signal: AbortSignal.timeout(5_000),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const postSchedule = firstUtc => scheduleRequest('', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scheduleId: id, runner, firstUtc, intervalSeconds: '60', taskKind: plan.kind, planRevision: plan.planRevision }),
+    });
+    const denied = await postSchedule(new Date(Date.now() + 60_000).toISOString());
+    assert.equal(denied.status, 403);
 
     const certPath = join(root, 'runner.pem');
     const keyPath = join(root, 'runner-key.pem');
@@ -153,7 +176,10 @@ test('the host-memory CLI opts in and completes scheduled work over loopback mTL
 
     await run();
     const firstUtc = new Date(Date.now() + 1_000).toISOString();
-    hub.createSchedule(id, runner, firstUtc, '60', plan);
+    const created = await postSchedule(firstUtc);
+    assert.equal(created.status, 200);
+    assert.equal(created.body.runner, runner);
+    assert.deepEqual(created.body.plan, plan);
     const schedule = () => hub.scheduleOverview().schedules.find(entry => entry.scheduleId === id);
     const assigned = await waitFor(() => {
       const occurrence = schedule()?.latestOccurrence;
@@ -164,18 +190,34 @@ test('the host-memory CLI opts in and completes scheduled work over loopback mTL
     assert.equal(JSON.parse(output).state, 'returned');
     assert.equal(JSON.parse(output).workId, assigned.workId);
     assert.equal(assigned.dueMs, Date.parse(firstUtc));
-    assert.deepEqual(hub.scheduleHistory(id), [{ dueMs: assigned.dueMs, status: 'result-recorded' }]);
+    const expectedHistory = [{ dueMs: assigned.dueMs, status: 'result-recorded' }];
+    assert.deepEqual(hub.scheduleHistory(id), expectedHistory);
+    const history = await scheduleRequest(`?${new URLSearchParams({ scheduleId: id })}`);
+    assert.equal(history.status, 200);
+    assert.deepEqual(history.body, { status: 'ready', occurrences: expectedHistory });
     assert.equal(readyPort(), port);
 
     const { latestOccurrence, lastResult } = schedule();
     assert.equal(latestOccurrence.workId, assigned.workId);
     assert.equal(lastResult?.workId, assigned.workId);
+    assert.equal(lastResult.dueMs, assigned.dueMs);
     assert.equal(lastResult.result.status, 'completed');
     const { totalBytes, freeBytes } = lastResult.result;
     assert.ok(Number.isSafeInteger(totalBytes) && totalBytes > 0, 'Expected a positive memory total');
     assert.ok(Number.isSafeInteger(freeBytes) && freeBytes >= 0 && freeBytes <= totalBytes, 'Expected valid free memory');
+
+    const overview = await scheduleRequest();
+    assert.equal(overview.status, 200);
+    assert.equal(overview.body.status, 'ready');
+    const servedSchedule = overview.body.schedules.find(entry => entry.scheduleId === id);
+    assert.equal(servedSchedule?.latestOccurrence?.workId, assigned.workId);
+    assert.deepEqual(servedSchedule?.lastResult, lastResult);
   } finally {
     agent.destroy();
+    const managementClosed = management?.listening ? new Promise(resolve => {
+      management.close(resolve);
+      management.closeAllConnections();
+    }) : undefined;
     try {
       if (server) {
         const force = setTimeout(() => {
@@ -189,7 +231,10 @@ test('the host-memory CLI opts in and completes scheduled work over loopback mTL
         }
       }
     } finally {
-      try { hub?.close(); } finally {
+      try {
+        await managementClosed;
+        hub?.close();
+      } finally {
         const resolvedRoot = await realpath(root);
         assert.equal(dirname(resolvedRoot), fixtureParent, 'fixture cleanup must stay in the temporary area');
         assert.equal(resolvedRoot, root, 'fixture cleanup is not allowed through a redirected path');
