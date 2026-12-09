@@ -6,6 +6,20 @@
 
 授業・会議からの起票と本人発案を同じタスクの準備・実行・レビューにつなぐ提案は、[要件と受入条件](requirements/task-intake.md)および[詳細設計・導入順](architecture/task-intake.md)を参照。
 
+## 現行の受入状況
+
+2026年12月10日 03:45 JST 時点の受入状況です。
+
+| 機能 | 検証済み | 未達 |
+| --- | --- | --- |
+| Windows | 未署名の実行ファイルで受け入れ用の `help` / `capture` / `list` / `get` を CI でも確認。[#121](https://github.com/Xpotato1024/Xpotato-Hub/pull/121) <br>main 外の積み上げ PR では、Windows CI でインストール後の通常のプロジェクト経路と管理経路が HTTP 200 を返し、任意プロバイダーの明示登録は、ボリュームルートの所有者が既定の検査を通らず拒否された。[#122](https://github.com/Xpotato1024/Xpotato-Hub/pull/122) | インストーラー全体の CI は失敗。公開配布用の署名と、iPhone での公式ログインから Runner の実行結果の受領までの通し検証（Codex・Gemini・Claude）は未達。 |
+| CI | 現在の SHA に対する失敗の通知、実行試行単位での候補の重複排除、GitHub の現在の試行とジョブを読み取り専用で照合。[#111](https://github.com/Xpotato1024/Xpotato-Hub/pull/111) [#115](https://github.com/Xpotato1024/Xpotato-Hub/pull/115) [#120](https://github.com/Xpotato1024/Xpotato-Hub/pull/120) | 修復の自動起動。 |
+| スケジューリング | 最新 50 件の遅延読み込みと、事前承認済みのホストのメモリ使用量を測る定期タスクをローカルの mTLS 接続で実行（AI 不使用）。[#114](https://github.com/Xpotato1024/Xpotato-Hub/pull/114) [#117](https://github.com/Xpotato1024/Xpotato-Hub/pull/117) | 汎用スケジューリングと製品版の複数端末運用。 |
+| バックアップ・受付 | 標準入力からチェックサムを検証し、隔離したメモリ内で論理復元。本人の起票候補をローカル CLI から記録・参照。[#110](https://github.com/Xpotato1024/Xpotato-Hub/pull/110) [#124](https://github.com/Xpotato1024/Xpotato-Hub/pull/124) [#118](https://github.com/Xpotato1024/Xpotato-Hub/pull/118) | 実環境への復元、DB の切り替え、共有受付。 |
+| クラウド | OpenTofu のモックと Worker のドライラン、Miniflare 上の D1、ローカルの Worker 実行時の境界を確認。[#46](https://github.com/Xpotato1024/Xpotato-Hub/pull/46) [#113](https://github.com/Xpotato1024/Xpotato-Hub/pull/113) [#123](https://github.com/Xpotato1024/Xpotato-Hub/pull/123) | 実環境への Worker 配備、DNS・Access 設定、D1 接続。 |
+
+2 台での分散実行は、[#61](https://github.com/Xpotato1024/Xpotato-Hub/pull/61) の隔離環境で算術タスクを確認済みです。製品版の GUI・Runner 常駐・実リポジトリでの運用は、この試験の合格には含みません。旧 PR の検証経緯は以下に残します。
+
 ## main と作業中の PR（2026-12-06）
 
 main の記述はこの checkout に保存された `origin/main`（`6713fe20f2ee28e00f0108ce7f531b423704e4e2`）の履歴に基づきます。PR の掲載は配備や正式配布の完了を示しません。
