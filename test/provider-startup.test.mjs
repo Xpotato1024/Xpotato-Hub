@@ -38,6 +38,133 @@ const providerStatus = 'provider-registration-status';
 const fixtureQueuePath = win32.join(localAppData, 'Xpotato', 'data', 'runner.sqlite');
 const fixtureQueueId = '10000000-0000-4000-8000-000000000001';
 
+test('Installed Hub manages the verified enrollment listener and falls back to Web', async t => {
+  for (const scenario of ['unset', 'running', 'failed open', 'failed creation', 'failed enrollment bind',
+    'failed Web bind', 'aborted enrollment bind']) {
+    await t.test(scenario, async () => {
+      const controller = new AbortController();
+      const events = [];
+      const failure = new Error('fixture startup failed');
+      const makeServer = (name, fail) => Object.assign(new EventEmitter(), {
+        listening: false,
+        listen(options) {
+          assert.deepEqual(options, { host: '127.0.0.1', port: name === 'Web' ? 4317 : 4319 });
+          events.push('listen ' + name);
+          setImmediate(() => {
+            if (fail) return this.emit('error', failure);
+            if (name === 'enrollment' && scenario === 'aborted enrollment bind') controller.abort();
+            this.listening = true;
+            this.emit('listening');
+          });
+          return this;
+        },
+        close(done) {
+          this.listening = false;
+          setImmediate(() => {
+            events.push('closed ' + name);
+            this.emit('close');
+            done();
+          });
+        },
+      });
+      const enrollmentServer = makeServer('enrollment', scenario === 'failed enrollment bind');
+      const webServer = makeServer('Web', scenario === 'failed Web bind');
+      const startup = createInstalledHubStartup(controller.signal, {
+        loadReviewOptions: () => assert.fail('environment review settings'),
+        loadProviderOptions: () => assert.fail('installed provider settings'),
+        createListener: () => assert.fail('legacy review listener'),
+        createDiagnosticListener: () => assert.fail('diagnostic listener'),
+        createWebServer: () => webServer,
+      });
+      const launch = { dataPath: 'fixture.json', executable: 'fixture.exe', port: 4317 };
+      const settings = { registration: null, webOptions: {} };
+      const enrollment = {
+        port: 4319,
+        open() {
+          events.push('open queue');
+          if (scenario === 'failed open') throw failure;
+          return {
+            createListener(options) {
+              listenerOptions.push(options);
+              events.push('create enrollment');
+              if (scenario === 'failed creation') throw failure;
+              return enrollmentServer;
+            },
+            close() { events.push('closed queue'); },
+          };
+        },
+      };
+      const listenerOptions = [];
+      const start = startup.start(launch, scenario === 'unset' ? settings : { ...settings, enrollment });
+      try {
+        if (scenario === 'failed Web bind') {
+          await assert.rejects(start, error => error === failure);
+        } else if (scenario === 'aborted enrollment bind') {
+          assert.equal(await start, undefined);
+        } else {
+          const started = await start;
+          assert.equal(started.server, webServer);
+          assert.equal(webServer.listening, true);
+          assert.equal(started.enrollmentServer, scenario === 'running' ? enrollmentServer : undefined);
+          assert.equal(enrollmentServer.listening, scenario === 'running');
+          await startup.stop();
+          await started.lifetime;
+        }
+      } finally {
+        await startup.stop();
+      }
+      assert.deepEqual(listenerOptions, ['unset', 'failed open'].includes(scenario)
+        ? [] : [{ enrollmentOnly: true }]);
+      assert.deepEqual(events, {
+        unset: ['listen Web', 'closed Web'],
+        running: ['open queue', 'create enrollment', 'listen enrollment', 'listen Web',
+          'closed enrollment', 'closed Web', 'closed queue'],
+        'failed open': ['open queue', 'listen Web', 'closed Web'],
+        'failed creation': ['open queue', 'create enrollment', 'closed queue', 'listen Web', 'closed Web'],
+        'failed enrollment bind': ['open queue', 'create enrollment', 'listen enrollment',
+          'closed queue', 'listen Web', 'closed Web'],
+        'failed Web bind': ['open queue', 'create enrollment', 'listen enrollment', 'listen Web',
+          'closed enrollment', 'closed queue'],
+        'aborted enrollment bind': ['open queue', 'create enrollment', 'listen enrollment', 'closed enrollment',
+          'closed queue'],
+      }[scenario]);
+    });
+  }
+});
+
+test('Installed Hub rejects enrollment alongside explicit legacy configuration', async () => {
+  const startup = createInstalledHubStartup(new AbortController().signal, {
+    loadReviewOptions: () => assert.fail('environment review settings'),
+    loadProviderOptions: () => assert.fail('installed provider settings'),
+    createListener: () => assert.fail('legacy review listener'),
+    createDiagnosticListener: () => assert.fail('diagnostic listener'),
+    createWebServer: () => assert.fail('Web server'),
+  });
+  const launch = { dataPath: 'fixture.json', executable: 'fixture.exe', port: 4317 };
+  const settings = {
+    registration: null,
+    webOptions: {},
+    enrollment: { port: 4319, open: () => assert.fail('enrollment queue') },
+  };
+  const rejection = /configure the installed Runner enrollment listener/;
+  await assert.rejects(startup.start({ ...launch, providerMode: true }, settings), rejection);
+  await assert.rejects(startup.start(launch, { ...settings, registration: { port: 4320 } }), rejection);
+  await assert.rejects(startup.start(launch, { ...settings, diagnostic: {} }), rejection);
+  await assert.rejects(startup.start(launch, {
+    ...settings, webOptions: { openRegisteredQueue: () => assert.fail('legacy queue') },
+  }), rejection);
+  const name = 'HUB_REVIEW_REGISTERED_PORT';
+  const previous = process.env[name];
+  try {
+    process.env[name] = '4320';
+    await assert.rejects(startup.start(launch, settings), rejection);
+  } finally {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+    await startup.stop();
+  }
+});
+
 test('Installed Hub honors explicit Web and registration settings without legacy loaders', async t => {
   const launch = { dataPath: 'fixture.json', executable: 'fixture.exe', port: 0 };
   const trustedRegistration = { port: 0, key: 'fixture-key', cert: 'fixture-cert' };

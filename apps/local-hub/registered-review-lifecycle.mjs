@@ -9,9 +9,14 @@ import { createServer, loadInstalledProviderOptions, loadLocalReviewOptions, val
  * @property {Parameters<typeof createRegisteredProviderDiagnosticListener>[2]} pinnedTarget
  * @property {() => Parameters<typeof createRegisteredProviderDiagnosticListener>[0] & {close(): void}} openQueue
  *
+ * @typedef {object} HubEnrollmentSettings
+ * @property {number} port
+ * @property {() => {createListener(options: {enrollmentOnly: true}): import('node:https').Server, close(): void}} open
+ *
  * @typedef {object} HubStartupSettings
  * @property {import('./registered-review-listener.mjs').RegisteredListenerSettings | null} registration
  * @property {HubDiagnosticSettings} [diagnostic]
+ * @property {HubEnrollmentSettings} [enrollment]
  * @property {NonNullable<Parameters<typeof createServer>[1]> & Partial<Pick<Awaited<ReturnType<typeof loadLocalReviewOptions>>, 'openRegisteredQueue' | 'providerRegistration'>> & {readBoundProviderObservations?: Parameters<typeof createRegisteredReviewListener>[1]['readBoundProviderObservations']}} webOptions
  */
 
@@ -29,6 +34,10 @@ export function createInstalledHubStartup(signal, {
     get failureMessage() { return failureMessage; },
     /**
      * Pass settings already verified by the caller. Omit them for SEA environment configuration.
+     * The adapter supplies an independently verified installation identity and mTLS credentials.
+     * Its open() acquires the shared queue and returns an unbound common Runner listener
+     * factory. Enrollment decisions remain with the listener and queue authorities.
+     * If open() throws, the adapter releases its acquisitions.
      * @param {HubStartupSettings} [settings]
      */
     async start({ dataPath, executable, port, deviceProfilesPath, providerMode = false }, settings) {
@@ -37,6 +46,19 @@ export function createInstalledHubStartup(signal, {
         ? Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name))
         : settings.registration !== null);
       const diagnostic = settings?.diagnostic;
+      const enrollment = settings?.enrollment;
+      if (enrollment !== undefined) {
+        failureMessage = 'Could not configure the installed Runner enrollment listener.';
+        if (registered || diagnostic !== undefined ||
+            Object.keys(process.env).some(name => /^HUB_REVIEW_REGISTERED_/i.test(name)) ||
+            !settings.webOptions || settings.webOptions.openRegisteredQueue !== undefined ||
+            settings.webOptions.providerRegistration !== undefined ||
+            !enrollment || !Number.isInteger(enrollment.port) ||
+            (enrollment.port !== 0 && (enrollment.port < 1024 || enrollment.port > 65535)) ||
+            typeof enrollment.open !== 'function') {
+          throw new Error(failureMessage);
+        }
+      }
       if (diagnostic !== undefined) {
         failureMessage = 'Could not configure the local provider diagnostic listener.';
         if (registered || !diagnostic || !Number.isInteger(diagnostic.port) ||
@@ -87,7 +109,7 @@ export function createInstalledHubStartup(signal, {
         try {
           failureMessage = 'Could not start the local provider diagnostic listener.';
           const queue = diagnostic.openQueue();
-          lifecycle.setDiagnosticQueueCleanup(() => queue.close());
+          lifecycle.setAuxiliaryQueueCleanup(() => queue.close());
           if (signal.aborted) return;
           const diagnosticServer = createDiagnosticListener(queue, diagnostic.tls, diagnostic.pinnedTarget);
           if (signal.aborted) return;
@@ -98,6 +120,20 @@ export function createInstalledHubStartup(signal, {
           if (signal.aborted) return;
           started = true;
           return { server, bridge, diagnosticServer, lifetime: lifecycle.waitForClose() };
+        } finally {
+          if (!started) await this.stop();
+        }
+      }
+      if (enrollment) {
+        let started = false;
+        try {
+          const enrollmentServer = await lifecycle.startEnrollment(enrollment);
+          if (signal.aborted || lifecycle.stopping) return;
+          await lifecycle.listen(server, port);
+          if (signal.aborted || lifecycle.stopping) return;
+          const lifetime = lifecycle.waitForClose();
+          started = true;
+          return { server, bridge, enrollmentServer, lifetime };
         } finally {
           if (!started) await this.stop();
         }
@@ -119,19 +155,47 @@ export function createInstalledHubStartup(signal, {
 export function createRegisteredReviewLifecycle(signal) {
   let listener;
   let stopReconciliation;
-  let closeDiagnosticQueue;
+  let closeAuxiliaryQueue;
   let stopping;
   const servers = [];
   const pendingBindings = new Set();
   const listen = async (server, port) => {
     servers.push(server);
-    const binding = once(server.listen({ host: '127.0.0.1', port }), 'listening');
-    pendingBindings.add(binding);
-    try { await binding; } finally { pendingBindings.delete(binding); }
+    let binding;
+    try {
+      binding = once(server.listen({ host: '127.0.0.1', port }), 'listening');
+      pendingBindings.add(binding);
+      await binding;
+    } catch (error) {
+      if (!server.listening) servers.splice(servers.indexOf(server), 1);
+      throw error;
+    } finally {
+      pendingBindings.delete(binding);
+    }
+  };
+  const releaseAuxiliaryQueue = () => {
+    const cleanup = closeAuxiliaryQueue;
+    closeAuxiliaryQueue = undefined;
+    cleanup?.();
   };
 
   return {
     get listener() { return listener; },
+    get stopping() { return stopping !== undefined; },
+    async startEnrollment({ port, open }) {
+      if (signal.aborted || stopping) return;
+      try {
+        const session = open();
+        closeAuxiliaryQueue = () => session.close();
+        if (signal.aborted || stopping) return;
+        const server = session.createListener({ enrollmentOnly: true });
+        if (signal.aborted || stopping) return;
+        await listen(server, port);
+        return server;
+      } catch {
+        releaseAuxiliaryQueue();
+      }
+    },
     async start(createListener, dataPath, reviewOptions, registration) {
       // Keep the listener available for cleanup even if binding fails.
       listener = createListener(dataPath, reviewOptions, registration);
@@ -139,7 +203,7 @@ export function createRegisteredReviewLifecycle(signal) {
       if (!signal.aborted) await listen(listener.server, listener.port);
     },
     listen,
-    setDiagnosticQueueCleanup(cleanup) { closeDiagnosticQueue = cleanup; },
+    setAuxiliaryQueueCleanup(cleanup) { closeAuxiliaryQueue = cleanup; },
     startReconciliation() {
       if (!signal.aborted) stopReconciliation = listener?.startReconciliation();
     },
@@ -159,11 +223,7 @@ export function createRegisteredReviewLifecycle(signal) {
       return stopping;
     },
     closeQueue() {
-      if (closeDiagnosticQueue) {
-        const cleanup = closeDiagnosticQueue;
-        closeDiagnosticQueue = undefined;
-        cleanup();
-      }
+      releaseAuxiliaryQueue();
       listener?.closeQueue();
     },
   };
