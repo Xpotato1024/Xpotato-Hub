@@ -2,9 +2,11 @@
 #define _WIN32_WINNT 0x0602
 #include <windows.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include <intrin.h>
 
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 
 #pragma comment(lib, "Advapi32.lib")
@@ -78,7 +80,7 @@ bool ReadTokenUser(HANDLE token, TokenUserBuffer& buffer) {
            bytes >= sizeof(TOKEN_USER) && bytes <= sizeof buffer;
 }
 
-bool IsServerUser(PSID serverSid) {
+bool IsProcessUser(PSID expectedSid) {
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
         return false;
@@ -88,7 +90,66 @@ bool IsServerUser(PSID serverSid) {
     const bool closed = CloseHandle(token) != FALSE;
     return captured && closed && buffer.user.User.Sid &&
            IsValidSid(buffer.user.User.Sid) &&
-           EqualSid(buffer.user.User.Sid, serverSid);
+           EqualSid(buffer.user.User.Sid, expectedSid);
+}
+
+bool MatchesAllowAce(const ACCESS_ALLOWED_ACE& ace, PSID sid, DWORD mask) {
+    const DWORD sidBytes = GetLengthSid(sid);
+    return ace.Header.AceSize == FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + sidBytes &&
+           ace.Mask == mask && std::memcmp(&ace.SidStart, sid, sidBytes) == 0;
+}
+
+bool VerifyPipeSecurity(HANDLE pipe, PSID serverSid, PSID clientSid) {
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (GetSecurityInfo(pipe, SE_KERNEL_OBJECT,
+                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                        &owner, nullptr, &dacl, nullptr, &descriptor) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    SECURITY_DESCRIPTOR_CONTROL control{};
+    DWORD revision = 0;
+    bool valid = descriptor && owner && IsValidSid(owner) &&
+                 EqualSid(owner, serverSid) && dacl && IsValidAcl(dacl) &&
+                 GetSecurityDescriptorControl(descriptor, &control, &revision) &&
+                 (control & (SE_DACL_PRESENT | SE_DACL_PROTECTED)) ==
+                     (SE_DACL_PRESENT | SE_DACL_PROTECTED) &&
+                 dacl->AceCount == 2;
+
+    // Compare the grants independently of ACE order, ACL padding, and
+    // descriptor control bits unrelated to DACL presence or protection.
+    bool foundServer = false;
+    bool foundClient = false;
+    for (DWORD index = 0; valid && index < dacl->AceCount; ++index) {
+        void* entry = nullptr;
+        if (!GetAce(dacl, index, &entry) || !entry) {
+            valid = false;
+            break;
+        }
+
+        const auto* header = static_cast<const ACE_HEADER*>(entry);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || header->AceFlags != 0 ||
+            header->AceSize < sizeof(ACCESS_ALLOWED_ACE)) {
+            valid = false;
+            break;
+        }
+
+        const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(entry);
+        if (!foundServer && MatchesAllowAce(*ace, serverSid, FILE_ALL_ACCESS)) {
+            foundServer = true;
+        } else if (!foundClient && MatchesAllowAce(*ace, clientSid, kClientAccess)) {
+            foundClient = true;
+        } else {
+            valid = false;
+        }
+    }
+
+    if (descriptor) {
+        LocalFree(descriptor);
+    }
+    return valid && foundServer && foundClient;
 }
 
 int CheckCaller(HANDLE pipe, PSID expectedSid) {
@@ -138,7 +199,7 @@ int Serve(const PipeName& name, const wchar_t* serverText,
     LocalSid expected;
     if (!server.Parse(serverText) || !client.Parse(clientText) ||
         !expected.Parse(expectedText) || EqualSid(server.value, client.value) ||
-        !IsServerUser(server.value)) {
+        !IsProcessUser(server.value)) {
         return kInvalid;
     }
 
@@ -166,6 +227,13 @@ int Serve(const PipeName& name, const wchar_t* serverText,
             PIPE_REJECT_REMOTE_CLIENTS,
         1, 0, sizeof kProbe, 0, &attributes);
     if (pipe == INVALID_HANDLE_VALUE) {
+        return kInvalid;
+    }
+
+    if (!VerifyPipeSecurity(pipe, server.value, client.value)) {
+        CloseHandle(pipe);
+        std::fputs("PROBE_SERVER verify\n", stdout);
+        std::fflush(stdout);
         return kInvalid;
     }
 
@@ -212,8 +280,12 @@ int SendProbe(const PipeName& name) {
 int wmain(int argc, wchar_t* argv[]) {
     PipeName name{};
     if (argc >= 2 && std::wcscmp(argv[1], L"client") == 0) {
-        if (argc != 3 || !MakePipeName(argv[2], name)) {
+        LocalSid fixture;
+        if (argc != 4 || !MakePipeName(argv[2], name) || !fixture.Parse(argv[3])) {
             return ClientFailure("argument", ERROR_INVALID_PARAMETER);
+        }
+        if (!IsProcessUser(fixture.value)) {
+            return ClientFailure("token-user", ERROR_ACCESS_DENIED);
         }
         return SendProbe(name);
     }

@@ -181,14 +181,19 @@ try {
             $server = [System.Diagnostics.Process]::Start($serverInfo)
             $server.BeginErrorReadLine()
             $ready = $server.StandardOutput.ReadLineAsync()
-            if (-not $ready.Wait($timeoutMs) -or
-                -not [string]::Equals($ready.Result, 'READY', [StringComparison]::Ordinal)) {
+            if (-not $ready.Wait($timeoutMs)) {
+                throw 'The probe server did not emit READY within the deadline.'
+            }
+            if ([string]::Equals($ready.Result, 'PROBE_SERVER verify', [StringComparison]::Ordinal)) {
+                throw 'Probe server pipe security verification failed.'
+            }
+            if (-not [string]::Equals($ready.Result, 'READY', [StringComparison]::Ordinal)) {
                 throw 'The probe server did not emit READY within the deadline.'
             }
 
             $clientInfo = New-Object System.Diagnostics.ProcessStartInfo
             $clientInfo.FileName = $probePath
-            $clientInfo.Arguments = "client $nonce"
+            $clientInfo.Arguments = "client $nonce $fixtureSid"
             $clientInfo.UseShellExecute = $false
             $clientInfo.CreateNoWindow = $true
             $clientInfo.RedirectStandardError = $true
@@ -207,7 +212,7 @@ try {
             }
             if ($client.ExitCode -ne 0) {
                 if ($client.ExitCode -eq 20 -and $clientError.Wait($timeoutMs) -and
-                    $clientError.Result -cmatch '\APROBE_CLIENT (argument|open|write|write-short|close) ([0-9]{1,10})\r?\n\z') {
+                    $clientError.Result -cmatch '\APROBE_CLIENT (argument|token-user|open|write|write-short|close) ([0-9]{1,10})\r?\n\z') {
                     $status = [uint32]0
                     if ([uint32]::TryParse($Matches[2], [ref]$status)) {
                         throw ('Probe client {0} failed (Win32={1}).' -f $Matches[1], $status)
