@@ -16,7 +16,7 @@ npm test
 | コマンド | 対象 |
 | --- | --- |
 | `lint` | `server.mjs`、`tailnet-view.mjs`、`apps/local-hub/` の本番用 `.mjs`、色の検査器。未定義名、到達不能コード、重複キーや分岐、読み取り専用の束縛への代入などをエラーにします。 |
-| `typecheck` | `packages/hub-contracts/work-claim.ts` とその参照先を TypeScript の strict モードで検査します。JavaScript、契約のテスト、SQLite fixture は対象外です。 |
+| `typecheck` | `packages/hub-contracts/work-claim.ts` とその参照先を TypeScript の strict モードで検査します。JavaScript の `owner-bootstrap.mjs` も `checkJs` で検査します。テストと SQLite fixture は対象外です。 |
 | `check:css-tokens` | `project-overview/tailwind.css` と `project-overview/ui/` 直下の自作 CSS の宣言値を検査します。対象の色形式と既存例外は [Project Overview の README](../../project-overview/README.md#検証とスタイル) を参照してください。 |
 | `check:css` | 固定版 Tailwind で `tailwind.css` をコンパイルし、出力を管理済みの `styles.css` と比較します。差分があれば `npm --prefix project-overview run build:css` で再生成し、生成差分を確認します。 |
 | `node scripts/check-text.mjs` | 対象のソース・文書を UTF-8・LF・BOM なしで確認します。 |
@@ -27,6 +27,12 @@ npm test
 機械検証の後は [AGENTS.md](../../AGENTS.md) と対象の設計文書を参照し、変更の意図、契約や権限への影響、トークンの意味、レイアウトや操作性をレビューします。
 
 CI が成功した版だけをレビューに回します。現在の main では必須チェックによるマージ制限を設定していないため、マージ担当者は対象 head の CI 成功を別途確認します。
+
+## 設計値のレビュー
+
+- コンポーネント間の互換性に関わる値や、境界の外から観測できる上限・期限は、実装前に版管理された契約またはスキーマで定義し、各実装から参照します。初回オーナーのペイロードと有効期限は ADR-0120 を参照します。
+- 運用上の既定値とその制約は、責任を持つ側で一元管理し、単位、既定値、許容範囲、設定根拠を明記します。運用で変更する必要がある場合に限り、設定項目にします。
+- 表示だけに使う値は利用箇所の近くに置きます。用途の異なる値を共通の定数集にまとめることは避けます。
 
 ## Claude から別モデルへの引き継ぎスモーク
 

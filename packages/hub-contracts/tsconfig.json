@@ -5,7 +5,9 @@
     "module": "NodeNext",
     "strict": true,
     "types": [],
+    "allowJs": true,
+    "checkJs": true,
     "noEmit": true
   },
-  "files": ["work-claim.ts", "enrollment-snapshot.ts"]
+  "files": ["work-claim.ts", "enrollment-snapshot.ts", "owner-bootstrap.mjs"]
 }
