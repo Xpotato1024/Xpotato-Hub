@@ -40,7 +40,8 @@ test('Runner snapshot projects registration and recorded work only, including ab
       status: 'snapshot', projects: runnerProjects, endpointsTruncated: false, endpoints: [
         { name: 'fixture-active', registration: 'active', lastActivityAt: start + 1000, workTruncated: false, work: [
           { id: 'fixture-open', projectId: 'unclassified', state: 'started', startedAt: start + 100, completedAt: null },
-          { id: 'fixture-done', projectId: 'unclassified', state: 'completed', startedAt: start, completedAt: start + 1000 },
+          { id: 'fixture-done', projectId: 'unclassified', state: 'completed', startedAt: start, completedAt: start + 1000,
+            recordedElapsedMs: 1000 },
         ] },
         { name: 'fixture-pending', registration: 'pending', lastActivityAt: null, workTruncated: false, work: [] },
         { name: 'fixture-revoked', registration: 'revoked', lastActivityAt: null, workTruncated: false, work: [
@@ -118,6 +119,49 @@ function localHandler(options) {
     handle(request, response).catch(reject);
   });
 }
+
+test('localhost Runner API includes the interval only for completed work with valid, ordered timestamps', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hub-runner-snapshot-'));
+  const path = join(dir, 'elapsed.sqlite');
+  try {
+    const db = new DatabaseSync(path);
+    try {
+      populate(db);
+      const addWork = db.prepare(`
+        INSERT INTO tasks (work_id, runner, started_at, completed_at)
+        VALUES (?, 'fixture-pending', ?, ?)
+      `);
+      for (const [id, startedAt, completedAt] of [
+        ['fixture-missing-start', null, start],
+        ['fixture-invalid-start', -1, start],
+        ['fixture-invalid-completion', start, 'invalid'],
+        ['fixture-reversed', start + 1, start],
+        ['fixture-zero', 0, 0],
+      ]) addWork.run(id, startedAt, completedAt);
+      db.exec(`
+        ALTER TABLE tasks ADD COLUMN reconciliation TEXT;
+        ALTER TABLE tasks ADD COLUMN expired_at_ms INTEGER;
+        INSERT INTO tasks (work_id, runner, started_at, reconciliation, expired_at_ms) VALUES
+          ('fixture-reconciled', 'fixture-revoked', ${start}, 'checked', NULL),
+          ('fixture-expired', 'fixture-revoked', NULL, NULL, ${start});
+      `);
+    } finally {
+      db.close();
+    }
+    const response = await localHandler({ runnerSnapshotPath: path })(api);
+    assert.equal(response.status, 200);
+    const { endpoints } = await response.json();
+    const work = new Map(endpoints.flatMap(({ work }) => work.map(row => [row.id, row])));
+    assert.equal(work.get('fixture-done').recordedElapsedMs, 1000);
+    assert.equal(work.get('fixture-zero').recordedElapsedMs, 0);
+    for (const id of [
+      'fixture-open', 'fixture-queued', 'fixture-reconciled', 'fixture-expired',
+      'fixture-missing-start', 'fixture-invalid-start', 'fixture-invalid-completion', 'fixture-reversed',
+    ]) assert.equal(Object.hasOwn(work.get(id), 'recordedElapsedMs'), false, id);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('localhost management serves the real UI and a truthful unconfigured API', async () => {
   const request = localHandler();
