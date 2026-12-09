@@ -1,0 +1,76 @@
+name: Windows MSIX OwnerConsent fixture
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-msix-owner-consent.yml'
+      - 'scripts/distribution/windows/msix-payload/**/*owner-consent*'
+      - 'scripts/distribution/windows/msix-payload/**/boot.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-msix-owner-consent-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  owner-consent:
+    name: Verify synthetic MSIX OwnerConsent
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Reject non-GitHub-hosted runners
+        if: ${{ runner.environment != 'github-hosted' }}
+        shell: pwsh
+        run: throw 'The OwnerConsent fixture requires a GitHub-hosted Windows runner.'
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out HEAD
+        shell: pwsh
+        run: |
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) {
+            throw 'Checked-out HEAD differs from the pull request workflow revision.'
+          }
+
+      - name: Require a foreground interactive desktop
+        id: desktop
+        shell: pwsh
+        run: |
+          if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
+            'availability=unavailable' >> $env:GITHUB_OUTPUT
+            throw 'No foreground interactive desktop is available for the OwnerConsent fixture.'
+          }
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+
+      - name: Run the synthetic OwnerConsent fixture
+        id: fixture
+        shell: pwsh
+        run: |
+          ./scripts/distribution/windows/msix-payload/verify-owner-consent-ci.ps1 -NodePath (Get-Command node.exe).Source
+
+      - name: Report OwnerConsent fixture status
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        env:
+          DESKTOP_AVAILABILITY: ${{ steps.desktop.outputs.availability }}
+          FIXTURE_OUTCOME: ${{ steps.fixture.outcome }}
+        shell: pwsh
+        run: |
+          $status = if ($env:FIXTURE_OUTCOME -eq 'success') {
+            'PASS — synthetic OwnerConsent fixture completed.'
+          } elseif ($env:DESKTOP_AVAILABILITY -eq 'unavailable') {
+            'BLOCKED — no foreground interactive desktop was available.'
+          } else {
+            'FAIL — the OwnerConsent fixture or a prerequisite failed.'
+          }
+          $status >> $env:GITHUB_STEP_SUMMARY
