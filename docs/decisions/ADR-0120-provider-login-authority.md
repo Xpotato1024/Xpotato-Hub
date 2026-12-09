@@ -49,6 +49,13 @@ Runner は要求 ID の消費を記録し、応答喪失後の再送で二重配
 
 同じプロファイルの既存ログインは公式照会で再利用できる。新規ログインの合格は別に記録する。公式の引渡しが成立しない場合はそこで止め、API キー、RustDesk、リモートシェルへの代替経路は持たない。Hub の台帳・ログ・成果物にトークン、認可コード、CLI 生出力を保存しない。スマホ操作は既承認の所有者専用入口に限定し、localhost 編集と Tailnet IPv4 の GET/HEAD 閲覧を維持する。
 
+| 対象 | 公式の認証経路 | 実機で未確認の範囲 |
+| --- | --- | --- |
+| Codex | ヘッドレス端末向けのデバイスフローで、本人が ChatGPT の公式画面で承認する。試用 API キーは使わない。[公式手順](https://learn.chatgpt.com/docs/auth#login-on-headless-devices) | スマホだけで公式承認を完了し、対象 Runner の同一プロファイルで認証済みと照会できること。 |
+| Google Antigravity（Agy） | リモート SSH 向け OAuth では、本人がスマホのブラウザーで取得した一回限りの認可コードを、開始元の公式 CLI に直接入力する。同一 OS ユーザーの既存キーリングも再利用できる。[公式手順](https://antigravity.google/docs/install/?tab=cli#remote-ssh-oauth-flow) | 対象 Runner での新規ログインと、同一 OS ユーザーでのキーリング再利用。Hub 経由のコード中継やユーザー・VM をまたぐ再利用は未検証で、対応経路に含めない。 |
+| Claude Code | 本人が未改変の公式 CLI に自身の購読（Team を含む）でサインインできる。第三者による Claude.ai ログインの提供や資格情報・セッショントークンの仲介は禁止される。[公式利用条件](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) | 対象 Runner で Team 購読を使った本人サインインと状態照会、スマホ完結の可否。 |
+| 共通 | 認証はベンダーの公式経路に限定し、Runner は同じ CLI・同じプロファイルで状態を照会する。Hub に認証プロキシを設けず、API キーを既定にしない。 | スマホでの完結は実証を要する。公式経路の実機検証は登録作業と並行して続ける。 |
+
 ## PR の依存順と受入
 
 | PR | 変更と完了条件 |
