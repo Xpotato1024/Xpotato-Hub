@@ -6,6 +6,10 @@
 
 授業・会議からの起票と本人発案を同じタスクの準備・実行・レビューにつなぐ提案は、[要件と受入条件](requirements/task-intake.md)および[詳細設計・導入順](architecture/task-intake.md)を参照。
 
+## Runner の導入・認証・実行の全体設計（2026-12-09）
+
+[ADR-0120 改訂案](decisions/ADR-0120-provider-login-authority.md) を、Runner 登録から公式ログイン、タスク実行、失効までの設計の入口とします。以下の記録は従来版の検証結果です。改訂案の実装・実機受入は未完了です。
+
 ## Draft #103 のソース確認（2026-12-08、`f59e6c4`）
 
 - localhost と Tailnet の組み込み概要では原本のタスクを検索できます。実 PR の閲覧は明示設定した localhost のローカルレビューを使います。#18 の接続設計、#22 の読み取り CLI、#29 のローカルレビューはこの版の履歴に含まれます。GitHub への実レビュー送信・マージは未実装です。[現行の運用手順](runbooks/local-operations.md)
