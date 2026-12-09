@@ -1240,8 +1240,7 @@ test('the existing registered review listener serves redacted provider status to
       assert.equal((result.body.match(/<td>未確認<\/td>/gu) ?? []).length, inactive ? 0 : 6);
       if (registration === null) assert.doesNotMatch(result.body, /fixture-(device|profile|runner)|changed/u);
       assert.doesNotMatch(result.body, /導入済み|利用可能な CLI なし|<td>(必要|不要)<\/td>/u);
-      assert.equal(result.body.includes('セットアップと認証確認の承認あり'), setupApproved);
-      if (setupApproved) assert.match(result.body, /Google Antigravity CLI<br><small>セットアップと認証確認の承認あり<\/small>/u);
+      assert.equal(/Google Antigravity CLI<br><small>セットアップと認証確認の承認あり<\/small>/u.test(result.body), setupApproved);
       for (const privateValue of [sid, fingerprint, antigravity.digest, protectedDirectory]) {
         assert.ok(!result.body.includes(privateValue));
       }
@@ -1272,6 +1271,8 @@ test('the existing registered review listener serves redacted provider status to
       const [setupGrant, accountGrant] = grants;
       antigravityGrants = [setupGrant];
       await expectManagementTarget('active');
+      const { body: setupOnlyBody } = await request(managementServer, { method: 'GET' });
+      assert.match(setupOnlyBody, /Google Antigravity CLI<br><small>CLI セットアップの承認あり<\/small><\/th>/u);
       for (const invalidAccountGrant of [
         { ...accountGrant, state: 'revoked' },
         { ...accountGrant, expiresAtMs: Date.now() - 1 },

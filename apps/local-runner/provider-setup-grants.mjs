@@ -32,20 +32,18 @@ function validScope(scope) {
 
 const scopeKey = scope => JSON.stringify(scopeFields.map(field => scope[field]));
 
-function findGrant(text, key) {
+function indexGrants(text) {
   const store = JSON.parse(text);
   if (!exactFields(store, ['schemaVersion', 'grants']) || store.schemaVersion !== 1 || !Array.isArray(store.grants)) return null;
-  const visited = new Set();
-  let match = null;
+  const grants = new Map();
   for (const grant of store.grants) {
     if (!exactFields(grant, grantFields) || !validScope(grant.scope) ||
         (grant.state !== 'active' && grant.state !== 'revoked') ||
         typeof grant.grantedBy !== 'string' || !safeId.test(grant.grantedBy) ||
         !Number.isSafeInteger(grant.expiresAtMs) || grant.expiresAtMs <= 0) return null;
     const current = scopeKey(grant.scope);
-    if (visited.has(current)) return null;
-    visited.add(current);
-    if (current === key) match = grant;
+    if (grants.has(current)) return null;
+    grants.set(current, grant);
   }
 
   // JSON.parse collapses duplicate object keys. Every object in the validated
@@ -54,7 +52,11 @@ function findGrant(text, key) {
   for (const [, colon] of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"(\s*:)?/gu)) {
     if (colon) keys++;
   }
-  return keys === 2 + store.grants.length * (grantFields.length + scopeFields.length) ? match : null;
+  return keys === 2 + store.grants.length * (grantFields.length + scopeFields.length) ? grants : null;
+}
+
+function findGrant(text, key) {
+  return indexGrants(text)?.get(key) ?? null;
 }
 
 export function readProtectedCodexLoginDeadline(record, protectedDirectory, windowsOptions, clock = Date.now) {
@@ -87,6 +89,37 @@ export async function readProtectedProviderGrantDeadlines(provider, record, prot
   } catch {
     // Invalid authority data cannot confirm approval.
   }
+}
+
+export async function readProtectedProviderApprovalOverview(record, protectedDirectory, windowsOptions) {
+  try {
+    const { runnerId, endpointId, profileId, ownerSid, certificateFingerprint, grantOwnerId } = record;
+    const policy = { protectedDirectory, expectedOwnerSid: ownerSid, trustedSids: ['S-1-5-18', 'S-1-5-32-544'] };
+    const result = await readProtectedProviderGrantSnapshot(protectedDirectory, ownerSid, windowsOptions);
+    if (!result || !verifyProviderGrantDirectoryPolicy(policy, result.snapshot)) return;
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(result.bytes);
+    const grants = indexGrants(text);
+    if (!grants) return;
+    const scope = { runnerId, endpointId, profileId, executionIdentity: ownerSid, certificateFingerprint,
+      installMode: 'user', userDataDirectory: protectedDirectory };
+    return Object.fromEntries(PROVIDER_RELEASE_CATALOG.map(({ provider, version, digest }) => {
+      const deadline = operation => {
+        const grant = grants.get(scopeKey({ ...scope, provider, version, digest, operation }));
+        if (grant?.state === 'active' && grant.grantedBy === grantOwnerId) return grant.expiresAtMs;
+      };
+      return [provider, { setup: deadline('provider-setup'), account: deadline('provider-account-consent') }];
+    }));
+  } catch {
+    // Unavailable or invalid authority cannot confirm approval.
+  }
+}
+
+export function projectProviderApprovals(deadlines, now = Date.now()) {
+  const active = deadline => Number.isSafeInteger(deadline) && deadline > now;
+  return Object.fromEntries(PROVIDER_RELEASE_CATALOG.map(({ provider }) => {
+    const grants = deadlines?.[provider];
+    return [provider, { setup: active(grants?.setup), account: active(grants?.account) }];
+  }));
 }
 
 export function createProtectedProviderGrantLookup(protectedDirectory, expectedOwnerSid, windowsOptions) {

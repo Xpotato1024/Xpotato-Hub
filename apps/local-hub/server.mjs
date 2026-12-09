@@ -14,7 +14,7 @@ import { validId } from '../local-runner/protocol.mjs';
 import { readInstalledProviderSelector, readWindowsProviderOwnerBinding } from '../local-runner/provider-owner-binding-windows.mjs';
 import { readProviderEnrollmentSettings, readProviderLaunchRecord } from './provider-launch-record.mjs';
 import { codexLoginPath, createCodexOwnerVerifier, handleCodexLogin } from './provider-codex-login.mjs';
-import { readProtectedCodexLoginDeadline, readProtectedProviderGrantDeadlines, readProtectedProviderSetupDeadline } from '../local-runner/provider-setup-grants.mjs';
+import { readProtectedCodexLoginDeadline, readProtectedProviderApprovalOverview, readProtectedProviderGrantDeadlines } from '../local-runner/provider-setup-grants.mjs';
 import { isOwnerSetupPath } from './owner-setup.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
@@ -61,7 +61,7 @@ async function readRegisteredProviderGroups(read) {
     const targets = enrolledProviderTargets([enrollment.target]);
     return targets.map(target => ({ target, registration: enrollment.registration,
       results: enrollment.registration === 'active' ? projectProviderResults(target, enrollment.observations) : [],
-      setupApprovedProvider: enrollment.setupApprovedProvider }));
+      approvals: enrollment.approvals }));
   } catch {
     return [];
   }
@@ -287,7 +287,7 @@ function installedProviderRegistration(installed, { runner, fingerprint, queuePa
   return {
     runner, fingerprint, protectedDirectory,
     readLoginDeadline: record => readProtectedCodexLoginDeadline(record, protectedDirectory, windowsOptions),
-    readSetupDeadline: (provider, record) => readProtectedProviderSetupDeadline(provider, record, protectedDirectory, windowsOptions),
+    readApprovalOverview: record => readProtectedProviderApprovalOverview(record, protectedDirectory, windowsOptions),
     readObservationGrants: (provider, record) => readProtectedProviderGrantDeadlines(provider, record, protectedDirectory, windowsOptions),
     readLaunchRecord: () => readProviderLaunchRecord({ ...installed, fingerprint, queuePath }, windowsOptions),
     readSelector: () => readWindowsProviderOwnerBinding({

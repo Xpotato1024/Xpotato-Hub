@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { fail, validCertificateFingerprint, validId, validProviderTargetId } from '../local-runner/protocol.mjs';
+import { projectProviderApprovals } from '../local-runner/provider-setup-grants.mjs';
 import { createRunnerServer } from '../local-runner/transport.mjs';
 import { loadData } from './storage/store.mjs';
 import { createCodexLogin } from './provider-codex-login.mjs';
@@ -117,14 +118,13 @@ export function createRegisteredReviewListener(dataPath, {
         inbox?.clear();
         return enrollment;
       }
-      if (!providerRegistration.readSetupDeadline && !readBoundProviderObservations && !inbox) return enrollment;
-      const provider = 'google-antigravity';
+      if (!providerRegistration.readApprovalOverview && !readBoundProviderObservations && !inbox) return enrollment;
       const record = await readProviderLaunchRecord?.();
       if (!record) {
         inbox?.clear();
         return providerOnly ? null : readEnrollment();
       }
-      const deadline = await providerRegistration.readSetupDeadline?.(provider, record).catch(() => undefined);
+      const deadlines = await providerRegistration.readApprovalOverview?.(record).catch(() => undefined);
       let observations;
       let projectObservations;
       try {
@@ -141,7 +141,7 @@ export function createRegisteredReviewListener(dataPath, {
       }
       return {
         ...enrollment, observations: projectObservations ? projectObservations() : observations,
-        setupApprovedProvider: Number.isSafeInteger(deadline) && deadline > Date.now() ? provider : undefined,
+        approvals: projectProviderApprovals(deadlines),
       };
     });
     const startCodexLogin = providerRegistration?.readLoginDeadline && (async () => {

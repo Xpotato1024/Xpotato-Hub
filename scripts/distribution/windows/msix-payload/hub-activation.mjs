@@ -7,7 +7,7 @@ import { validateInstalledProviderData } from './apps/local-hub/server.mjs';
 import { verifyProviderArtifactPolicy } from './apps/local-runner/provider-grant-directory-policy.mjs';
 import { readProviderArtifact } from './apps/local-runner/provider-grant-directory-reader.mjs';
 import { readProviderProvisioningSelector } from './apps/local-runner/provider-owner-binding-windows.mjs';
-import { readProtectedProviderGrantDeadlines, readProtectedProviderSetupDeadline } from './apps/local-runner/provider-setup-grants.mjs';
+import { projectProviderApprovals, readProtectedProviderApprovalOverview, readProtectedProviderGrantDeadlines } from './apps/local-runner/provider-setup-grants.mjs';
 import { fail, validCertificateFingerprint, validId } from './apps/local-runner/protocol.mjs';
 import { openExistingCorrectionQueue } from './apps/local-runner/storage.mjs';
 import { createRunnerServer } from './apps/local-runner/transport.mjs';
@@ -108,7 +108,7 @@ export async function prepareMsixHub({
   validateLedger = validateInstalledProviderData, readLaunch = readProviderLaunchRecord,
   readQueueIdentity = rollbackQueueIdentity, openQueue = openExistingCorrectionQueue,
   verifyServerCertificate = validLoopbackCertificate, createTransport = createRunnerServer,
-  readGrants = readProtectedProviderGrantDeadlines, readSetup = readProtectedProviderSetupDeadline,
+  readGrants = readProtectedProviderGrantDeadlines, readApprovalOverview = readProtectedProviderApprovalOverview,
 } = {}) {
   const selector = await requireProvisioning('selector', readSelector);
   const { expectedOwnerSid, applicationRoot } = selector;
@@ -204,13 +204,13 @@ export async function prepareMsixHub({
       async readRegisteredProviderTarget() {
         const launch = await currentRecord();
         if (!launch) return null;
-        const [observations, deadline] = await Promise.all([
+        const [observations, deadlines] = await Promise.all([
           inbox.read(launch),
-          readSetup('google-antigravity', launch, protectedDirectory).catch(() => undefined),
+          readApprovalOverview(launch, protectedDirectory).catch(() => undefined),
         ]);
         if (!await currentRecord()) return null;
         return { target: selector.binding, registration: 'active', observations: observations(),
-          setupApprovedProvider: Number.isSafeInteger(deadline) && deadline > Date.now() ? 'google-antigravity' : undefined };
+          approvals: projectProviderApprovals(deadlines) };
       },
       closeQueue() { inbox.clear(); queue.close(); },
     };

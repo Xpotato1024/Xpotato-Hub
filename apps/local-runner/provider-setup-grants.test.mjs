@@ -6,7 +6,21 @@ import { join, parse } from 'node:path';
 import test from 'node:test';
 import { PROVIDER_RELEASE_CATALOG } from './provider-release-catalog.mjs';
 import { createProviderRegisteredContext } from './provider-registered-context.mjs';
-import { createProviderSetupGrantLookup } from './provider-setup-grants.mjs';
+import { createProviderSetupGrantLookup, projectProviderApprovals } from './provider-setup-grants.mjs';
+
+test('projects only catalogue approvals and expires each operation independently', () => {
+  const deadlines = {
+    codex: { setup: 2000, account: 3000 },
+    'google-antigravity': { setup: 3000, account: 2000 },
+    anthropic: { setup: '3000' },
+    unknown: { setup: 3000, account: 3000 },
+  };
+  assert.deepEqual(projectProviderApprovals(deadlines, 2000), {
+    codex: { setup: false, account: true },
+    'google-antigravity': { setup: true, account: false },
+    anthropic: { setup: false, account: false },
+  });
+});
 
 const root = parse(process.cwd()).root;
 const protectedDirectory = join(root, 'synthetic-owner-directory');

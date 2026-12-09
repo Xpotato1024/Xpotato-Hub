@@ -157,7 +157,11 @@ function fixture() {
       return fakeServer();
     },
     readGrants: async () => ({ setup: deadline, account: deadline }),
-    readSetup: async () => deadline,
+    readApprovalOverview: async () => ({
+      codex: { setup: deadline },
+      'google-antigravity': { setup: deadline, account: deadline },
+      anthropic: { setup: 1, account: deadline },
+    }),
   };
   function fakeServer() {
     return Object.assign(new EventEmitter(), {
@@ -206,7 +210,12 @@ test('synthetic active enrollment starts the normal loopback Hub and scoped stat
     const { ticket } = await state.transport.providerObservation(identity, { phase: 'begin', provider, ...binding, version, digest });
     await state.transport.providerObservation(identity, { phase: 'finish', provider, ticket, installation: 'installed', account: 'account-verified' });
     assert.deepEqual(await bridge.readRegisteredProviderTarget(), { target: binding, registration: 'active',
-      setupApprovedProvider: provider, observations: [{ ...binding, provider, installation: 'installed', account: 'account-verified' }] });
+      approvals: {
+        codex: { setup: true, account: false },
+        'google-antigravity': { setup: true, account: true },
+        anthropic: { setup: false, account: true },
+      },
+      observations: [{ ...binding, provider, installation: 'installed', account: 'account-verified' }] });
     state.enrollment = 'revoked';
     assert.equal(await state.transport.checkProviderRegistration(identity), false);
     assert.equal(await bridge.readRegisteredProviderTarget(), null);
