@@ -263,12 +263,13 @@ public static class HubConsentWindows
 
             $output = Join-Path $buildRoot.FullName 'setup output'
             $hubExe = Join-Path $output 'xpotato-hub.exe'
+            $verifierDir = Join-Path $output 'passkey-verifier'
             $hubLicense = Join-Path $output 'LICENSE'
             $nodeLicense = Join-Path $buildRoot.FullName 'node-v26.14.0-win-x64\LICENSE'
             $iscc = Join-Path $buildRoot.FullName 'inno\ISCC.exe'
             Assert-FileHash $hubLicense 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'
             $defines = @("/DHubExePath=$hubExe", "/DNodeLicensePath=$nodeLicense", "/DHubLicensePath=$hubLicense",
-                "/DHubOutputDir=$guiWork", "/DPilotDataRoot=$guiWork", '/DGuiConsentPilot=1')
+                "/DPasskeyVerifierDir=$verifierDir", "/DHubOutputDir=$guiWork", "/DPilotDataRoot=$guiWork", '/DGuiConsentPilot=1')
             & $iscc @defines (Join-Path $PSScriptRoot 'hub.iss')
             if ($LASTEXITCODE -ne 0) { throw "GUI pilot compilation exited with code $LASTEXITCODE." }
 

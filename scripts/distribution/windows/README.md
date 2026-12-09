@@ -46,7 +46,10 @@ if (-not (Test-Path -LiteralPath $buildDir -PathType Container) -or
     throw 'Use an existing output directory outside the checkout.'
 }
 
-& $node (Join-Path $repo 'scripts/distribution/build.mjs') $buildDir
+& $node (Join-Path $repo 'scripts/distribution/windows/stage-passkey-verifier.mjs') $buildDir
+if ($LASTEXITCODE -ne 0) { throw 'Passkey verifier staging failed.' }
+$verifierDir = Join-Path $buildDir 'passkey-verifier'
+& $node (Join-Path $repo 'scripts/distribution/build.mjs') $buildDir --passkey-verifier-dir $verifierDir
 if ($LASTEXITCODE -ne 0) { throw 'Hub SEA build failed.' }
 & $node (Join-Path $repo 'scripts/distribution/runner/build.mjs') $buildDir
 if ($LASTEXITCODE -ne 0) { throw 'Runner SEA build failed.' }
@@ -75,15 +78,18 @@ $defines = @(
     "/DHubExePath=$hubExe"
     "/DNodeLicensePath=$nodeLicense"
     "/DHubLicensePath=$hubLicense"
+    "/DPasskeyVerifierDir=$verifierDir"
     "/DHubOutputDir=$buildDir"
 )
 & $iscc @defines "/DRunnerExePath=$runnerExe" $iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with code $LASTEXITCODE." }
 ```
 
-出力は `$buildDir\xpotato-hub-setup-x64.exe` です。配布前に Hub の Apache License 2.0 全文と `NOTICE`、Node.js のビルドに対応するライセンス全文、DADS の `LICENSE` と `SOURCE.json` がそれぞれ収録されていることを確認します。CLI 用には検証済みのセットアップ実行ファイルと同じ配布元から `install.ps1` と `LICENSE` も取得できるようにします。
+ステージングは公式 ZIP 内の npm を使い、一時ディレクトリにコピーした `package-lock.json` から `npm ci --ignore-scripts` で依存関係を取得します。esbuild の Windows 用オプション依存も取得します。署名検証が通ると、ESM と通知 2 点を `$buildDir\passkey-verifier` に配置します。SEA と Inno Setup には同じディレクトリを指定します。インストール先の `licenses` に `passkey-verifier-licenses.json` と `passkey-verifier-NOTICES.txt` が入ります。
 
-通常版は同じインストール先に `xpotato-hub.exe` と `xpotato-runner.exe` を配置します。配布判定では、使い捨て Windows 環境で通常版を展開し、両ファイルの SHA-256 を同じリリースビルドの記録と照合します。Runner の登録と起動は別の操作です。
+出力は `$buildDir\xpotato-hub-setup-x64.exe` です。配布前に Hub の Apache License 2.0 全文と `NOTICE`、Node.js のビルドに対応するライセンス全文、DADS の `LICENSE` と `SOURCE.json`、パスキー検証ライブラリの通知 2 点がそれぞれ収録されていることを確認します。検証ライブラリの一覧と原文は上流の配布物と照合します。CLI 用には検証済みのセットアップ実行ファイルと同じ配布元から `install.ps1` と `LICENSE` も取得できるようにします。
+
+通常版は同じインストール先に `xpotato-hub.exe` と `xpotato-runner.exe` を配置します。配布判定では、使い捨て Windows 環境で通常版を展開し、両実行ファイルとパスキー検証ライブラリの通知 2 点の SHA-256 を、同じリリースビルドの記録と照合します。Runner の登録と起動は別の操作です。
 
 ## インストールと起動
 

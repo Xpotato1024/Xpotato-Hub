@@ -11,6 +11,10 @@
   #error Supply HubLicensePath as the absolute path to the verified Apache License 2.0 file.
 #endif
 
+#ifndef PasskeyVerifierDir
+  #error Supply PasskeyVerifierDir as the absolute directory staged for the Hub executable.
+#endif
+
 #define HubVersion "1.0.0"
 #ifdef GuiConsentPilot
   #ifndef PilotDataRoot
@@ -78,6 +82,8 @@ Source: "..\..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversio
 Source: "{#NodeLicensePath}"; DestDir: "{app}\licenses"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\..\third_party\dads\LICENSE"; DestDir: "{app}\licenses"; DestName: "DADS-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\..\third_party\dads\SOURCE.json"; DestDir: "{app}\licenses"; DestName: "DADS-SOURCE.json"; Flags: ignoreversion
+Source: "{#PasskeyVerifierDir}\passkey-verifier-licenses.json"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#PasskeyVerifierDir}\passkey-verifier-NOTICES.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 #ifdef PilotDataRoot
 [CustomMessages]

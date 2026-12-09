@@ -8,6 +8,8 @@ node scripts/distribution/build.mjs C:\local-builds\hub
 & C:\local-builds\hub\xpotato-hub.exe --data C:\hub-work\tasks.json --port 4317
 ```
 
+For an installer build, use the [Windows release recipe](windows/README.md). It stages the verifier and passes `--passkey-verifier-dir <absolute-directory>` to this builder. The local command above requires no npm packages.
+
 On first run, use `init --data` with the absolute path to a new file in an existing directory. In the example, `C:\hub-work` must already exist. The command writes a blank Hub JSON v1 file with UTC timestamps and exits without starting HTTP. It refuses existing destinations, including symbolic links. If you already have a valid Hub JSON file, use its path directly in the Web command.
 
 The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. The Web command requires an explicit, existing Hub JSON file. The local task and execution APIs use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. The URL printed on stdout opens the synthetic overview at `/project/`, and the root URL redirects there. Management remains available at `/management`. Press Ctrl+C to stop and remove the unpacked application files.

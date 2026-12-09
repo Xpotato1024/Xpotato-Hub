@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,10 +8,12 @@ import { join, parse, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const exe = process.platform === 'win32' && process.env.HUB_SEA_TEST_EXE;
 const data = process.env.HUB_SEA_TEST_DATA;
 const mcpData = process.env.HUB_SEA_TEST_MCP_DATA;
+const verifierHash = process.env.HUB_SEA_TEST_VERIFIER_SHA256;
 
 function runExe(work, env, args, input) {
   const isolatedEnv = Object.fromEntries(Object.entries(env).filter(([key]) => key.toLowerCase() !== 'path'));
@@ -396,6 +399,21 @@ test('SEA executable mounts task-scoped GitHub review only for a trusted reposit
 test('SEA executable serves the embedded UI and explicit data over IPv4 loopback', { skip: !exe || !data }, () => withTemp((work, env) => (
   assertServed(work, env, resolve(data))
 )));
+
+test('SEA extracts the staged verifier ESM from the installed executable', { skip: !exe || !data || !verifierHash },
+  () => withTemp((work, env) => withServed(work, env, resolve(data), async () => {
+    const unpacked = readdirSync(work).filter(name => name.startsWith('hub-sea-run-'));
+    assert.equal(unpacked.length, 1);
+    const bundle = join(work, unpacked[0], 'apps/local-hub/vendor/passkey-verifier.mjs');
+    assert.equal(createHash('sha256').update(readFileSync(bundle)).digest('hex').toUpperCase(), verifierHash);
+    const verifier = await import(pathToFileURL(bundle));
+    assert.deepEqual(Object.keys(verifier).sort(), [
+      'generateAuthenticationOptions', 'generateRegistrationOptions',
+      'verifyAuthenticationResponse', 'verifyRegistrationResponse',
+    ]);
+    const options = await verifier.generateAuthenticationOptions({ rpID: 'hub.example.test' });
+    assert.equal(options.rpId, 'hub.example.test');
+  })));
 
 test('SEA Web rejects incomplete registered Runner configuration without serving data', { skip: !exe }, () => withTemp((work, env) => {
   const dataPath = join(work, 'tasks.json');

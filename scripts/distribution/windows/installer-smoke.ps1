@@ -108,7 +108,20 @@ try {
     New-Item -ItemType Directory -Path $output | Out-Null
 
     $node = Join-Path $nodeDir 'node.exe'
-    & $node (Join-Path $repo 'scripts/distribution/build.mjs') $output
+    $hubBuild = Join-Path $repo 'scripts/distribution/build.mjs'
+    $missingAsset = & $node $hubBuild $output --passkey-verifier-dir $output 2>&1
+    if ($LASTEXITCODE -ne 1 -or "$missingAsset" -notlike '*Missing or empty staged passkey verifier asset: passkey-verifier.mjs*' -or
+        (Test-Path -LiteralPath (Join-Path $output 'xpotato-hub.exe'))) {
+        throw 'Hub SEA build did not reject the missing staged verifier.'
+    }
+    & $node (Join-Path $PSScriptRoot 'stage-passkey-verifier.mjs') $output
+    if ($LASTEXITCODE -ne 0) { throw "Passkey verifier staging exited with code $LASTEXITCODE." }
+    $verifierDir = Join-Path $output 'passkey-verifier'
+    $verifierNotices = @{
+        'licenses/passkey-verifier-licenses.json' = Join-Path $verifierDir 'passkey-verifier-licenses.json'
+        'licenses/passkey-verifier-NOTICES.txt' = Join-Path $verifierDir 'passkey-verifier-NOTICES.txt'
+    }
+    & $node $hubBuild $output --passkey-verifier-dir $verifierDir
     if ($LASTEXITCODE -ne 0) { throw "Hub SEA build exited with code $LASTEXITCODE." }
     & $node (Join-Path $repo 'scripts/distribution/runner/build.mjs') $output
     if ($LASTEXITCODE -ne 0) { throw "Runner SEA build exited with code $LASTEXITCODE." }
@@ -131,7 +144,7 @@ try {
 
     $iscc = Join-Path $compilerDir 'ISCC.exe'
     $iss = Join-Path $PSScriptRoot 'hub.iss'
-    $defines = @("/DHubExePath=$hubExe", "/DNodeLicensePath=$nodeLicense", "/DHubLicensePath=$cliLicense", "/DHubOutputDir=$output")
+    $defines = @("/DHubExePath=$hubExe", "/DNodeLicensePath=$nodeLicense", "/DHubLicensePath=$cliLicense", "/DHubOutputDir=$output", "/DPasskeyVerifierDir=$verifierDir")
     & $iscc @defines "/DRunnerExePath=$runnerExe" $iss
     if ($LASTEXITCODE -ne 0) { throw "Production installer compilation exited with code $LASTEXITCODE." }
     $productionSetup = Join-Path $output 'xpotato-hub-setup-x64.exe'
@@ -187,6 +200,7 @@ try {
         'licenses/DADS-LICENSE.txt' = Join-Path $repo 'third_party/dads/LICENSE'
         'licenses/DADS-SOURCE.json' = Join-Path $repo 'third_party/dads/SOURCE.json'
     }
+    $installedFiles += $verifierNotices
     foreach ($file in $installedFiles.GetEnumerator()) {
         $expected = (Get-FileHash -LiteralPath $file.Value -Algorithm SHA256).Hash
         Assert-FileHash (Join-Path $pilotDir $file.Key) $expected
@@ -240,6 +254,7 @@ try {
     $seaTest.UseShellExecute = $false
     $seaTest.CreateNoWindow = $true
     $seaTest.WorkingDirectory = $work
+    $seaTest.ArgumentList.Add('--no-global-search-paths')
     $seaTest.ArgumentList.Add('--test')
     $seaTest.ArgumentList.Add((Join-Path $repo 'scripts/distribution/sea.test.mjs'))
     $seaTest.ArgumentList.Add((Join-Path $repo 'scripts/distribution/runner/sea.test.mjs'))
@@ -251,6 +266,7 @@ try {
     $seaTest.Environment['HUB_SEA_TEST_EXE'] = Join-Path $pilotDir 'xpotato-hub.exe'
     $seaTest.Environment['HUB_SEA_TEST_DATA'] = $fixturePath
     $seaTest.Environment['HUB_SEA_TEST_MCP_DATA'] = $fixturePath
+    $seaTest.Environment['HUB_SEA_TEST_VERIFIER_SHA256'] = (Get-FileHash -LiteralPath (Join-Path $verifierDir 'passkey-verifier.mjs') -Algorithm SHA256).Hash
     $seaTest.Environment['RUNNER_SEA_TEST_EXE'] = $runnerExe
     $seaProcess = [Diagnostics.Process]::Start($seaTest)
     try {
@@ -308,6 +324,9 @@ try {
         Invoke-InstallerProcess $productionSetup "$silent /ACCEPTLICENSE=Apache-2.0 /LOG=`"$productionLog`"" $productionLog
         Assert-FileHash (Join-Path $productionDir 'xpotato-hub.exe') $hubHash
         Assert-FileHash (Join-Path $productionDir 'xpotato-runner.exe') $runnerHash
+        foreach ($file in $verifierNotices.GetEnumerator()) {
+            Assert-FileHash (Join-Path $productionDir $file.Key) (Get-FileHash -LiteralPath $file.Value -Algorithm SHA256).Hash
+        }
     } finally {
         try {
             if (Test-Path -LiteralPath $productionUninstall -PathType Leaf) {

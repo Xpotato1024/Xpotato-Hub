@@ -73,7 +73,7 @@ function build() {
   if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '26') {
     throw new Error('Use a compatible official Node.js 26 Windows x64 executable.');
   }
-  const [directory, ...extra] = process.argv.slice(2);
+  const [directory, flag, verifierDir, ...extra] = process.argv.slice(2);
   if (!directory || extra.length || !isAbsolute(directory)) throw new Error('Provide an absolute output directory.');
   const repo = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
   const outputDir = realpathSync(directory);
@@ -83,6 +83,26 @@ function build() {
   }
   if (!statSync(outputDir).isDirectory()) throw new Error('The output directory must already exist.');
 
+  const assets = Object.fromEntries(hubAssets.map(path => [path, join(repo, path)]));
+  if (flag !== undefined) {
+    if (flag !== '--passkey-verifier-dir' || !isAbsolute(verifierDir ?? '')) {
+      throw new Error('Use --passkey-verifier-dir with the absolute staged bundle directory.');
+    }
+    for (const name of ['passkey-verifier.mjs', 'passkey-verifier-licenses.json', 'passkey-verifier-NOTICES.txt']) {
+      const file = join(verifierDir, name);
+      let stats;
+      try {
+        stats = statSync(file, { throwIfNoEntry: false });
+      } catch (error) {
+        throw new Error(`Cannot read staged passkey verifier asset ${name} (${error.code}).`);
+      }
+      if (!stats?.isFile() || stats.size === 0) {
+        throw new Error(`Missing or empty staged passkey verifier asset: ${name}`);
+      }
+    }
+    assets['apps/local-hub/vendor/passkey-verifier.mjs'] = join(verifierDir, 'passkey-verifier.mjs');
+  }
+
   const work = mkdtempSync(join(tmpdir(), 'hub-sea-build-'));
   try {
     const output = join(work, 'xpotato-hub.exe');
@@ -91,7 +111,7 @@ function build() {
       main: fileURLToPath(new URL('./launcher.cjs', import.meta.url)),
       output,
       execArgvExtension: 'none',
-      assets: Object.fromEntries(hubAssets.map(path => [path, join(repo, path)])),
+      assets,
     }), { flag: 'wx' });
     const result = spawnSync(process.execPath, ['--build-sea', config], { cwd: work, stdio: 'ignore' });
     if (result.status !== 0) throw new Error('SEA build failed. Check Node.js compatibility and source files.');
