@@ -1,0 +1,13 @@
+# Keep both switches off until the corresponding staging change is approved.
+enable_staging_access = false
+create_staging_d1     = false
+
+# Replace null with the approved staging account ID for either resource.
+account_id = null
+
+# Access only. Supply the existing Worker ID, the owner's email, and one IdP ID.
+# Confirm the Worker belongs to this account, is staging-only, and has previews disabled.
+staging_worker_id       = null
+staging_worker_verified = false
+operator_email          = null
+staging_idp_id          = null
