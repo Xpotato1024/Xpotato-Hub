@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, parse, resolve } from 'node:path';
 import { validateCapture } from './intake-core.mjs';
-import { lookupIntakeSelfNote, openIntakeStore } from './intake-store.mjs';
+import { listIntakeSelfNotes, lookupIntakeSelfNote, openIntakeStore } from './intake-store.mjs';
 
 // This is a local owner command. The operator supplies an existing local
 // directory protected by the owner's OS permissions, including Windows ACLs.
@@ -44,9 +44,15 @@ async function readNote(input) {
 }
 
 async function dispatch([action, directory, id, ...extra], { command, stdin, stdout, stderr }) {
-  if (!directory || !id || extra.length || !['capture', 'get'].includes(action)) {
-    stderr.write(`${command} capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID\n`);
+  if (!directory || extra.length || !['capture', 'get', 'list'].includes(action) ||
+      (action === 'list' ? id !== undefined && !/^[a-f0-9]{64}$/.test(id) : !id)) {
+    stderr.write(`${command} capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]\n`);
     return 2;
+  }
+  if (action === 'list') {
+    const page = listIntakeSelfNotes(databasePath(directory), actor, id);
+    stdout.write(JSON.stringify(page) + '\n');
+    return 0;
   }
   if (action === 'get') {
     if (!/^[a-f0-9]{64}$/.test(id)) {

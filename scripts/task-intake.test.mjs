@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
@@ -64,7 +64,8 @@ test('the CommonJS launcher can load the command and handle its returned exit co
     stderr: { write(chunk) { errorOutput += chunk; } },
   });
   assert.equal(status, 2);
-  assert.equal(errorOutput, 'xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID\n');
+  assert.equal(errorOutput,
+    'xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]\n');
   assert.equal(process.exitCode, previousExitCode);
 });
 
@@ -82,11 +83,18 @@ test('task intake CLI rejects malformed input before opening a database', () => 
   });
 });
 
-test('task intake CLI accepts only the two fixed operations and rejects relative storage', () => {
+test('task intake CLI accepts only fixed operations and rejects relative storage', () => {
   for (const args of [
     ['run', 'relative-path', 'synthetic'],
     ['capture', 'relative-path', 'synthetic', 'other-actor'],
     ['get', 'relative-path', 'a'.repeat(64), 'other-scope'],
+    ['list'],
+    ['list', 'relative-path', 'other-scope'],
+    ['list', 'relative-path', '100'],
+    ['list', 'relative-path', ''],
+    ['list', 'relative-path', 'A'.repeat(64)],
+    ['list', 'relative-path', 'a'.repeat(63)],
+    ['list', 'relative-path', 'a'.repeat(64), '100'],
   ]) {
     const result = cli(args, note);
     assert.equal(result.status, 2);
@@ -96,6 +104,9 @@ test('task intake CLI accepts only the two fixed operations and rejects relative
   assert.deepEqual(cli(['capture', 'relative-path', 'synthetic'], note), {
     status: 1, stdout: '', stderr: 'intake-store-unavailable\n',
   });
+  assert.deepEqual(cli(['list', 'relative-path']), {
+    status: 1, stdout: '', stderr: 'intake-store-unavailable\n',
+  });
 });
 
 test('task intake CLI refuses a volume root as the owner inbox', () => {
@@ -103,6 +114,7 @@ test('task intake CLI refuses a volume root as the owner inbox', () => {
   const unavailable = { status: 1, stdout: '', stderr: 'intake-store-unavailable\n' };
   assert.deepEqual(cli(['capture', root, 'synthetic'], note), unavailable);
   assert.deepEqual(cli(['get', root, 'a'.repeat(64)]), unavailable);
+  assert.deepEqual(cli(['list', root]), unavailable);
 });
 
 test('task intake CLI replays across processes and reads only the personal owner note', t => {
@@ -151,4 +163,69 @@ test('task intake CLI replays across processes and reads only the personal owner
     store.close();
   }
   for (const id of hiddenIds) assert.deepEqual(cli(['get', directory, id]), notFound);
+  assert.deepEqual(cli(['list', directory]), {
+    status: 0,
+    stdout: JSON.stringify({ candidateIds: [candidate.candidateId], nextCursor: null }) + '\n',
+    stderr: '',
+  });
+});
+
+test('task intake list leaves missing, empty and unknown databases untouched', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'hub-task-intake-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const database = join(directory, 'intake.sqlite');
+  const unavailable = { status: 1, stdout: '', stderr: 'intake-store-unavailable\n' };
+  assert.deepEqual(cli(['list', directory]), unavailable);
+  assert.deepEqual(readdirSync(directory), []);
+
+  writeFileSync(database, '', { mode: 0o600 });
+  assert.deepEqual(cli(['list', directory]), unavailable);
+  assert.equal(readFileSync(database).length, 0);
+
+  const db = new DatabaseSync(database);
+  try {
+    db.exec('CREATE TABLE unrelated (id INTEGER PRIMARY KEY)');
+  } finally {
+    db.close();
+  }
+  const original = readFileSync(database);
+  assert.deepEqual(cli(['list', directory]), unavailable);
+  assert.deepEqual(readFileSync(database), original);
+  assert.deepEqual(readdirSync(directory), ['intake.sqlite']);
+});
+
+test('task intake list paginates IDs in ascending order', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'hub-task-intake-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const database = join(directory, 'intake.sqlite');
+  openIntakeStore(database).close();
+  assert.deepEqual(cli(['list', directory]), {
+    status: 0, stdout: '{"candidateIds":[],"nextCursor":null}\n', stderr: '',
+  });
+
+  const store = openIntakeStore(database);
+  let candidateIds;
+  try {
+    candidateIds = Array.from({ length: 105 }, (_, index) => store.capture({
+      actorId: 'local-owner', scopeId: 'inbox:personal', commandId: `bounded-${index}`,
+      kind: 'self-note', text: note, sourceRef: null,
+    }).candidate.candidateId);
+  } finally {
+    store.close();
+  }
+  candidateIds.sort();
+  const nextCursor = candidateIds[99];
+  assert.deepEqual(cli(['list', directory]), {
+    status: 0,
+    stdout: JSON.stringify({ candidateIds: candidateIds.slice(0, 100), nextCursor }) + '\n',
+    stderr: '',
+  });
+  assert.deepEqual(cli(['list', directory, nextCursor]), {
+    status: 0,
+    stdout: JSON.stringify({ candidateIds: candidateIds.slice(100), nextCursor: null }) + '\n',
+    stderr: '',
+  });
+  assert.deepEqual(cli(['list', directory, candidateIds.at(-1)]), {
+    status: 0, stdout: '{"candidateIds":[],"nextCursor":null}\n', stderr: '',
+  });
 });

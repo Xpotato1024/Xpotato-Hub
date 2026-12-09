@@ -51,6 +51,29 @@ export function readIntakeSelfNote(db, { actorId, scopeId, candidateId }) {
   return row ? { candidate: { ...row } } : null;
 }
 
+const SELF_NOTE_PAGE_SIZE = 100;
+
+// Return one page of owned self-note IDs in ascending binary order.
+export function listIntakeSelfNoteIds(db, { actorId, scopeId }, afterId) {
+  if (!validId(actorId) || !validId(scopeId) ||
+      (afterId !== undefined && (typeof afterId !== 'string' || !/^[a-f0-9]{64}$/.test(afterId)))) {
+    throw fail(400, 'invalid-intake-lookup');
+  }
+  const ids = db.prepare(`SELECT c.candidateId
+    FROM intake_capture_candidate c
+    WHERE c.scopeId = ? AND c.kind = 'self-note'
+      AND c.candidateId COLLATE BINARY > ?
+      AND EXISTS (SELECT 1 FROM intake_capture_receipt r
+        WHERE r.actorId = ? AND r.candidateId = c.candidateId)
+    ORDER BY c.candidateId COLLATE BINARY ASC
+    LIMIT ?`).all(scopeId, afterId ?? '', actorId, SELF_NOTE_PAGE_SIZE + 1).map(row => row.candidateId);
+  const candidateIds = ids.slice(0, SELF_NOTE_PAGE_SIZE);
+  return {
+    candidateIds,
+    nextCursor: ids.length > candidateIds.length ? candidateIds.at(-1) : null,
+  };
+}
+
 // The caller owns a dedicated private SQLite connection and supplies the acting identity,
 // authorized scope and an immutable, opaque reference for shared UTF-8 text.
 // Capture returns private candidate metadata. Future reads must verify the requesting

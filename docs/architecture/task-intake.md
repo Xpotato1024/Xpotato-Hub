@@ -58,13 +58,17 @@ F13 の初期実装では、Hub のローカル管理を行う本人が [ソー�
 ```sh
 echo "Revise the synthetic setup guide" | node scripts/task-intake.mjs capture "<非公開ディレクトリの絶対パス>" synthetic-1
 node scripts/task-intake.mjs get "<同じ絶対パス>" "<capture が返した candidateId>"
+node scripts/task-intake.mjs list "<同じ絶対パス>"
+node scripts/task-intake.mjs list "<同じ絶対パス>" "<直前の list が返した nextCursor>"
 ```
 
 `capture` は標準入力の UTF-8 一行（500 バイトまで、末尾の LF または CRLF 一つを除く）を、そのディレクトリの `intake.sqlite` に本人の候補として保存する。主体と個人受信箱のスコープは CLI が固定する。応答が得られなければ、同じ保存先・コマンド ID・本文で再送する。再起動後も同じ候補を返し、同じ ID で本文が異なれば競合となる。同じ題名で別件を残す場合は、新しいコマンド ID を使う。
 
 `get` は保存時と同じ候補情報を返す。本人の受付記録、個人受信箱、本人の一言という条件に合う候補だけを照会する。未登録・範囲外は同じ `intake-candidate-not-found` とし、失敗時に本文や保存先を表示しない。成功は終了コード 0、入力形式の誤りは 2、未登録・競合・保存先の異常は 1。応答 JSON の `candidate.excerpt` は本人のメモを含むため、その出力も非公開として扱う。
 
-保存結果は P0 の候補であり、業務タスクの正式化や実行登録とは別である。この CLI の範囲は候補の保存と ID による照会まで。準備目標、共有テキストの取込、正式化、実行、レビューの操作は以降の設計に従う。候補の書き込み先は専用 SQLite に限る。
+`list PRIVATE_DIR [AFTER_ID]` は `get` と同じ条件に合う候補の ID を、昇順で最大 100 件ずつ `candidateIds` に返す。応答 JSON は `candidateIds` と `nextCursor` のみを含む。`nextCursor` が `null` なら一覧の末尾に達している。続きがある場合は `nextCursor` を `AFTER_ID` に指定すると、その ID より後の候補を取得できる。`AFTER_ID` は小文字の 16 進数 64 桁で指定する。
+
+保存結果は P0 の候補であり、業務タスクの正式化や実行登録とは別である。この CLI の範囲は候補の保存、ID による照会、候補 ID の一覧取得まで。準備目標、共有テキストの取込、正式化、実行、レビューの操作は以降の設計に従う。候補の書き込み先は専用 SQLite に限る。
 
 SEA のランチャーは `intake-cli.mjs`、`intake-core.mjs`、`intake-store.mjs` を展開し、[共通 CLI](../../apps/local-hub/intake-cli.mjs) の `runTaskIntake` を呼び出す。関数の戻り値を終了コードに使う。この経路は Hub の JSON を読み込まず、サーバーや Runner を起動せず、外部サービスに接続しない。
 

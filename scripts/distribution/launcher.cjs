@@ -10,7 +10,7 @@ const usage = [
   '       xpotato-hub.exe provider [--port <0 or 1024-65535>]',
   '       xpotato-hub.exe diagnose-runner --data <existing JSON file> [--port <0 or 1024-65535>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
-  '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID',
+  '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]',
 ].join('\n');
 
 function parseDiagnosticPort(value) {
