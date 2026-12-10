@@ -94,6 +94,20 @@
         <a id="task-back" class="task-back" href="?view=overview">概要に戻る</a>
         <a id="task-local-review" class="task-back" hidden>PR をレビュー</a>
       </div>
+      <details id="task-ledger-editor" class="event-panel" hidden>
+        <summary>タスクを編集</summary>
+        <form id="task-ledger-form">
+          <fieldset id="task-ledger-fields" class="event-body" disabled>
+            <legend>タスクの更新</legend>
+            <p><label>状態 <select id="task-ledger-status" class="hub-control" required></select></label></p>
+            <p><label>次のアクション <textarea id="task-ledger-next" class="hub-control" rows="2" maxlength="2000" required></textarea></label></p>
+            <p><label>担当者 <textarea id="task-ledger-owner" class="hub-control" rows="1" maxlength="2000" required></textarea></label></p>
+            <p><label>変更理由 <textarea id="task-ledger-reason" class="hub-control" rows="2" required></textarea></label></p>
+            <div class="event-actions"><button class="hub-control" type="submit">保存</button></div>
+          </fieldset>
+        </form>
+        <p id="task-ledger-message" role="status"></p>
+      </details>
       <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの状態と関連タスク" tabindex="0"></div>
       <section id="task-events" class="event-panel" aria-label="タスクの履歴">
         <button id="task-events-toggle" type="button" aria-expanded="false" aria-controls="task-events-body">タスクの履歴</button>

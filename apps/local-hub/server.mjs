@@ -164,7 +164,22 @@ export function createServer(dataPath = defaultDataPath, {
         if (url.pathname === '/management') res.setHeader('X-Hub-Local-Management', 'available');
         return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, filename)), `${type}; charset=utf-8`);
       }
-      if (url.pathname === '/api/tasks' && req.method === 'GET') {
+      if (req.method === 'GET' && req.url.startsWith('/api/tasks?')) {
+        if ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
+          || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))) {
+          return reply(403, '{"error":"別originからのアクセスはできません"}');
+        }
+        const id = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})$/.exec(req.url)?.[1];
+        if (!id) {
+          return reply(400, '{"error":"タスクIDが不正です"}');
+        }
+        const { revision, tasks } = await readTasks();
+        const task = tasks.find(task => task.id === id);
+        if (!task) return reply(404, '{"error":"見つかりません"}');
+        res.setHeader('X-Hub-Local-Management', 'available');
+        return reply(200, JSON.stringify({ revision, task }));
+      }
+      if (req.url === '/api/tasks' && req.method === 'GET') {
         res.setHeader('X-Hub-Local-Management', 'available');
         const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);

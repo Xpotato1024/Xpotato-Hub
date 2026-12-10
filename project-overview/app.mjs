@@ -15,10 +15,27 @@ import {workLocation, workReturn} from "./application/work.mjs";
 import {icon, taskDetailHTML, focusedTaskHTML, historyHTML} from "./views.mjs";
 
 const rank = {active:0, approval:1, waiting:1, stale:2, unknown:3};
-export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUiSource,
+const ledgerStatuses = ["作業中", "本人待ち", "判断待ち", "準備済", "未確認", "保留", "稼働中"];
+const ledgerRequest = {mode:"same-origin", redirect:"error", cache:"no-store"};
+
+export function mount(doc, win, {uiSource, watch = watchUiSource,
   snapshot: initialSnapshot, readHistory: injectedHistory} = {}) {
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
+  const ledgerEditor = el("task-ledger-editor");
+  const canEditLedger = ledgerEditor && uiSource === undefined && !initialSnapshot &&
+    watch === watchUiSource && doc === globalThis.document && win === globalThis.window &&
+    ["http:", "https:"].includes(win.location.protocol) && win.origin === win.location.origin &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(win.location.hostname);
+  uiSource ??= createUiSource(win);
+  const ledgerForm = el("task-ledger-form");
+  const ledgerFields = el("task-ledger-fields");
+  const ledgerMessage = el("task-ledger-message");
+  const ledgerStatus = el("task-ledger-status");
+  const ledgerNext = el("task-ledger-next");
+  const ledgerOwner = el("task-ledger-owner");
+  const ledgerReason = el("task-ledger-reason");
+  let ledgerEdit;
   let catalog = taskCatalog({});
   let reviewLink;
   let projects = [];
@@ -81,6 +98,100 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     }));
   }
 
+  async function loadLedgerTask(edit) {
+    edit.loading = true;
+    ledgerFields.disabled = true;
+    try {
+      const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, ledgerRequest);
+      const available = response.ok && response.headers.get("X-Hub-Local-Management") === "available";
+      const data = available ? await response.json() : null;
+      if (edit !== ledgerEdit) return;
+      const task = data?.task;
+      if (task?.id !== edit.id || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+          typeof task.nextAction !== "string" || typeof task.owner !== "string" ||
+          !(ledgerStatuses.includes(task.status) || task.status === "完了")) {
+        ledgerEditor.hidden = true;
+        ledgerEditor.open = false;
+        return;
+      }
+      edit.task = task;
+      edit.revision = data.revision;
+      const choices = task.status === "完了" ? [...ledgerStatuses, task.status] : ledgerStatuses;
+      setOptions(ledgerStatus, choices.map(status => [status, status]));
+      ledgerStatus.value = task.status;
+      ledgerNext.value = task.nextAction;
+      ledgerOwner.value = task.owner;
+      edit.nextValue = ledgerNext.value;
+      edit.ownerValue = ledgerOwner.value;
+      ledgerReason.value = "";
+      ledgerMessage.textContent = "";
+      ledgerFields.disabled = false;
+      ledgerEditor.hidden = false;
+    } catch {
+      if (edit === ledgerEdit) ledgerMessage.textContent = "原本を読み込めませんでした。編集欄を閉じて開き直してください。";
+    } finally {
+      edit.loading = false;
+    }
+  }
+
+  function selectLedgerTask(selected) {
+    const id = canEditLedger && lastLocal ? selected?.id : undefined;
+    if (id === ledgerEdit?.id) return;
+    ledgerEditor.hidden = true;
+    ledgerEditor.open = false;
+    ledgerForm.reset();
+    ledgerMessage.textContent = "";
+    ledgerEdit = id ? {id} : undefined;
+    if (ledgerEdit) void loadLedgerTask(ledgerEdit);
+  }
+
+  function reopenLedgerEditor() {
+    const edit = ledgerEdit;
+    if (ledgerEditor.open && edit && !edit.task && !edit.loading && !edit.saving) {
+      void loadLedgerTask(edit);
+    }
+  }
+
+  async function saveLedgerTask(event) {
+    event.preventDefault();
+    const edit = ledgerEdit;
+    if (!edit?.task || edit.saving || ledgerEditor.hidden || !ledgerEditor.open ||
+        !isDetail() || route.task !== edit.id || !lastLocal) return;
+    const status = ledgerStatus.value;
+    const nextAction = ledgerNext.value === edit.nextValue ? edit.task.nextAction : ledgerNext.value;
+    const owner = ledgerOwner.value === edit.ownerValue ? edit.task.owner : ledgerOwner.value;
+    const reason = ledgerReason.value.trim();
+    if (!(ledgerStatuses.includes(status) || status === "完了" && edit.task.status === status) ||
+        !nextAction.trim() || !owner.trim() || !reason) {
+      ledgerMessage.textContent = "状態、次のアクション、担当者、変更理由を確認してください。";
+      return;
+    }
+    edit.saving = true;
+    ledgerFields.disabled = true;
+    ledgerMessage.textContent = "保存しています…";
+    const {revision, task} = edit;
+    let response;
+    try {
+      response = await win.fetch("/api/tasks", {
+        ...ledgerRequest, method:"PUT", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({revision, task:{...task, status, nextAction, owner}, reason}),
+      });
+    } catch { /* A connection failure uses the same feedback as a failed save. */ }
+    edit.saving = false;
+    if (edit === ledgerEdit) {
+      if (response?.ok || response?.status === 409) edit.task = undefined;
+      else ledgerFields.disabled = false;
+      ledgerMessage.textContent = response?.ok ? "保存しました。続けて編集するには編集欄を開き直してください。"
+        : response?.status === 409 ? "原本が更新されました。入力内容を確認し、編集欄を開き直してから保存してください。"
+        : "保存を確認できませんでした。";
+    }
+    if (response?.ok) stopWatch.refresh();
+  }
+  if (canEditLedger) {
+    ledgerEditor.addEventListener("toggle", reopenLedgerEditor);
+    ledgerForm.addEventListener("submit", saveLedgerTask);
+  }
+
   function refreshScope() {
     const candidates = filteredTasks(displayOrder, catalog, frame, isDetail() ? "projects" : route.view, filtersOf(route));
     if (candidates.length !== scoped.length || candidates.some((task, index) => scoped[index] !== task)) scoped = candidates;
@@ -98,6 +209,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     if (el("filter-summary")) el("filter-summary").textContent = filterSummary(groups, filters);
     refreshScope();
     const selected = scoped.find(task => task.id === route.task);
+    selectLedgerTask(isDetail() ? selected : undefined);
     const count = el("result-count");
     if (count && !isDetail() && route.view !== "history") count.textContent = "タスク " + scoped.length + " 件";
     const empty = el("no-filter-results");
@@ -464,6 +576,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     el("source-status").textContent = message;
     el("source-status").hidden = status === "ready";
     if (status === "ready") return;
+    selectLedgerTask();
     const title = el("page-name");
     title.textContent = pageNames[route.view];
     title.lastMarkup = undefined;
@@ -568,6 +681,11 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
   else stopWatch = watch(doc, win, uiSource, acceptSnapshot);
   return () => {
     stopWatch?.();
+    selectLedgerTask();
+    if (canEditLedger) {
+      ledgerEditor.removeEventListener("toggle", reopenLedgerEditor);
+      ledgerForm.removeEventListener("submit", saveLedgerTask);
+    }
     header.dispose();
     win.removeEventListener("pagehide", pageHide);
     win.removeEventListener("popstate", restoreHistory);
