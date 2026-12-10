@@ -1,6 +1,8 @@
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+const bootstrapReservations = new WeakMap();
+
 export class OwnerStoreLockError extends Error {
   constructor() {
     super('Owner store lock is unavailable');
@@ -51,7 +53,7 @@ export function acquireOwnerStoreLock(credentialDb, sidecarDb, expectedSidecarPa
   }
 
   let held = true;
-  return Object.freeze({
+  const lock = Object.freeze({
     // 資格情報を使う同期操作の直前に呼び出す。
     requireDatabase() {
       try {
@@ -74,4 +76,14 @@ export function acquireOwnerStoreLock(credentialDb, sidecarDb, expectedSidecarPa
       }
     },
   });
+  bootstrapReservations.set(lock, false);
+  return lock;
+}
+
+export function reserveOwnerBootstrapClaimStore(lock) {
+  if (bootstrapReservations.get(lock) !== false) return false;
+  lock.requireDatabase();
+  // 同じ取得に対する予約は保持し、再取得時は新しいハンドルで登録する。
+  bootstrapReservations.set(lock, true);
+  return true;
 }
