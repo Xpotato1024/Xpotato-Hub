@@ -53,7 +53,7 @@ P1の `prepareBy` はプロジェクトのタイムゾーン（個人受信箱�
 
 ### 本人の一言を保存・照会するローカル CLI
 
-Hub をローカルで管理する本人が、リポジトリのルートから `node scripts/task-intake.mjs` を実行する。ビルド済みの Windows SEA では `.\xpotato-hub.exe intake` に同じ引数を渡す。引数は `capture PRIVATE_DIR COMMAND_ID`、`get PRIVATE_DIR CANDIDATE_ID`、`list PRIVATE_DIR [AFTER_ID]` のいずれか。インストーラー経由の動作は未検証。
+Hub をローカルで管理する本人が、リポジトリのルートから `node scripts/task-intake.mjs` を実行する。ビルド済みの Windows SEA では `.\xpotato-hub.exe intake` に同じ引数を渡す。引数は `capture PRIVATE_DIR COMMAND_ID`、`get PRIVATE_DIR CANDIDATE_ID`、`list PRIVATE_DIR [AFTER_ID]`、`prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION` のいずれか。インストーラー経由の動作は未検証。
 `PRIVATE_DIR` には、OS の権限で本人だけがアクセスできる既存のローカルディレクトリを絶対パスで指定する。共有フォルダー、UNC パス、公開用ディレクトリは使わない。Windows では既存の ACL による保護が前提で、CLI は ACL の確認や作成を行わない。
 
 ```powershell
@@ -65,10 +65,17 @@ if ($null -ne $page.nextCursor) { node scripts/task-intake.mjs list "$privateDir
 ```
 
 `capture` は標準入力の UTF-8 一行を指定先の `intake.sqlite` に P0 候補として保存する。入力は末尾の改行一つを除いて最大 500 バイト。同じ保存先に同じコマンド ID と本文を再送すると同じ候補 ID が返る。同じコマンド ID で本文を変えると競合になる。
-`capture` と `get` は標準出力の JSON にメモの抜粋 `candidate.excerpt` を含むため、出力も非公開として扱う。
+`capture` と `get` は標準出力の JSON にメモの抜粋 `candidate.excerpt` を含む。保存済みの下書きがある場合、同じ所有者とスコープでの `get` は `candidate` に加えて `draft`（`preview`、`missingFields`、`version`）を返す。下書きがなければ `candidate` だけを返す。
+メモの抜粋と下書きを含む出力も非公開として扱う。
 
 `list` の標準出力は昇順で最大 100 件の候補 ID を格納した `candidateIds` と `nextCursor` のみ。`nextCursor` が `null` なら末尾に達している。続きは `nextCursor` を `AFTER_ID` に渡す。
-この CLI は候補の保存と照会に限る。HTTP 経由の受付や通信、作業の起動、順位の変更、正式な担当割り当ては行わない。
+
+`prepare` は本人が編集した下書き全体を標準入力の UTF-8 JSON オブジェクト（最大 4096 バイト）で受け取る。キーは `project`、`title`、`owner`、`nextAction` のみで、どれも省略できる。値は空白だけの入力を除く最大 500 バイトの一行の文字列。表示用の文言だけを入力し、原文、共有リンク、秘密情報は含めない。期限は未設定のまま扱う。
+初回の `EXPECTED_VERSION` は `0`。以降は取得した現在の `version` を渡す。保存済みの版と一致した場合だけ、元のメモを保持したまま非公開の SQLite に候補ごとの最新の下書きだけを保存する。版を一つ進め、`preview`、`missingFields`、`version` を返す。競合時は標準エラーに `intake-draft-version-conflict` と現在の版を返す。
+
+保存の応答を受け取れなかった場合やプロセスを再起動した場合は、`get` で保存済みの内容を確認する。編集を続けるときは `draft.version` を、下書きがなければ `0` を次の `EXPECTED_VERSION` に使う。
+
+この CLI は候補の保存・照会と表示項目の下書きに限る。業務タスクの作成や状態変更、担当の確定、作業の起動、通信は行わない。
 
 ### 今後の HTTP 入口と処理契約
 

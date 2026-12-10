@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, parse, resolve } from 'node:path';
-import { validateCapture } from './intake-core.mjs';
+import { INTAKE_DRAFT_MAX_BYTES, validateCapture } from './intake-core.mjs';
 import { listIntakeSelfNotes, lookupIntakeSelfNote, openIntakeStore } from './intake-store.mjs';
 
 // This is a local owner command. The operator supplies an existing local
@@ -26,27 +26,26 @@ function databasePath(directory) {
   return database;
 }
 
-async function readNote(input) {
+async function readText(input, maxBytes) {
   const chunks = [];
   let size = 0;
-  // Up to 500 bytes for the note and two for a terminal CRLF.
   for await (const chunk of input) {
     size += chunk.length;
-    if (size > 502) return null;
+    if (size > maxBytes) return null;
     chunks.push(chunk);
   }
   try {
-    const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
-    return decoded.replace(/\r?\n$/, '');
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
   } catch {
     return null;
   }
 }
 
-async function dispatch([action, directory, id, ...extra], { command, stdin, stdout, stderr }) {
-  if (!directory || extra.length || !['capture', 'get', 'list'].includes(action) ||
+async function dispatch([action, directory, id, version, ...extra], { command, stdin, stdout, stderr }) {
+  if (!directory || extra.length || !['capture', 'get', 'list', 'prepare'].includes(action) ||
+      (action === 'prepare' ? version === undefined : version !== undefined) ||
       (action === 'list' ? id !== undefined && !/^[a-f0-9]{64}$/.test(id) : !id)) {
-    stderr.write(`${command} capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]\n`);
+    stderr.write(`${command} capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\n`);
     return 2;
   }
   if (action === 'list') {
@@ -68,8 +67,31 @@ async function dispatch([action, directory, id, ...extra], { command, stdin, std
     return 0;
   }
 
+  if (action === 'prepare') {
+    const expectedVersion = Number(version);
+    if (!/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(expectedVersion) ||
+        expectedVersion < 0 || String(expectedVersion) !== version) {
+      stderr.write('invalid-intake-prepare\n');
+      return 2;
+    }
+    const text = await readText(stdin, INTAKE_DRAFT_MAX_BYTES);
+    const store = openIntakeStore(databasePath(directory), { create: false });
+    try {
+      const saved = store?.prepareSelfNote({ ...actor, candidateId: id, expectedVersion }, text);
+      if (!saved) {
+        stderr.write('intake-candidate-not-found\n');
+        return 1;
+      }
+      stdout.write(JSON.stringify(saved) + '\n');
+      return 0;
+    } finally {
+      store?.close();
+    }
+  }
+
+  const text = await readText(stdin, 502);
   const note = validateCapture({
-    ...actor, commandId: id, kind: 'self-note', text: await readNote(stdin), sourceRef: null,
+    ...actor, commandId: id, kind: 'self-note', text: text?.replace(/\r?\n$/, '') ?? null, sourceRef: null,
   });
   const store = openIntakeStore(databasePath(directory));
   try {

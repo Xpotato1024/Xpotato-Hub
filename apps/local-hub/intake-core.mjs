@@ -2,10 +2,18 @@ import { createHash } from 'node:crypto';
 
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const captureKeys = ['actorId', 'commandId', 'scopeId', 'kind', 'text', 'sourceRef'];
+const draftFields = ['project', 'title', 'owner', 'nextAction'];
+
+export const INTAKE_DRAFT_MAX_BYTES = 4096;
 const sha256 = value => createHash('sha256').update(value, 'utf8').digest('hex');
 const identityHash = parts => sha256(JSON.stringify(parts));
 const validId = value => typeof value === 'string' && idPattern.test(value);
 const fail = (status, code) => Object.assign(new Error(code), { status });
+
+function boundedText(value, maxBytes) {
+  return typeof value === 'string' && value.length <= maxBytes && Buffer.byteLength(value, 'utf8') <= maxBytes &&
+    value.isWellFormed() && !value.includes('\0') && Boolean(value.trim());
+}
 
 export function validateCapture(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
@@ -15,13 +23,27 @@ export function validateCapture(value) {
   const { actorId, commandId, scopeId, kind, text, sourceRef } = value;
   const maxTextBytes = kind === 'self-note' ? 500 : 1_048_576;
   if (!validId(actorId) || !validId(commandId) || !validId(scopeId) ||
-      !['self-note', 'shared-text'].includes(kind) || typeof text !== 'string' ||
-      text.length > maxTextBytes || Buffer.byteLength(text, 'utf8') > maxTextBytes ||
-      !text.isWellFormed() || text.includes('\0') || !text.trim() ||
+      !['self-note', 'shared-text'].includes(kind) || !boundedText(text, maxTextBytes) ||
       (kind === 'self-note' ? sourceRef !== null || /[\r\n]/.test(text) : !validId(sourceRef))) {
     throw fail(400, 'invalid-intake-capture');
   }
   return { actorId, commandId, scopeId, kind, text, sourceRef };
+}
+
+function parseDraft(text) {
+  let draft;
+  if (!boundedText(text, INTAKE_DRAFT_MAX_BYTES)) throw fail(400, 'invalid-intake-draft');
+  try {
+    draft = JSON.parse(text);
+  } catch {
+    throw fail(400, 'invalid-intake-draft');
+  }
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft) ||
+      Object.entries(draft).some(([key, value]) => !draftFields.includes(key) ||
+        !boundedText(value, 500) || /[\r\n]/.test(value))) {
+    throw fail(400, 'invalid-intake-draft');
+  }
+  return draft;
 }
 
 function transaction(db, operation) {
@@ -49,6 +71,24 @@ export function readIntakeSelfNote(db, { actorId, scopeId, candidateId }) {
       AND EXISTS (SELECT 1 FROM intake_capture_receipt r
         WHERE r.actorId = ? AND r.candidateId = c.candidateId)`).get(candidateId, scopeId, actorId);
   return row ? { candidate: { ...row } } : null;
+}
+
+function describeDraft(preview, version) {
+  return {
+    preview,
+    missingFields: draftFields.filter(field => !Object.hasOwn(preview, field)),
+    version,
+  };
+}
+
+export function readIntakeSelfNoteWithDraft(db, lookup) {
+  const saved = readIntakeSelfNote(db, lookup);
+  if (!saved || !db.prepare(`SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name = 'intake_self_note_draft'`).get()) return saved;
+
+  const row = db.prepare(`SELECT version, draft FROM intake_self_note_draft
+    WHERE candidateId = ?`).get(saved.candidate.candidateId);
+  return row ? { ...saved, draft: describeDraft(JSON.parse(row.draft), row.version) } : saved;
 }
 
 const SELF_NOTE_PAGE_SIZE = 100;
@@ -135,6 +175,30 @@ export function createIntakeCore(db) {
           throw fail(409, 'intake-candidate-conflict');
         }
         return { candidate: { candidateId, scopeId, kind, sourceSha256, excerpt } };
+      });
+    },
+
+    prepareSelfNote(lookup, text) {
+      const { candidateId, expectedVersion } = lookup;
+      if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER) {
+        throw fail(400, 'invalid-intake-prepare');
+      }
+      const preview = parseDraft(text);
+
+      return transaction(db, () => {
+        if (!readIntakeSelfNote(db, lookup)) return null;
+        db.exec(`CREATE TABLE IF NOT EXISTS intake_self_note_draft (
+          candidateId TEXT PRIMARY KEY NOT NULL REFERENCES intake_capture_candidate(candidateId),
+          version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+          draft TEXT NOT NULL
+        ) STRICT`);
+        const latest = db.prepare('SELECT version FROM intake_self_note_draft WHERE candidateId = ?').get(candidateId);
+        const version = latest?.version ?? 0;
+        if (version !== expectedVersion) throw fail(409, `intake-draft-version-conflict ${version}`);
+        db.prepare(`INSERT INTO intake_self_note_draft (candidateId, version, draft) VALUES (?, ?, ?)
+          ON CONFLICT(candidateId) DO UPDATE SET version = excluded.version, draft = excluded.draft`)
+          .run(candidateId, version + 1, JSON.stringify(preview));
+        return describeDraft(preview, version + 1);
       });
     },
   };
