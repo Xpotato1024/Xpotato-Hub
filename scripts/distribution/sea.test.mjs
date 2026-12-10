@@ -44,6 +44,7 @@ test('SEA executable requires an explicit existing data file and redacts errors'
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
     '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+    '       xpotato-hub.exe list-ci-repair-candidates <database-path> [limit (1-100)]',
     '',
   ].join('\n'));
   assertSeaStderr(help.stderr);

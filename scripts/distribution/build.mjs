@@ -15,6 +15,8 @@ const assets = [
   'apps/review-acceptance-fixture/correction-queue.mjs',
   'apps/local-hub/runner-management.mjs',
   'apps/local-hub/ci-job-observation.mjs',
+  'apps/local-hub/ci-repair-candidates-cli.mjs',
+  'apps/local-hub/ci-repair-candidates.mjs',
   'apps/local-hub/schedule-management.mjs',
   'apps/local-hub/device-profiles.mjs',
   'apps/local-runner/protocol.mjs',
