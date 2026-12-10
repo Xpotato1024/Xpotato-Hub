@@ -1,6 +1,6 @@
 import { lstatSync, openSync, readSync, closeSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { expectedAnswer, SCOPE, validId } from '../local-runner/protocol.mjs';
+import { encodeResult, expectedAnswer, SCOPE, validId } from '../local-runner/protocol.mjs';
 import { REVIEW_PROFILE, REVIEW_SCOPE } from '../local-runner/document-review.mjs';
 import { GIT_PROFILE, gitScope } from '../local-runner/git-contract.mjs';
 import { deviceLimit, localPath, readDeviceProfiles } from './device-profiles.mjs';
@@ -51,6 +51,18 @@ function projectOf(brief) {
   }
 }
 
+function arithmeticAnswer(brief, storedResult) {
+  if (typeof storedResult !== 'string') return undefined;
+  try {
+    const result = JSON.parse(storedResult);
+    if (result?.status !== 'completed') return undefined;
+    encodeResult(result, brief);
+    return result.answer;
+  } catch {
+    return undefined;
+  }
+}
+
 function configuredEndpoint(name, profile) {
   return { name, profile, registration: null, lastActivityAt: null, workTruncated: false, work: [] };
 }
@@ -68,6 +80,9 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
   const names = [...new Set([...registrations.keys(), ...profiles.keys()])].sort();
   const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(column => column.name));
   const presence = column => columns.has(column) ? `${column} IS NOT NULL` : '0';
+  const storedResult = columns.has('result')
+    ? "CASE WHEN completed_at IS NOT NULL AND typeof(result) = 'text' THEN result END"
+    : 'NULL';
   db.function('runner_project', { deterministic: true }, projectOf);
   const activity = db.prepare(`
     SELECT MAX(MAX(COALESCE(started_at, -1), COALESCE(completed_at, -1))) AS lastActivityAt
@@ -75,6 +90,7 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
   `);
   const assignedWork = db.prepare(`
     SELECT work_id AS id, started_at AS startedAt, completed_at AS completedAt, runner_project(brief) AS projectId,
+      brief, ${storedResult} AS storedResult,
       CASE WHEN completed_at IS NOT NULL THEN 'completed'
         WHEN ${presence('reconciliation')} THEN 'reconciled'
         WHEN ${presence('expired_at_ms')} THEN 'expired'
@@ -98,14 +114,17 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
         throw new Error('Invalid Runner registration record');
       }
       const rows = assignedWork.all(name, ...projectIds, workLimit + 1);
-      const work = rows.slice(0, workLimit).map(({ id, startedAt, completedAt, projectId, state }) => {
+      const work = rows.slice(0, workLimit).map(({ id, startedAt, completedAt, projectId, state, brief, storedResult }) => {
         if (!validId(id)) throw new Error('Invalid Runner work ID');
         const started = recordedAt(startedAt);
         const completed = recordedAt(completedAt);
         const elapsed = state === 'completed' && started !== null && completed !== null
           ? completed - started : undefined;
+        const answer = completed !== null && projectId === SCOPE.projectId
+          ? arithmeticAnswer(brief, storedResult) : undefined;
         return { id, projectId, state, startedAt: started, completedAt: completed,
-          ...(Number.isSafeInteger(elapsed) && elapsed >= 0 && { recordedElapsedMs: elapsed }) };
+          ...(Number.isSafeInteger(elapsed) && elapsed >= 0 && { recordedElapsedMs: elapsed }),
+          ...(answer !== undefined && { recordedAnswer: answer }) };
       });
       const { lastActivityAt } = activity.get(name);
       const deadline = recordedAt(certUntil);
