@@ -81,6 +81,8 @@ test('SEA help lists the exact intake syntax', async () => {
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
     '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+    '       xpotato-hub.exe backup preview WORKSPACE_ID',
+    'Backup preview reads UTF-8 bytes from stdin and reports verification and counts only.',
   ].join('\n')]);
 });
 

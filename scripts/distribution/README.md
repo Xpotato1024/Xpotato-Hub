@@ -22,6 +22,10 @@ The executable embeds the same server and web assets used by the source app. It 
 
 全件の検証に成功した場合だけ、標準出力に Hub JSON を出力します。コマンドによるファイル書き込み、設定変更、HTTP 起動はありません。出力を確認し、自分で選んだ新規ファイルに BOM なしの UTF-8 で保存してから、通常の `--data` にそのファイルを指定してください。実行ファイルでの復旧テストは、`HUB_SEA_TEST_EXE` を設定して `node --test scripts/distribution/recover-snapshot.test.mjs` を実行します。
 
+## バックアップの検証
+
+`xpotato-hub.exe backup preview WORKSPACE_ID` に対象のワークスペース ID を必ず指定し、標準入力に正規形式の UTF-8 JSON を渡します。データベースは変更せず、検証結果と件数のみを出力します。
+
 ## ローカルの読み取り専用 MCP
 
 対応する MCP クライアントの設定で、同じ `xpotato-hub.exe` をローカルの stdio サーバーとして登録します。`--data` には既存の Hub JSON ファイルの絶対パスを指定します。アクセスを許可するタスクの ID を完全一致で指定し、複数の場合は `--task-id` を繰り返します。
