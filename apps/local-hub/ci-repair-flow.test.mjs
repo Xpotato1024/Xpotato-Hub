@@ -68,6 +68,7 @@ test('records a synthetic GitHub job as a durable repair candidate after fixture
   const expiresAt = now + 60_000;
   const db = new DatabaseSync(path);
   try {
+    assert.equal(db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode, 'delete');
     initializeCiRepairRecorder(db);
     assert.deepEqual(recordCiRepairCandidate(db, observation), {
       status: 'rejected', reason: 'ineligible-observation',
@@ -102,6 +103,8 @@ test('records a synthetic GitHub job as a durable repair candidate after fixture
 
   const cli = fileURLToPath(new URL('./list-ci-repair-candidates.mjs', import.meta.url));
   const runCli = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+  const filesBefore = readdirSync(directory).sort();
+  assert.deepEqual(filesBefore, ['fixture.sqlite']);
   const bounded = runCli(path, '1');
   assert.equal(bounded.status, 0, bounded.stderr);
   assert.deepEqual(JSON.parse(bounded.stdout), [first]);
@@ -109,12 +112,12 @@ test('records a synthetic GitHub job as a durable repair candidate after fixture
   const defaultLimit = runCli(path);
   assert.equal(defaultLimit.status, 0, defaultLimit.stderr);
   assert.deepEqual(JSON.parse(defaultLimit.stdout), [first, second]);
+  assert.deepEqual(readdirSync(directory).sort(), filesBefore);
 
   const invalid = runCli(path, '101');
   assert.equal(invalid.status, 2, invalid.stderr);
   assert.equal(invalid.stdout, '');
 
-  const filesBefore = readdirSync(directory).sort();
   const missing = runCli(join(directory, 'missing.sqlite'));
   assert.ifError(missing.error);
   assert.equal(missing.status, 1);
@@ -127,5 +130,28 @@ test('records a synthetic GitHub job as a durable repair candidate after fixture
     stderr.replace(/\r?\n$/, '').split(/\r?\n/),
     ['Could not list CI repair candidates from the existing database.'],
   );
+  assert.deepEqual(readdirSync(directory).sort(), filesBefore);
+});
+
+test('rejects a closed WAL-mode export without creating source sidecars', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'hub-ci-repair-wal-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'fixture.sqlite');
+  const db = new DatabaseSync(path);
+  try {
+    assert.equal(db.prepare('PRAGMA journal_mode = WAL').get().journal_mode, 'wal');
+    initializeCiRepairRecorder(db);
+  } finally {
+    db.close();
+  }
+
+  const filesBefore = readdirSync(directory).sort();
+  assert.deepEqual(filesBefore, ['fixture.sqlite']);
+  const cli = fileURLToPath(new URL('./list-ci-repair-candidates.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, path], { encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /Could not list CI repair candidates from the existing database\./);
   assert.deepEqual(readdirSync(directory).sort(), filesBefore);
 });

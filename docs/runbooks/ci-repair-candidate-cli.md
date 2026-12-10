@@ -1,16 +1,24 @@
 # List CI repair candidates
 
-Use the built executable with an existing CI recorder database.
+Use an existing, operator-owned, standalone export of a CI recorder database
+in SQLite rollback-journal mode. Keep the export quiescent throughout the
+command. Live databases, WAL-mode exports (even without sidecars), and exports
+with `-wal`, `-shm`, or `-journal` sidecars are unsupported.
 
 ```text
-xpotato-hub.exe list-ci-repair-candidates <existing CI recorder db path> [limit]
+xpotato-hub.exe list-ci-repair-candidates <export path> [limit]
 ```
 
 To run the command from source, use this form from the repository root.
 
 ```text
-node apps/local-hub/list-ci-repair-candidates.mjs <existing CI recorder db path> [limit]
+node apps/local-hub/list-ci-repair-candidates.mjs <export path> [limit]
 ```
+
+The export must be a regular file of at most 256 MiB. This cap bounds the
+amount of data copied into temporary storage per invocation. The command
+checks for obvious source changes while copying, opens only its private
+temporary copy with SQLite, and removes that copy before returning.
 
 The optional limit defaults to 50. Use a whole number from 1 to 100.
 
