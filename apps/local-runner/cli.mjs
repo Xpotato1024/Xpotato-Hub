@@ -39,7 +39,8 @@ function readConfig(path, localOnly = false, hostMemory = false) {
     for (const name of transportPaths) inspect(data[name], 'isFile');
     return data;
   }
-  const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'codexHome', 'workspaceRoot', 'stateDir'];
+  const paths = ['caFile', 'certFile', 'keyFile', 'executable', 'workspaceRoot', 'stateDir'];
+  if (Object.hasOwn(data ?? {}, 'codexHome')) paths.push('codexHome');
   const optional = ['gitPreflight', 'workspaceBudgetBytes'].filter((name) => Object.hasOwn(data ?? {}, name));
   fields(data, ['url', ...paths, ...optional]);
   for (const name of paths) absolute(data[name]);
@@ -62,13 +63,14 @@ function prepareOutbox(config, hostMemory = false) {
   } else if (!/\.exe$/iu.test(config.executable) || !lstatSync(config.executable).isFile()) {
     throw new Error('Use a fixed Codex .exe path');
   }
+  if (!hostMemory && config.codexHome === undefined) inspect(config.stateDir, 'isDirectory');
   const path = join(config.stateDir, runnerOutboxName(config));
   try {
     closeSync(openSync(path, 'wx', 0o600));
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
-  if (hostMemory) inspect(path, 'isFile');
+  if (hostMemory || config.codexHome === undefined) inspect(path, 'isFile');
   else if (!lstatSync(path).isFile()) throw new Error('Runner database must be a regular file');
   return openOutbox(path);
 }

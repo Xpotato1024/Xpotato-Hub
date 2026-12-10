@@ -5,16 +5,26 @@ import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrect
   GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
 import { InsufficientWorkspaceCapacity } from './workspace-allocation.mjs';
 import { collectHostMemory, hostMemoryTask } from './host-memory-task.mjs';
+import { authenticatedHome } from './workspace-paths.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
 const WINDOWS_ENV = new Set(['PATH', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'PATHEXT',
   'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA', 'USERNAME', 'USERDOMAIN', 'HOMEDRIVE', 'HOMEPATH']);
+const HOME_ENV = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+
+export function codexEnvironment(codexHome, cwd, parentEnv) {
+  const env = Object.fromEntries(Object.entries(parentEnv).filter(([name]) =>
+    (WINDOWS_ENV.has(name.toUpperCase()) || (process.platform !== 'win32' && name === 'HOME'))
+    && (codexHome !== undefined || !['HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'].includes(name.toUpperCase()))));
+  if (codexHome === undefined) env[HOME_ENV] = authenticatedHome();
+  else env.CODEX_HOME = codexHome;
+  return { ...env, TEMP: cwd, TMP: cwd, RUST_LOG: 'error' };
+}
 
 export function codexInvocation(config, cwd, { profile, brief }, parentEnv = process.env) {
   if (profile !== PROFILE) fail(400, 'Invalid pilot profile');
   expectedAnswer(brief);
-  const env = Object.fromEntries(Object.entries(parentEnv).filter(([name]) => WINDOWS_ENV.has(name.toUpperCase())));
   return {
     executable: config.executable,
     args: ['-a', 'never', 'exec', '-s', 'workspace-write', '--ephemeral', '--skip-git-repo-check',
@@ -22,7 +32,7 @@ export function codexInvocation(config, cwd, { profile, brief }, parentEnv = pro
       '--disable', 'shell_tool', '-c', 'sandbox_workspace_write.network_access=false', '--json', '-'],
     options: {
       cwd, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-      env: { ...env, CODEX_HOME: config.codexHome, TEMP: cwd, TMP: cwd, RUST_LOG: 'error' },
+      env: codexEnvironment(config.codexHome, cwd, parentEnv),
     },
     input: `You are running an isolated arithmetic check. Do the arithmetic without tools. Reply with only the decimal integer, without formatting.\n${brief}\n`,
   };
@@ -45,13 +55,16 @@ export function parseOutput(output, brief) {
 
 export async function launchCodex(config, task, signal, allocation) {
   if (signal?.aborted) return { status: 'worker-failed' };
-  let cwd;
+  let invocation;
   try {
-    cwd = allocation.createAttempt(task.attemptId);
+    const cwd = allocation.createAttempt(task.attemptId);
+    invocation = codexInvocation(config, cwd, task);
+    if (config.codexHome === undefined && invocation.options.env[HOME_ENV] !== allocation.defaultHome) {
+      return { status: 'launch-failed' };
+    }
   } catch {
     return { status: 'launch-failed' };
   }
-  const invocation = codexInvocation(config, cwd, task);
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ status: 'worker-failed' });
