@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { browserAssets } from '../../project-overview/browser-assets.mjs';
 
 const assets = [
+  'packages/hub-backup/index.mjs',
+  'packages/hub-backup/rehearsal-plan.mjs',
+  'packages/hub-backup/preview-cli.mjs',
   'apps/local-hub/server.mjs',
   'apps/local-hub/intake-cli.mjs',
   'apps/local-hub/intake-core.mjs',

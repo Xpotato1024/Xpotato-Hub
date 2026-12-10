@@ -10,6 +10,8 @@ const usage = [
   '       xpotato-hub.exe init --data <absolute new JSON file>',
   '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
   '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+  '       xpotato-hub.exe backup preview WORKSPACE_ID',
+  'Backup preview reads UTF-8 bytes from stdin and reports verification and counts only.',
 ].join('\n');
 
 function parse(args) {
@@ -119,22 +121,27 @@ function recoverSnapshot(args) {
 
 async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return console.log(usage);
+  const backup = args[0] === 'backup';
+  if (backup && (args.length !== 3 || args[1] !== 'preview' || !args[2] || args[2].startsWith('-'))) {
+    return fail('Usage: xpotato-hub.exe backup preview WORKSPACE_ID');
+  }
   const mcp = args[0] === 'mcp';
   const init = args[0] === 'init';
   const intake = args[0] === 'intake';
   const recover = args[0] === 'recover-snapshot';
-  const options = mcp || init || intake || recover ? undefined : parse(args);
-  if (!mcp && !init && !intake && !recover && !options) return fail(usage);
+  const options = mcp || init || intake || recover || backup ? undefined : parse(args);
+  if (!mcp && !init && !intake && !recover && !backup && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
   if (recover) return recoverSnapshot(args.slice(1));
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();
-  const signals = mcp || intake ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+  const signals = mcp || intake || backup ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
   let work;
-  let error = 'Could not unpack or load the embedded application.';
+  let error = backup ? 'Could not run the embedded backup preview.'
+    : 'Could not unpack or load the embedded application.';
   try {
     work = mkdtempSync(join(tmpdir(), 'hub-sea-run-'));
     // The build supplies these keys from its fixed source allowlist.
@@ -142,12 +149,23 @@ async function main(args) {
       'apps/local-hub/intake-cli.mjs',
       'apps/local-hub/intake-core.mjs',
       'apps/local-hub/intake-store.mjs',
+    ] : backup ? [
+      'packages/hub-backup/preview-cli.mjs',
+      'packages/hub-backup/rehearsal-plan.mjs',
+      'packages/hub-backup/index.mjs',
     ] : getAssetKeys();
     for (const name of names) {
       const path = join(work, name);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, Buffer.from(getAsset(name)), { flag: 'wx' });
     }
+    if (backup) {
+      const entry = join(work, 'packages/hub-backup/preview-cli.mjs');
+      const { runBackupPreview } = createRequire(entry)(entry);
+      process.exitCode = await runBackupPreview(args.slice(1), process);
+      return;
+    }
+
     if (intake) {
       const entry = join(work, 'apps/local-hub/intake-cli.mjs');
       const { runTaskIntake } = createRequire(entry)(entry);

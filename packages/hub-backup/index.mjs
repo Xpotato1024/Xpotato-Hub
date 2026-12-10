@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 
 const FORMAT = 'hub-workspace-logical';
 const VERSION = 1;
-const MAX_BYTES = 256 * 1024;
+export const MAX_BYTES = 256 * 1024;
 const MAX_RECORDS = 512;
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -91,7 +91,7 @@ export function exportBackup(payload) {
   return text;
 }
 
-function decodeBackup(text) {
+export function decodeBackup(text) {
   requireBoundedText(text);
   const envelope = JSON.parse(text);
   requireFields(envelope, ['format', 'version', 'payload', 'digest']);
@@ -102,12 +102,12 @@ function decodeBackup(text) {
     throw new Error('Backup digest mismatch');
   }
   if (text !== canonicalJson(envelope)) throw new Error('Backup JSON must be canonical');
-  return payload;
+  return { version, payload };
 }
 
 /** Validate before reading target metadata and bind a single-use plan to that target. */
 export async function planImport(text, store) {
-  const { workspaceId, claimIds, approvals, journal } = decodeBackup(text);
+  const { payload: { workspaceId, claimIds, approvals, journal } } = decodeBackup(text);
   const target = await store.readTarget();
   requireFields(target, ['empty', 'generation']);
   const { empty, generation } = target;
