@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { loadData, mutate, execute } from './storage/store.mjs';
+import { loadData, mutate, execute, patchTask } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
 import { manageSchedules } from './schedule-management.mjs';
@@ -184,6 +184,33 @@ export function createServer(dataPath = defaultDataPath, {
         const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
         return reply(200, JSON.stringify(data));
+      }
+      if (req.method === 'PATCH' && (req.url === '/api/tasks' || req.url.startsWith('/api/tasks?'))) {
+        if (req.headers.origin !== `http://${host}`
+          || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))
+          || req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+          return reply(403, '{"error":"同一originのJSON更新のみ許可"}');
+        }
+        const id = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})$/.exec(req.url)?.[1];
+        if (!id) return reply(400, '{"error":"タスクIDが不正です"}');
+        if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 100000) return reply(413, '{"error":"入力が大きすぎます"}');
+          chunks.push(chunk);
+        }
+        if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
+        writing = true;
+        try {
+          let request;
+          try { request = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+          catch { return reply(400, '{"error":"更新内容のJSONが不正です"}'); }
+          return reply(200, JSON.stringify(await patchTask(dataPath, id, request)));
+        } finally {
+          writing = false;
+        }
       }
       if (url.pathname === '/api/tasks' && req.method === 'PUT' || url.pathname === '/api/execution' && req.method === 'POST') {
         if (req.headers.origin !== `http://${host}` || !req.headers['content-type']?.startsWith('application/json')) return reply(403, '{"error":"同一originのJSON更新のみ許可"}');
