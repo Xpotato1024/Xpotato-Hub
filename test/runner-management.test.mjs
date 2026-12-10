@@ -8,7 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../apps/local-hub/server.mjs';
 import { projectRunnerSnapshot, readRunnerSnapshot, runnerProjects } from '../apps/local-hub/runner-management.mjs';
 import { viewRejection } from '../apps/local-hub/tailnet-view.mjs';
-import { sumBrief } from '../apps/local-runner/protocol.mjs';
+import { REVIEW_PROFILE } from '../apps/local-runner/document-review.mjs';
+import { GIT_PROFILE } from '../apps/local-runner/git-contract.mjs';
+import { encodeResult, sumBrief } from '../apps/local-runner/protocol.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 
 const api = '/api/local/runner-management';
@@ -155,6 +157,74 @@ function localHandler(options) {
     handle(request, response).catch(reject);
   });
 }
+
+test('localhost Runner API projects only completed arithmetic answers that match the stored brief', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hub-runner-snapshot-'));
+  const path = join(dir, 'answers.sqlite');
+  const brief = sumBrief('40, 3');
+  const matching = encodeResult({ status: 'completed', answer: 43 }, brief);
+  const fixtures = [
+    ['matching', brief, matching, 43],
+    ['zero', sumBrief('7, -7'), '{"status":"completed","answer":0}', 0],
+    ['negative', sumBrief('-7, 2'), '{"status":"completed","answer":-5}', -5],
+    ['wrong-answer', brief, '{"status":"completed","answer":42}'],
+    ['string-answer', brief, '{"status":"completed","answer":"43"}'],
+    ['fractional-answer', brief, '{"status":"completed","answer":43.5}'],
+    ['invalid-json', brief, 'hidden-malformed-result'],
+    ['missing-answer', brief, '{"status":"completed"}'],
+    ['extra-field', brief, '{"status":"completed","answer":43,"token":"hidden-token"}'],
+    ['failed', brief, '{"status":"worker-failed"}'],
+    ['missing-result', brief, null],
+    ['blob-result', brief, Buffer.from(matching)],
+    ['review', REVIEW_PROFILE, matching],
+    ['git', GIT_PROFILE, matching],
+    ['unknown', 'hidden-brief', matching],
+    ['unfinished', brief, matching, undefined, null],
+    ['invalid-completion', brief, matching, undefined, 'invalid'],
+  ];
+  try {
+    const db = new DatabaseSync(path);
+    try {
+      populate(db);
+      const addRunner = db.prepare("INSERT INTO runners VALUES (?, 'active', 'hidden-fingerprint')");
+      const addWork = db.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, 'hidden-attempt', 'hidden-receipt')");
+      for (const [id, taskBrief, result, , completedAt = start + 1000] of fixtures) {
+        addRunner.run(`result-${id}`);
+        addWork.run(id, `result-${id}`, start, completedAt, taskBrief, result);
+      }
+    } finally {
+      db.close();
+    }
+    const response = await localHandler({ runnerSnapshotPath: path })(api);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    const work = new Map(JSON.parse(body).endpoints.flatMap(endpoint => endpoint.work.map(row => [row.id, row])));
+    for (const [id, , , answer] of fixtures) {
+      const row = work.get(id);
+      assert.ok(row, id);
+      assert.equal(Object.hasOwn(row, 'recordedAnswer'), answer !== undefined, id);
+      if (answer !== undefined) assert.equal(row.recordedAnswer, answer, id);
+    }
+    assert.doesNotMatch(body, /"(?:brief|storedResult|result|answer|fingerprint|attemptId|claimReceipt|token)"\s*:|hidden-|隔離試験用/);
+
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.exec('ALTER TABLE tasks DROP COLUMN result;');
+    } finally {
+      legacy.close();
+    }
+    const legacyResponse = await localHandler({ runnerSnapshotPath: path })(api);
+    assert.equal(legacyResponse.status, 200);
+    const { endpoints } = await legacyResponse.json();
+    const [legacyWork] = endpoints.find(({ name }) => name === 'result-matching').work;
+    assert.deepEqual(legacyWork, {
+      id: 'matching', projectId: 'synthetic-qa', state: 'completed',
+      startedAt: start, completedAt: start + 1000, recordedElapsedMs: 1000,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('localhost Runner API includes the interval only for completed work with valid, ordered timestamps', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'hub-runner-snapshot-'));

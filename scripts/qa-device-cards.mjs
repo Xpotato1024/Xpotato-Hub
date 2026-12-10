@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../apps/local-hub/server.mjs';
+import { encodeResult, sumBrief } from '../apps/local-runner/protocol.mjs';
 import { launchBrowser } from './readability-browser.mjs';
 
 const [browser, tempRoot] = process.argv.slice(2);
@@ -18,10 +19,17 @@ const db = new DatabaseSync(ledger);
 try {
   db.exec(`
     CREATE TABLE runners (runner TEXT PRIMARY KEY, state TEXT);
-    CREATE TABLE tasks (work_id TEXT PRIMARY KEY, runner TEXT, started_at INTEGER, completed_at INTEGER, brief TEXT);
+    CREATE TABLE tasks (work_id TEXT PRIMARY KEY, runner TEXT, started_at INTEGER, completed_at INTEGER, brief TEXT, result TEXT);
     INSERT INTO runners VALUES ('fixture-desktop', 'active'), ('fixture-unknown', 'pending');
-    INSERT INTO tasks VALUES ('fixture-started', 'fixture-desktop', 1700000000000, NULL, '');
   `);
+  const brief = sumBrief("19, 23");
+  const result = encodeResult({ status: "completed", answer: 42 }, brief);
+  const mismatchedResult = encodeResult({ status: "completed", answer: 43 }, sumBrief("20, 23"));
+  const insertTask = db.prepare(
+    "INSERT INTO tasks VALUES (?, 'fixture-desktop', ?, ?, ?, ?)");
+  insertTask.run('fixture-started', 1700000000000, null, brief, null);
+  insertTask.run('fixture-completed', 1699999998000, 1699999999000, brief, result);
+  insertTask.run('fixture-invalid', 1699999996000, 1699999997000, brief, mismatchedResult);
 } finally { db.close(); }
 const server = createServer(join(directory, 'unused.json'), { runnerSnapshotPath: ledger, deviceProfilesPath: profiles });
 const errors = [];
@@ -103,6 +111,19 @@ try {
   assert.match(await page.evaluate(desktop => document.querySelector(desktop).innerText, desktop),
     /Fixture Processor 16[\s\S]*利用可能な論理コア\s+16[\s\S]*割当論理コア\s+8[\s\S]*RAM 容量\s+32 GiB[\s\S]*RAM 割当\s+16 GiB[\s\S]*容量枠\s+100 GiB[\s\S]*使用量\s+125 GiB[\s\S]*Fixture GPU A\s+容量 8 GiB · 利用率 0%[\s\S]*Fixture GPU B\s+容量 16 GiB · 利用率 21%[\s\S]*現在の稼働は未確認[\s\S]*fixture-started/);
 
+  const work = await page.evaluate(desktop => {
+    const rows = document.querySelectorAll(desktop + ' details[open] .management-work > li');
+    return Object.fromEntries([...rows].map(row => [
+      row.querySelector(':scope > strong').textContent,
+      row.querySelector(':scope > small')?.innerText,
+    ]));
+  }, desktop);
+  assert.match(work['fixture-completed'], /(?:^| · )結果 42$/);
+  for (const id of ['fixture-started', 'fixture-invalid']) {
+    assert.equal(typeof work[id], 'string', id);
+    assert.doesNotMatch(work[id], /(?:^| · )結果 /, id);
+  }
+
   const initialViewport = await page.evaluate(desktop => {
     const summary = document.querySelector(desktop + ' summary');
     window.initialSummary = summary;
@@ -144,10 +165,10 @@ try {
   assert.match(offline.notice, /台帳を読み取れません/);
   assert.equal(offline.open, true);
   assert.match(offline.text, /作業記録未確認/);
-  assert.doesNotMatch(offline.text, /fixture-started/);
+  assert.doesNotMatch(offline.text, /fixture-(?:started|completed|invalid)|(?:^| · )結果 /m);
   assert.equal(offline.count, 4);
   assert.deepEqual(errors, []);
-  console.log(`${page.version} 端末カード・保存計測・設定変更・再読込・台帳の読込失敗を確認`);
+  console.log(`${page.version} 端末カード・保存計測・作業結果・設定変更・再読込・台帳の読込失敗を確認`);
 } finally {
   try { await page?.close(); }
   finally {
