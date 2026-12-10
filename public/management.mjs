@@ -151,13 +151,14 @@ function workRecord(work, names) {
   const item = node('li');
   item.append(node('strong', work.id), node('span', names.get(work.projectId) ?? 'プロジェクト不明'),
     node('span', workLabels[work.state], 'management-work-state'));
-  const dates = [];
-  if (work.startedAt !== null) dates.push('開始 ' + timestamp(work.startedAt));
-  if (work.completedAt !== null) dates.push('完了 ' + timestamp(work.completedAt));
+  const details = [];
+  if (work.startedAt !== null) details.push('開始 ' + timestamp(work.startedAt));
+  if (work.completedAt !== null) details.push('完了 ' + timestamp(work.completedAt));
   if (work.recordedElapsedMs != null) {
-    dates.push(`開始許可→結果 ${formatRecordedElapsed(work.recordedElapsedMs)}`);
+    details.push(`開始許可→結果 ${formatRecordedElapsed(work.recordedElapsedMs)}`);
   }
-  if (dates.length) item.append(node('small', dates.join(' · ')));
+  if (Number.isSafeInteger(work.recordedAnswer)) details.push(`結果 ${work.recordedAnswer}`);
+  if (details.length) item.append(node('small', details.join(' · ')));
   return item;
 }
 
