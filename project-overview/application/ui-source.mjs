@@ -172,7 +172,7 @@ export function watchUiSource(doc, win, source, callback) {
   win.addEventListener("pageshow", pageShown);
   const timer = win.setInterval(refresh, 5000);
   refresh();
-  return () => {
+  const dispose = () => {
     disposed = true;
     epoch++;
     pending = false;
@@ -181,4 +181,5 @@ export function watchUiSource(doc, win, source, callback) {
     win.removeEventListener("pagehide", pageHidden);
     win.removeEventListener("pageshow", pageShown);
   };
+  return Object.assign(dispose, {refresh});
 }
