@@ -90,3 +90,40 @@ export async function mutate(path, request, actor = localHuman) {
   });
   return result.data;
 }
+
+function hasExactKeys(value, keys) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+export async function patchTask(path, id, request) {
+  if (!hasExactKeys(request, ['revision', 'changes', 'reason'])) {
+    fail('更新にはrevision、changes、reasonが必要です。ほかの項目は指定できません');
+  }
+  const { revision, changes, reason } = request;
+  if (!Number.isSafeInteger(revision) || revision < 1) fail('revisionは正の整数で指定してください');
+  if (!hasExactKeys(changes, ['status', 'owner', 'nextAction'])) {
+    fail('changesにはstatus、owner、nextActionをすべて指定してください。ほかの項目は指定できません');
+  }
+  if (typeof reason !== 'string' || !reason.trim() || reason.length > 2000) fail('更新理由は1〜2000文字で入力してください');
+
+  const result = await transaction(path, data => {
+    authorize(localHuman, id);
+    const index = data.tasks.findIndex(task => task.id === id);
+    if (index === -1) fail('対象タスクがありません', 404);
+    if (revision !== data.revision) fail('別の更新があります。再読込してから保存してください', 409);
+    const before = data.tasks[index];
+    const { status, owner, nextAction } = changes;
+    if (status === '完了' && before.status !== '完了') fail('この編集では状態を完了に変更できません');
+    const at = new Date().toISOString();
+    const task = { ...before, status, owner, nextAction, updatedAt: at };
+    const errors = validateTask(task);
+    if (errors.length) fail(errors.join('\n'));
+    data.tasks[index] = task;
+    return {
+      reason: reason.trim(), before, after: task, at, eventName: 'hub.task.changed',
+      taskId: id, actorId: localHuman.id, operation: 'task.update',
+    };
+  });
+  return { revision: result.data.revision };
+}

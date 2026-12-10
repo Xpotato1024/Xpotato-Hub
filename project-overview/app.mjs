@@ -169,12 +169,12 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     edit.saving = true;
     ledgerFields.disabled = true;
     ledgerMessage.textContent = "保存しています…";
-    const {revision, task} = edit;
+    const {revision} = edit;
     let response;
     try {
-      response = await win.fetch("/api/tasks", {
-        ...ledgerRequest, method:"PUT", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({revision, task:{...task, status, nextAction, owner}, reason}),
+      response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, {
+        ...ledgerRequest, method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({revision, changes:{status, owner, nextAction}, reason}),
       });
     } catch { /* A connection failure uses the same feedback as a failed save. */ }
     edit.saving = false;
@@ -183,6 +183,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       else ledgerFields.disabled = false;
       ledgerMessage.textContent = response?.ok ? "保存しました。続けて編集するには編集欄を開き直してください。"
         : response?.status === 409 ? "原本が更新されました。入力内容を確認し、編集欄を開き直してから保存してください。"
+        : response?.status === 400 ? "選択した状態を確認し、担当者、次のアクション、変更理由を各1〜2000文字で入力してください。"
         : "保存を確認できませんでした。";
     }
     if (response?.ok) stopWatch.refresh();
