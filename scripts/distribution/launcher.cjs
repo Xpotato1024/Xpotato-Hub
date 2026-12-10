@@ -1,13 +1,14 @@
 'use strict';
 const { createRequire } = require('node:module');
 const { getAsset, getAssetKeys, isSea } = require('node:sea');
-const { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { dirname, join, parse: parsePath } = require('node:path');
+const { dirname, join, normalize, parse: parsePath } = require('node:path');
 
 const usage = [
   'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
+  '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
   '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]',
 ].join('\n');
 
@@ -29,6 +30,19 @@ function fail(message) {
   process.exitCode = 1;
 }
 
+function blankData(now = new Date().toISOString()) {
+  return {
+    schemaVersion: 1,
+    revision: 1,
+    seededAt: now,
+    updatedAt: now,
+    sourceNote: '',
+    sourceThread: null,
+    tasks: [],
+    history: [],
+  };
+}
+
 function initialize(args) {
   const [flag, dataPath] = args;
   if (args.length !== 2 || flag !== '--data' || !dataPath) return fail(usage);
@@ -39,22 +53,68 @@ function initialize(args) {
     return fail(usage);
   }
 
-  const now = new Date().toISOString();
-  const data = {
-    schemaVersion: 1,
-    revision: 1,
-    seededAt: now,
-    updatedAt: now,
-    sourceNote: '',
-    sourceThread: null,
-    tasks: [],
-    history: [],
-  };
   try {
-    writeFileSync(dataPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
+    writeFileSync(dataPath, JSON.stringify(blankData(), null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
   } catch {
     fail('Could not initialize Hub data. The --data path must name a new file in an existing directory.');
   }
+}
+
+function recoverSnapshot(args) {
+  const [flag, source] = args;
+  if (args.length !== 2 || flag !== '--from' || !/^[a-z]:[\\/]/i.test(source) ||
+      source.slice(2).includes(':') ||
+      /[\\/](?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(?:[.\\/]|$)/i.test(source)) return fail(usage);
+
+  const limit = 16 * 1024 * 1024;
+  let output;
+  try {
+    const before = lstatSync(source, { bigint: true });
+    if (!before.isFile() ||
+        realpathSync.native(source).toLowerCase() !== normalize(source).toLowerCase()) throw new Error();
+    const fd = openSync(source, 'r');
+    let snapshot;
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > limit) throw new Error();
+      const bytes = Buffer.alloc(Number(opened.size) + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const count = readSync(fd, bytes, length, bytes.length - length, null);
+        if (!count) break;
+        length += count;
+      }
+      const after = fstatSync(fd, { bigint: true });
+      if (BigInt(length) !== opened.size || after.size !== opened.size ||
+          after.mtimeNs !== opened.mtimeNs || after.ctimeNs !== opened.ctimeNs) throw new Error();
+      snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length)));
+    } finally {
+      closeSync(fd);
+    }
+
+    if (snapshot?.schemaVersion !== 1 || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 1 ||
+        !Array.isArray(snapshot.history) || !Array.isArray(snapshot.tasks) ||
+        snapshot.tasks.length < 1 || snapshot.tasks.length > 1000) throw new Error();
+    const data = blankData();
+    const ids = new Set();
+    const text = value => typeof value === 'string' && value.length <= 2000 && value.trim() !== '';
+    for (const task of snapshot.tasks) {
+      const { id, title, project } = task ?? {};
+      if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{1,79}$/.test(id) ||
+          !text(title) || ids.has(id)) throw new Error();
+      ids.add(id);
+      data.tasks.push({
+        id, title, project: text(project) ? project : '未分類',
+        status: '未確認', nextAction: '復旧内容を確認する', owner: '未割当',
+        deadline: null, updatedAt: data.updatedAt, verifiedAt: null,
+        sourceUrl: null, progressThread: null, progressRef: null, notes: '', completionNote: '',
+      });
+    }
+    output = JSON.stringify(data) + '\n';
+  } catch {
+    return fail('Could not recover a safe task snapshot.');
+  }
+  process.stdout.write(output);
 }
 
 async function main(args) {
@@ -62,10 +122,12 @@ async function main(args) {
   const mcp = args[0] === 'mcp';
   const init = args[0] === 'init';
   const intake = args[0] === 'intake';
-  const options = mcp || init || intake ? undefined : parse(args);
-  if (!mcp && !init && !intake && !options) return fail(usage);
+  const recover = args[0] === 'recover-snapshot';
+  const options = mcp || init || intake || recover ? undefined : parse(args);
+  if (!mcp && !init && !intake && !recover && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
+  if (recover) return recoverSnapshot(args.slice(1));
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();

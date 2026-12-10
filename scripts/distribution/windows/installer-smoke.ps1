@@ -234,6 +234,7 @@ try {
     $seaTest.WorkingDirectory = $work
     $seaTest.ArgumentList.Add('--test')
     $seaTest.ArgumentList.Add((Join-Path $repo 'scripts/distribution/sea.test.mjs'))
+    $seaTest.ArgumentList.Add((Join-Path $repo 'scripts/distribution/recover-snapshot.test.mjs'))
     $seaTest.Environment.Clear()
     $seaTest.Environment['SystemRoot'] = $env:SystemRoot
     $seaTest.Environment['TEMP'] = $work

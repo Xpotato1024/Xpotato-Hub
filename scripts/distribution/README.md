@@ -12,6 +12,16 @@ On first run, use `init --data` with the absolute path to a new file in an exist
 
 The executable embeds the same server and web assets used by the source app. It runs without an installed Node.js runtime. The Web command requires an explicit, existing Hub JSON file. The local task and execution APIs use that file and the app's normal backup behavior. The listener binds to `127.0.0.1`. The URL printed on stdout opens the synthetic overview at `/project/`, and the root URL redirects there. Management remains available at `/management`. Press Ctrl+C to stop and remove the unpacked application files.
 
+## バックアップからのタスク復旧
+
+`recover-snapshot` の `--from` には、ドライブ文字で始まる Windows の絶対パスを指定します。コマンドは割り当てられたネットワークドライブを区別しないため、操作者が信頼できるローカルファイルを選んでください。入力は BOM なしの UTF-8 で保存された Hub JSON v1 スナップショット（通常ファイル、最大 16 MiB）です。スナップショットからタスクの ID、タイトル、プロジェクトを取り出します。状態は未確認、担当は未割当に戻ります。履歴、レビューリンク、実行許可、割当、ディスパッチ情報、認証情報は復旧結果に引き継ぎません。論理レシートのバックアップはレシート確認用で、このコマンドの入力にはタスクを含むスナップショットが必要です。
+
+```powershell
+& C:\local-builds\hub\xpotato-hub.exe recover-snapshot --from C:\hub-work\backups\revision-42-example.json
+```
+
+全件の検証に成功した場合だけ、標準出力に Hub JSON を出力します。コマンドによるファイル書き込み、設定変更、HTTP 起動はありません。出力を確認し、自分で選んだ新規ファイルに BOM なしの UTF-8 で保存してから、通常の `--data` にそのファイルを指定してください。実行ファイルでの復旧テストは、`HUB_SEA_TEST_EXE` を設定して `node --test scripts/distribution/recover-snapshot.test.mjs` を実行します。
+
 ## ローカルの読み取り専用 MCP
 
 対応する MCP クライアントの設定で、同じ `xpotato-hub.exe` をローカルの stdio サーバーとして登録します。`--data` には既存の Hub JSON ファイルの絶対パスを指定します。アクセスを許可するタスクの ID を完全一致で指定し、複数の場合は `--task-id` を繰り返します。
