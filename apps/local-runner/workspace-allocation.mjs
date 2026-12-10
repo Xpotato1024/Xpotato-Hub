@@ -36,7 +36,7 @@ export function workspaceAllocation(config, configPath, { statfs = statfsSync } 
   try {
     const path = localPath(configPath);
     directories = workspaceDirectories(config, path);
-    protectWorkspaceFiles(config, directories.paths);
+    protectWorkspaceFiles(config, directories.paths, directories.effectiveCodexHome);
   } catch {
     throw pathError();
   }
@@ -45,7 +45,7 @@ export function workspaceAllocation(config, configPath, { statfs = statfsSync } 
   function checkWorkspace() {
     try {
       const root = directories.verify('workspaceRoot');
-      protectWorkspaceFiles(config, directories.paths);
+      protectWorkspaceFiles(config, directories.paths, directories.effectiveCodexHome);
       protectGitGrants(config, workspaceRoot);
       rejectGitAncestors(workspaceRoot);
       return root;
@@ -69,7 +69,7 @@ export function workspaceAllocation(config, configPath, { statfs = statfsSync } 
     const root = checkWorkspace();
     try {
       path = localPath(join(workspaceRoot, attemptId));
-      directories.verify('codexHome');
+      if (Object.hasOwn(directories.paths, 'codexHome')) directories.verify('codexHome');
       if (lstatSync(path, { throwIfNoEntry: false })) throw new Error('Attempt location already exists');
     } catch {
       throw pathError();
@@ -82,6 +82,7 @@ export function workspaceAllocation(config, configPath, { statfs = statfsSync } 
 
   return {
     paths: directories.paths,
+    defaultHome: directories.defaultHome,
     diagnose() {
       checkWorkspace();
       return budget();

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import { dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
 
 const WINDOWS = process.platform === 'win32';
@@ -65,6 +66,14 @@ export function inspect(path, type, { optional = false } = {}) {
   return stat;
 }
 
+export function authenticatedHome() {
+  const path = localPath(normalize(os.userInfo().homedir));
+  if (parse(path).root === path) throw unsafePath();
+  const home = path.endsWith(sep) ? path.slice(0, -1) : path;
+  inspect(home, 'isDirectory');
+  return home;
+}
+
 export const identity = (stat) => stat && [stat.dev, stat.ino].join(':');
 export const version = (stat) => stat && [identity(stat), stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
 export const inside = (root, path) => {
@@ -74,20 +83,46 @@ export const inside = (root, path) => {
 const overlap = (a, b) => inside(a, b) || inside(b, a);
 
 export function workspaceDirectories(config, configPath) {
-  const paths = Object.fromEntries(['workspaceRoot', 'stateDir', 'codexHome']
-    .map((name) => [name, localPath(config[name])]));
+  const names = ['workspaceRoot', 'stateDir'];
+  if (Object.hasOwn(config, 'codexHome')) names.push('codexHome');
+  const paths = Object.fromEntries(names.map((name) => [name, localPath(config[name])]));
   const { workspaceRoot, stateDir, codexHome } = paths;
+  const defaultHome = codexHome === undefined ? authenticatedHome() : undefined;
+  const effectiveCodexHome = codexHome ?? join(defaultHome, '.codex');
+  if (defaultHome !== undefined && (
+    workspaceRoot !== join(defaultHome, 'xpotato', 'workspaces')
+    || stateDir !== join(defaultHome, 'xpotato', 'runner'))) throw unsafePath();
   if (Object.values(paths).some((path) => parse(path).root === path)
-    || overlap(workspaceRoot, stateDir) || overlap(workspaceRoot, codexHome) || overlap(stateDir, codexHome)
-    || inside(workspaceRoot, configPath) || inside(codexHome, configPath)) throw unsafePath();
+    || overlap(workspaceRoot, stateDir) || inside(workspaceRoot, configPath)
+    || (codexHome !== undefined && (overlap(workspaceRoot, codexHome)
+      || overlap(stateDir, codexHome) || inside(codexHome, configPath)))) throw unsafePath();
+
+  function protectDefaultPaths() {
+    if (defaultHome === undefined) return;
+    if (inside(effectiveCodexHome, configPath)) throw unsafePath();
+    inspect(configPath, 'isFile');
+    inspect(effectiveCodexHome, 'isDirectory', { optional: true });
+  }
+  protectDefaultPaths();
   const identities = Object.fromEntries(Object.entries(paths)
     .map(([name, path]) => [name, identity(inspect(path, 'isDirectory'))]));
+
+  function verifyDirectory(name) {
+    const stat = inspect(paths[name], 'isDirectory');
+    if (identity(stat) !== identities[name]) throw unsafePath();
+    return stat;
+  }
   return {
     paths,
+    defaultHome,
+    effectiveCodexHome,
     verify(name) {
-      const stat = inspect(paths[name], 'isDirectory');
-      if (identity(stat) !== identities[name]) throw unsafePath();
-      return stat;
+      if (name === 'workspaceRoot' && defaultHome !== undefined) {
+        if (authenticatedHome() !== defaultHome) throw unsafePath();
+        verifyDirectory('stateDir');
+        protectDefaultPaths();
+      }
+      return verifyDirectory(name);
     },
   };
 }
@@ -106,9 +141,10 @@ function rejectConflict(path, conflict) {
   if (canonical && conflict(canonical)) throw unsafePath();
 }
 
-export function protectWorkspaceFiles(config, { workspaceRoot, codexHome }) {
+export function protectWorkspaceFiles(config, { workspaceRoot, codexHome }, effectiveCodexHome = codexHome) {
   for (const file of [config.caFile, config.certFile, config.keyFile, config.executable]) {
-    rejectConflict(file, (path) => inside(workspaceRoot, path) || (file === config.keyFile && inside(codexHome, path)));
+    rejectConflict(file, (path) => inside(workspaceRoot, path)
+      || (effectiveCodexHome !== undefined && file === config.keyFile && inside(effectiveCodexHome, path)));
   }
 }
 
