@@ -1,9 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { existsSync, mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { Readable } = require('node:stream');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 
@@ -15,7 +18,7 @@ test('SEA intake loads the fixed CLI and forwards its exit status', async () => 
     'apps/local-hub/intake-store.mjs',
   ];
   const entry = path.join(work, assets[0]);
-  const args = ['list', path.join(work, 'private'), 'synthetic-cursor'];
+  const args = ['prepare', path.join(work, 'private'), 'a'.repeat(64), '0'];
   const fakeProcess = { argv: ['xpotato-hub.exe', 'launcher.cjs', 'intake', ...args] };
   const extracted = [];
   const removed = [];
@@ -62,4 +65,122 @@ test('SEA intake loads the fixed CLI and forwards its exit status', async () => 
   assert.equal(fakeProcess.exitCode, 7);
   assert.deepEqual(extracted, assets.map(name => path.join(work, name)));
   assert.deepEqual(removed, [work]);
+});
+
+test('SEA help lists the exact intake syntax', async () => {
+  const output = [];
+  await runInNewContext(readFileSync(path.join(__dirname, 'launcher.cjs'), 'utf8'), {
+    console: { log: line => output.push(line) },
+    process: { argv: ['xpotato-hub.exe', 'launcher.cjs', '--help'] },
+    require(name) {
+      return name === 'node:sea' ? {} : require(name);
+    },
+  });
+  assert.deepEqual(output, [[
+    'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
+    '       xpotato-hub.exe init --data <absolute new JSON file>',
+    '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
+    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+  ].join('\n')]);
+});
+
+test('source intake saves only owned self-note drafts and checks their versions', async t => {
+  const { runTaskIntake } = await import('../../apps/local-hub/intake-cli.mjs');
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'hub-intake-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const database = path.join(directory, 'intake.sqlite');
+
+  async function invoke(args, input = '') {
+    let stdout = '';
+    let stderr = '';
+    const code = await runTaskIntake(args, {
+      command: 'node scripts/task-intake.mjs',
+      stdin: Readable.from([Buffer.from(input)]),
+      stdout: { write: text => { stdout += text; } },
+      stderr: { write: text => { stderr += text; } },
+    });
+    return { code, stdout, stderr };
+  }
+
+  assert.deepEqual(await invoke([]), {
+    code: 2, stdout: '',
+    stderr: 'node scripts/task-intake.mjs capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\n',
+  });
+  const nonexistent = 'a'.repeat(64);
+  assert.deepEqual(await invoke(['prepare', directory, nonexistent, '0'], '{}'), {
+    code: 1, stdout: '', stderr: 'intake-candidate-not-found\n',
+  });
+  assert.equal(existsSync(database), false);
+
+  const note = 'Synthetic captured note';
+  const captured = await invoke(['capture', directory, 'fixture'], note);
+  assert.equal(captured.code, 0, captured.stderr);
+  const { candidateId } = JSON.parse(captured.stdout).candidate;
+  assert.deepEqual(await invoke(['get', directory, candidateId]), captured);
+  const prepare = (version, text) => invoke(['prepare', directory, candidateId, version], text);
+  assert.deepEqual(await prepare('1', '{}'), {
+    code: 1, stdout: '', stderr: 'intake-draft-version-conflict 0\n',
+  });
+  const partial = { title: 'Sample guide' };
+  const first = await prepare('0', JSON.stringify(partial));
+  assert.equal(first.code, 0, first.stderr);
+  assert.deepEqual(JSON.parse(first.stdout), {
+    preview: partial, missingFields: ['project', 'owner', 'nextAction'], version: 1,
+  });
+  assert.deepEqual(await prepare('0', '{}'), {
+    code: 1, stdout: '', stderr: 'intake-draft-version-conflict 1\n',
+  });
+
+  for (const invalid of [Buffer.from([0xff]), '{"status":"Done"}', '{"deadline":"2026-12-10"}',
+    ' '.repeat(4097), '{"title":" "}', JSON.stringify({ title: '項'.repeat(167) }),
+  ]) {
+    assert.deepEqual(await prepare('1', invalid), {
+      code: 2, stdout: '', stderr: 'invalid-intake-draft\n',
+    });
+  }
+  const preview = { project: 'Sample', title: 'Guide revision', owner: 'Sample owner', nextAction: 'Review the guide' };
+  const second = await prepare('1', JSON.stringify(preview));
+  assert.equal(second.code, 0, second.stderr);
+  assert.deepEqual(JSON.parse(second.stdout), { preview, missingFields: [], version: 2 });
+  const reopened = spawnSync(process.execPath, [
+    path.join(__dirname, '..', 'task-intake.mjs'), 'get', directory, candidateId,
+  ], { encoding: 'utf8' });
+  assert.ifError(reopened.error);
+  assert.equal(reopened.status, 0, reopened.stderr);
+  assert.deepEqual(JSON.parse(reopened.stdout), {
+    ...JSON.parse(captured.stdout), draft: { preview, missingFields: [], version: 2 },
+  });
+
+  const { lookupIntakeSelfNote, openIntakeStore } = await import('../../apps/local-hub/intake-store.mjs');
+  assert.equal(lookupIntakeSelfNote(database, {
+    actorId: 'local-owner', scopeId: 'inbox:other', candidateId,
+  }), null);
+  assert.equal(lookupIntakeSelfNote(database, {
+    actorId: 'another-owner', scopeId: 'inbox:personal', candidateId,
+  }), null);
+  const store = openIntakeStore(database);
+  const fixture = { actorId: 'another-owner', scopeId: 'inbox:personal', commandId: 'fixture', text: note };
+  let foreignId;
+  let sharedId;
+  try {
+    foreignId = store.capture({ ...fixture, kind: 'self-note', sourceRef: null }).candidate.candidateId;
+    sharedId = store.capture({
+      ...fixture, actorId: 'local-owner', commandId: 'shared-fixture', kind: 'shared-text', sourceRef: 'sample',
+    }).candidate.candidateId;
+  } finally {
+    store.close();
+  }
+  for (const id of [foreignId, sharedId]) {
+    assert.deepEqual(await invoke(['prepare', directory, id, '0'], '{}'), {
+      code: 1, stdout: '', stderr: 'intake-candidate-not-found\n',
+    });
+  }
+
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    const rows = db.prepare('SELECT version, draft FROM intake_self_note_draft').all();
+    assert.deepEqual(rows.map(({ version, draft }) => [version, JSON.parse(draft)]), [[2, preview]]);
+  } finally {
+    db.close();
+  }
 });

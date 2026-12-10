@@ -1,12 +1,13 @@
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createIntakeCore, listIntakeSelfNoteIds, readIntakeSelfNote } from './intake-core.mjs';
+import { createIntakeCore, listIntakeSelfNoteIds, readIntakeSelfNoteWithDraft } from './intake-core.mjs';
 
 const applicationId = 0x48554243; // HUBC
 
-function ensureDatabaseFile(path) {
+function ensureDatabaseFile(path, create) {
   if (!lstatSync(path, { throwIfNoEntry: false })) {
+    if (!create) return false;
     try {
       closeSync(openSync(path, 'wx', 0o600));
     } catch (error) {
@@ -14,15 +15,15 @@ function ensureDatabaseFile(path) {
     }
   }
   if (!lstatSync(path).isFile()) throw new Error('regular intake database file required');
+  return true;
 }
 
-function identifyDatabase(db) {
+function identifyDatabase(db, create) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const { application_id: id } = db.prepare('PRAGMA application_id').get();
     if (id !== applicationId) {
-      const hasSchema = db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get();
-      if (id !== 0 || hasSchema) throw new Error('unexpected intake database');
+      if (!create || id !== 0 || db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) throw new Error('unexpected intake database');
       db.exec(`PRAGMA application_id = ${applicationId}`);
     }
     db.exec('COMMIT');
@@ -35,15 +36,14 @@ function identifyDatabase(db) {
 // The caller supplies the dedicated database path inside a trusted private local
 // directory and passes the authorized actor and scope required by intake-core.
 // The caller closes this store when it is no longer needed.
-export function openIntakeStore(path) {
+export function openIntakeStore(path, { create = true } = {}) {
   if (!isAbsolute(path)) throw new Error('absolute intake database path required');
-  ensureDatabaseFile(path);
+  if (!ensureDatabaseFile(path, create)) return null;
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA busy_timeout = 3000; PRAGMA synchronous = FULL');
-    identifyDatabase(db);
-    const { capture } = createIntakeCore(db);
-    return { capture, close: () => db.close() };
+    identifyDatabase(db, create);
+    return { ...createIntakeCore(db), close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;
@@ -68,7 +68,7 @@ function readIntakeDatabase(path, read) {
 }
 
 export function lookupIntakeSelfNote(path, lookup) {
-  return readIntakeDatabase(path, db => readIntakeSelfNote(db, lookup));
+  return readIntakeDatabase(path, db => readIntakeSelfNoteWithDraft(db, lookup));
 }
 
 export function listIntakeSelfNotes(path, identity, afterId) {

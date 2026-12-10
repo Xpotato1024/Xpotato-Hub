@@ -43,7 +43,7 @@ test('SEA executable requires an explicit existing data file and redacts errors'
     'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
-    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]',
+    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
     '',
   ].join('\n'));
   assertSeaStderr(help.stderr);
@@ -64,6 +64,11 @@ test('SEA executable captures and reads a local intake note', { skip: !exe }, ()
   assert.match(missing.stderr, /^intake-store-unavailable\r?$/m);
   assert.deepEqual(readdirSync(work), []);
 
+  const invalid = run('prepare', ['a'.repeat(64)]);
+  assert.equal(invalid.status, 2, invalid.stderr);
+  assert.equal(invalid.stdout, '');
+  assert.match(invalid.stderr, / capture PRIVATE_DIR COMMAND_ID \| get PRIVATE_DIR CANDIDATE_ID \| list PRIVATE_DIR \[AFTER_ID\] \| prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\r?$/m);
+
   const note = 'Revise the sample guide';
   const captured = run('capture', ['sea-test-note'], note + '\n');
   assert.equal(captured.status, 0, captured.stderr);
@@ -75,11 +80,33 @@ test('SEA executable captures and reads a local intake note', { skip: !exe }, ()
   assert.equal(listed.status, 0, listed.stderr);
   assert.deepEqual(JSON.parse(listed.stdout), { candidateIds: [candidate.candidateId], nextCursor: null });
 
+  const dataPath = join(work, 'tasks.json');
+  const initialized = runExe(work, env, ['init', '--data', dataPath]);
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const original = readFileSync(dataPath);
+  assert.deepEqual(JSON.parse(original.toString('utf8')).tasks, []);
+
+  const draft = { title: 'ガイドを改訂する' };
+  const prepare = value => run('prepare', [candidate.candidateId, '0'], Buffer.from(JSON.stringify(value) + '\n', 'utf8'));
+  const prepared = prepare(draft);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.deepEqual(JSON.parse(prepared.stdout), {
+    preview: draft,
+    missingFields: ['project', 'owner', 'nextAction'],
+    version: 1,
+  });
+
+  const stale = prepare({});
+  assert.equal(stale.status, 1, stale.stderr);
+  assert.equal(stale.stdout, '');
+  assert.match(stale.stderr, /^intake-draft-version-conflict 1\r?$/m);
+
   const fetched = run('get', [candidate.candidateId]);
   assert.equal(fetched.status, 0, fetched.stderr);
   const { candidate: saved } = JSON.parse(fetched.stdout);
   assert.equal(saved.candidateId, candidate.candidateId);
   assert.equal(saved.excerpt, note);
+  assert.deepEqual(readFileSync(dataPath), original);
 }));
 
 test('SEA init rejects missing or invalid arguments and destinations', { skip: !exe }, () => withTemp((work, env) => {
