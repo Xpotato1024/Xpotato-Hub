@@ -6,7 +6,7 @@ LLM-01 上の試験用 Hub に、LLM-01 と WS-01 の Runner を別々の端末�
 
 ## 1. 各端末に試験用の保存先を作る
 
-PowerShell 7 で実行します。LLM-01 の Hub は Node 24 を使い、Runner は Node 22.17 以降を使います。各端末でこのチェックアウトのパスを `$Repo` に、Git for Windows の OpenSSL の実際のパスを `$OpenSSL` に指定します。
+PowerShell 7 で実行します。LLM-01 の Hub は Node.js 24 を使います。Windows で Runner をソースチェックアウトから起動する手順の再現には、起動確認済みの Node.js 24.22.3 を使います。各端末でこのチェックアウトのパスを `$Repo` に、Git for Windows の OpenSSL の実際のパスを `$OpenSSL` に指定します。
 
 ```powershell
 $Repo = 'C:\path\to\Xpotato-Hub'
