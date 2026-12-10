@@ -65,7 +65,7 @@ test('the CommonJS launcher can load the command and handle its returned exit co
   });
   assert.equal(status, 2);
   assert.equal(errorOutput,
-    'xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID]\n');
+    'xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\n');
   assert.equal(process.exitCode, previousExitCode);
 });
 
