@@ -10,6 +10,7 @@ import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { hostMemoryTask } from '../apps/local-runner/host-memory-task.mjs';
 import { PROFILE, sumBrief } from '../apps/local-runner/protocol.mjs';
 import { runOnce } from '../apps/local-runner/runner.mjs';
+import { SCHEDULE_GRACE_MS } from '../apps/local-runner/schedule.mjs';
 import { openOutbox } from '../apps/local-runner/sqlite.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 
@@ -136,6 +137,13 @@ test('localhost schedule management persists through the Runner assignment and r
     const result = { status: 'completed', answer: 42 };
     await run(result);
     const lastResult = { dueMs: due, workId: first.workId, completedAt: due, result };
+    const slotBDue = due + 60_000;
+    now = slotBDue + SCHEDULE_GRACE_MS + 1;
+    const [overdue] = (await overview()).schedules;
+    assert.equal(overdue.nextDueMs, slotBDue);
+    assert.equal(overdue.nextOccurrenceOverdue, true);
+    assert.deepEqual(overdue.lastResult, lastResult);
+    now = due;
     hub.dispatch('approved', 'manual-work', sumBrief('1, 2'));
     now += 60_000;
     assert.equal(hub.tickSchedules()[0].status, 'skipped-busy');
@@ -244,6 +252,31 @@ test('localhost schedule management persists through the Runner assignment and r
   } finally {
     outbox.close();
     hub.close();
+  }
+});
+
+test('schedule overview flags an enabled occurrence only after the grace period', (t) => {
+  const due = Date.parse('2026-12-07T06:00:00Z');
+  let now = due;
+  const hub = openHub(':memory:', () => now);
+  t.after(() => hub.close());
+  const runner = 'fixture-runner';
+  const identity = { fingerprint: 'fixture-schedule', validFrom: due - 1000, validTo: due + 3600_000 };
+  hub.join(identity, hub.invite(runner).token);
+  hub.approve(runner, identity.fingerprint);
+  const firstUtc = new Date(due).toISOString();
+  hub.createSchedule('disabled', runner, firstUtc, '60');
+  hub.createSchedule('enabled', runner, firstUtc, '60');
+  hub.disableSchedule('disabled');
+
+  for (const offset of [-1, 0, 1]) {
+    now = due + SCHEDULE_GRACE_MS + offset;
+    const [disabled, enabled] = hub.scheduleOverview().schedules;
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.nextOccurrenceOverdue, undefined);
+    assert.equal(enabled.nextOccurrenceOverdue, offset === 1 ? true : undefined, `grace offset ${offset} ms`);
+    assert.equal(enabled.nextDueMs, due);
+    assert.equal(enabled.latestOccurrence, null);
   }
 });
 

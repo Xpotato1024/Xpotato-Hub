@@ -458,6 +458,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         `).map(({ scheduleId, runner, intervalMs, nextDueMs, enabled, latestDueMs, latestWorkId, latestStatus,
           resultDueMs, resultWorkId, completedAt, resultJson, resultBrief }) => ({
           scheduleId, runner, intervalMs, enabled: Boolean(enabled), nextDueMs: enabled ? nextDueMs : null,
+          ...(enabled && now > nextDueMs + SCHEDULE_GRACE_MS && { nextOccurrenceOverdue: true }),
           ...schedulePlanFields(scheduleId),
           latestOccurrence: latestDueMs === null ? null : { dueMs: latestDueMs, workId: latestWorkId, status: latestStatus },
           lastResult: completedAt === null ? null : { dueMs: resultDueMs, workId: resultWorkId, completedAt,
