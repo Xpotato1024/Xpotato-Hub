@@ -29,6 +29,14 @@ CI と変更ファイルの取得では、PR の読み取り前と取得後に�
 
 架空タスクからローカルレビューを開き、承認済みの使い捨てリポジトリで PR head の CI と変更ファイルを確認する場合は [GitHub App でローカルレビューを読み取り検証する](github-local-smoke.md) を参照してください。
 
+### GitHub Actions の失敗ジョブへのリンク
+
+`HUB_GITHUB_LIVE_REVIEW_FAILED_JOB=1` で有効化します。既定はオフで、対象は手動で開いた単独レビューに限ります。タスク連携レビューと受付機能が有効なレビューは対象外です。ローカル標準ランチャーでこの設定を読み込むには、`HUB_LOCAL_REVIEW_REPOSITORY` も設定します。Hub 内では `/local-review/review.html?source=github&pr=<PR番号>` を直接開きます。
+
+ループバック接続に限定し、承認済みのテストリポジトリ 1 件に絞った短期のインストールトークンを使います。認証済みの GitHub App は、実行とジョブの参照に Actions の読み取り権限を使用します。既存の canary の権限はそのまま維持します。ジョブログの取得やジョブの起動は行いません。[GitHub Docs：ワークフロー実行](https://docs.github.com/en/rest/actions/workflow-runs)・[GitHub Docs：ワークフロージョブ](https://docs.github.com/en/rest/actions/workflow-jobs)
+
+オープン中の PR で、現在の head に対するワークフロー実行が一意で、失敗ジョブとチェック結果の対応を確認できた場合だけ、**GitHub で失敗したジョブを開く**を表示します。無効時、情報が古い場合、権限不足時はリンクを表示せず、既存の読み取り動作を維持します。リンクがなくても CI の成功は確認できません。標準のローカル実行環境で、失敗フィクスチャでの表示と無効時の非表示を確認し、続いてタスク連携レビューで Actions の読み取りが発生しないことを確認します。
+
 ## テキストの修正メモを受け付ける
 
 上の Hub 設定に、以下の環境変数を追加してソース版 Hub を起動します。設定ごとに対象は 1 タスクです。台帳は端末の所有者だけが読める `runtime/` などに置きます。初回に `node scripts/review-intake.mjs init ABSOLUTE_DB` で新しい台帳を作ります。
