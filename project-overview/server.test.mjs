@@ -425,6 +425,86 @@ test("live review projects scoped observations and suppresses provider errors", 
   }, {env: reviewEnv, fetchImpl, clock: () => reviewNow});
 });
 
+test("manual GitHub review projects verified failed-job IDs with host opt-in", async () => {
+  const repo = {id: 5, owner: {id: 9, login: "example-owner"}, name: "example-repo", private: false};
+  const headSha = "a".repeat(40);
+  const baseSha = "b".repeat(40);
+  const pull = {id: 17, number: 7, title: "Fixture pull", state: "open",
+    head: {repo, ref: "topic", sha: headSha}, base: {repo, ref: "main", sha: baseSha}};
+  const checkUrl = "https://api.github.com/repos/example-owner/example-repo/check-runs/401";
+  const check = {id: 401, app: {id: 51, slug: "github-actions"}, head_sha: headSha, name: "ci",
+    status: "completed", conclusion: "failure", url: checkUrl,
+    details_url: "https://github.com/example-owner/example-repo/actions/runs/301/job/307"};
+  const run = {id: 301, run_attempt: 2, workflow_id: 501, head_sha: headSha,
+    repository: repo, pull_requests: [pull]};
+  const job = {id: 307, run_id: 301, head_sha: headSha, name: "ci",
+    check_run_url: checkUrl, status: "completed", conclusion: "failure"};
+  const runPath = "/repositories/5/actions/runs/301";
+  const jobsPath = runPath + "/attempts/2/jobs";
+  const workflowPath = "/repositories/5/actions/workflows/501/runs";
+  const fixtures = new Map([
+    ["/installation/repositories", {total_count: 1, repositories: [repo]}],
+    ["/repositories/5", repo],
+    ["/repositories/5/pulls/7", pull],
+    [`/repositories/5/commits/${headSha}/check-suites`, {total_count: 0, check_suites: []}],
+    [`/repositories/5/commits/${headSha}/check-runs`, {total_count: 1, check_runs: [check]}],
+    [`/repositories/5/commits/${headSha}/statuses`, [{id: 81, creator: {id: 61}, context: "legacy", state: "pending"}]],
+    ["/repos/example-owner/example-repo/branches/main", {name: "main", commit: {sha: baseSha}, protected: false}],
+    ["/repos/example-owner/example-repo/rules/branches/main", []],
+    [runPath, run],
+    [jobsPath, {total_count: 1, jobs: [job]}],
+    [workflowPath, {total_count: 1, workflow_runs: [{...run, event: "pull_request", status: "completed", conclusion: "failure"}]}],
+  ]);
+
+  async function read({optIn = false, detail = "failed-job", expectedVisibility, failJobs, unlinkedRun} = {}) {
+    const paths = [];
+    const env = {...reviewEnv, HUB_GITHUB_LIVE_REVIEW_FAILED_JOB: optIn ? "1" : "0"};
+    const fetchImpl = async (url, options) => {
+      paths.push(url.pathname);
+      assert.equal(url.origin, "https://api.github.com");
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "error");
+      assert.ok(fixtures.has(url.pathname), url.pathname);
+      if (failJobs && url.pathname === jobsPath) return new Response(null, {status: 403});
+      if (unlinkedRun && url.pathname === runPath) return Response.json({...run, pull_requests: []});
+      return Response.json(fixtures.get(url.pathname));
+    };
+    const body = await withServer(async origin => {
+      const headers = {...reviewHeaders};
+      if (detail !== null) headers["X-Hub-Review-Detail"] = detail;
+      const response = await request(origin, reviewPath, {headers});
+      assertPrivateReviewResponse(response, 200);
+      return JSON.parse(response.body);
+    }, {env, fetchImpl, clock: () => reviewNow, reviewRepo: "example-owner/example-repo", expectedVisibility});
+    return {body, actionPaths: paths.filter(path => path.startsWith("/repositories/5/actions/"))};
+  }
+
+  const baseline = await read();
+  assert.equal(baseline.body.status, "observed");
+  assert.equal(baseline.body.ciTarget, "pr-head");
+  assert.deepEqual(baseline.body.checks, [{name: "ci", status: "failure"}, {name: "legacy", status: "pending"}]);
+  assert.equal(Object.hasOwn(baseline.body, "failedJob"), false);
+  assert.deepEqual(baseline.actionPaths, []);
+  assert.deepEqual(await read({optIn: true, detail: null}), baseline);
+  assert.deepEqual(await read({optIn: true, detail: "wrong"}), baseline);
+  assert.deepEqual(await read({optIn: true}), {
+    body: {...baseline.body, failedJob: {runId: "301", jobId: "307"}},
+    actionPaths: [runPath, jobsPath, workflowPath],
+  });
+  assert.deepEqual(await read({optIn: true, failJobs: true}), {
+    body: baseline.body, actionPaths: [runPath, jobsPath],
+  });
+  assert.deepEqual(await read({optIn: true, unlinkedRun: true}), {
+    body: baseline.body, actionPaths: [runPath, jobsPath],
+  });
+  const smoke = await read({expectedVisibility: "public"});
+  assert.equal(smoke.body.pullState, "open");
+  assert.deepEqual(smoke.body.requiredChecks, {kind: "verified-none", count: 0, satisfied: 0});
+  assert.equal(Object.hasOwn(smoke.body, "failedJob"), false);
+  assert.deepEqual(smoke.actionPaths, []);
+  assert.deepEqual(await read({optIn: true, expectedVisibility: "public"}), smoke);
+});
+
 test("uses a five-second synthetic clock bucket and honors If-None-Match", async () => {
   let clockNow = 10_000;
   await withServer(async (origin) => {

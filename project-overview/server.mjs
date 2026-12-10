@@ -95,17 +95,38 @@ function pathFromTarget(target) {
   return pathname === "/" ? "/index.html" : pathname;
 }
 
+function displayId(value) {
+  if (Number.isSafeInteger(value) && value > 0) return String(value);
+  return typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? value : null;
+}
+
+function failedJobDisplay(result) {
+  const job = result.failedJob;
+  if (!job || result.status !== "observed" || result.pull.revision !== "pr-head") return {};
+  const runId = displayId(job.run_id);
+  const jobId = displayId(job.job_id);
+  if (displayId(job.repo_id) !== displayId(result.repositoryId) || !displayId(job.repo_id) ||
+    displayId(job.pr_id) !== displayId(result.pull.pullId) || !displayId(job.pr_id) ||
+    displayId(job.pr_number) !== String(result.pull.number) || job.head_sha !== result.pull.headSha ||
+    !runId || !jobId || !displayId(job.run_attempt) || !displayId(job.check_run_id)) return {};
+  return {failedJob: {runId, jobId}};
+}
+
 export function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expectedVisibility, includeIntakeEvidence = false) {
   const credentials = githubCanaryOptions(env);
   if (env.HUB_GITHUB_LIVE_REVIEW_ENABLED !== "1" || !credentials.binding.enabled) return null;
+  const failedJobEnabled = env.HUB_GITHUB_LIVE_REVIEW_FAILED_JOB === "1";
   let reading = false;
-  return async (pr, expectedFiles, expectedReview) => {
+  return async (pr, expectedFiles, expectedReview, manualDisplay = false) => {
     if (reading) return expectedReview ? {status: "unavailable", retryable: true} : null;
     reading = true;
     try {
       const options = {...credentials, pr, fetchImpl, now: clock, expectedRepositorySlug: reviewRepo, expectedVisibility};
       if (expectedFiles) return await probeGitHubReviewFiles(options, expectedFiles);
-      const result = await probeGitHubCI({...options, expectedReview});
+      const includeFailedJob = failedJobEnabled && manualDisplay === true && expectedFiles === undefined &&
+        expectedReview === undefined && expectedVisibility === undefined && !includeIntakeEvidence;
+      const result = await probeGitHubCI({...options, expectedReview,
+        ...(includeFailedJob ? {includeFailedJob: true} : {})});
       if (!["observed", "no-checks"].includes(result.status) || !result.pull?.title) {
         if (expectedReview) return {status: "unavailable", retryable: result.retryable === true};
         return expectedVisibility !== undefined ? {status: "unavailable", reason: result.reason ?? "invalid-pull",
@@ -121,6 +142,7 @@ export function createGitHubReviewReader(env, fetchImpl, clock, reviewRepo, expe
         installationId, repositoryId: result.repositoryId, ownerId, pullId,
         baseRef, baseSha, headRef, headSha, observedAt: result.observedAt, checks,
         ciTarget: result.pull.revision, expiresAt: result.expiresAt,
+        ...(includeFailedJob ? failedJobDisplay(result) : {}),
         ...(expectedVisibility !== undefined || includeIntakeEvidence ? {pullState: result.pull.state} : {}),
         ...(expectedVisibility !== undefined ? {
           testMerge: result.testMerge, requiredChecks: result.requiredChecks} : {})};
@@ -155,7 +177,8 @@ async function serveGitHubReview(req, res, readReview, filesRequest, target) {
   const prefix = "/api/github-review?pr=";
   const pr = target.startsWith(prefix) ? parseGitHubPullNumber(target.slice(prefix.length)) : null;
   if (pr === null) return reply(400);
-  const observation = await readReview(pr);
+  const observation = await readReview(pr, undefined, undefined,
+    req.headers["x-hub-review-detail"] === "failed-job");
   return observation ? reply(observation.status === "unavailable" ? 503 : 200, observation) : reply(503);
 }
 

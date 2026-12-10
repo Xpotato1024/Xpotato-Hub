@@ -209,7 +209,8 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
     Number.isSafeInteger(expiresAt) && expiresAt > startedAt &&
     expiresAt - startedAt <= TOKEN_LIFETIME_MS, "credential-unavailable");
   const signal = AbortSignal.timeout(30_000);
-  const get = async (path, query, operation) => {
+  const verifyDeadline = () => signal.throwIfAborted();
+  const get = async (path, query, operation, {bounded: boundedRead = bounded} = {}) => {
     const url = new URL(path, ORIGIN);
     if (query) url.search = new URLSearchParams(query);
     requireEvidence(url.origin === ORIGIN && !url.username && !url.password, "provider-error");
@@ -221,7 +222,7 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
         await response.body?.cancel().catch(() => {});
         throw new ProbeError(response.redirected ? "unexpected-redirect" : "provider-error", response.status, operation);
       }
-      const body = bounded ? await readBoundedJSON(response) : await response.json();
+      const body = boundedRead ? await readBoundedJSON(response) : await response.json();
       return {body, headers: response.headers};
     } catch (error) {
       if (error instanceof DOMException && (error.name === "TimeoutError" ||
@@ -249,8 +250,8 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
       (repositorySlug !== null && repositorySlug === expectedRepositorySlug), "repository-slug-mismatch");
     return repositorySlug;
   };
-  const verifyPull = async () => {
-    const {body} = await get(pullPath, undefined, "pull");
+  const verifyPull = async (read = get) => {
+    const {body} = await read(pullPath, undefined, "pull");
     return {pull: readPull(body, approved, pr), changedFiles: body.changed_files};
   };
   const validUntil = Math.min(startedAt + FRESHNESS_MS, expiresAt);
@@ -259,7 +260,8 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
     requireEvidence(finishedAt >= startedAt, "invalid-observation-time");
     requireEvidence(finishedAt < validUntil, "observation-stale");
   };
-  return {approved, token, startedAt, validUntil, get, repoPath, pullPath, verifyBinding, verifyPull, verifyFreshness};
+  return {approved, token, startedAt, validUntil, get, repoPath, pullPath, verifyBinding, verifyPull,
+    verifyFreshness, verifyDeadline};
 }
 
 // Only smoke runs request policy reads. Keep rule names and provider bodies inside the adapter.
@@ -338,6 +340,62 @@ function summarizeRequiredPolicy(policy, current, checks, statuses) {
   return {kind, count: entries.length, satisfied};
 }
 
+async function readFailedJobEvidence(get, {repoPath, repositoryId, repositorySlug, pull, checks, verifyPull}) {
+  const detailsPrefix = "https://github.com/" + repositorySlug + "/actions/runs/";
+  for (const check of checks) {
+    if (check.app?.slug !== "github-actions" || check.head_sha !== pull.headSha ||
+        check.status !== "completed" || check.conclusion !== "failure" ||
+        typeof check.details_url !== "string" || !check.details_url.startsWith(detailsPrefix)) continue;
+    const match = /^([1-9][0-9]*)\/job\/([1-9][0-9]*)$/.exec(check.details_url.slice(detailsPrefix.length));
+    if (!match || check.details_url !== detailsPrefix + match[0]) continue;
+    const runId = Number(match[1]);
+    const jobId = Number(match[2]);
+    if (!id(runId) || !id(jobId)) continue;
+
+    const runPath = repoPath + "/actions/runs/" + runId;
+    const {body: run} = await get(runPath, undefined, "workflow-run");
+    requireEvidence(run?.id === runId && id(run.run_attempt) && id(run.workflow_id) &&
+      run.repository?.id === repositoryId && run.head_sha === pull.headSha, "invalid-workflow-run");
+    const {run_attempt: attempt, workflow_id: workflowId} = run;
+    const {body, headers} = await get(runPath + "/attempts/" + attempt + "/jobs",
+      {per_page: String(PAGE_SIZE), page: "1"}, "attempt-jobs");
+    const jobs = body?.jobs;
+    requireEvidence(Array.isArray(jobs) && jobs.length <= PAGE_SIZE && body.total_count === jobs.length &&
+      headers.get("link") === null && jobs.every(job => id(job?.id)) &&
+      new Set(jobs.map(job => job.id)).size === jobs.length, "incomplete-pagination");
+    const job = jobs.find(row => row.id === jobId);
+    const checkUrl = ORIGIN + "/repos/" + repositorySlug + "/check-runs/" + check.id;
+    requireEvidence(job?.check_run_url === checkUrl && check.url === checkUrl &&
+      checks.filter(row => row.url === checkUrl).length === 1, "missing-job-check");
+
+    const {pull: current} = await verifyPull(get);
+    requireEvidence(pull.title === current.title && Object.keys(pull).every(key => pull[key] === current[key]),
+      "pull-changed");
+    const snapshot = {
+      currentPr: {id: current.pullId, number: current.number, head: {sha: current.headSha},
+        base: {repo: {id: repositoryId, full_name: repositorySlug}}},
+      latestRun: run,
+      attemptJobs: {repo_id: repositoryId, run_id: runId, run_attempt: attempt, jobs},
+      checkRead: {repo_id: repositoryId, check_run: check},
+    };
+    requireEvidence(normalizeCiJobObservation(snapshot, jobId), "invalid-job-observation");
+    const {body: inventory, headers: runHeaders} = await get(repoPath + "/actions/workflows/" + workflowId + "/runs",
+      {head_sha: current.headSha, per_page: String(PAGE_SIZE), page: "1"}, "workflow-runs");
+    const runs = inventory?.workflow_runs;
+    requireEvidence(Array.isArray(runs) && runs.length <= PAGE_SIZE && inventory.total_count === runs.length &&
+      runHeaders.get("link") === null && runs.every(row => id(row?.id)) &&
+      new Set(runs.map(row => row.id)).size === runs.length, "incomplete-pagination");
+    // A second run makes the observation ambiguous even without a PR association.
+    requireEvidence(runs.length === 1, "ambiguous-workflow-run");
+    const [latestRun] = runs;
+    requireEvidence(latestRun.id === runId && latestRun.run_attempt === attempt && latestRun.workflow_id === workflowId &&
+      latestRun.repository?.id === repositoryId && latestRun.head_sha === current.headSha &&
+      latestRun.event === "pull_request", "stale-ci");
+    return normalizeCiJobObservation({...snapshot, latestRun}, jobId);
+  }
+  return null;
+}
+
 export async function probeGitHubCI(options) {
   const smoke = options.expectedVisibility !== undefined;
   const expected = options.expectedReview;
@@ -354,7 +412,7 @@ export async function probeGitHubCI(options) {
         expected.ownerId === String(binding.ownerId), "bounds-mismatch");
     }
     const {approved: {repositoryId}, token, startedAt, validUntil, get, repoPath,
-      verifyBinding, verifyPull, verifyFreshness} = await openGitHubRead(options,
+      verifyBinding, verifyPull, verifyFreshness, verifyDeadline} = await openGitHubRead(options,
       {bounded: smoke});
     const readCurrentPull = async () => {
       const {pull} = await verifyPull();
@@ -386,7 +444,32 @@ export async function probeGitHubCI(options) {
       "pull-changed");
     requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
     verifyFreshness();
+    let failedJob;
+    if (!smoke && options.includeFailedJob === true && repositorySlug && pull.state === "open") {
+      // Optional reads share the completed base observation's read session and deadline.
+      let remaining = 4;
+      const getOptional = async (path, query, operation) => {
+        requireEvidence(remaining > 0, "optional-read-limit");
+        verifyDeadline();
+        verifyFreshness();
+        remaining--;
+        return get(path, query, operation, {bounded: true});
+      };
+      try {
+        const evidence = await readFailedJobEvidence(getOptional, {
+          repoPath, repositoryId, repositorySlug, pull, checks, verifyPull,
+        });
+        if (evidence) {
+          verifyDeadline();
+          verifyFreshness();
+          failedJob = evidence;
+        }
+      } catch {
+        // The completed base observation remains usable when optional reads fail.
+      }
+    }
     return {...result, repositoryId,
+      ...(failedJob ? {failedJob} : {}),
       ...(repositorySlug && !repositorySlug.includes(token) ? {repositorySlug} : {}),
       pull: {...pull, headRef: publicName(pull.headRef, token), baseRef: publicName(pull.baseRef, token),
         ...(pull.title === undefined ? {} : {title: publicName(pull.title, token)})}, checkRuns, commitStatuses,

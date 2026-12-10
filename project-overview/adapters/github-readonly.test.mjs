@@ -309,9 +309,11 @@ test("operator CLI only outputs normalized evidence, never credentials, raw resp
 
 const failedRunPath = repoPath + "/actions/runs/301";
 const attemptJobsPath = failedRunPath + "/attempts/2/jobs";
+const workflowRunsPath = repoPath + "/actions/workflows/501/runs";
 const jobRepo = {...repo, name: "example-repo", owner: {...repo.owner, login: "example-owner"}};
 const failedRun = {id: 301, run_attempt: 2, workflow_id: 501, head_sha: head,
   repository: repo, pull_requests: [pull]};
+const listedRun = {...failedRun, event: "pull_request", status: "completed", conclusion: "failure"};
 const failedCheck = {...check(401, 51, "failure"),
   url: "https://api.github.com/repos/example-owner/example-repo/check-runs/401"};
 const failedJob = {id: 307, run_id: 301, head_sha: head, name: "ci",
@@ -324,9 +326,125 @@ function failedJobTransport(override = () => undefined) {
     if (url.pathname === repoPath) return jobRepo;
     if (url.pathname === failedRunPath) return failedRun;
     if (url.pathname === attemptJobsPath) return {total_count: 2, jobs: [{...failedJob, id: 308}, failedJob]};
+    if (url.pathname === workflowRunsPath) return {total_count: 1, workflow_runs: [listedRun]};
     if (url.pathname === checksPath) return {total_count: 2, check_runs: [failedCheck, check(402)]};
   });
 }
+
+const actionsCheck = {...failedCheck, app: {...failedCheck.app, slug: "github-actions"},
+  details_url: "https://github.com/example-owner/example-repo/actions/runs/301/job/307"};
+
+function ciWithFailedJob(override = () => undefined, candidate = actionsCheck) {
+  return failedJobTransport((path, count) => override(path, count) ??
+    (path === checksPath ? {total_count: 1, check_runs: [candidate]} :
+      path === attemptJobsPath ? {total_count: 1, jobs: [failedJob]} :
+      path === statusesPath ? [status(81)] : undefined));
+}
+
+test("regular CI makes no optional reads without explicit failed-job opt-in", async () => {
+  for (const options of [{}, {includeFailedJob: false}, {includeFailedJob: "true"}]) {
+    const fake = ciWithFailedJob();
+    const result = await run(fake, options);
+    assert.equal(result.status, "observed");
+    assert.equal(Object.hasOwn(result, "failedJob"), false);
+    assert.deepEqual(fake.calls.map(call => call.path), [installationPath, repoPath, pullsPath + "1",
+      commitsPath + "/check-suites", checksPath, statusesPath, pullsPath + "1", installationPath, repoPath]);
+  }
+});
+
+test("smoke CI skips optional failed-job reads even with opt-in", async () => {
+  const slug = "/repos/example-owner/example-repo";
+  const branchPath = slug + "/branches/main";
+  const rulesPath = slug + "/rules/branches/main";
+  const fake = ciWithFailedJob(path => {
+    if (path === repoPath) return {...jobRepo, private: false};
+    if (path === branchPath) return {name: "main", commit: {sha: base}, protected: false};
+    if (path === rulesPath) return [];
+  });
+  const result = await run(fake, {expectedVisibility: "public", includeFailedJob: true});
+  assert.equal(result.status, "observed");
+  assert.equal(Object.hasOwn(result, "failedJob"), false);
+  assert.deepEqual(fake.calls.map(call => call.path), [installationPath, repoPath, pullsPath + "1",
+    branchPath, rulesPath, commitsPath + "/check-suites", checksPath, statusesPath, branchPath, rulesPath,
+    pullsPath + "1", installationPath, repoPath]);
+});
+
+test("regular CI adds one normalized failed job using four GETs in the existing read session", async () => {
+  const fake = ciWithFailedJob();
+  let credentialReads = 0;
+  const result = await run(fake, {includeFailedJob: true, getInstallationToken: async () => {
+    credentialReads++;
+    return credential;
+  }});
+  assert.equal(result.status, "observed");
+  assert.equal(result.mergeAuthorized, false);
+  assert.equal(credentialReads, 1);
+  assert.deepEqual(result.failedJob, {
+    repo_id: "21", pr_id: "41", pr_number: 1, head_sha: head,
+    run_id: "301", run_attempt: 2, job_id: "307", check_run_id: "401",
+    job_status: "completed", job_conclusion: "failure",
+    check_status: "completed", check_conclusion: "failure", classification: "unknown",
+  });
+  assert.deepEqual(fake.calls.map(call => call.path), [installationPath, repoPath, pullsPath + "1",
+    commitsPath + "/check-suites", checksPath, statusesPath, pullsPath + "1", installationPath, repoPath,
+    failedRunPath, attemptJobsPath, pullsPath + "1", workflowRunsPath]);
+  assert.deepEqual([...new URL(fake.calls.at(-1).url).searchParams], [
+    ["head_sha", head], ["per_page", "100"], ["page", "1"],
+  ]);
+  for (const {options} of fake.calls) {
+    assert.equal(options.signal, fake.calls[0].options.signal);
+    assert.equal(options.method, "GET");
+  }
+});
+
+test("regular CI keeps its inventories when optional failed-job evidence is unavailable", async () => {
+  const newerPass = {...listedRun, id: 302, run_attempt: 1, conclusion: "success"};
+  const cases = [
+    ["cross-repo details", ciWithFailedJob(undefined, {...actionsCheck,
+      details_url: actionsCheck.details_url.replace("/example-repo/", "/other-repo/")}), 0],
+    ["unknown attempt job", ciWithFailedJob(path =>
+      path === attemptJobsPath ? {total_count: 0, jobs: []} : undefined), 2],
+    ["incomplete job page", ciWithFailedJob(path =>
+      path === attemptJobsPath ? {total_count: 101, jobs: [failedJob]} : undefined), 2],
+    ["oversized job page", ciWithFailedJob(path => path === attemptJobsPath ?
+      {total_count: 1, jobs: [failedJob], padding: "x".repeat(1024 * 1024)} : undefined), 2],
+    ["old attempt", ciWithFailedJob(path => path === workflowRunsPath ?
+      {total_count: 1, workflow_runs: [{...listedRun, run_attempt: 3}]} : undefined), 4],
+    ["newer passing run", ciWithFailedJob(path => path === workflowRunsPath ?
+      {total_count: 2, workflow_runs: [listedRun, newerPass]} : undefined), 4],
+    ["unlinked passing push run", ciWithFailedJob(path => path === workflowRunsPath ?
+      {total_count: 2, workflow_runs: [
+        {...newerPass, event: "push", pull_requests: []}, listedRun,
+      ]} : undefined), 4],
+    ["wrong candidate event", ciWithFailedJob(path => path === workflowRunsPath ?
+      {total_count: 1, workflow_runs: [{...listedRun, event: "push"}]} : undefined), 4],
+    ["unlinked original run", ciWithFailedJob(path => path === workflowRunsPath ?
+      {total_count: 1, workflow_runs: [{...listedRun, pull_requests: []}]} : undefined), 4],
+    ["incomplete workflow run inventory", ciWithFailedJob(path => path === workflowRunsPath ?
+      {total_count: 2, workflow_runs: [listedRun]} : undefined), 4],
+    ["workflow run inventory with a link", ciWithFailedJob(path => path === workflowRunsPath ?
+      Response.json({total_count: 1, workflow_runs: [listedRun]},
+        {headers: {Link: "<https://api.github.com" + workflowRunsPath + '?page=2>; rel="next"'}}) : undefined), 4],
+    ["duplicate workflow runs", ciWithFailedJob(path => path === workflowRunsPath ?
+      {total_count: 2, workflow_runs: [listedRun, listedRun]} : undefined), 4],
+    ["changed PR", ciWithFailedJob((path, count) =>
+      path === pullsPath + "1" && count === 3 ? {...pull, state: "closed"} : undefined), 3],
+    ["optional timeout", ciWithFailedJob(path => {
+      if (path === attemptJobsPath) throw new DOMException("deadline elapsed", "TimeoutError");
+    }), 2],
+  ];
+  for (const [label, fake, extraReads] of cases) {
+    const result = await run(fake, {includeFailedJob: true});
+    assert.equal(result.status, "observed", label);
+    assert.equal(Object.hasOwn(result, "failedJob"), false, label);
+    assert.deepEqual(result.checkRuns, [
+      {id: 401, appId: 51, name: "ci", state: "completed", conclusion: "failure"},
+    ], label);
+    assert.deepEqual(result.commitStatuses, [{id: 81, creatorId: 61, context: "ci", state: "pending"}], label);
+    assert.equal(result.mergeAuthorized, false, label);
+    assert.equal(fake.calls.length, 9 + extraReads, label);
+  }
+});
 
 function observeJob(fake, selection = {}) {
   return observeGitHubFailedJob({binding, pr: 1, runId: 301, jobId: 307, headSha: head,

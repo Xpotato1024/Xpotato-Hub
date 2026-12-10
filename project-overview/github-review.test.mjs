@@ -5,7 +5,9 @@ import {openReviewPage} from "./review.mjs";
 function documentFixture() {
   const node = tagName => ({tagName, hidden: true, textContent: "", children: [],
     set innerHTML(value) { assert.fail(`Unexpected HTML sink: ${value}`); },
-    replaceChildren(...children) { this.children = children; }});
+    replaceChildren(...children) { this.children = children; },
+    prepend(...children) { this.children.unshift(...children); },
+    append(...children) { this.children.push(...children); }});
   const nodes = new Map(["review-lab", "github-review", "github-review-title", "github-review-repository",
     "github-review-link", "github-review-base", "github-review-head", "github-review-time",
     "github-review-details", "github-review-status", "github-review-checks", "github-review-files-controls",
@@ -44,6 +46,63 @@ test("the explicit GitHub review loads only the live evidence through the same o
   assert.match(doc.getElementById("github-review-time").textContent, /2026/);
   assert.deepEqual(doc.getElementById("github-review-checks").children.map(row => row.textContent),
     ["成功", "待機中・実行中", "失敗", "スキップ"].map(label => `<b>check</b> · ${label}`));
+});
+
+test("manual and task-backed browser reviews use the same URL with different detail headers", async () => {
+  const reads = [];
+  const fetchImpl = (url, {headers}) => {
+    reads.push({url, headers});
+    return Response.json(snapshot);
+  };
+  await openReviewPage(documentFixture(), "?source=github&pr=7", fetchImpl, "/review.html");
+  await openReviewPage(documentFixture(), "?source=github&pr=7&task=task-7", fetchImpl, "/local-review/review.html");
+  assert.deepEqual(reads, [
+    {url: "./api/github-review?pr=7", headers: {"X-Hub-Review": "1", "X-Hub-Review-Detail": "failed-job"}},
+    {url: "./api/github-review?pr=7", headers: {"X-Hub-Review": "1"}},
+  ]);
+});
+
+test("failed-job links require fresh PR-head evidence and display-safe identifiers", async () => {
+  const doc = documentFixture();
+  const checks = doc.getElementById("github-review-checks");
+  const observedAt = Date.now() - 1_000;
+  const current = {...snapshot, ciTarget: "pr-head", observedAt, expiresAt: observedAt + 60_000,
+    checks: [{name: "check", status: "failure"}],
+    failedJob: {runId: "123456", jobId: "789012"}};
+  const render = data => openReviewPage(doc, "?source=github&pr=7", () => Response.json(data));
+  const links = () => checks.children.flatMap(row => row.children).filter(node => node.tagName === "a");
+
+  await render(current);
+  const [link] = links();
+  assert.equal(links().length, 1);
+  assert.equal(link.href, "https://github.com/example-owner/example-repo/actions/runs/123456/job/789012");
+  assert.equal(link.rel, "noreferrer");
+
+  for (const [label, overrides] of [
+    ["expired receipt", {expiresAt: observedAt}],
+    ["future observation", {observedAt: current.expiresAt}],
+    ["test-merge target", {ciTarget: "test-merge"}],
+    ["unverified target", {ciTarget: undefined}],
+    ["malformed head", {headSha: "aaaaaaaa"}],
+    ["invalid repository slug", {repository: "../invalid"}],
+    ["missing failed job", {failedJob: undefined}],
+    ["numeric run ID", {failedJob: {...current.failedJob, runId: 123456}}],
+    ["malformed job ID", {failedJob: {...current.failedJob, jobId: "789012?other=1"}}],
+    ["different PR", {number: 8}],
+  ]) {
+    await render({...current, ...overrides});
+    assert.deepEqual(links(), [], label);
+  }
+
+  let finish;
+  const pending = openReviewPage(doc, "?source=github&pr=7", () =>
+    new Promise(resolve => { finish = resolve; }));
+  await openReviewPage(doc, "?source=github&pr=8", () =>
+    Response.json({...current, number: 8, headSha: "c".repeat(40), failedJob: undefined}));
+  finish(Response.json(current));
+  await pending;
+  assert.match(doc.getElementById("github-review-title").textContent, /^PR #8 /);
+  assert.deepEqual(links(), []);
 });
 
 test("only fresh explicit PR-head failures with unique check names are repair candidates", async () => {
@@ -115,6 +174,7 @@ test("real file previews load only on click after empty checks and render provid
   const doc = documentFixture();
   const reads = [];
   let finish;
+  let fileHeaders;
   await openReviewPage(doc, "?source=github&pr=7", async (url, options) => {
     reads.push(url);
     assert.equal(options.headers["X-Hub-Review"], "1");
@@ -123,6 +183,7 @@ test("real file previews load only on click after empty checks and render provid
     assert.equal(options.cache, "no-store");
     assert.equal(options.redirect, "error");
     if (reads.length === 1) return Response.json(fileSnapshot);
+    fileHeaders = options.headers;
     return new Promise(resolve => { finish = resolve; });
   });
   assert.deepEqual(reads, ["./api/github-review?pr=7"]);
@@ -135,6 +196,7 @@ test("real file previews load only on click after empty checks and render provid
     `./api/github-review-files?pr=7&baseSha=${snapshot.baseSha}&headSha=${snapshot.headSha}&installationId=10&repositoryId=20&ownerId=30&pullId=40`]);
   finish(Response.json(fileResponse));
   await pending;
+  assert.deepEqual(fileHeaders, {"X-Hub-Review": "1"});
   const [preview, missing, truncated] = filesElement(doc, "list").children;
   assert.equal(preview.tagName, "details");
   assert.equal(preview.children[0].tagName, "summary");

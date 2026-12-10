@@ -2,10 +2,11 @@ import {githubReviewFilesQuery, isGitHubRepositorySlug, parseGitHubPullNumber} f
 
 const activeReviews = new WeakMap();
 
-function fetchReview(fetchImpl, url) {
+function fetchReview(fetchImpl, url, detail) {
   return fetchImpl(url, {
     method: "GET", mode: "same-origin", credentials: "omit", cache: "no-store", redirect: "error",
-    headers: {"X-Hub-Review": "1"}, signal: AbortSignal.timeout(35_000),
+    headers: {"X-Hub-Review": "1", ...(detail === undefined ? {} : {"X-Hub-Review-Detail": detail})},
+    signal: AbortSignal.timeout(35_000),
   });
 }
 
@@ -14,6 +15,10 @@ const labels = {
   neutral: "中立", cancelled: "キャンセル", timed_out: "タイムアウト", error: "エラー",
   action_required: "対応が必要", stale: "期限切れ", startup_failure: "起動失敗",
 };
+
+function isDisplayId(value) {
+  return typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+}
 
 function isObservation(data, number) {
   if (!data || data.number !== number || typeof data.title !== "string" || !data.title.trim() ||
@@ -222,7 +227,8 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   status.textContent = "GitHub から取得中…";
   let data;
   try {
-    const response = await fetchReview(fetchImpl, `./api/github-review?pr=${number}`);
+    const response = await fetchReview(fetchImpl, `./api/github-review?pr=${number}`,
+      localTaskId ? undefined : "failed-job");
     if (response.ok) data = await response.json();
   } catch {
     // A failed request and an unavailable observation share the same user-facing state.
@@ -259,6 +265,17 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   const now = Date.now();
   const confirmedHead = data.ciTarget === "pr-head" && Number.isSafeInteger(data.expiresAt) &&
     data.observedAt <= now && now < data.expiresAt;
+  const job = data.failedJob;
+  if (data.status === "observed" && confirmedHead && !localTaskId &&
+    isGitHubRepositorySlug(data.repository) && isDisplayId(job?.runId) && isDisplayId(job?.jobId)) {
+    const row = doc.createElement("li");
+    const link = doc.createElement("a");
+    link.href = `https://github.com/${data.repository}/actions/runs/${job.runId}/job/${job.jobId}`;
+    link.rel = "noreferrer";
+    link.textContent = "GitHub で失敗したジョブを開く";
+    row.replaceChildren(link);
+    element("checks").append(row);
+  }
   const checkName = check => check.name.trim().normalize("NFC").toLowerCase();
   const nameCounts = new Map();
   for (const check of data.checks) {
