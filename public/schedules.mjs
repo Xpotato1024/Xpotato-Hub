@@ -102,9 +102,10 @@ function resultCaption(plan, lastResult) {
 
 function scheduleCard(schedule) {
   const { scheduleId, runner, intervalMs, enabled, nextDueMs, latestOccurrence, lastResult, plan } = schedule;
+  const overdue = schedule.nextOccurrenceOverdue === true ? ' · 予定時刻を過ぎても判定記録なし' : '';
   const item = document.createElement('li');
   item.append(element('h3', scheduleId), element('p', `${runner} · ${intervalMs / 1000} 秒間隔 · ${enabled ? '有効' : '停止済み'}`),
-    element('p', `次回予定　${nextDueMs === null ? 'なし' : utc(nextDueMs)}`),
+    element('p', `次回予定　${nextDueMs === null ? 'なし' : utc(nextDueMs)}${overdue}`),
     element('p', `直近の予定回　${latestOccurrence ? `${utc(latestOccurrence.dueMs)} · ${labels[latestOccurrence.status]}` : '記録なし'}`));
   item.append(element('p', `最後に受領した結果　${resultCaption(plan, lastResult)}`));
   if (enabled) {
