@@ -29,6 +29,11 @@ export const toolCatalog = [
   { name: 'hub_task_update', description: '本人専用。UIと共通の業務タスク作成・更新。完了は確認日時と完了根拠が必要。', inputSchema: object({ revision, commandId: str, reason: str, task: { type: 'object' }, create: { type: 'boolean' }, confirm: { type: 'boolean' } }, ['revision', 'commandId', 'reason', 'task']), humanOnly: true },
   ...Object.entries(operations).map(([op, spec]) => ({ name: `hub_execution_${op}`, description: { register: '本人による実行台帳への明示登録。既存taskから実行状態を推測しない。', plan: '本人による実行計画・許可範囲・待ち理由の明示更新。', claim: '許可済みtaskを原子的にclaimする。コードやcloud taskを実行しない。', progress: '所有runの進捗・session参照・切断・待ち理由とleaseを更新する。', result: '所有runの結果提出。業務完了を変更せず本人の確認待ちにする。', reconcile: '本人が旧session停止の根拠を確認し、再試行可否を明示判断する。', accept: '本人が結果を確認した記録。業務完了は別の明示更新が必要。' }[op], inputSchema: object({ ...commandBase, ...spec.properties }, [...Object.keys(commandBase), ...spec.required]), operation: op, humanOnly: ['register', 'plan', 'reconcile', 'accept'].includes(op) }))
 ];
+const registeredDispatchTool = Object.freeze({
+  name: 'hub_dispatch_registered_git',
+  description: '既定の委任契約にある読み取り専用Git事前確認を登録済みRunnerへ配信。承認や完了判定は変更しない。',
+  inputSchema: object({ taskId: { ...str, maxLength: 80 }, ticketId: { ...str, maxLength: 200 } }, ['taskId', 'ticketId']),
+});
 const complete = result => ({ resultType: 'complete', ...result, _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'Xpotato-Hub-local-contract', version: '1.1.0' } } });
 function parameters(args, schema) {
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(k => !(k in schema.properties)) || schema.required.some(k => !(k in args))) fail('tool argumentsの項目が不正です');
@@ -37,7 +42,7 @@ function parameters(args, schema) {
     if (rule.type === 'string' && (typeof value !== 'string' || value.length > (rule.maxLength ?? 2000) || value.length < (rule.minLength ?? 0)) || rule.type === 'integer' && (!Number.isSafeInteger(value) || value < (rule.minimum ?? 0)) || rule.type === 'boolean' && typeof value !== 'boolean') fail('tool argumentsの値が不正です');
   }
 }
-export function createDispatcher({ dataPath, mockEvents = null }) {
+export function createDispatcher({ dataPath, mockEvents = null, registeredDispatch = null }) {
   if (!dataPath) throw Error('dataPathが必要です');
   return async function dispatch(message, actor) {
     const response = { jsonrpc: '2.0', ...(message?.id !== undefined ? { id: message.id } : {}) };
@@ -48,8 +53,11 @@ export function createDispatcher({ dataPath, mockEvents = null }) {
       if (meta['io.modelcontextprotocol/protocolVersion'] !== protocolVersion) throw Object.assign(Error('Unsupported protocol version'), { rpcCode: -32022, rpcData: { requested: meta['io.modelcontextprotocol/protocolVersion'], supported: [protocolVersion] } });
       if (!actor || !['human', 'dot', 'agent'].includes(actor.kind) || !actor.id || !(actor.taskIds === '*' || Array.isArray(actor.taskIds))) fail('認証済みprincipalが必要です', 403);
       const params = message.params ?? {}, method = message.method;
+      const canDispatch = typeof registeredDispatch?.submit === 'function' &&
+        actor.kind === 'agent' && actor.role === 'orchestrator';
+      const catalog = canDispatch ? [...toolCatalog, registeredDispatchTool] : toolCatalog;
       if (method === 'server/discover') return { ...response, result: complete({ serverInfo: { name: 'Xpotato-Hub', version: '1.1.0' }, supportedVersions: [protocolVersion], capabilities: { tools: {}, events: {} } }) };
-      if (method === 'tools/list') return { ...response, result: complete({ tools: toolCatalog.filter(t => !t.humanOnly || actor.kind === 'human').map(({ operation, readOnly, humanOnly, ...t }) => ({ ...t, annotations: { readOnlyHint: !!readOnly, idempotentHint: true, openWorldHint: false } })) }) };
+      if (method === 'tools/list') return { ...response, result: complete({ tools: catalog.filter(t => !t.humanOnly || actor.kind === 'human').map(({ operation, readOnly, humanOnly, ...t }) => ({ ...t, annotations: { readOnlyHint: !!readOnly, idempotentHint: true, openWorldHint: false } })) }) };
       if (method === 'events/list') return { ...response, result: complete({ events: eventCatalog }) };
       if (method === 'events/subscribe' || method === 'events/unsubscribe') {
         if (!mockEvents) throw Object.assign(Error('外部購読は未承認・未接続。mock adapterのみ検証可能'), { rpcCode: 1003, rpcData: { gate: 'external-connection-unapproved' } });
@@ -57,12 +65,15 @@ export function createDispatcher({ dataPath, mockEvents = null }) {
         return { ...response, result: complete(await (method.endsWith('unsubscribe') ? mockEvents.unsubscribe(actor, params) : mockEvents.subscribe(actor, params, Date.now(), headRevision))) };
       }
       if (method !== 'tools/call') throw Object.assign(Error('Method not found; modern version 2026-07-28 only'), { rpcCode: -32601 });
-      const tool = toolCatalog.find(t => t.name === params.name);
+      const tool = catalog.find(t => t.name === params.name);
       if (!tool) throw Object.assign(Error('Unknown tool'), { rpcCode: -32602 });
       if (tool.humanOnly && actor.kind !== 'human') fail('本人操作専用toolです', 403);
       const args = params.arguments ?? {}; parameters(args, tool.inputSchema);
       let value;
-      if (tool.operation) { const result = await execute(dataPath, { ...args, operation: tool.operation }, actor); value = { revision: result.data.revision, receipt: result.receipt, replay: result.replay }; }
+      if (tool === registeredDispatchTool) {
+        authorize(actor, args.taskId);
+        value = await registeredDispatch.submit(args, actor);
+      } else if (tool.operation) { const result = await execute(dataPath, { ...args, operation: tool.operation }, actor); value = { revision: result.data.revision, receipt: result.receipt, replay: result.replay }; }
       else if (tool.name === 'hub_task_update') { const data = await mutate(dataPath, args, actor); value = { revision: data.revision, task: data.tasks.find(t => t.id === args.task.id) }; }
       else {
         const data = await loadData(dataPath);
@@ -83,9 +94,9 @@ export function createDispatcher({ dataPath, mockEvents = null }) {
 }
 // No CLI listener and no auth credentials are configured. This factory is exercised
 // on isolated localhost fixtures. Deployment/authentication need a separate approval.
-export function createMCPServer({ dataPath, authenticate, mockEvents = null }) {
+export function createMCPServer({ dataPath, authenticate, mockEvents = null, registeredDispatch = null }) {
   if (typeof authenticate !== 'function') throw Error('認証adapter未設定。MCP endpointは起動できません');
-  const dispatch = createDispatcher({ dataPath, mockEvents });
+  const dispatch = createDispatcher({ dataPath, mockEvents, registeredDispatch });
   return http.createServer(async (req, res) => {
     const reply = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(value)); };
     const host = `127.0.0.1:${req.socket.localPort}`;

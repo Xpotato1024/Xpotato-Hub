@@ -8,6 +8,7 @@ import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrect
   GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
 import { hostMemoryTask, isHostMemoryResult } from './host-memory-task.mjs';
 
+const registeredGitWorkId = workId => typeof workId === 'string' && /^handoff-[a-f0-9]{56}$/u.test(workId);
 const INVITE_TTL_MS = 10 * 60 * 1000;
 const HOST_MEMORY_CAPABILITY_TTL_MS = 5 * 60 * 1000;
 const digest = (token) => createHash('sha256').update(token).digest('hex');
@@ -244,10 +245,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     receipt: JSON.parse(task.claim_receipt), startedAt: task.started_at,
   });
 
-  function dispatch(runner, workId, brief, { snapshot, git } = {}) {
-    if (!validId(workId)) fail(400, 'Invalid work ID');
+  function dispatch(runner, workId, brief, { snapshot, git, registeredFingerprint } = {}) {
+    if (!validId(workId) || registeredGitWorkId(workId) !== (registeredFingerprint !== undefined)) fail(400, 'Invalid work ID');
     return tx((now) => {
-      if (!runnerAvailable(runner, now)) fail(403, 'Runner is not active');
+      if (!runnerAvailable(runner, now) || (registeredFingerprint !== undefined &&
+          byRunner(runner).fingerprint !== registeredFingerprint)) fail(403, 'Runner is not active');
       if (snapshot && !reviewApproved(runner)) fail(403, 'Runner is not approved for document review');
       if (git && !gitApproved(runner, git.repoId)) fail(403, 'Runner is not approved for this repository');
       const prior = get('SELECT * FROM tasks WHERE work_id = ?', workId);
@@ -361,8 +363,25 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     dispatchGit(runner, workId, repoId, expectedSha) {
       return dispatch(runner, workId, GIT_PROFILE, { git: gitInput(repoId, expectedSha) });
     },
+    // Host-only queue bridge. Reserved IDs cannot be started through the unbound route.
+    dispatchRegisteredGit(runner, fingerprint, workId, repoId, expectedSha) {
+      if (typeof fingerprint !== 'string' || !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u.test(fingerprint)) {
+        fail(400, 'Registered Runner fingerprint required');
+      }
+      return dispatch(runner, workId, GIT_PROFILE, { git: gitInput(repoId, expectedSha), registeredFingerprint: fingerprint });
+    },
+    readRegisteredGit(workId) {
+      if (!registeredGitWorkId(workId)) fail(400, 'Registered Git work ID required');
+      const task = get('SELECT * FROM tasks WHERE work_id = ?', workId);
+      if (!task) return null;
+      const target = gitFor(task);
+      if (task.brief !== GIT_PROFILE || !target) fail(409, 'Registered Git work mismatch');
+      return { workId, runner: task.runner, attemptId: task.attempt_id, ...target,
+        completedAt: task.completed_at, result: JSON.parse(task.result),
+        reconciliation: JSON.parse(task.reconciliation), expiredAtMs: task.expired_at_ms };
+    },
     releaseCorrection(workId, value) {
-      if (!validId(workId)) fail(400, 'Invalid work ID');
+      if (!validId(workId) || registeredGitWorkId(workId)) fail(400, 'Invalid work ID');
       const release = correctionRelease(value);
       return tx((now) => {
         const row = byRunner(release.runner);
@@ -589,7 +608,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         return assignment({ ...task, claim_receipt: receipt }, snapshot, git, release);
       });
     },
-    start(identity, workId, attemptId, correctionEnabled = false) {
+    start(identity, workId, attemptId, correctionEnabled = false, registered) {
       const outcome = tx((now) => {
         const row = authorized(identity, now);
         const task = owned(workId, attemptId, row.runner);
@@ -598,6 +617,13 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
         const git = gitFor(task);
         if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
+        if (registeredGitWorkId(workId)) {
+          if (!registered || !git || registered.runnerId !== row.runner || registered.fingerprint !== row.fingerprint ||
+              registered.repoId !== git.repoId || registered.expectedSha !== git.expectedSha ||
+              !Number.isSafeInteger(registered.expiresAtMs) || now >= registered.expiresAtMs) {
+            fail(403, 'Registered Git start requires the exact live Hub lease');
+          }
+        } else if (registered !== undefined) fail(403, 'Not registered Git work');
         if (task.expired_at_ms !== null) return { expiredAtMs: task.expired_at_ms };
         if (expireUnstarted(now, 'work_id = ?', workId)) return { expiredAtMs: now };
         if (isHostMemoryAssignment(task) && !hostMemoryPeerAvailable(row, identity, now)) {
