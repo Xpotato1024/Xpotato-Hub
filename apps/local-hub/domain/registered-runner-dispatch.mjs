@@ -141,14 +141,22 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
 
   async function result(identity, workId, attemptId, value, correctionEnabled) {
     if (!/^handoff-[a-f0-9]{56}$/u.test(workId)) return queue.result(identity, workId, attemptId, value, correctionEnabled);
-    // Queue validation is independent, can survive a lost HTTP response, and
-    // won't accept a conflicting result or one without a recorded start.
-    const saved = queue.result(identity, workId, attemptId, value, correctionEnabled);
+    let saved;
     await transaction(dataPath, async data => {
       const row = rows(data).find(entry => entry.packet.workId === workId);
       if (!row || row.state !== 'accepted' || row.attemptId !== attemptId) fail('registered-result-unconfirmed', 403);
-      const queued = matchQueue(row.packet, queue.readRegisteredGit(workId));
       const b = row.packet.binding;
+      // Never complete the Runner journal after a known revocation, expiry
+      // or fence change. Exact replay of a committed receipt cannot advance Hub.
+      let ctx;
+      if (!row.resultReceipt) {
+        ctx = await context(data, b, undefined, priorFor(row));
+        const peer = { runnerId: queue.status(identity).runner, fingerprint: identity.fingerprint,
+          validFromMs: identity.validFrom, validToMs: identity.validTo };
+        verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
+      }
+      saved = queue.result(identity, workId, attemptId, value, correctionEnabled);
+      const queued = matchQueue(row.packet, queue.readRegisteredGit(workId));
       if (queued.attemptId !== attemptId || queued.completedAt !== saved.completedAt || !queued.result) {
         fail('registered-runner-result-mismatch', 409);
       }
@@ -159,10 +167,6 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
         }
         return { replay: true, receipt: row.resultReceipt };
       }
-      const ctx = await context(data, b, undefined, priorFor(row));
-      const peer = { runnerId: queue.status(identity).runner, fingerprint: identity.fingerprint,
-        validFromMs: identity.validFrom, validToMs: identity.validTo };
-      verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
       const matched = queued.result.status === 'matched';
       const request = {
         taskId: b.taskId, operation: 'result', revision: data.revision, commandId: 'runner-result-' + workId,

@@ -169,6 +169,12 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   // Bounded synthetic result delivery, not an actual provider/checkout launch.
   const payload = { workId, attemptId: claim.attemptId,
     result: { status: 'matched', headSha: candidate.expectedSha, dirty: false } };
+  const beforeRevokedResult = await loadData(dataPath);
+  standing = false;
+  await assert.rejects(send('result', payload), { status: 403 });
+  assert.equal(hub.readRegisteredGit(workId).completedAt, null);
+  assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
+  standing = true;
   const result = await send('result', payload);
   assert.equal(result.attemptId, queued.attemptId);
   assert.equal((await invoke('hub_task_get', { taskId }, outsideToken)).error.code, 1003);
