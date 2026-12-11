@@ -5,6 +5,8 @@ import { openResidentBriefSource } from './resident-brief-source.mjs';
 import { createMCPRequestHandler } from './server.mjs';
 import { createRegisteredRunnerDispatch } from '../domain/registered-runner-dispatch.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
+import { createRunnerServer } from '../../local-runner/transport.mjs';
+import { createRegisteredRunnerObservation } from '../domain/registered-runner-observation.mjs';
 
 const briefName = 'hub_intake_orchestrator_brief';
 const receiptName = 'hub_get_orchestrator_brief_receipt';
@@ -14,7 +16,7 @@ const token = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]
 // The embedding Hub host owns its configuration and authority adapters.
 // None can be supplied by command-line arguments, environment, or MCP frames.
 export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
-  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake } = host ?? {};
+  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake, workerObservation } = host ?? {};
   if (typeof dataPath !== 'string' || !isAbsolute(dataPath) || !token(projectId) || action !== GIT_PROFILE ||
       [authenticate, readStandingTicket, readVerifiedRunner, queue?.status].some(fn => typeof fn !== 'function')) {
     throw new Error('An authenticated, project-scoped Hub host is required');
@@ -78,9 +80,26 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
   // An ordinary Hub host mounts this existing pathname on its own listener.
   // The fixture can still request an unbound standalone server explicitly.
   let fixtureServer;
+  let runnerBuilt = false;
+  const observations = workerObservation === undefined ? null :
+    createRegisteredRunnerObservation(controller, workerObservation, clock);
   return {
     handleRequest, controller,
     ...(residentSourceConfigured ? { recordResidentBrief: (request, input) => useResidentSource('record', request, input) } : {}),
+    ...(observations ? {
+      readWorkerObservation: observations.readWorkerObservation,
+      createRunnerTransport(tls) {
+        if (runnerBuilt) throw new Error('Runner transport already configured');
+        const transport = createRunnerServer({
+          join: (...args) => queue.join(...args), status: (...args) => queue.status(...args),
+          claim: (...args) => queue.claim(...args),
+          setHostMemoryCapability: (...args) => queue.setHostMemoryCapability(...args),
+          start: controller.start, result: controller.result,
+        }, tls, { withObservationReceiver: observations.withReceiver });
+        runnerBuilt = true;
+        return transport;
+      },
+    } : {}),
     get server() { return fixtureServer ??= http.createServer(handleRequest); },
   };
 }

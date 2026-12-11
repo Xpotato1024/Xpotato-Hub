@@ -54,6 +54,32 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   assert.doesNotMatch(missing.stdout + missing.stderr, /private-file/);
 }));
 
+test('SEA observation is disabled by default and cannot be enabled through argv or environment', { skip: !exe }, () => withTemp(async (work, env) => {
+  const fixture = join(work, 'ledger.json');
+  assert.equal(runExe(work, env, ['init','--data',fixture]).status,0);
+  const original=readFileSync(fixture);
+  const rejected=runExe(work,env,['--data',fixture,'--port','0','--worker-observation']);
+  assert.equal(rejected.status,1);
+  assert.doesNotMatch(rejected.stdout,/127\.0\.0\.1/u);
+  const worker=spawn(resolve(exe),['--data',fixture,'--port','0'],{
+    cwd:work,env:{...env,HUB_WORKER_OBSERVATION:'1'},windowsHide:true,stdio:['ignore','pipe','ignore'] });
+  const lines=createInterface({input:worker.stdout});
+  try {
+    const line=await Promise.race([once(lines,'line').then(([value])=>value),
+      once(worker,'exit').then(()=>null)]);
+    const address=line?.match(/http:\/\/127\.0\.0\.1:\d+\//u)?.[0];
+    assert.ok(address);
+    const refused=await fetch(new URL('runner/v1/observation',address),{
+      method:'POST',headers:{'content-type':'application/json'},body:'{}' });
+    assert.equal(refused.status,405);
+    assert.deepEqual(readFileSync(fixture),original);
+  } finally {
+    lines.close();
+    if(worker.exitCode===null && worker.signalCode===null) {
+      const exited=once(worker,'exit'); worker.kill(); await exited;
+    }
+  }
+}));
 test('SEA executable captures and reads a local intake note', { skip: !exe }, () => withTemp((work, env) => {
   const privateDir = realpathSync.native(work);
   const run = (action, args = [], input) => runExe(work, env, ['intake', action, privateDir, ...args], input);

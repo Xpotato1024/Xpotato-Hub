@@ -4,6 +4,7 @@ import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE } from './git-contract.mjs';
 import { hostMemoryTask } from './host-memory-task.mjs';
+import { createObservationChannel, observationBodyLimit } from './observation-transport.mjs';
 
 async function readJson(stream, limit) {
   const chunks = [];
@@ -26,10 +27,11 @@ function getIdentity(socket) {
   return { fingerprint: cert.fingerprint256, validFrom: Date.parse(cert.validFrom), validTo: Date.parse(cert.validTo) };
 }
 
-async function handle(hub, req, enableCorrections) {
+async function handle(hub, req, enableCorrections, observation) {
   if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
   const action = req.url.slice(PREFIX.length);
-  if (!['join', 'status', 'claim', 'start', 'result', 'host-memory-opt-in'].includes(action)) {
+  const isObservation = action === 'observation' && observation !== null;
+  if (!isObservation && !['join', 'status', 'claim', 'start', 'result', 'host-memory-opt-in'].includes(action)) {
     fail(404, 'Runner route not found');
   }
   const identity = getIdentity(req.socket);
@@ -40,7 +42,8 @@ async function handle(hub, req, enableCorrections) {
     const enrollment = hub.status(identity);
     if (action !== 'status' && enrollment.state !== 'active') fail(403, 'Runner is not active');
   }
-  const body = await readJson(req, MAX_BODY);
+  const body = await readJson(req, isObservation ? observationBodyLimit : MAX_BODY);
+  if (isObservation) return observation(identity, req.socket, body);
   if (action === 'join') {
     fields(body, ['token']);
     return hub.join(identity, body.token);
@@ -82,7 +85,14 @@ async function handle(hub, req, enableCorrections) {
   return hub.result(identity, body.workId, body.attemptId, body.result, correctionEnabled);
 }
 
-export function createRunnerServer(hub, { key, cert }, { enableCorrections = false } = {}) {
+export function createRunnerServer(hub, { key, cert }, { enableCorrections = false, resolveObservationReceiver, withObservationReceiver } = {}) {
+  if (resolveObservationReceiver !== undefined && withObservationReceiver !== undefined) {
+    throw new TypeError('Only one observation receiver guard may be configured');
+  }
+  const guard = withObservationReceiver ??
+    (resolveObservationReceiver === undefined ? null :
+      (identity, binding, accept) => accept(resolveObservationReceiver(identity, binding)));
+  const observation = guard === null ? null : createObservationChannel(guard);
   return createServer({
     key, cert, minVersion: 'TLSv1.3', secureOptions: constants.SSL_OP_NO_TICKET,
     requestCert: true,
@@ -93,7 +103,7 @@ export function createRunnerServer(hub, { key, cert }, { enableCorrections = fal
     let status = 200;
     let payload;
     try {
-      payload = await handle(hub, req, enableCorrections === true);
+      payload = await handle(hub, req, enableCorrections === true, observation);
     } catch (error) {
       status = error.status || 500;
       payload = { error: status === 500 ? 'Pilot Hub storage or server error' : error.message };
@@ -102,7 +112,7 @@ export function createRunnerServer(hub, { key, cert }, { enableCorrections = fal
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      Connection: 'close',
+      Connection: status === 200 && observation !== null && req.url === PREFIX + 'observation' ? 'keep-alive' : 'close',
     });
     res.end(JSON.stringify(payload));
   });

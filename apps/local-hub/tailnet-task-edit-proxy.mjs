@@ -20,6 +20,13 @@ function projectedRun(run) {
       !runStates.has(run.state) || (hasResult && !['success', 'failed'].includes(run.registeredResult))) return undefined;
   return { state:run.state, ...(hasResult ? { registeredResult:run.registeredResult } : {}) };
 }
+function projectedFixedGitObservation(value) {
+  if (!exactKeys(value, ['registeredMachine', 'serverObservedAtMs']) ||
+      typeof value.registeredMachine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.registeredMachine) ||
+      !Number.isSafeInteger(value.serverObservedAtMs) || value.serverObservedAtMs < Date.UTC(2000, 0, 1) ||
+      value.serverObservedAtMs > Date.now()) return undefined;
+  return { registeredMachine:value.registeredMachine, serverObservedAtMs:value.serverObservedAtMs };
+}
 const port = n => Number.isInteger(n) && n >= 1 && n <= 65535;
 
 // This listener is a backend for private Tailscale Serve, not a public service.
@@ -97,7 +104,11 @@ export function createTailnetTaskProxy({ publicOrigin, backendPort, ownerLogin }
               typeof task.nextAction !== 'string') return refuse(502);
           const output = { revision:body.revision, task:{ id, status:task.status, owner:task.owner, nextAction:task.nextAction } };
           const latestRun = projectedRun(body.latestRun);
-          if (latestRun) output.latestRun = latestRun;
+          if (latestRun) {
+            output.latestRun = latestRun;
+            const fixedGitObservation = projectedFixedGitObservation(body.fixedGitObservation);
+            if (fixedGitObservation) output.fixedGitObservation = fixedGitObservation;
+          }
           headers['x-hub-local-management'] = 'available';
           res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8' });
           res.end(JSON.stringify(output));

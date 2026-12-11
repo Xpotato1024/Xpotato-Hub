@@ -377,7 +377,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       const target = gitFor(task);
       if (task.brief !== GIT_PROFILE || !target) fail(409, 'Registered Git work mismatch');
       return { workId, runner: task.runner, attemptId: task.attempt_id, ...target,
-        completedAt: task.completed_at, result: JSON.parse(task.result),
+        startedAt: task.started_at, completedAt: task.completed_at, result: JSON.parse(task.result),
         reconciliation: JSON.parse(task.reconciliation), expiredAtMs: task.expired_at_ms };
     },
     releaseCorrection(workId, value) {

@@ -121,6 +121,25 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     latestRun.hidden = !state;
   }
 
+  const fixedGitDate = new Intl.DateTimeFormat("ja-JP", {month:"numeric", day:"numeric", hour:"2-digit",
+    minute:"2-digit", timeZone:"Asia/Tokyo"});
+  function showFixedGitReceipt(value) {
+    const row = el("task-fixed-git-receipt");
+    const machine = el("task-fixed-git-machine");
+    const received = el("task-fixed-git-received");
+    if (!row || !machine || !received) return;
+    const time = value?.serverObservedAtMs;
+    const valid = typeof value?.registeredMachine === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.registeredMachine) &&
+      Number.isSafeInteger(time) && time >= Date.UTC(2000, 0, 1) && time <= Date.now();
+    row.hidden = !valid;
+    const label = valid ? value.registeredMachine : "";
+    const stamp = valid ? "Hub 受信 " + fixedGitDate.format(time) + " JST" : "";
+    if (machine.textContent !== label) machine.textContent = label;
+    if (received.textContent !== stamp) received.textContent = stamp;
+    if (valid) received.dateTime = new Date(time).toISOString();
+    else received.removeAttribute("datetime");
+  }
+
   function showLedgerReadError(edit) {
     if (!edit.maintenance) return;
     ledgerFields.disabled = true;
@@ -148,6 +167,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
           typeof task.nextAction !== "string" || typeof task.owner !== "string" ||
           !(ledgerStatuses.includes(task.status) || task.status === "完了")) {
         showLatestRun();
+        showFixedGitReceipt();
         ledgerRetry.hidden = true;
         ledgerEditor.hidden = true;
         ledgerEditor.open = false;
@@ -155,6 +175,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       }
       showRecordedNext(task.nextAction);
       showLatestRun(data.latestRun);
+      showFixedGitReceipt(data.latestRun && data.fixedGitObservation);
       if (!edit.maintenance) return;
       edit.task = task;
       edit.revision = data.revision;
@@ -188,6 +209,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     if (id === ledgerEdit?.id && maintenance === (ledgerEdit?.maintenance ?? false)) return;
     showRecordedNext();
     showLatestRun();
+    showFixedGitReceipt();
     ledgerEditor.hidden = true;
     ledgerEditor.open = false;
     ledgerForm.reset();

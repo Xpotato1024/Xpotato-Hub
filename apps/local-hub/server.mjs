@@ -36,6 +36,26 @@ function latestRunProjection(workflow, task) {
   return { state, ...(settled && ['success', 'failed'].includes(result) ? { registeredResult: result } : {}) };
 }
 
+// Only a host dependency can supply this receipt; the owner GET accepts no
+// worker or observation data from its URL, headers, or body.
+async function readFixedGitObservation(reader, readTasks, revision, workflow, task) {
+  const run = workflow?.items.find(item => item.taskId === task.id)?.runs.at(-1);
+  if (typeof reader !== 'function' || !run || run.reconciledAt || run.result) return undefined;
+  try {
+    const evidence = await reader(task.id, run.id, run.fence);
+    const fields = ['registeredMachine', 'requestedModel', 'providerConfirmedModel', 'serverObservedAtMs'];
+    if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) ||
+        Object.keys(evidence).length !== fields.length || !fields.every(key => Object.hasOwn(evidence, key)) ||
+        evidence.requestedModel !== null || evidence.providerConfirmedModel !== null ||
+        typeof evidence.registeredMachine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(evidence.registeredMachine) ||
+        !Number.isSafeInteger(evidence.serverObservedAtMs) || evidence.serverObservedAtMs < Date.UTC(2000, 0, 1) ||
+        evidence.serverObservedAtMs > Date.now()) return undefined;
+    // An intervening ledger change makes the original owner projection stale.
+    if ((await readTasks()).revision !== revision) return undefined;
+    return { registeredMachine:evidence.registeredMachine, serverObservedAtMs:evidence.serverObservedAtMs };
+  } catch { return undefined; }
+}
+
 const projectIdPattern = /^hub-project-[a-f0-9]{64}$/;
 function projectVisibility(visibleProjectIds) {
   if (visibleProjectIds === undefined) return () => true;
@@ -76,7 +96,7 @@ export function createServer(dataPath = defaultDataPath, options) {
 
 function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake, visibleProjectIds,
+  readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, handleHostedMcp,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
@@ -97,6 +117,7 @@ function createServerWithHistory(dataPath, readHistory, {
       (['GET', 'HEAD'].includes(req.method) && req.url.startsWith(`${reviewMount}/`)))) {
       return reply(404, '{"error":"見つかりません"}');
     }
+    if (req.url === '/mcp' && typeof handleHostedMcp === 'function') return handleHostedMcp(req, res);
     try {
       if (req.url === '/project/ui-source.json') {
         if (!['GET', 'HEAD'].includes(req.method)) {
@@ -246,7 +267,10 @@ function createServerWithHistory(dataPath, readHistory, {
         if (!task) return reply(404, '{"error":"見つかりません"}');
         res.setHeader('X-Hub-Local-Management', 'available');
         const latestRun = latestRunProjection(workflow, task);
-        return reply(200, JSON.stringify({ revision, task, ...(latestRun ? { latestRun } : {}) }));
+        const fixedGitObservation = latestRun
+          ? await readFixedGitObservation(readWorkerObservation, readTasks, revision, workflow, task) : undefined;
+        return reply(200, JSON.stringify({ revision, task, ...(latestRun ? { latestRun } : {}),
+          ...(fixedGitObservation ? { fixedGitObservation } : {}) }));
       }
       if (req.url === '/api/tasks' && req.method === 'GET') {
         res.setHeader('X-Hub-Local-Management', 'available');

@@ -171,7 +171,8 @@ async function main(args) {
       return;
     }
 
-    const { createServer, loadLocalReviewOptions, loadProjectVisibilityOptions } = fromApp('./server.mjs');
+    const { loadLocalReviewOptions, loadProjectVisibilityOptions } = fromApp('./server.mjs');
+    const { startLocalHubRuntime } = fromApp('./local-runtime.mjs');
     const { loadData } = fromApp('./storage/store.mjs');
 
     error = 'The --data file must exist and contain valid Hub data.';
@@ -185,18 +186,13 @@ async function main(args) {
     if (shutdown.signal.aborted) return;
 
     error = 'Could not serve the application on the requested loopback port.';
-    const server = createServer(dataPath, {
-      ...reviewOptions, ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
-      runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
-      deviceProfilesPath: options.deviceProfilesPath,
-    });
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.once('close', resolve);
-      server.listen({ host: '127.0.0.1', port: options.port, signal: shutdown.signal }, () => {
-        console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
-      });
-    });
+    const runtime = await startLocalHubRuntime({ dataPath, port: options.port, signal: shutdown.signal,
+      viewerOptions: { ...reviewOptions, ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+        runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB, deviceProfilesPath: options.deviceProfilesPath } });
+    if (runtime) {
+      console.log(`Xpotato Hub: http://127.0.0.1:${runtime.viewer.address().port}/project/`);
+      await runtime.closed;
+    }
   } catch {
     fail(error);
   } finally {

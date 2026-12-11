@@ -206,6 +206,31 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     return saved;
   }
 
+  async function withRunningObservation(identity, binding, accept) {
+    if (typeof accept !== 'function') fail('registered-observation-denied', 403);
+    const reply = await transaction(dataPath, async data => {
+      const row = rows(data).findLast(entry => entry.packet.binding.taskId === binding.taskId);
+      const packet = row?.packet;
+      const b = packet?.binding;
+      if (row?.state !== 'accepted' || row.attemptId !== binding.attemptId || row.resultReceipt ||
+          b?.runId !== binding.runId || b.fence !== binding.fence) fail('registered-observation-denied', 403);
+      const ctx = await context(data, b, undefined, priorFor(row));
+      const queued = matchQueue(packet, queue.readRegisteredGit(packet.workId));
+      const enrollment = queue.status(identity);
+      if (enrollment.state !== 'active' || queued.attemptId !== row.attemptId ||
+          (!Number.isSafeInteger(queued.startedAt) || queued.startedAt <= 0) || queued.completedAt !== null ||
+          enrollment.fingerprint !== b.fingerprint) fail('registered-observation-denied', 403);
+      verifyRegisteredRunnerHandoff(packet, { ...ctx, peer: {
+        runnerId: enrollment.runner, fingerprint: identity.fingerprint,
+        validFromMs: identity.validFrom, validToMs: identity.validTo,
+      } });
+      // Read gate only: no Hub/queue receipt, start or lease update.
+      return { replay: true, receipt: accept(Object.freeze({ workId: packet.workId,
+        expiresAtMs: packet.expiresAtMs, runnerId: enrollment.runner })) };
+    });
+    return reply.receipt;
+  }
+
   // Serialize same-controller wire calls before reaching the cross-process
   // JSON lock. Every caller still gets a fresh authority check under that lock.
   let tail = Promise.resolve();
@@ -219,5 +244,5 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       return run;
     };
   }
-  return { prepare: serial(prepare), confirm: serial(confirm), start: serial(start), submit: serial(submit), result: serial(result) };
+  return { prepare: serial(prepare), confirm: serial(confirm), start: serial(start), submit: serial(submit), result: serial(result), withRunningObservation: serial(withRunningObservation) };
 }
