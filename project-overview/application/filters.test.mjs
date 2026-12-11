@@ -7,7 +7,7 @@ import {prepareFrame} from "./progress.mjs";
 import {mapLink, readMapRoute} from "./map-route.mjs";
 import {readWorkRoute, readWorkRows} from "./work.mjs";
 import {filterId, matchesScope, NONE, projectFilterId, taskCatalog, taskIdentity, UNKNOWN} from "./task-scope.mjs";
-import {taskLabelHTML} from "../ui/task-label.mjs";
+import {taskLabelText, taskLabelHTML} from "../ui/task-label.mjs";
 import {taskProgressHTML} from "../ui/task-progress.mjs";
 import {branchLayout} from "../ui/branch-layout.mjs";
 
@@ -44,8 +44,9 @@ test("タスク名と ID を先に表示し、所属とプロジェクト出典�
   for (const task of [d, e, g]) assert.doesNotMatch(taskLabelHTML(task, catalog), /<svg/);
   assert.equal(taskIdentity(f, catalog).repoName, "リポジトリなし");
   assert.equal(taskIdentity({...base, repositoryId:"missing"}, catalog).scope, "組織 / 同名");
-  assert.equal(taskIdentity({...base, projectId:projectEmpty.id}, catalog).scope, "所有者不明 / 空のプロジェクト");
+  assert.equal(taskIdentity({...base, projectId:projectEmpty.id}, catalog).scope, "空のプロジェクト");
   assert.doesNotMatch(taskLabelHTML({...base, hubTaskId:null}, catalog), /#122|class="hub-task-id"/);
+  assert.doesNotMatch(taskLabelHTML({...base, title:base.hubTaskId}, catalog), /class="hub-task-id"/);
   const renamed = taskCatalog({owners:[ownerA], repositories:[{...repoA, name:"改名"}], projects:[{...projectA, name:"改名"}]});
   assert.equal(taskIdentity(base, renamed).id, "task-a");
   assert.equal(taskIdentity(base, renamed).scope, "組織 / 改名");

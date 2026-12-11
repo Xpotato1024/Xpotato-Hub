@@ -5,8 +5,8 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { createServer } from './server.mjs';
-import { writeData } from './storage/store.mjs';
+import { createServer, loadProjectVisibilityOptions } from './server.mjs';
+import { localProjectId, writeData } from './storage/store.mjs';
 import { createTailnetTaskProxy } from './tailnet-task-edit-proxy.mjs';
 
 const publicOrigin = 'https://hub.tailfixture.ts.net:48443';
@@ -104,4 +104,48 @@ test('private Serve can only read the exact task projection for the authenticate
   assert.equal(final.revision,1);
   assert.deepEqual(final.tasks,[task]);
   assert.deepEqual(final.history,[]);
+});
+
+
+test('operational project scope excludes retired tasks from normal catalog, detail and history only', async t => {
+  const parent = await realpath(tmpdir());
+  const dir = await mkdtemp(join(parent, 'hub-visible-catalog-'));
+  const stop = [];
+  t.after(async () => {
+    for (const close of stop.reverse()) await close();
+    await rm(dir, { recursive:true, force:true });
+  });
+  const path = join(dir,'tasks.json');
+  const at = '2026-01-01T00:00:00.000Z';
+  const inactive = Array.from({length:56}, (_, i) => ['legacy-' + i, 'Archive ' + (i % 15)]);
+  const scoped = Array.from({length:6}, (_, i) => ['active-' + i, i < 4 ? 'Active development' : 'Active research']);
+  const tasks = [...inactive,...scoped].map(([id,project]) => ({
+    id,project,title:'Stored title: ' + id,status:'未確認',nextAction:'Check existing work',owner:'Owner',
+    deadline:null,updatedAt:at,verifiedAt:null,sourceUrl:null,progressThread:null,progressRef:null,
+    notes:'',completionNote:'',
+  }));
+  await writeData(path, { schemaVersion:1, revision:1, sourceNote:'Synthetic', sourceThread:null, seededAt:at,
+    updatedAt:at, tasks, history:[] });
+  const before = await readFile(path);
+  const ids = [...new Set(scoped.map(([,project]) => localProjectId(project)))];
+  const options = loadProjectVisibilityOptions({HUB_VISIBLE_PROJECT_IDS:ids.join(',')});
+  const hub = createServer(path,options);
+  assert.throws(() => createServer(path,loadProjectVisibilityOptions({HUB_VISIBLE_PROJECT_IDS:'not-an-id'})));
+  assert.throws(() => createServer(path,{visibleProjectIds:[ids[0],ids[0]]}));
+  await listen(hub, fn => stop.push(fn));
+  const browserHeaders = {Host:'127.0.0.1:' + hub.address().port};
+  const proxy = createTailnetTaskProxy({publicOrigin,ownerLogin,backendPort:hub.address().port});
+  await listen(proxy, fn => stop.push(fn));
+  const api = await request(proxy,{url:'/project/ui-source.json'});
+  const {catalog} = JSON.parse(api.body);
+  assert.equal(catalog.projects.length,2);
+  assert.deepEqual(catalog.tasks.map(task => task.id),scoped.map(([id]) => id));
+  assert.equal((await request(proxy,{url:'/api/tasks?id=legacy-0'})).status,404);
+  assert.equal((await request(proxy,{url:'/api/tasks?id=active-0'})).status,200);
+  const legacyHistory = '/api/tasks?id=legacy-0&historyProject=' + localProjectId(inactive[0][1]);
+  assert.equal((await request(hub,{url:legacyHistory,headers:browserHeaders})).status,404);
+  const activeHistory = '/api/tasks?id=active-0&historyProject=' + ids[0];
+  assert.equal((await request(hub,{url:activeHistory,headers:browserHeaders})).status,200);
+  assert.equal(JSON.parse((await request(hub,{url:'/api/tasks',headers:browserHeaders})).body).tasks.length,62);
+  assert.deepEqual(await readFile(path),before);
 });

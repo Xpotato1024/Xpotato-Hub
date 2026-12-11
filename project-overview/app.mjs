@@ -291,8 +291,10 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     } else if (isDetail()) {
       if (!selected) return;
       const identity = taskIdentity(selected, catalog);
-      htmlIfChanged(el("task-context"), "リポジトリ　" + esc(identity.repoName) +
-        " · プロジェクト　" + esc(identity.projectName));
+      const knownRepo = identity.repository && catalog.owners?.has(identity.repository.ownerId)
+        ? identity.repoName : identity.repository?.name;
+      htmlIfChanged(el("task-context"), (knownRepo
+        ? [knownRepo, identity.project?.name] : [identity.project && identity.scope]).filter(Boolean).map(esc).join(" · "));
       panel(el("full-path"), taskDetailHTML(selected, frame,
         {...catalog, capabilities, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (route.view === "progress") {

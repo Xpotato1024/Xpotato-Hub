@@ -36,6 +36,22 @@ function latestRunProjection(workflow, task) {
   return { state, ...(settled && ['success', 'failed'].includes(result) ? { registeredResult: result } : {}) };
 }
 
+const projectIdPattern = /^hub-project-[a-f0-9]{64}$/;
+function projectVisibility(visibleProjectIds) {
+  if (visibleProjectIds === undefined) return () => true;
+  if (!Array.isArray(visibleProjectIds) || visibleProjectIds.some(id => typeof id !== 'string' || !projectIdPattern.test(id)) ||
+      new Set(visibleProjectIds).size !== visibleProjectIds.length) {
+    throw new Error('HUB_VISIBLE_PROJECT_IDS must contain unique canonical project IDs');
+  }
+  const visible = new Set(visibleProjectIds);
+  return task => visible.has(localProjectId(task.project));
+}
+
+export function loadProjectVisibilityOptions(env = process.env) {
+  const raw = env.HUB_VISIBLE_PROJECT_IDS;
+  return raw === undefined ? {} : { visibleProjectIds: raw === '' ? [] : raw.split(',') };
+}
+
 function localSourceCatalog(tasks) {
   const ids = new Map();
   const projects = [];
@@ -60,10 +76,11 @@ export function createServer(dataPath = defaultDataPath, options) {
 
 function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake,
+  readOnlyData, reviewIntake, visibleProjectIds,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
+  const visibleTask = projectVisibility(visibleProjectIds);
   let writing = false;
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
@@ -88,7 +105,8 @@ function createServerWithHistory(dataPath, readHistory, {
         }
         let source;
         try {
-          const { tasks } = await loadData(dataPath);
+          const { tasks: canonicalTasks } = await loadData(dataPath);
+          const tasks = canonicalTasks.filter(visibleTask);
           source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
           res.setHeader('X-Hub-Local-Task-History', 'available');
           res.setHeader('X-Hub-Task-Detail', 'available');
@@ -134,7 +152,7 @@ function createServerWithHistory(dataPath, readHistory, {
               return reply(400, '{"error":"レビューURLが不正です"}');
             }
             const { tasks } = await readTasks();
-            const task = tasks.find(task => task.id === id);
+            const task = tasks.find(task => task.id === id && visibleTask(task));
             const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
             if (number === null || params.get('pr') !== String(number)) {
               return reply(404, '{"error":"タスクと一致するレビューが見つかりません"}');
@@ -198,6 +216,10 @@ function createServerWithHistory(dataPath, readHistory, {
         const historyMatch = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})&historyProject=(hub-project-[a-f0-9]{64})(?:&before=([^&#]{1,512}))?$/.exec(req.url);
         if (historyMatch) {
           const [, taskId, projectId, encodedBefore] = historyMatch;
+          if (visibleProjectIds !== undefined && !(await readTasks()).tasks.some(task =>
+            task.id === taskId && localProjectId(task.project) === projectId && visibleTask(task))) {
+            return reply(404, '{"error":"Not found"}');
+          }
           let request;
           try {
             const before = encodedBefore === undefined ? null : JSON.parse(url.searchParams.get('before'));
@@ -215,7 +237,7 @@ function createServerWithHistory(dataPath, readHistory, {
           return reply(400, '{"error":"タスクIDが不正です"}');
         }
         const { revision, tasks, workflow } = await readTasks();
-        const task = tasks.find(task => task.id === id);
+        const task = tasks.find(task => task.id === id && visibleTask(task));
         if (!task) return reply(404, '{"error":"見つかりません"}');
         res.setHeader('X-Hub-Local-Management', 'available');
         const latestRun = latestRunProjection(workflow, task);
@@ -314,7 +336,7 @@ export async function startServer(deviceProfilesPath) {
   const readHistory = createTaskHistoryReader(defaultDataPath);
   await readHistory();
   const server = createServerWithHistory(defaultDataPath, readHistory, {
-    ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
+    ...await loadLocalReviewOptions(), ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
     runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
   });
   server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));

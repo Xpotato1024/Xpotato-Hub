@@ -171,7 +171,7 @@ async function main(args) {
       return;
     }
 
-    const { createServer, loadLocalReviewOptions } = fromApp('./server.mjs');
+    const { createServer, loadLocalReviewOptions, loadProjectVisibilityOptions } = fromApp('./server.mjs');
     const { loadData } = fromApp('./storage/store.mjs');
 
     error = 'The --data file must exist and contain valid Hub data.';
@@ -186,7 +186,7 @@ async function main(args) {
 
     error = 'Could not serve the application on the requested loopback port.';
     const server = createServer(dataPath, {
-      ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+      ...reviewOptions, ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
       runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
       deviceProfilesPath: options.deviceProfilesPath,
     });
