@@ -14,6 +14,7 @@ const assets = [
   'apps/local-hub/domain/project-role-roster.mjs',
   ...checkedXdgCoreAssets(),
   'apps/local-hub/server.mjs',
+  'apps/local-hub/task-history-request.mjs',
   'apps/local-hub/local-runtime.mjs',
   'apps/local-runner/transport.mjs',
   'apps/local-runner/observation-transport.mjs',
