@@ -58,10 +58,22 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     return q;
   }
 
+  // No canonical ledger access on this boundary. Each strict verb still
+  // repeats the current peer and standing-ticket check in its transaction.
+  function requireFixedEnrollment(identity) {
+    const enrolled = queue.status(identity);
+    const nowMs = clock();
+    if (enrolled?.state !== 'active' || enrolled.fingerprint !== identity.fingerprint ||
+        !Number.isSafeInteger(identity.validFrom) || !Number.isSafeInteger(identity.validTo) ||
+        !(identity.validFrom <= nowMs && nowMs < identity.validTo)) {
+      fail('registered-runner-peer-no-longer-authorized', 403);
+    }
+    return enrolled;
+  }
+
   function activePeer(identity, binding, nowMs) {
-    const enrollment = queue.status(identity);
-    if (enrollment?.state !== 'active' || enrollment.runner !== binding.runnerId ||
-        enrollment.fingerprint !== binding.fingerprint || identity.fingerprint !== binding.fingerprint ||
+    const enrollment = requireFixedEnrollment(identity);
+    if (enrollment.runner !== binding.runnerId || enrollment.fingerprint !== binding.fingerprint ||
         !Number.isSafeInteger(identity.validFrom) || !Number.isSafeInteger(identity.validTo) ||
         !(identity.validFrom <= nowMs && nowMs < identity.validTo)) {
       fail('registered-runner-peer-no-longer-authorized', 403);
@@ -255,11 +267,13 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
         fail('registered-result-ticket-no-longer-authorized', 403);
       }
       const peer = activePeer(identity, b, ctx.nowMs);
+      const permit = { runnerId: b.runnerId, fingerprint: b.fingerprint, repoId: b.repoId,
+        expectedSha: b.expectedSha, expiresAtMs: row.packet.expiresAtMs };
       if (row.resultReceipt) {
         // Re-pin the canonical run and already-committed journal before delegating
         // even an idempotent retry to the authenticated result adapter.
         const queued = verifyCompletedReceipt(row, ctx);
-        saved = queue.result(identity, workId, attemptId, value, false);
+        saved = queue.result(identity, workId, attemptId, value, false, permit);
         if (queued.completedAt !== saved.completedAt || saved.attemptId !== attemptId || saved.workId !== workId) {
           fail('registered-runner-result-mismatch', 409);
         }
@@ -267,7 +281,7 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       }
       verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
       const attempted = digest(JSON.parse(encodeGitResult(value, b.expectedSha)));
-      saved = queue.result(identity, workId, attemptId, value, false);
+      saved = queue.result(identity, workId, attemptId, value, false, permit);
       const queued = matchQueue(row.packet, queue.readRegisteredGit(workId));
       const terminal = verifiedTerminalResult(queued, b.expectedSha);
       const resultDigest = digest(terminal);
@@ -403,6 +417,6 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
   }
   return { prepare: serial(prepare), confirm: serial(confirm), start: serial(start),
     submit: serial(submit), result: serial(result), readStatus: serial(readStatus),
-    claimRegistered: serial(claimRegistered), startRegistered: serial(startRegistered),
+    requireFixedEnrollment, claimRegistered: serial(claimRegistered), startRegistered: serial(startRegistered),
     resultRegistered: serial(resultRegistered), withRunningObservation: serial(withRunningObservation) };
 }

@@ -9,7 +9,7 @@ import { openResidentBriefSource } from '../mcp/resident-brief-source.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openHub } from '../../local-runner/storage.mjs';
-import { createRunnerServer, runnerRequest } from '../../local-runner/transport.mjs';
+import { createFixedGitRunnerServer, createRunnerServer, runnerRequest } from '../../local-runner/transport.mjs';
 import { sumBrief } from '../../local-runner/protocol.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
@@ -39,9 +39,9 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
 }, async t => {
   const temp = await mkdtemp(join(tmpdir(), 'registered-handoff-'));
   const dataPath = join(temp, 'data.json'), dbPath = join(temp, 'runner.sqlite');
-  let hub = openHub(dbPath), server, mcp, headless, viewer, proxy, controller, residentSource;
+  let hub = openHub(dbPath), server, ordinaryServer, mcp, headless, viewer, proxy, controller, residentSource;
   t.after(async () => {
-    for (const listener of [server, mcp, headless, proxy, viewer]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
+    for (const listener of [server, ordinaryServer, mcp, headless, proxy, viewer]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
     hub.close();
     residentSource?.close();
     await rm(temp, { recursive: true, force: true });
@@ -264,18 +264,28 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
   assert.deepEqual(hub.inspect().tasks, []);
 
-  server = createRunnerServer({ claim: (...args) => hub.claim(...args), status(peer) {
+  ordinaryServer = createRunnerServer({ claim: (...args) => hub.claim(...args), status(peer) {
     const enrollment = hub.status(peer);
     if (enrollment.state === 'active') wirePeer = peer;
     return enrollment;
-  }, start: (...args) => controller.start(...args), result: (...args) => controller.result(...args) }, tls);
-  const listening = once(server, 'listening');
-  server.listen(0, '127.0.0.1');
-  await listening;
+  }, isLegacyNonGitWork: (...args) => hub.isLegacyNonGitWork(...args),
+    start: (...args) => hub.start(...args), result: (...args) => hub.result(...args) }, tls);
+  await once(ordinaryServer.listen(0, '127.0.0.1'), 'listening');
+  const sendOrdinary = (action, body) => runnerRequest({
+    url: 'https://127.0.0.1:' + ordinaryServer.address().port, ...client, ca: tls.cert,
+  }, action, body);
+  let fixedControllerCalls = 0;
+  const fixed = method => (...args) => { fixedControllerCalls++; return controller[method](...args); };
+  server = createFixedGitRunnerServer({
+    requireFixedEnrollment: (...args) => controller.requireFixedEnrollment(...args),
+    claimRegistered: fixed('claimRegistered'), startRegistered: fixed('startRegistered'),
+    resultRegistered: fixed('resultRegistered'),
+  }, tls, fixed('withRunningObservation'));
+  await once(server.listen(0, '127.0.0.1'), 'listening');
   const send = (action, body) => runnerRequest({
     url: 'https://127.0.0.1:' + server.address().port, ...client, ca: tls.cert,
   }, action, body);
-  assert.equal((await send('status', {})).runner, runnerId);
+  assert.equal((await sendOrdinary('status', {})).runner, runnerId);
   assert.equal(wirePeer.fingerprint, identity.fingerprint);
   standing = false;
   assert.equal((await hostCall('hub_dispatch_registered_git', selection)).error.code, 1003);
@@ -295,7 +305,8 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const queued = hub.readRegisteredGit(workId);
   assert.throws(() => hub.dispatchGit(runnerId, workId, repoId, candidate.expectedSha), { status: 400 });
   assert.equal(hub.inspect().tasks.length, 1);
-  assert.equal(hub.claim(identity, undefined, GIT_PROFILE).attemptId, queued.attemptId);
+  assert.equal(hub.claim(identity, undefined, GIT_PROFILE),null);
+  assert.equal(await sendOrdinary('claim',{gitProfile:GIT_PROFILE}),null);
   assert.equal(hub.isLegacyNonGitWork(workId), false);
   assert.throws(() => hub.start(identity, workId, queued.attemptId), { status: 403 });
 
@@ -308,6 +319,20 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.deepEqual(confirmed, { taskId, runId, fence, workId, attemptId: queued.attemptId, state: 'accepted' });
   assert.deepEqual((await submit()).result.structuredContent, confirmed);
   assert.equal(hub.inspect().tasks.length, 1);
+  const unknownClient = cert();
+  const callsBeforeUnknown = fixedControllerCalls;
+  const unknown = (action,body) => runnerRequest({
+    url:'https://127.0.0.1:' + server.address().port,...unknownClient,ca:tls.cert,
+  },action,body);
+  const assignmentIds = { workId, attemptId: queued.attemptId };
+  const ordinaryResult = { ...assignmentIds, result:{status:'matched',headSha:candidate.expectedSha,dirty:false} };
+  for(const [verb,body] of [
+    ['claim',{gitProfile:GIT_PROFILE}], ['start',assignmentIds], ['result',ordinaryResult],
+    ['observation',{action:'challenge',taskId,runId,fence,attemptId:queued.attemptId}],
+  ]) await assert.rejects(unknown(verb,body),{status:403});
+  assert.equal(fixedControllerCalls,callsBeforeUnknown);
+  assert.equal(await sendOrdinary('claim',{gitProfile:GIT_PROFILE}),null);
+  await assert.rejects(sendOrdinary('start',assignmentIds),{status:403});
   const readyData = await loadData(dataPath);
   assert.deepEqual((await status()).result.structuredContent,executionReceipt('accepted'));
   assert.deepEqual(await loadData(dataPath),readyData);
@@ -347,6 +372,8 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const beforeRevokedResult = await loadData(dataPath);
   standing = false;
   await assert.rejects(send('result', payload), { status: 403 });
+  await assert.rejects(sendOrdinary('result', payload), { status: 403 });
+  assert.throws(() => hub.result(identity,workId,claim.attemptId,payload.result),{status:403});
   assert.equal(hub.readRegisteredGit(workId).completedAt, null);
   assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
   standing = true;
@@ -397,6 +424,8 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(hub.inspect().tasks.length, 1);
   standing = false;
   await assert.rejects(send('result', payload), { status: 403 });
+  await assert.rejects(sendOrdinary('result', payload), { status: 403 });
+  assert.throws(() => hub.result(identity,workId,claim.attemptId,payload.result),{status:403});
   assert.deepEqual((await status()).result.structuredContent,executionReceipt('blocked','authorization-unconfirmed'));
   assert.equal((await submit()).error.code, 1003);
   standing = true;
@@ -425,11 +454,11 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(hub.result(identity, rawLegacy, rawClaim.attemptId, { status: 'completed', answer: 42 }).workId, rawLegacy);
 
   const legacy = seedOrdinaryWithReservedId('9');
-  const oldClaim = await send('claim', {});
+  const oldClaim = await sendOrdinary('claim', {});
   assert.equal(oldClaim.workId, legacy);
-  assert.deepEqual(await send('start', { workId: legacy, attemptId: oldClaim.attemptId }),
+  assert.deepEqual(await sendOrdinary('start', { workId: legacy, attemptId: oldClaim.attemptId }),
     { startedAt: hub.inspect().tasks.find(task => task.workId === legacy).startedAt });
-  const oldResult = await send('result', { workId: legacy, attemptId: oldClaim.attemptId,
+  const oldResult = await sendOrdinary('result', { workId: legacy, attemptId: oldClaim.attemptId,
     result: { status: 'completed', answer: 42 } });
   assert.equal(oldResult.workId, legacy);
   assert.equal((await loadData(dataPath)).revision, observed.revision);

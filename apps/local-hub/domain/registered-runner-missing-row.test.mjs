@@ -89,7 +89,7 @@ test('an expired and reconciled pending handoff with no SQLite insert does not s
   assert.equal(queue.inspect().tasks.length, 1);
   assert.equal((await loadData(dataPath)).workflow.registeredGitHandoffs.length, 2);
 
-  const assigned=queue.claim(identity,undefined,GIT_PROFILE);
+  const assigned=await controller.claimRegistered(identity);
   assert.equal(assigned.attemptId,accepted.attemptId);
   await controller.start(identity,accepted.workId,accepted.attemptId);
   const reporting={status:'error',code:'git-exit'};

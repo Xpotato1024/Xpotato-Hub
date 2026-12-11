@@ -250,6 +250,18 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     receipt: JSON.parse(task.claim_receipt), startedAt: task.started_at,
   });
 
+  // Unrecognized or modern reserved rows cannot use a compatibility path.
+  const registeredOnly = task => registeredGitWorkId(task.work_id) && !legacyNonGit(task);
+  function requireRegisteredPermit(task, row, git, permit, now) {
+    if (registeredOnly(task)) {
+      if (!permit || !git || permit.runnerId !== row.runner || permit.fingerprint !== row.fingerprint ||
+          permit.repoId !== git.repoId || permit.expectedSha !== git.expectedSha ||
+          !Number.isSafeInteger(permit.expiresAtMs) || now >= permit.expiresAtMs) {
+        fail(403, 'Registered Git requires the exact live Hub lease');
+      }
+    } else if (permit !== undefined) fail(403, 'Not registered Git work');
+  }
+
   function claimTask(row, task, snapshot, git, release, review, now) {
     const scope = release ? gitScope(release.repoId) : git ? gitScope(git.repoId) : review ? REVIEW_SCOPE : SCOPE;
     if (task.claim_receipt) return assignment(task, snapshot, git, release);
@@ -614,9 +626,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       }
       return tx((now) => {
         const row = authorized(identity, now);
+        const prior = openTask(row.runner);
+        if (prior && registeredOnly(prior)) return null;
         expireUnstarted(now, 'runner = ?', row.runner);
         const task = openTask(row.runner);
-        if (!task) return null;
+        if (!task || registeredOnly(task)) return null;
         const hostMemory = isHostMemoryAssignment(task);
         if (hostMemory !== (hostMemoryProfile === HOST_MEMORY_PROFILE) ||
             (hostMemory && !hostMemoryPeerAvailable(row, identity, now))) {
@@ -659,13 +673,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
         const git = gitFor(task);
         if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
-        if (registeredGitWorkId(workId) && !legacyNonGit(task)) {
-          if (!registered || !git || registered.runnerId !== row.runner || registered.fingerprint !== row.fingerprint ||
-              registered.repoId !== git.repoId || registered.expectedSha !== git.expectedSha ||
-              !Number.isSafeInteger(registered.expiresAtMs) || now >= registered.expiresAtMs) {
-            fail(403, 'Registered Git start requires the exact live Hub lease');
-          }
-        } else if (registered !== undefined) fail(403, 'Not registered Git work');
+        requireRegisteredPermit(task, row, git, registered, now);
         if (task.expired_at_ms !== null) return { expiredAtMs: task.expired_at_ms };
         if (expireUnstarted(now, 'work_id = ?', workId)) return { expiredAtMs: now };
         if (isHostMemoryAssignment(task) && !hostMemoryPeerAvailable(row, identity, now)) {
@@ -685,7 +693,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       }
       return outcome;
     },
-    result(identity, workId, attemptId, result, correctionEnabled = false) {
+    result(identity, workId, attemptId, result, correctionEnabled = false, registered) {
       return tx((now) => {
         const row = authorized(identity, now);
         const task = owned(workId, attemptId, row.runner);
@@ -698,6 +706,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
         const git = gitFor(task);
         if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
+        requireRegisteredPermit(task, row, git, registered, now);
         if (task.reconciliation !== null) {
           const { disposition, reconciledAt } = JSON.parse(task.reconciliation);
           throw Object.assign(new Error('Assignment reconciled'), { status: 409, receipt: {

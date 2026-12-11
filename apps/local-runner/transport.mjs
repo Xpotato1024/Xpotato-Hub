@@ -81,6 +81,9 @@ async function handle(hub, req, enableCorrections, observation) {
   }
   fields(body, action === 'start' ? ['workId', 'attemptId'] : ['workId', 'attemptId', 'result']);
   if (!validId(body.workId) || !validId(body.attemptId)) fail(400, 'Invalid assignment identifiers');
+  if (/^handoff-[a-f0-9]{56}$/u.test(body.workId) && hub.isLegacyNonGitWork?.(body.workId) !== true) {
+    fail(403, 'Registered Git work requires its fixed listener');
+  }
   if (action === 'start') return hub.start(identity, body.workId, body.attemptId, correctionEnabled);
   return hub.result(identity, body.workId, body.attemptId, body.result, correctionEnabled);
 }
@@ -90,6 +93,7 @@ async function handleFixedGit(hub, req, observation) {
   const action = req.url.slice(PREFIX.length);
   if (!['claim', 'start', 'result', 'observation'].includes(action)) fail(404, 'Runner route not found');
   const identity = getIdentity(req.socket);
+  await hub.requireFixedEnrollment(identity);
   if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
   const body = await readJson(req, action === 'observation' ? observationBodyLimit : MAX_BODY);
   if (action === 'observation') return observation(identity, req.socket, body);
@@ -105,7 +109,7 @@ async function handleFixedGit(hub, req, observation) {
 }
 
 export function createFixedGitRunnerServer(hub, tls, withObservationReceiver) {
-  if (![hub?.claimRegistered, hub?.startRegistered, hub?.resultRegistered, withObservationReceiver].every(
+  if (![hub?.requireFixedEnrollment, hub?.claimRegistered, hub?.startRegistered, hub?.resultRegistered, withObservationReceiver].every(
     fn => typeof fn === 'function')) throw new TypeError('Exact registered Git transport adapters required');
   const observation = createObservationChannel(withObservationReceiver);
   return buildRunnerServer(tls, observation, req => handleFixedGit(hub, req, observation));
