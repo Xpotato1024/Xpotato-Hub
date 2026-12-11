@@ -55,6 +55,7 @@ const assets = [
   'apps/local-hub/mcp/stdio-readonly-session.mjs',
   'apps/local-hub/mcp/server.mjs',
   'apps/local-hub/mcp/headless-launcher.mjs',
+  'apps/local-hub/mcp/fixed-git-host-authority.mjs',
   'apps/local-hub/mcp/assignment-readiness.mjs',
   'apps/local-hub/mcp/resident-brief-source.mjs',
   'apps/local-hub/domain/registered-runner-dispatch.mjs',

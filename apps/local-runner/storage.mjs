@@ -524,6 +524,15 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     status(identity) {
       return view(authorized(identity, clock(), false));
     },
+    // Read-only host preflight; a real Runner proves key possession again on start.
+    readGitEnrollment(runner, repoId) {
+      if (!validId(runner) || !validId(repoId)) return null;
+      const row = get(`SELECT r.runner, r.fingerprint, r.cert_until AS certUntilMs, g.repo_id AS repoId
+        FROM runners r JOIN git_preflight_grants g ON g.runner = r.runner
+        WHERE r.runner = ? AND g.repo_id = ? AND r.state = 'active' AND r.cert_until > ?`,
+      runner, repoId, clock());
+      return row ? { ...row } : null;
+    },
     setHostMemoryCapability(identity) {
       if (readOnly || !hasHostMemorySchema) fail(503, 'メモリ採取用の保存領域を利用できません');
       return tx((now) => {

@@ -1,6 +1,10 @@
+import { once } from 'node:events';
 import { isAbsolute } from 'node:path';
 import { openOrchestratorBriefStore } from '../orchestrator-intake.mjs';
 import http from 'node:http';
+import https from 'node:https';
+import { constants } from 'node:crypto';
+import { createFixedGitHostAuthority } from './fixed-git-host-authority.mjs';
 import { openResidentBriefSource } from './resident-brief-source.mjs';
 import { readAssignmentReadiness } from './assignment-readiness.mjs';
 import { createMCPRequestHandler } from './server.mjs';
@@ -18,7 +22,17 @@ const token = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]
 
 // The embedding Hub host owns its configuration and authority adapters.
 // None can be supplied by command-line arguments, environment, or MCP frames.
-export function createHeadlessMcp({ dataPath, host, visibleProjectIds, clock = Date.now } = {}) {
+export function createHeadlessMcp({ dataPath, host, fixedTls, visibleProjectIds, clock = Date.now } = {}) {
+  let loopbackTls = null;
+  if (fixedTls !== undefined) {
+    const { tls, queue, scope, readOwnerApproval } = fixedTls ?? {};
+    const pem = value => (typeof value === 'string' && value.length > 0) || (Buffer.isBuffer(value) && value.length > 0);
+    if (host !== undefined || !pem(tls?.key) || !pem(tls?.cert) || !pem(tls?.ca) ||
+        typeof queue?.readGitEnrollment !== 'function') throw new Error('Invalid fixed Git TLS host');
+    loopbackTls = { key:tls.key, cert:tls.cert, ca:tls.ca };
+    host = { queue, ...createFixedGitHostAuthority({ scope, readOwnerApproval, clock,
+      readGitEnrollment: (runner, repo) => queue.readGitEnrollment(runner, repo) }) };
+  }
   const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake, workerObservation, readAssignmentSnapshot } = host ?? {};
   if (typeof dataPath !== 'string' || !isAbsolute(dataPath) || !token(projectId) || action !== GIT_PROFILE ||
       [authenticate, readStandingTicket, readVerifiedRunner, queue?.status].some(fn => typeof fn !== 'function')) {
@@ -94,6 +108,22 @@ export function createHeadlessMcp({ dataPath, host, visibleProjectIds, clock = D
   let runnerBuilt = false;
   const observations = workerObservation === undefined ? null :
     createRegisteredRunnerObservation(controller, workerObservation, clock);
+  if (loopbackTls) {
+    const server = https.createServer({ ...loopbackTls, requestCert:true, rejectUnauthorized:true,
+      minVersion:'TLSv1.3', secureOptions:constants.SSL_OP_NO_TICKET, headersTimeout:10000,
+      requestTimeout:15000, connectionsCheckingInterval:1000 }, handleRequest);
+    return {
+      controller,
+      async listen(port = 0) {
+        if (!Number.isSafeInteger(port) || !(port === 0 || (port >= 1024 && port <= 65535)))
+          throw new Error('Invalid loopback TLS port');
+        await once(server.listen(port, '127.0.0.1'), 'listening');
+        return {port:server.address().port};
+      },
+      async close() { if (server.listening) await new Promise((resolve, reject) =>
+        server.close(error => error ? reject(error) : resolve())); },
+    };
+  }
   return {
     handleRequest, controller,
     ...(residentSourceConfigured ? { recordResidentBrief: (request, input) => useResidentSource('record', request, input) } : {}),
