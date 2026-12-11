@@ -138,7 +138,8 @@ async function fetchKeys(issuer, fetchJwks) {
     const response = await fetchJwks(`${issuer}/cdn-cgi/access/certs`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      redirect: 'error',
+      // Miniflare supports manual mode, and readJwks rejects redirect responses.
+      redirect: 'manual',
       cache: 'no-store',
       signal: controller.signal,
     });
