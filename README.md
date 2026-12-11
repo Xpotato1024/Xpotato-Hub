@@ -2,7 +2,7 @@
 
 窓口の常駐 AI に伝えた仕事について、複数の端末での実行・進捗・成果物と、本人の判断が必要な項目を一か所で追うための Hub です。人が通常のタスク設定を手入力する設計ではありません。[運用フローと責務](docs/architecture/overview.md#通常の運用と責務)
 
-- **ローカル Hub** と設定済みの **Tailscale IPv4 の閲覧入口**では、`/` から合成データの概要 `/project/` を開きます。端末・作業管理 `/management` と更新 API は localhost 限定です。[起動・停止と確認手順](docs/runbooks/local-operations.md)
+- **ローカル Hub** と設定済みの **Tailscale IPv4 の閲覧入口**では、`/` から合成データの概要 `/project/` を開きます。端末・作業管理 `/management` は localhost 限定です。通常起動の閲覧画面から台帳は更新できません。[起動・停止と確認手順](docs/runbooks/local-operations.md)
 - **プロジェクト概要デモ**では、架空データで進捗、PR・CI 表示、模擬レビューを試せます。[デモの操作と検証](project-overview/README.md)
 - **GitHub App の接続検証**は、運用担当者が別途行った読み取り専用の確認です。CLI はレビュー中の [PR #22](https://github.com/Xpotato1024/Xpotato-Hub/pull/22) にあり、概要画面への接続は未実施です。[検証結果](docs/architecture/overview.md#github-app-の読み取り専用検証)
 

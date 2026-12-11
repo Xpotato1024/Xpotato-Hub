@@ -201,7 +201,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   }
 
   function selectLedgerTask(selected) {
-    const id = canEditLedger && lastLocal?.capabilities?.taskDetail ? selected?.id : undefined;
+    const id = canEditLedger && lastLocal?.capabilities?.taskEdit ? selected?.id : undefined;
     const query = new URLSearchParams(win.location.search);
     const localMaintenance = win.location.protocol === "http:" && ["localhost", "127.0.0.1"].includes(win.location.hostname);
     const maintenance = localMaintenance && !!id && query.getAll("maintenance").length === 1 && query.get("maintenance") === "1" &&
@@ -234,7 +234,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     event.preventDefault();
     const edit = ledgerEdit;
     if (!edit?.maintenance || !edit.task || edit.saving || ledgerEditor.hidden || !ledgerEditor.open ||
-        !isDetail() || route.task !== edit.id || !lastLocal?.capabilities?.taskDetail) return;
+        !isDetail() || route.task !== edit.id || !lastLocal?.capabilities?.taskEdit) return;
     const status = ledgerStatus.value;
     const nextAction = ledgerNext.value === edit.nextValue ? edit.task.nextAction : ledgerNext.value;
     const owner = ledgerOwner.value === edit.ownerValue ? edit.task.owner : ledgerOwner.value;

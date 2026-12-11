@@ -96,7 +96,7 @@ export function createServer(dataPath = defaultDataPath, options) {
 
 function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, handleHostedMcp,
+  readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, handleHostedMcp, mountedReadOnly = false,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
@@ -118,6 +118,12 @@ function createServerWithHistory(dataPath, readHistory, {
       return reply(404, '{"error":"見つかりません"}');
     }
     if (req.url === '/mcp' && typeof handleHostedMcp === 'function') return handleHostedMcp(req, res);
+    // A loopback connection and a matching Origin do not identify the owner.
+    // Embedded MCP has its own authenticated authority; viewer routes do not.
+    if (mountedReadOnly && !['GET', 'HEAD'].includes(req.method)) {
+      res.setHeader('Allow', 'GET, HEAD');
+      return reply(405, '{"error":"閲覧専用です"}');
+    }
     try {
       if (req.url === '/project/ui-source.json') {
         if (!['GET', 'HEAD'].includes(req.method)) {
@@ -135,6 +141,7 @@ function createServerWithHistory(dataPath, readHistory, {
           source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
           res.setHeader('X-Hub-Local-Task-History', 'available');
           res.setHeader('X-Hub-Task-Detail', 'available');
+          if (!mountedReadOnly) res.setHeader('X-Hub-Task-Edit', 'available');
           const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
           const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
           if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);
@@ -276,7 +283,8 @@ function createServerWithHistory(dataPath, readHistory, {
         res.setHeader('X-Hub-Local-Management', 'available');
         const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
-        return reply(200, JSON.stringify(data));
+        return reply(200, JSON.stringify(mountedReadOnly && visibleProjectIds !== undefined
+          ? { revision: data.revision, tasks: data.tasks.filter(visibleTask) } : data));
       }
       if (req.method === 'PATCH' && (req.url === '/api/tasks' || req.url.startsWith('/api/tasks?'))) {
         if (req.headers.origin !== `http://${host}`
@@ -366,7 +374,7 @@ export async function startServer(deviceProfilesPath) {
   await readHistory();
   const server = createServerWithHistory(defaultDataPath, readHistory, {
     ...await loadLocalReviewOptions(), ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
-    runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
+    runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB, mountedReadOnly: true,
   });
   server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });

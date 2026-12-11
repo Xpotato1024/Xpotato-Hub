@@ -78,6 +78,7 @@ async function readPayload(win, url) {
       if (serverError) return {status:"transient"};
       return {body, reviewLink:response.headers?.get("X-Hub-Local-Review-Link"),
         taskHistory:response.headers?.get("X-Hub-Local-Task-History") === "available",
+        taskEdit:response.headers?.get("X-Hub-Task-Edit") === "available",
         taskDetail:response.headers?.get("X-Hub-Task-Detail") === "available"};
     } catch {
       return {status:"transient"};
@@ -112,7 +113,7 @@ export function createUiSource(win) {
       try {
         const url = new URL("./ui-source.json", win.location.href);
         if (url.origin !== win.location.origin) return empty("error", win);
-        const {status, body, reviewLink, taskHistory, taskDetail} = await readPayload(win, url);
+        const {status, body, reviewLink, taskHistory, taskDetail, taskEdit} = await readPayload(win, url);
         if (status) return empty(status, win);
         if (body?.version !== 1) return empty("error", win);
         if (body.source === "fixture" && ownKeys(body, ["version", "source"])) {
@@ -122,7 +123,7 @@ export function createUiSource(win) {
         if (body.source !== "local" || !ownKeys(body, ["version", "source", "catalog"])) {
           return empty("error", win);
         }
-        const signature = JSON.stringify([body.catalog, reviewLink, taskHistory, taskDetail]);
+        const signature = JSON.stringify([body.catalog, reviewLink, taskHistory, taskDetail, taskEdit]);
         if (local && signature === localSignature) return local;
         const {projects, tasks} = localCatalog(body.catalog);
         const reviewTask = /^\/local-review\/review\.html\?source=github&pr=[1-9][0-9]*&task=([a-z0-9][a-z0-9-]{1,79})$/
@@ -131,7 +132,7 @@ export function createUiSource(win) {
         const now = win.Date.now();
         const frame = prepareFrame({now, state:{now}}, tasks);
         local = {status:"ready", source:"local", catalog, projects, tasks, frame,
-          capabilities:{...unavailableCapabilities, ...(taskHistory ? {taskHistory:true} : {}), ...(taskDetail ? {taskDetail:true} : {})},
+          capabilities:{...unavailableCapabilities, ...(taskHistory ? {taskHistory:true} : {}), ...(taskDetail ? {taskDetail:true} : {}), ...(taskEdit ? {taskEdit:true} : {})},
           ...(taskHistory ? {readHistory:readTaskHistory} : {}),
           ...(reviewTask ? {reviewLink:{taskId:reviewTask, href:reviewLink}} : {})};
         localSignature = signature;
