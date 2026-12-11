@@ -198,14 +198,16 @@ test('registered Runner CLI replays a persisted result without another launch', 
     // A confirmed replay must remain observable even if the following claim fails.
     // The step still fails and must not expose the transport error body.
     const retryOutbox = openOutbox(outboxPath);
-    try { retryOutbox.save(envelope); } finally { retryOutbox.close(); }
+    try {
+      for (const {workId, attemptId} of receipts) retryOutbox.save({workId, attemptId, result:task.result});
+    } finally { retryOutbox.close(); }
     failClaim = true;
     await assert.rejects(run('run-host-memory'), error => {
       assert.equal(error.code, 1);
       assert.doesNotMatch(error.stdout + error.stderr, /fixture-secret-error/);
       assert.deepEqual(JSON.parse(error.stdout), {
         state: 'step-failed', runnerFingerprint: fingerprint,
-        resultReceiptCount: 1, resultReceipts: [receipt],
+        resultReceiptCount: 17, resultReceipts: receipts.slice(0, 16),
       });
       return true;
     });
