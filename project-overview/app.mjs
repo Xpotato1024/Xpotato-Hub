@@ -489,9 +489,10 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       el("task-route-notice").hidden = !route.unavailableTask;
     }
     const common = commonFilters(filters);
+    const overviewCurrent = view === "overview" && !isDetail() ? "page" : "location";
     header.setDestinations("overview", key => key === "overview"
       ? mapLink({view:"overview", mode:"branch", filters:common})
-      : workLocation({view:key, filters:common}), view === "overview" ? "page" : "location");
+      : workLocation({view:key, filters:common}), overviewCurrent);
 
     const graph = isGraph();
     const detail = isDetail();

@@ -103,6 +103,16 @@ function enableFilePreviews(doc, element, query, isCurrent, fetchImpl) {
   };
 }
 
+function clearIntakeView(element) {
+  const original = element("intake-original");
+  original.hidden = true;
+  original.textContent = "";
+  element("intake-form").hidden = true;
+  const fallback = element("intake-fallback");
+  fallback.hidden = true;
+  fallback.open = false;
+}
+
 async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
   const section = element("intake");
   if (!section || !taskId || data.pullState !== "open") return;
@@ -117,8 +127,10 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
   const original = suffix("original");
   const {baseSha, headSha} = data;
   let scopeId;
+  const staleReview = "対象版が変わりました。レビューを開き直してください。";
 
   async function request(operation, fields = {}) {
+    if (!isCurrent()) return;
     save.disabled = direct.disabled = refresh.disabled = true;
     try {
       const response = await fetchImpl("./api/intake", {
@@ -129,17 +141,17 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
       if (!isCurrent() || (response.status === 404 && section.hidden)) return;
       if (!response.ok) {
         if (response.status === 409 && operation !== "inspect") return await request("inspect");
-        throw new Error(response.status === 409 ? "対象版が変わりました。レビューを開き直してください。" :
+        throw new Error(response.status === 409 ? staleReview :
           "受付の状態を取得できませんでした。もう一度お試しください。");
       }
       const result = await response.json();
       if (!isCurrent()) return;
       const scope = result.scope;
-      if (scope.taskId !== taskId || scope.repository !== data.repository || scope.number !== data.number ||
+      if (scope?.taskId !== taskId || scope.repository !== data.repository || scope.number !== data.number ||
           scope.prId !== String(data.pullId) || scope.repositoryId !== String(data.repositoryId) ||
           scope.ownerId !== String(data.ownerId) || scope.installationId !== String(data.installationId) ||
           scope.baseSha !== baseSha || scope.headSha !== headSha) {
-        throw new Error("対象版が変わりました。レビューを開き直してください。");
+        throw new Error(staleReview);
       }
       scopeId = scope.scopeId;
       const correctionStatus = {
@@ -169,8 +181,12 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
       section.hidden = false;
     } catch (error) {
       if (!isCurrent()) return;
-      status.textContent = error.message === "対象版が変わりました。レビューを開き直してください。"
-        ? error.message : "受付の状態を確認できませんでした。再試行してください。";
+      if (error.message === staleReview) {
+        scopeId = undefined;
+        clearIntakeView(element);
+      }
+      status.textContent = error.message === staleReview
+        ? staleReview : "受付の状態を確認できませんでした。再試行してください。";
       if (!scopeId) form.hidden = true;
       refresh.hidden = false;
       section.hidden = false;
@@ -210,6 +226,7 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   const intake = element("intake");
   if (intake) {
     intake.hidden = true;
+    clearIntakeView(element);
     element("intake-text").value = "";
   }
   const status = element("status");

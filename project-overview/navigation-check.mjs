@@ -210,6 +210,20 @@ async function checkMap(frame, percent, measurements) {
   win.location.hash = "branch-selection";
   await waitFor(() => doc.activeElement === get("branch-selection"), "分岐図へのフラグメント");
   assertFocused(doc, get("branch-selection"));
+
+  if (win.innerWidth === 390) {
+    const drawer = get("settings-drawer");
+    const overview = get("overview-link");
+    get("open-task").click();
+    get("settings-toggle").click();
+    check(drawer.open && !get("task-detail").hidden &&
+      overview.getAttribute("aria-current") === "location", "タスク詳細で概要は所属先");
+    win.history.back();
+    await waitFor(() => !get("branch-view").hidden, "タスク詳細から Back");
+    check(!drawer.open, "タスク詳細から Back で設定メニューを閉じる");
+    get("settings-toggle").click();
+    check(drawer.open && overview.getAttribute("aria-current") === "page", "Back 後の分岐図は現在のページ");
+  }
 }
 
 async function checkReview(frame, percent, measurements) {

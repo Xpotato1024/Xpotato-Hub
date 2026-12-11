@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import {setImmediate} from "node:timers/promises";
 import test from "node:test";
 import {openReviewPage} from "./review.mjs";
 
-function documentFixture() {
+function documentFixture({intake = false} = {}) {
   const node = tagName => ({tagName, hidden: true, textContent: "", children: [],
     set innerHTML(value) { assert.fail(`Unexpected HTML sink: ${value}`); },
     replaceChildren(...children) { this.children = children; }});
@@ -11,6 +12,13 @@ function documentFixture() {
     "github-review-details", "github-review-status", "github-review-checks", "github-review-files-controls",
     "github-review-files-button", "github-review-files-status", "github-review-files-list"].map(id => [id, node()]));
   nodes.get("review-lab").hidden = false;
+  if (intake) {
+    for (const suffix of ["", "-form", "-text", "-status", "-fallback", "-refresh", "-direct", "-original"]) {
+      nodes.set("github-review-intake" + suffix, node());
+    }
+    nodes.get("github-review-intake-form").querySelector = () => node("button");
+    nodes.get("github-review").prepend = child => nodes.get("github-review").children.unshift(child);
+  }
   return {getElementById: id => nodes.get(id), createElement: node, title: ""};
 }
 
@@ -176,4 +184,57 @@ test("unavailable metadata hides the file action and out-of-bounds file data sta
   assert.match(filesElement(doc, "status").textContent, /取得できません/);
   assert.deepEqual(filesElement(doc, "list").children, []);
   assert.equal(doc.getElementById("review-lab").hidden, true);
+});
+
+test("local return reasons are cleared when refresh cannot confirm the selected task and revision", async () => {
+  const doc = documentFixture({intake: true});
+  const element = name => doc.getElementById("github-review-intake-" + name);
+  const observation = {...fileSnapshot, pullState: "open"};
+  const scope = {taskId: "fixture-current", scopeId: "1".repeat(64),
+    repository: observation.repository, number: observation.number, prId: "40",
+    repositoryId: "20", ownerId: "30", installationId: "10",
+    baseSha: observation.baseSha, headSha: observation.headSha};
+  let response;
+  const view = (target, reason) => Response.json({scope: target, state: "awaiting_intake", original: reason});
+  const open = taskId => openReviewPage(doc, "?source=github&pr=7&task=" + taskId, (url, options) => {
+    if (url === "./api/github-review?pr=7") return Response.json(observation);
+    assert.equal(url, "./api/intake");
+    assert.deepEqual(JSON.parse(options.body), {operation: "inspect", taskId,
+      baseSha: scope.baseSha, headSha: scope.headSha});
+    return response;
+  }, "/local-review/review.html");
+
+  response = view(scope, "旧表示");
+  await open(scope.taskId);
+  assert.equal(element("original").textContent, "旧表示");
+
+  for (const mismatch of [
+    () => view({...scope, taskId: "fixture-other"}, "別タスク"),
+    () => view({...scope, headSha: "c".repeat(40)}, "旧版"),
+    () => view({...scope, baseSha: "d".repeat(40)}, "旧ベース"),
+    () => Response.json({error: "stale-review"}, {status: 409}),
+  ]) {
+    response = mismatch();
+    element("refresh").onclick();
+    await setImmediate();
+    assert.match(element("status").textContent, /対象版が変わりました/);
+    assert.equal(element("original").hidden, true);
+    assert.equal(element("original").textContent, "");
+    assert.equal(element("form").hidden, true);
+    assert.equal(element("fallback").hidden, true);
+
+    response = view(scope, "最新理由");
+    element("refresh").onclick();
+    await setImmediate();
+    assert.equal(element("original").hidden, false);
+    assert.equal(element("original").textContent, "最新理由");
+    const [link] = doc.getElementById("github-review").children;
+    assert.match(link.href, /fixture-current/);
+  }
+
+  response = Response.json({error: "intake-unavailable"}, {status: 503});
+  await open("fixture-other");
+  assert.equal(element("original").hidden, true);
+  assert.equal(element("original").textContent, "");
+  assert.match(doc.getElementById("github-review").children[0].href, /fixture-other/);
 });
