@@ -16,6 +16,7 @@ import { SCOPE, sumBrief } from '../../local-runner/protocol.mjs';
 import { createRunnerServer, runnerRequest } from '../../local-runner/transport.mjs';
 import { fixedGitObserver } from '../../local-runner/fixed-git-observer.mjs';
 import { request } from 'node:http';
+import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { startLocalHubRuntime } from '../local-runtime.mjs';
 import { createTailnetTaskProxy } from '../tailnet-task-edit-proxy.mjs';
@@ -315,6 +316,11 @@ test('ordinary management reads two independent authenticated endpoints without 
     executionApproved:true,authorizedKinds:['agent'],nextAction:'Verify'};
   const runners=new Map(), tickets=new Map(), revoked=new Set(), children=[];
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  // Only receiver freshness uses this fixture-controlled monotonic clock.
+  // Keep real elapsed time for mTLS, signed ticket expiry and the child process.
+  const staleAfterMs=900, staggerMs=325;
+  let receiverNow=performance.now();
+  t.mock.method(performance,'now',()=>receiverNow);
   let runtime, closeBrowser;
   t.after(async()=>{
     await closeBrowser?.();
@@ -354,7 +360,7 @@ test('ordinary management reads two independent authenticated endpoints without 
     return JSON.parse(value.body);
   };
   const host={projectId,action:GIT_PROFILE,queue,authenticate:()=>actor,
-    workerObservation:{staleAfterMs:900,challengeTtlMs:800},
+    workerObservation:{staleAfterMs,challengeTtlMs:800},
     readVerifiedRunner:name=>runners.get(name)?.peer ?? null,
     readStandingTicket(selector){
       const ticket=readTicket(selector.ticketId);
@@ -426,7 +432,7 @@ test('ordinary management reads two independent authenticated endpoints without 
     producer.child(child);
   }
   await open(0);await until([1,null,null]);
-  await wait(325);
+  receiverNow+=staggerMs;
   await open(1);await until([1,1,null]);
   assert.deepEqual(await counts('/api/local/runner-management?project='+SCOPE.projectId),[1,1,null],
     'endpoint counts are canonical and not recomputed from filtered/project snapshot rows');
@@ -437,6 +443,7 @@ test('ordinary management reads two independent authenticated endpoints without 
     const observedAt=id=>card(id)+'.querySelector(".management-observation-summary").textContent.includes('+JSON.stringify(observed)+')';
     await browser.waitFor(observedAt('fixture-a')+' && '+observedAt('fixture-b')+' && !'+observedAt('fixture-unobserved'));
   }
+  receiverNow+=staleAfterMs-staggerMs;
   await until([0,1,null]);
   revoked.add('fixture-ticket-0');
   await until([null,1,null]);
