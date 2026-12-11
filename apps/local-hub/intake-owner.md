@@ -39,3 +39,13 @@ Interactive confirmation is not OS identity verification: the launcher and
 directory access rules must restrict it to the authorized local operator.
 
 Run `node --test apps/local-hub/intake-owner.test.mjs` with Node.js 24. The test creates its own synthetic fixture.
+
+If an attempt is interrupted between the private reservation and the canonical
+write, retry the same candidate and version from the owner terminal, after
+both writer locks are available. A current journal records both reserved IDs
+before writing the SQLite reservation. Recovery verifies the pair, prior
+commits and exact reservation, then checks the canonical ledger has no task
+or receipt evidence for either ID. Only that unused reservation is removed.
+The retry requires a new confirmation; it never reuses the old challenge.
+Older incomplete journals without both IDs, unverifiable state, and existing
+writer locks still fail closed. Do not remove an active lock.

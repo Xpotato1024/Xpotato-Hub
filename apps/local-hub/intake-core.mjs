@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const captureKeys = ['actorId', 'commandId', 'scopeId', 'kind', 'text', 'sourceRef'];
@@ -228,6 +228,16 @@ export function reservationDraft(db, lookup) {
   return { projection, projectionDigest: identityHash(Object.fromEntries(Object.keys(projection.preview).sort().map(key => [key, projection.preview[key]]))) };
 }
 
+// Deterministic for a single candidate and one random owner challenge, so
+// the out-of-store journal can bind both IDs before the reservation exists.
+export function intakeReservationIds({ actorId, scopeId, candidateId, ledgerId, restoreEpoch, challenge }) {
+  const binding = [actorId, scopeId, candidateId, ledgerId, restoreEpoch, challenge];
+  return {
+    taskId: 'intake-task-' + identityHash(['intake-task-v1', ...binding]).slice(0, 32),
+    commandId: 'intake-create-' + identityHash(['intake-create-v1', ...binding]).slice(0, 32),
+  };
+}
+
 // The caller supplies an authorized lookup for display. For every reservation
 // attempt the local verifier checks fresh proof for the exact intake-owner binding.
 // The independent authority verifies the configured pair of stores against its
@@ -300,8 +310,7 @@ export function createPrivateIntakeReservations(db, { acquireContinuity, verifyL
               saved.challengeDigest !== challengeDigest)) {
             throw fail(409, 'intake-reservation-conflict');
           }
-          const taskId = saved?.taskId ?? `intake-task-${randomUUID().replaceAll("-", "")}`;
-          const commandId = saved?.commandId ?? `intake-create-${randomUUID().replaceAll("-", "")}`;
+          const { taskId, commandId } = saved ?? intakeReservationIds(ownerBinding);
           if (!saved) {
             db.prepare(`INSERT INTO intake_self_note_reservation
               (candidateId, actorId, scopeId, ledgerId, restoreEpoch, frozenRevision,
