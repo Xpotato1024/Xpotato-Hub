@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const captureKeys = ['actorId', 'commandId', 'scopeId', 'kind', 'text', 'sourceRef'];
@@ -83,12 +83,20 @@ function describeDraft(preview, version) {
 
 export function readIntakeSelfNoteWithDraft(db, lookup) {
   const saved = readIntakeSelfNote(db, lookup);
-  if (!saved || !db.prepare(`SELECT 1 FROM sqlite_schema
-    WHERE type = 'table' AND name = 'intake_self_note_draft'`).get()) return saved;
-
-  const row = db.prepare(`SELECT version, draft FROM intake_self_note_draft
-    WHERE candidateId = ?`).get(saved.candidate.candidateId);
+  if (!saved) return saved;
+  const row = readDraftRow(db, saved.candidate.candidateId);
   return row ? { ...saved, draft: describeDraft(JSON.parse(row.draft), row.version) } : saved;
+}
+
+function hasTable(db, name) {
+  return db.prepare(`SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name = ?`).get(name) !== undefined;
+}
+
+function readDraftRow(db, candidateId) {
+  if (!hasTable(db, 'intake_self_note_draft')) return undefined;
+  return db.prepare(`SELECT version, draft FROM intake_self_note_draft
+    WHERE candidateId = ?`).get(candidateId);
 }
 
 const SELF_NOTE_PAGE_SIZE = 100;
@@ -187,6 +195,10 @@ export function createIntakeCore(db) {
 
       return transaction(db, () => {
         if (!readIntakeSelfNote(db, lookup)) return null;
+        if (hasTable(db, 'intake_self_note_reservation') &&
+            db.prepare('SELECT 1 FROM intake_self_note_reservation WHERE candidateId = ?').get(candidateId)) {
+          throw fail(409, 'intake-draft-reserved');
+        }
         db.exec(`CREATE TABLE IF NOT EXISTS intake_self_note_draft (
           candidateId TEXT PRIMARY KEY NOT NULL REFERENCES intake_capture_candidate(candidateId),
           version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
@@ -200,6 +212,113 @@ export function createIntakeCore(db) {
           .run(candidateId, version + 1, JSON.stringify(preview));
         return describeDraft(preview, version + 1);
       });
+    },
+  };
+}
+
+export function reservationDraft(db, lookup) {
+  const saved = readIntakeSelfNote(db, lookup);
+  if (!saved) return null;
+  const row = readDraftRow(db, saved.candidate.candidateId);
+  if (!row) return null;
+  const draft = parseDraft(row.draft);
+  const preview = Object.fromEntries(
+    draftFields.filter(field => Object.hasOwn(draft, field)).map(field => [field, draft[field]]));
+  const projection = describeDraft(preview, row.version);
+  return { projection, projectionDigest: identityHash(Object.fromEntries(Object.keys(projection.preview).sort().map(key => [key, projection.preview[key]]))) };
+}
+
+// The caller supplies an authorized lookup for display. For every reservation
+// attempt the local verifier checks fresh proof for the exact intake-owner binding.
+// The independent authority verifies the configured pair of stores against its
+// own restore fence and holds restore exclusion until release, including commit.
+export function createPrivateIntakeReservations(db, { acquireContinuity, verifyLocalOwner } = {}) {
+  if (typeof acquireContinuity !== 'function' || typeof verifyLocalOwner !== 'function') {
+    throw new TypeError('Private intake requires continuity and local owner verification');
+  }
+
+  return {
+    readDraft(lookup) {
+      return reservationDraft(db, lookup);
+    },
+
+    reserve({
+      actorId, scopeId, candidateId, expectedVersion, projectionDigest,
+      ledgerId, restoreEpoch, challenge, ownerProof, continuityProof,
+    } = {}) {
+      if (!validId(actorId) || !validId(scopeId) ||
+          !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
+          ![candidateId, projectionDigest, challenge].every(value =>
+            typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)) ||
+          !validId(ledgerId) || !validId(restoreEpoch) ||
+          typeof ownerProof !== 'symbol' || typeof continuityProof !== 'symbol') {
+        throw fail(400, 'invalid-intake-reservation');
+      }
+      const target = Object.freeze({ ledgerId, restoreEpoch });
+      const lease = acquireContinuity(continuityProof, target);
+      try {
+        if (lease?.state !== 'healthy' || lease.ledgerId !== ledgerId ||
+            lease.restoreEpoch !== restoreEpoch ||
+            typeof lease.release !== 'function') {
+          throw fail(409, 'intake-continuity-required');
+        }
+        return transaction(db, () => {
+          const current = reservationDraft(db, { actorId, scopeId, candidateId });
+          if (!current) return null;
+          if (current.projection.missingFields.length) throw fail(409, "intake-draft-incomplete");
+          if (current.projection.version !== expectedVersion || current.projectionDigest !== projectionDigest) {
+            throw fail(409, 'intake-draft-display-conflict');
+          }
+          const ownerBinding = Object.freeze({
+            role: 'intake-owner', actorId, scopeId, candidateId, frozenRevision: expectedVersion,
+            projectionDigest, ledgerId, restoreEpoch, challenge,
+          });
+          if (verifyLocalOwner(ownerProof, ownerBinding) !== true) {
+            throw fail(403, 'intake-local-owner-proof-required');
+          }
+          const challengeDigest = identityHash(['intake-reservation-challenge-v1', challenge]);
+          db.exec(`
+            CREATE TABLE IF NOT EXISTS intake_self_note_reservation (
+              candidateId TEXT NOT NULL REFERENCES intake_self_note_draft(candidateId),
+              actorId TEXT NOT NULL,
+              scopeId TEXT NOT NULL,
+              ledgerId TEXT NOT NULL,
+              restoreEpoch TEXT NOT NULL,
+              frozenRevision INTEGER NOT NULL CHECK (frozenRevision BETWEEN 1 AND 9007199254740991),
+              projectionDigest TEXT NOT NULL,
+              challengeDigest TEXT NOT NULL,
+              taskId TEXT NOT NULL UNIQUE,
+              commandId TEXT NOT NULL UNIQUE,
+              PRIMARY KEY (candidateId, actorId, scopeId)
+            ) STRICT;
+          `);
+          const saved = db.prepare(`SELECT ledgerId, restoreEpoch, frozenRevision, projectionDigest,
+            taskId, commandId, challengeDigest FROM intake_self_note_reservation
+            WHERE candidateId = ? AND actorId = ? AND scopeId = ?`).get(candidateId, actorId, scopeId);
+          if (saved && (saved.ledgerId !== ledgerId || saved.restoreEpoch !== restoreEpoch ||
+              saved.frozenRevision !== expectedVersion || saved.projectionDigest !== projectionDigest ||
+              saved.challengeDigest !== challengeDigest)) {
+            throw fail(409, 'intake-reservation-conflict');
+          }
+          const taskId = saved?.taskId ?? `intake-task-${randomUUID().replaceAll("-", "")}`;
+          const commandId = saved?.commandId ?? `intake-create-${randomUUID().replaceAll("-", "")}`;
+          if (!saved) {
+            db.prepare(`INSERT INTO intake_self_note_reservation
+              (candidateId, actorId, scopeId, ledgerId, restoreEpoch, frozenRevision,
+               projectionDigest, challengeDigest, taskId, commandId)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+              candidateId, actorId, scopeId, ledgerId, restoreEpoch, expectedVersion,
+              projectionDigest, challengeDigest, taskId, commandId,
+            );
+          }
+          return {
+            state: 'pending', ledgerId, restoreEpoch,
+            binding: { ledgerId, restoreEpoch, frozenRevision: expectedVersion, projectionDigest, taskId, commandId },
+          };
+        });
+      } finally {
+        if (typeof lease?.release === 'function') lease.release();
+      }
     },
   };
 }

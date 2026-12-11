@@ -1,6 +1,7 @@
 import { readFile, writeFile, rename, mkdir, open, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isLocalIntakePlan } from '../domain/intake-formalize-plan.mjs';
 import { validateData, validateTask } from '../../../public/model.mjs';
 import { validateWorkflow, applyCommand, appendEvent, ensureWorkflow, localHuman, authorize, digest, fail } from '../domain/workflow.mjs';
 
@@ -57,12 +58,51 @@ export async function execute(path, request, actor = localHuman, options = {}) {
     return { ...result, executionBefore: result.before, executionAfter: result.after, before: structuredClone(task), after: structuredClone(task), reason: request.reason, at: now.toISOString(), eventName: 'hub.execution.changed', taskId: request.taskId, actorId: actor.id, operation: request.operation };
   });
 }
+// Trusted in-process intake boundary only. Does not start or register execution.
+export async function writeFormalIntakeTask(path, {plan, projection, recheck}) {
+  if (!isLocalIntakePlan(plan) || typeof recheck !== 'function') fail('intake-proof-required', 403);
+  const binding = plan.receipt;
+  if (!projection || Object.keys(projection).sort().join(',') !== 'nextAction,owner,project,title' ||
+      Object.values(projection).some(value => typeof value !== 'string') ||
+      digest(projection) !== binding.projectionDigest ||
+      !/^intake-create-[a-f0-9]{32}$/.test(binding.commandId) ||
+      !/^intake-task-[a-f0-9]{32}$/.test(binding.taskId)) fail('intake-binding-invalid');
+  const display = Object.freeze({...projection});
+  return transaction(path, async data => {
+    // The adapter must verify its exclusive reservation, target and restore fence.
+    if (await recheck(plan, data.revision, structuredClone(data)) !== true) fail('intake-continuity-not-verified', 409);
+    const w = ensureWorkflow(data);
+    const old = w.commands.find(c => c.commandId === binding.commandId || c.formalization && c.taskId === binding.taskId);
+    if (old) {
+      if (old.formalization !== true || old.taskId !== binding.taskId || old.commandId !== binding.commandId ||
+          old.operation !== 'task.create' || old.hash !== digest(binding) ||
+          !data.tasks.some(task => task.id === binding.taskId)) fail('intake-receipt-conflict', 409);
+      return {replay:true,receipt:old};
+    }
+    if (data.revision !== plan.expectedLedgerRevision) fail('intake-ledger-version-conflict', 409);
+    if (data.tasks.some(task => task.id === binding.taskId)) fail('intake-task-id-in-use', 409);
+    const at = new Date().toISOString();
+    const task = {id:binding.taskId,...display,status:'未確認',deadline:null,updatedAt:at,verifiedAt:null,
+      sourceUrl:null,progressThread:null,progressRef:null,notes:'',completionNote:''};
+    const errors = validateTask(task);
+    if (errors.length) fail(errors.join('\n'));
+    const receipt = {actorId:localHuman.id, commandId:binding.commandId, hash:digest(binding),
+      revision:data.revision + 1, at, taskId:task.id, operation:'task.create', runId:null, fence:null, formalization:true};
+    data.tasks.push(task);
+    w.commands.push(receipt);
+    return {receipt, at, reason:'起票候補を正式登録', before:null, after:task, eventName:'hub.task.changed',
+      taskId:task.id, actorId:localHuman.id, operation:'task.create'};
+  });
+}
+
 export async function mutate(path, request, actor = localHuman) {
   const result = await transaction(path, data => {
     authorize(actor, request.task?.id);
     if (actor.kind !== 'human') fail('業務状態と根拠の変更は本人の明示操作が必要です', 403);
     const allowed = ['revision', 'task', 'create', 'confirm', 'reason', 'commandId'];
     if (Object.keys(request).some(k => !allowed.includes(k))) fail('不明な更新項目があります');
+    if (request.commandId?.startsWith?.('intake-create-') ||
+        request.create === true && request.task?.id?.startsWith?.('intake-task-')) fail('intake専用の識別子です', 403);
     if (request.commandId !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{1,99}$/.test(request.commandId)) fail('commandIdの形式が不正です');
     // These timestamps are assigned by the server, not caller authority. Exclude
     // them from retry identity so a lost response can be resent without a conflict.
