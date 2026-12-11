@@ -42,10 +42,27 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     return q;
   }
 
-  function priorFor(row) {
+  function priorFor(row, replacement) {
     if (!row) return null;
     const queued = queue.readRegisteredGit(row.packet.workId);
-    if (!queued) return { packet: row.packet, state: row.state };
+    if (!queued) {
+      // The same canonical lock protects prepare and confirm. An unconfirmed
+      // row with no durable queue record cannot have reached Runner start.
+      // Infer terminal state only for an independently approved replacement
+      // after both old deadlines and the canonical reconciliation.
+      if (queued === null && replacement && row.state === 'pending' && row.attemptId === null && !row.resultReceipt) {
+        const previous = row.packet.binding, { candidate, live, nowMs } = replacement;
+        const current = live.item?.runs?.at(-1);
+        const old = live.item?.runs?.find(run => run.id === previous.runId && run.fence === previous.fence);
+        if (current?.id === candidate.runId && current.fence === candidate.fence &&
+            current.id !== previous.runId && current.fence > previous.fence &&
+            old && !old.result && Date.parse(old.reconciledAt) <= nowMs &&
+            Date.parse(old.leaseUntil) <= nowMs && row.packet.expiresAtMs <= nowMs) {
+          return { packet: row.packet, state: 'expired-unstarted' };
+        }
+      }
+      return { packet: row.packet, state: row.state };
+    }
     matchQueue(row.packet, queued);
     const state = queued.reconciliation ? 'reconciled'
       : queued.expiredAtMs !== null ? 'expired-unstarted' : row.state;
@@ -56,7 +73,8 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     if (typeof actorId !== 'string' || !actorId) fail('registered-orchestrator-required', 403);
     return transaction(dataPath, async data => {
       const prior = rows(data).findLast(row => row.packet.binding.taskId === candidate?.taskId);
-      const ctx = await context(data, candidate, actorId, priorFor(prior));
+      const ctx = await context(data, candidate, actorId);
+      ctx.prior = priorFor(prior, ctx);
       const result = prepareRegisteredRunnerHandoff(ctx);
       if (result.kind === 'replay') return { replay: true, receipt: prior };
       const row = { packet: result.packet, state: 'pending', attemptId: null };
