@@ -133,6 +133,33 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     }).then(result => result.receipt);
   }
 
+  function verifyCompletedReceipt(row, ctx) {
+    const b = row.packet.binding;
+    const { item, task, principal, projectId, planVersion, intentRef } = ctx.live;
+    const run = item?.runs?.at(-1);
+    const command = row.resultReceipt?.command;
+    if (row.state !== 'accepted' || digest(ctx.candidate) !== digest(b) ||
+        digest(ctx.ticket) !== row.packet.ticketDigest || ctx.nowMs >= row.packet.expiresAtMs ||
+        principal?.kind !== 'agent' || principal.role !== 'orchestrator' || principal.id !== b.actorId ||
+        task?.id !== b.taskId || projectId !== b.projectId ||
+        planVersion !== b.planVersion || intentRef !== b.intentRef ||
+        item?.executionApproved !== true || !item.authorizedKinds?.includes('agent') ||
+        item.environment !== b.environment || item.scope !== b.scope || item.approvalRef !== b.approvalRef ||
+        run?.id !== b.runId || run.fence !== b.fence || run.actor?.id !== b.actorId || run.actor?.kind !== 'agent' ||
+        !run.result || run.reconciledAt || command?.operation !== 'result' || command.taskId !== b.taskId ||
+        command.runId !== b.runId || command.fence !== b.fence || command.actorId !== b.actorId ||
+        command.commandId !== 'runner-result-' + row.packet.workId || command.at !== run.result.at) {
+      fail('registered-completed-receipt-no-longer-authorized', 403);
+    }
+    authorize(principal, b.taskId);
+    const queued = matchQueue(row.packet, queue.readRegisteredGit(row.packet.workId));
+    if (row.attemptId !== queued.attemptId || row.resultReceipt.completedAt !== queued.completedAt ||
+        !queued.result || row.resultReceipt.resultDigest !== digest(queued.result)) {
+      fail('registered-completed-receipt-mismatch', 409);
+    }
+    return queued;
+  }
+
   async function submit({ taskId, ticketId }, principal) {
     authorize(principal, taskId);
     if (typeof taskId !== 'string' || !/^[a-z0-9][a-z0-9-]{1,79}$/u.test(taskId) ||
@@ -155,21 +182,18 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     // the same live ticket bounds and do not expose an earlier fence.
     const prior = rows(data).findLast(row => row.packet.binding.taskId === taskId);
     if (prior?.resultReceipt && prior.packet.binding.ticketId === ticketId) {
-      const ctx = await context(data, binding, principal.id);
-      const run = ctx.live.item?.runs?.at(-1);
-      const ref = prior.packet.binding;
-      if (prior.state !== 'accepted' || digest(binding) !== digest(ref) ||
-          digest(ctx.ticket) !== prior.packet.ticketDigest || ctx.nowMs >= prior.packet.expiresAtMs ||
-          run?.id !== ref.runId || run.fence !== ref.fence || !run.result || run.reconciledAt) {
-        fail('registered-completed-receipt-no-longer-authorized', 403);
-      }
-      const queued = matchQueue(prior.packet, queue.readRegisteredGit(prior.packet.workId));
-      if (prior.attemptId !== queued.attemptId || prior.resultReceipt.completedAt !== queued.completedAt ||
-          !queued.result || prior.resultReceipt.resultDigest !== digest(queued.result)) {
-        fail('registered-completed-receipt-mismatch', 409);
-      }
-      return { taskId, runId: ref.runId, fence: ref.fence, workId: prior.packet.workId,
-        attemptId: prior.attemptId, state: prior.state };
+      const replay = await transaction(dataPath, async current => {
+        const confirmed = rows(current).findLast(row => row.packet.binding.taskId === taskId);
+        if (confirmed?.packet.workId !== prior.packet.workId || !confirmed.resultReceipt) {
+          fail('registered-completed-receipt-no-longer-authorized', 403);
+        }
+        const ctx = await context(current, binding, principal.id);
+        const ref = confirmed.packet.binding;
+        verifyCompletedReceipt(confirmed, ctx);
+        return { replay: true, receipt: { taskId, runId: ref.runId, fence: ref.fence,
+          workId: confirmed.packet.workId, attemptId: confirmed.attemptId, state: confirmed.state } };
+      });
+      return replay.receipt;
     }
     // Prepare and confirm both re-resolve scope and the live lease under the
     // ledger write lock. Only these two opaque IDs are supplied by the caller.
@@ -192,23 +216,31 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       if (digest(ctx.ticket) !== row.packet.ticketDigest || ctx.nowMs >= row.packet.expiresAtMs) {
         fail('registered-result-ticket-no-longer-authorized', 403);
       }
-      if (!row.resultReceipt) {
-        const peer = { runnerId: queue.status(identity).runner, fingerprint: identity.fingerprint,
-          validFromMs: identity.validFrom, validToMs: identity.validTo };
-        verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
+      const enrollment = queue.status(identity);
+      const peer = { runnerId: enrollment.runner, fingerprint: identity.fingerprint,
+        validFromMs: identity.validFrom, validToMs: identity.validTo };
+      if (row.resultReceipt) {
+        if (enrollment.state !== 'active' || peer.runnerId !== b.runnerId || peer.fingerprint !== b.fingerprint ||
+            enrollment.fingerprint !== b.fingerprint || !Number.isSafeInteger(peer.validFromMs) ||
+            !Number.isSafeInteger(peer.validToMs) || !(peer.validFromMs <= ctx.nowMs && ctx.nowMs < peer.validToMs)) {
+          fail('registered-completed-receipt-peer-no-longer-authorized', 403);
+        }
+        // Re-pin the canonical run and already-committed journal before delegating
+        // even an idempotent retry to the authenticated result adapter.
+        const queued = verifyCompletedReceipt(row, ctx);
+        saved = queue.result(identity, workId, attemptId, value, correctionEnabled);
+        if (queued.completedAt !== saved.completedAt || saved.attemptId !== attemptId || saved.workId !== workId) {
+          fail('registered-runner-result-mismatch', 409);
+        }
+        return { replay: true, receipt: row.resultReceipt };
       }
+      verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
       saved = queue.result(identity, workId, attemptId, value, correctionEnabled);
       const queued = matchQueue(row.packet, queue.readRegisteredGit(workId));
       if (queued.attemptId !== attemptId || queued.completedAt !== saved.completedAt || !queued.result) {
         fail('registered-runner-result-mismatch', 409);
       }
       const resultDigest = digest(queued.result);
-      if (row.resultReceipt) {
-        if (row.resultReceipt.resultDigest !== resultDigest || row.resultReceipt.completedAt !== queued.completedAt) {
-          fail('registered-runner-result-mismatch', 409);
-        }
-        return { replay: true, receipt: row.resultReceipt };
-      }
       const matched = queued.result.status === 'matched';
       const request = {
         taskId: b.taskId, operation: 'result', revision: data.revision, commandId: 'runner-result-' + workId,

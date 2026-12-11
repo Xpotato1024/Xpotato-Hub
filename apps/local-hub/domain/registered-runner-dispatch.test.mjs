@@ -38,10 +38,11 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
 }, async t => {
   const temp = await mkdtemp(join(tmpdir(), 'registered-handoff-'));
   const dataPath = join(temp, 'data.json'), dbPath = join(temp, 'runner.sqlite');
-  let hub = openHub(dbPath), server, mcp, headless, viewer, proxy, controller;
+  let hub = openHub(dbPath), server, mcp, headless, viewer, proxy, controller, residentSource;
   t.after(async () => {
     for (const listener of [server, mcp, headless, proxy, viewer]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
     hub.close();
+    residentSource?.close();
     await rm(temp, { recursive: true, force: true });
   });
   const at = new Date().toISOString(), taskId = 'research-task', project = 'Research';
@@ -124,10 +125,12 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     runId, fence, runnerId, fingerprint: identity.fingerprint, repoId, expectedSha: 'b'.repeat(40), profile: GIT_PROFILE,
   };
   let standing = true;
+  let standingRole = actor.role;
   const approved = { principal: actor, ticket: { binding: structuredClone(candidate), expiresAtMs: Date.now() + 60_000 },
     planVersion: candidate.planVersion, intentRef: candidate.intentRef };
   const readStandingTicket = selector => standing && selector.projectId === candidate.projectId &&
-    selector.taskId === taskId && selector.ticketId === candidate.ticketId ? approved : null;
+    selector.taskId === taskId && selector.ticketId === candidate.ticketId
+    ? { ...approved, principal: { ...approved.principal, role: standingRole } } : null;
 
   let lost = true;
   const lostQueue = { ...hub, dispatchRegisteredGit(...args) {
@@ -167,8 +170,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const openResidentSource = options => openResidentBriefSource(intakePath, {
     authenticate, resolvePolicy: async () => residentPolicy,
   }, options);
-  let residentSource = openResidentSource({ create: true });
-  t.after(() => residentSource.close());
+  residentSource = openResidentSource({ create: true });
   const scopedHost = {
     projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket, authenticate,
     intake: { path: intakePath, resolveStanding: selector => residentSource.resolveStanding(selector) },
@@ -381,5 +383,34 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     result: { status: 'completed', answer: 42 } });
   assert.equal(oldResult.workId, legacy);
   assert.equal((await loadData(dataPath)).revision, observed.revision);
+
+  let resultAdapterCalls = 0;
+  const trackedQueue = { ...hub, result(...args) { resultAdapterCalls++; return hub.result(...args); } };
+  controller = createRegisteredRunnerDispatch({ dataPath, queue: trackedQueue, readStandingTicket });
+  const sealed = await loadData(dataPath);
+  standingRole = 'worker';
+  await assert.rejects(send('result', payload), { status: 403 });
+  assert.equal((await submit()).error.code, 1003);
+  assert.equal(resultAdapterCalls, 0);
+  assert.deepEqual(await loadData(dataPath), sealed);
+  standingRole = actor.role;
+  assert.deepEqual(await send('result', payload), result);
+  assert.equal(resultAdapterCalls, 1);
+  assert.deepEqual(await loadData(dataPath), sealed);
+  const reconciled = await execute(dataPath, { taskId, revision: sealed.revision,
+    operation: 'reconcile', commandId: 'reconcile-finished-fixture', reason: 'fixture',
+    proof: 'Synthetic acknowledged prior result', retry: true, nextAction: 'Verify the replacement' });
+  await assert.rejects(send('result', payload), { status: 403 });
+  assert.equal((await submit()).error.code, 1003);
+  assert.equal(resultAdapterCalls, 1);
+  assert.deepEqual(await loadData(dataPath), reconciled.data);
+  const next = await execute(dataPath, { taskId, revision: reconciled.data.revision, operation: 'claim',
+    commandId: 'claim-replacement-fixture', reason: 'fixture', leaseMs: 60_000 }, actor);
+  assert.notEqual(next.receipt.runId, runId);
+  assert.ok(next.receipt.fence > fence);
+  await assert.rejects(send('result', payload), { status: 403 });
+  assert.equal((await submit()).error.code, 1003);
+  assert.equal(resultAdapterCalls, 1);
+  assert.deepEqual(await loadData(dataPath), next.data);
 
 });
