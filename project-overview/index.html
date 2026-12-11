@@ -94,8 +94,21 @@
         <a id="task-back" class="task-back" href="?view=overview">概要に戻る</a>
         <a id="task-local-review" class="task-back" hidden>PR をレビュー</a>
       </div>
+      <p id="task-recorded-next" hidden><strong>台帳に記録された次の作業</strong> <span id="task-recorded-next-value"></span></p>
+      <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの状態と関連タスク" tabindex="0"></div>
+      <section id="task-events" class="event-panel" aria-label="タスクの履歴">
+        <button id="task-events-toggle" type="button" aria-expanded="false" aria-controls="task-events-body">タスクの履歴</button>
+        <div id="task-events-body" class="event-body" hidden>
+          <p id="task-events-status" role="status" tabindex="-1"></p>
+          <ol id="task-events-rows"></ol>
+          <div class="event-actions">
+            <button id="task-events-more" type="button" hidden>次の20件</button>
+            <button id="task-events-reload" type="button">新しい変更を確認</button>
+          </div>
+        </div>
+      </section>
       <details id="task-ledger-editor" class="event-panel" hidden>
-        <summary>タスクを編集</summary>
+        <summary>保守用の手動編集</summary>
         <form id="task-ledger-form">
           <fieldset id="task-ledger-fields" class="event-body" disabled>
             <legend>タスクの更新</legend>
@@ -109,18 +122,6 @@
         <p id="task-ledger-message" role="status"></p>
         <button id="task-ledger-retry" class="hub-control" type="button" hidden>再試行</button>
       </details>
-      <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの状態と関連タスク" tabindex="0"></div>
-      <section id="task-events" class="event-panel" aria-label="タスクの履歴">
-        <button id="task-events-toggle" type="button" aria-expanded="false" aria-controls="task-events-body">タスクの履歴</button>
-        <div id="task-events-body" class="event-body" hidden>
-          <p id="task-events-status" role="status" tabindex="-1"></p>
-          <ol id="task-events-rows"></ol>
-          <div class="event-actions">
-            <button id="task-events-more" type="button" hidden>次の20件</button>
-            <button id="task-events-reload" type="button">新しい変更を確認</button>
-          </div>
-        </div>
-      </section>
     </section>
     <section id="progress" aria-labelledby="page-name" hidden>
       <div id="agent-map" tabindex="-1"></div>
