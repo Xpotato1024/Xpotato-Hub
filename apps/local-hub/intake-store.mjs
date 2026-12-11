@@ -51,6 +51,12 @@ export function openPrivateIntakeReservationStore(path, dependencies, { create =
   });
 }
 
+// Share the private intake database identity without giving the normal owner
+// CLI a dependency on orchestrator intake. Host-only callers own initializer.
+export function openPrivateIntakeExtension(path, initialize, { create = false } = {}) {
+  return openIntakeDatabase(path, create, initialize);
+}
+
 function openIntakeDatabase(path, create, initialize) {
   if (!isAbsolute(path)) throw new Error('absolute intake database path required');
   if (!ensureDatabaseFile(path, create)) return null;
