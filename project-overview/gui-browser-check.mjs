@@ -139,26 +139,56 @@ const fit = async () => {
   assert.equal(await page.locator(".demo-label, .work-demo, #clock-time, #clock-toggle, #map-interval").count(), 0);
 };
 
+function readCheckpointRail(line) {
+  const direction = getComputedStyle(line).flexDirection;
+  const horizontal = direction === "row";
+  const axis = horizontal ? "width" : "height";
+  const border = horizontal ? "borderBlockStart" : "borderInlineStart";
+  const fill = getComputedStyle(line, "::before");
+  const remainder = getComputedStyle(line, "::after");
+  return {interval:line.dataset.interval, direction, length:line.getBoundingClientRect()[axis],
+    fill:parseFloat(fill[axis]), stroke:parseFloat(fill[border + "Width"]), style:fill[border + "Style"],
+    remainderStyle:remainder[border + "Style"]};
+}
+
+function assertCheckpointRail(rail, [interval, percent]) {
+  const evidence = JSON.stringify(rail);
+  assert.equal(rail.interval, interval, evidence);
+  assert.equal(rail.style, interval === "underway" ? "dashed" : "solid", evidence);
+  assert.equal(rail.remainderStyle, "solid", evidence);
+  assert.ok(rail.length > 0 && rail.stroke > 0, evidence);
+  assert.ok(Math.abs(rail.fill - rail.length * percent / 100) < 0.125, evidence);
+}
+
 try {
   await preparePage();
   const done = {label:"開始", state:"done"};
-  const tracks = [undefined, 0, 28.5, 100].map(progressPercent => agentCheckpointsHTML([
-    done, {...done, label:"到達"}, {label:"作業", state:"current", started:true, progressPercent},
+  const active = {status:"active", freshness:"fresh"};
+  const cases = [
+    {started:true, expected:["underway", 50]},
+    {started:true, progressPercent:0, expected:["measured", 0]},
+    {progressPercent:28.5, expected:["measured", 28.5]},
+    {progressPercent:100, expected:["upcoming", 0]},
+    {started:true, progressPercent:100, expected:["underway", 50]},
+    {expected:["upcoming", 0]},
+    {started:true, progressPercent:28.5, freshness:"expired", expected:["upcoming", 0]},
+  ];
+  const tracks = cases.map(({started, progressPercent, freshness = active.freshness}) => agentCheckpointsHTML([
+    done, {...done, label:"到達"}, {label:"作業", state:"current", started, progressPercent},
     {label:"確認", state:"pending"},
-  ], {status:"active", freshness:"fresh"})).join("");
+  ], {...active, freshness})).join("");
   await page.setContent(`<!doctype html><link rel="stylesheet" href="${origin}/project/styles.css">
     <link rel="stylesheet" href="${origin}/project/ui/progress.css">${tracks}`);
-  for (const width of [800, 140]) {
-    const fills = await page.locator(".agent-progress").evaluateAll((tracks, width) => {
-      document.body.style.width = width + "px";
-      const size = width === 800 ? "width" : "height";
-      return tracks.map(track => Array.from(track.querySelectorAll(".agent-checkpoint-line"), line => {
-        const length = line.getBoundingClientRect()[size];
-        const fill = parseFloat(getComputedStyle(line, "::before")[size]);
-        return Math.round(1000 * fill / length) / 10;
-      }));
-    }, width);
-    assert.deepEqual(fills, [[100, 0, 0], [100, 0, 0], [100, 28.5, 0], [100, 0, 0]]);
+  const rails = page.locator(".agent-checkpoint-line");
+  for (const [width, direction] of [[800, "row"], [140, "column"]]) {
+    await page.evaluate(width => { document.body.style.width = width + "px"; }, width);
+    const expected = cases.flatMap(({expected}) => [["reached", 100], expected, ["upcoming", 0]]);
+    assert.equal(await rails.count(), expected.length);
+    for (const [index, interval] of expected.entries()) {
+      const rail = await rails.nth(index).evaluate(readCheckpointRail);
+      assert.equal(rail.direction, direction);
+      assertCheckpointRail(rail, interval);
+    }
   }
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({width, height:900});
@@ -262,7 +292,7 @@ try {
     assert.equal(await progress.locator(".agent-entry").count(), 2);
     await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
     const connector = progress.locator('.agent-checkpoint-line[data-interval="underway"]').first();
-    assert.equal(await connector.evaluate(node => getComputedStyle(node).getPropertyValue("--checkpoint-fill").trim()), "0%");
+    assertCheckpointRail(await connector.evaluate(readCheckpointRail), ["underway", 50]);
     const technical = progress.locator(".agent-entry details summary").first();
     const card = progress.locator(".agent-entry").first();
     const expanded = card.locator(".agent-expanded");
