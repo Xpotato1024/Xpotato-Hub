@@ -1,16 +1,112 @@
-import { readFile, writeFile, rename, mkdir, open, unlink } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir, open, stat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { validateData, validateTask } from '../../../public/model.mjs';
+import { compareHistoryKeys, HISTORY_PAGE_SIZE, historyPage, normalizeHistoryEvent } from '../../../project-overview/domain/history.mjs';
 import { validateWorkflow, applyCommand, appendEvent, ensureWorkflow, localHuman, authorize, digest, fail } from '../domain/workflow.mjs';
 
-export async function loadData(path) {
-  const data = JSON.parse(await readFile(path, 'utf8'));
+function parseData(text) {
+  const data = JSON.parse(text);
   const errors = validateData(data);
   if (errors.length) throw new Error(errors.join('\n'));
   validateWorkflow(data);
   return data;
 }
+
+export async function loadData(path) {
+  return parseData(await readFile(path, 'utf8'));
+}
+
+export function localProjectId(project) {
+  return 'hub-project-' + createHash('sha256').update(project).digest('hex');
+}
+
+function buildTaskHistoryIndex(data) {
+  const tasks = new Map();
+  for (const { id, project } of data.tasks) {
+    if (!tasks.has(id)) tasks.set(id, { project, projectId: localProjectId(project), rows: [] });
+  }
+  for (const entry of data.history) {
+    const task = tasks.get(entry?.after?.id);
+    if (!task || entry.after.project !== task.project) continue;
+    const key = { at: Date.parse(entry.at), seq: entry.revision };
+    if (!Number.isSafeInteger(key.at) || !Number.isSafeInteger(key.seq) || key.seq < 1) continue;
+    task.rows.push({ ...key, reason: entry.reason });
+  }
+  for (const { rows } of tasks.values()) rows.sort((a, b) => compareHistoryKeys(b, a));
+  return tasks;
+}
+
+function firstHistoryRow(rows, matches) {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (matches(rows[mid])) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+
+function indexedTaskHistoryPage(tasks, request) {
+  const { projectId, taskId, from, since, before } = request;
+  const task = tasks.get(taskId);
+  if (!task || task.projectId !== projectId) return null;
+
+  const { rows } = task;
+  const start = before ? firstHistoryRow(rows, row => compareHistoryKeys(row, before) < 0) : 0;
+  const end = firstHistoryRow(rows, row => row.at < from ||
+    (since && compareHistoryKeys(row, since) <= 0));
+  const pageRows = rows.slice(start, Math.min(end, start + HISTORY_PAGE_SIZE + 1));
+  return historyPage(request, pageRows.map(({ at, seq, reason }) => normalizeHistoryEvent({
+    projectId, seq, at, kind: 'change', taskIds: [taskId],
+    title: (typeof reason === 'string' && reason.trim().slice(0, 1024)) || 'タスクを更新',
+  })));
+}
+
+export function taskHistoryPage(data, request) {
+  // 呼び出し元が変更できるデータには索引を使い回さない。
+  return indexedTaskHistoryPage(buildTaskHistoryIndex(data), request);
+}
+
+function sameLedger(a, b) {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+export function createTaskHistoryReader(path) {
+  let snapshot;
+  let rebuilding;
+
+  async function rebuild() {
+    const file = await open(path, 'r');
+    try {
+      const identity = await file.stat({ bigint: true });
+      if (!identity.isFile()) throw new Error('原本が通常のファイルではありません');
+      if (snapshot && sameLedger(identity, snapshot.identity)) return;
+      const text = await file.readFile('utf8');
+      if (!sameLedger(identity, await file.stat({ bigint: true }))
+        || !sameLedger(identity, await stat(path, { bigint: true }))) return;
+      const index = buildTaskHistoryIndex(parseData(text));
+      snapshot = { identity, page: request => indexedTaskHistoryPage(index, request) };
+    } finally {
+      await file.close();
+    }
+  }
+
+  return async function readHistory() {
+    // 再構築を共有した場合も、この要求で原本の識別情報を確かめる。
+    for (let attempt = 0; attempt <= 3; attempt++) {
+      const identity = await stat(path, { bigint: true });
+      if (snapshot && sameLedger(identity, snapshot.identity)) return snapshot.page;
+      if (attempt === 3) break;
+      rebuilding ??= rebuild().finally(() => { rebuilding = undefined; });
+      await rebuilding;
+    }
+    throw new Error('原本の置換が続いているため履歴を読み込めませんでした');
+  };
+}
+
 export async function writeData(path, data) {
   const errors = validateData(data);
   if (errors.length) throw new Error(errors.join('\n'));
