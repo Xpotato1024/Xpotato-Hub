@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openResidentBriefSource } from '../mcp/resident-brief-source.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openHub } from '../../local-runner/storage.mjs';
@@ -152,20 +153,25 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const grant = { actorId: actor.id, projectId: brief.projectId, action: 'brief-intake', sourceRef: 'fixture-origin',
     grantRef: 'fixture-grant', notBeforeMs: Date.now() - 500, expiresAtMs: Date.now() + 60_000 };
   openOrchestratorBriefStore(intakePath, { resolveStanding: async () => null }, { create: true }).close();
-  const residentHandoff = { ...brief, sourceRef: grant.sourceRef, residentId: 'fixture-resident',
-    orchestratorId: actor.id };
-  let source = residentHandoff;
+  const residentToken = 'isolated-fixture-resident-authentication';
+  const residentRequest = { headers: { authorization: 'Bearer ' + residentToken } };
+  let residentPolicy = { ...grant, residentId: 'fixture-resident', orchestratorId: actor.id };
+  function authenticate(req) {
+    if (req.headers.authorization === 'Bearer ' + orchestratorToken) return { ...actor, projectId: candidate.projectId };
+    if (req.headers.authorization === 'Bearer ' + outsideToken) return { ...actor, projectId: 'wrong-project' };
+    if (req.headers.authorization === residentRequest.headers.authorization)
+      return { id: 'fixture-resident', kind: 'dot', projectId: candidate.projectId, taskIds: [] };
+    return null;
+  }
+  const openResidentSource = options => openResidentBriefSource(intakePath, {
+    authenticate, resolvePolicy: async () => residentPolicy,
+  }, options);
+  let residentSource = openResidentSource({ create: true });
+  t.after(() => residentSource.close());
   const scopedHost = {
-    projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket,
-    intake: { path: intakePath,
-      resolveStanding: async selector => selector.commandId === brief.commandId ?
-        { ...grant, residentHandoff: source } : null },
+    projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket, authenticate,
+    intake: { path: intakePath, resolveStanding: selector => residentSource.resolveStanding(selector) },
     readVerifiedRunner: runner => runner === runnerId ? wirePeer : null,
-    authenticate(req) {
-      if (req.headers.authorization === 'Bearer ' + orchestratorToken) return { ...actor, projectId: candidate.projectId };
-      if (req.headers.authorization === 'Bearer ' + outsideToken) return { ...actor, projectId: 'wrong-project' };
-      return null;
-    },
   };
   await assert.rejects(launchHeadlessMcp(['--enable'], { dataPath, host: scopedHost }), /CLI options/);
   await assert.rejects(launchHeadlessMcp([], { dataPath, host: { ...scopedHost, action: 'arbitrary' } }), /host is required/);
@@ -193,10 +199,16 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal((await hostCall(receiptTool, { ...receiptSelector, projectId: 'outside' })).error.code, 1003);
   assert.equal((await hostCall(receiptTool, { ...receiptSelector, taskId })).error.code, -32602);
   assert.equal((await hostCall(briefTool, { ...brief, objective: 'changed' })).error.code, 1003);
-  source = { ...residentHandoff, orchestratorId: 'outside' };
-  assert.equal((await hostCall(briefTool, brief)).error.code, 1003);
-  assert.ok((await hostCall(receiptTool, receiptSelector)).error);
-  source = residentHandoff;
+  await assert.rejects(residentSource.record({ headers: {} }, brief), { status: 403 });
+  await assert.rejects(residentSource.record({ headers: { authorization: 'Bearer ' + orchestratorToken } }, brief), { status: 403 });
+  await assert.rejects(residentSource.record(residentRequest, { ...brief, taskId }), { status: 400 });
+  const savedSource = await residentSource.record(residentRequest, brief);
+  assert.deepEqual(await residentSource.record(residentRequest, brief), savedSource);
+  await assert.rejects(residentSource.record(residentRequest, { ...brief, objective: 'changed content' }), { status: 409 });
+  residentSource.close();
+  residentSource = openResidentSource();
+  assert.equal((await hostCall(briefTool, brief, residentToken)).error, 'Unauthorized');
+  assert.equal((await hostCall('hub_dispatch_registered_git', selection, residentToken)).error, 'Unauthorized');
   const replies = await Promise.all(Array.from({ length: 3 }, () => hostCall(briefTool, brief)));
   const receipt = replies[0].result.structuredContent;
   const count = new DatabaseSync(intakePath, { readOnly: true });
@@ -208,12 +220,12 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     dispatchAuthorized: false });
   assert.deepEqual((await hostCall(briefTool, { ...brief, title: 'Verify pinned checkout' })).result.structuredContent,
     receipt);
-  source = { ...residentHandoff, objective: 'new immutable handoff content' };
-  assert.ok((await hostCall(receiptTool, receiptSelector)).error);
-  assert.ok((await hostCall(briefTool, { ...brief, objective: source.objective })).error);
-  source = undefined;
+  const currentPolicy = residentPolicy;
+  residentPolicy = { ...currentPolicy, grantRef: 'replacement' };
   assert.equal((await hostCall(receiptTool, receiptSelector)).error.code, 1003);
-  source = residentHandoff;
+  residentPolicy = null;
+  assert.equal((await hostCall(receiptTool, receiptSelector)).error.code, 1003);
+  residentPolicy = currentPolicy;
   assert.deepEqual((await hostCall(receiptTool, receiptSelector)).result.structuredContent, receipt);
   assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
   assert.deepEqual(hub.inspect().tasks, []);
