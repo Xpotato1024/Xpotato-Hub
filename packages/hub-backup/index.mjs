@@ -64,7 +64,7 @@ function validatePayload(payload) {
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value !== null && typeof value === 'object') {
-    const fields = Object.keys(value).sort().map((key) =>
+    const fields = Object.getOwnPropertyNames(value).sort().map((key) =>
       `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
     return `{${fields.join(',')}}`;
   }
