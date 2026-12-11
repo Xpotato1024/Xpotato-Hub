@@ -12,6 +12,7 @@ import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
 import { createMCPServer, protocolVersion } from '../mcp/server.mjs';
 import { createRegisteredRunnerDispatch } from './registered-runner-dispatch.mjs';
+import { launchHeadlessMcp } from '../mcp/stdio-readonly.mjs';
 
 const openssl = process.env.HUB_PILOT_OPENSSL ?? 'openssl';
 function cert() {
@@ -30,9 +31,9 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
 }, async t => {
   const temp = await mkdtemp(join(tmpdir(), 'registered-handoff-'));
   const dataPath = join(temp, 'data.json'), dbPath = join(temp, 'runner.sqlite');
-  let hub = openHub(dbPath), server, mcp, controller;
+  let hub = openHub(dbPath), server, mcp, headless, controller;
   t.after(async () => {
-    for (const listener of [server, mcp]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
+    for (const listener of [server, mcp, headless]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
     hub.close();
     await rm(temp, { recursive: true, force: true });
   });
@@ -66,9 +67,9 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   mcp.listen(0, '127.0.0.1');
   await mcpListening;
   let id = 0;
-  async function invoke(name, args, token = orchestratorToken) {
-    const response = await fetch(`http://127.0.0.1:${mcp.address().port}/mcp`, {
-      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+  async function invoke(name, args, token = orchestratorToken, endpoint = mcp, extraHeaders = {}) {
+    const response = await fetch(`http://127.0.0.1:${endpoint.address().port}/mcp`, {
+      method: 'POST', headers: { ...extraHeaders, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
         'mcp-protocol-version': protocolVersion, 'mcp-method': 'tools/call', 'mcp-name': name },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: ++id,
         params: { name, arguments: args, _meta: { 'io.modelcontextprotocol/protocolVersion': protocolVersion,
@@ -115,7 +116,52 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.deepEqual(hub.inspect().tasks, []);
   assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
 
-  const interrupted = await submit();
+  let wirePeer;
+  const scopedHost = {
+    projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket,
+    readVerifiedRunner: runner => runner === runnerId ? wirePeer : null,
+    authenticate(req) {
+      if (req.headers.authorization === 'Bearer ' + orchestratorToken) return { ...actor, projectId: candidate.projectId };
+      if (req.headers.authorization === 'Bearer ' + outsideToken) return { ...actor, projectId: 'wrong-project' };
+      return null;
+    },
+  };
+  await assert.rejects(launchHeadlessMcp(['--enable'], { dataPath, host: scopedHost }), /CLI options/);
+  await assert.rejects(launchHeadlessMcp([], { dataPath, host: { ...scopedHost, action: 'arbitrary' } }), /host is required/);
+  const launched = await launchHeadlessMcp([], { dataPath, host: scopedHost });
+  headless = launched.server;
+  const headlessListening = once(headless, 'listening');
+  headless.listen(0, '127.0.0.1');
+  await headlessListening;
+  const hostCall = (name, args, token, headers) => invoke(name, args, token, headless, headers);
+  assert.equal((await hostCall('hub_dispatch_registered_git', selection, outsideToken)).error, 'Unauthorized');
+  assert.equal((await hostCall('hub_dispatch_registered_git', selection, undefined,
+    { Origin: 'https://fixture.invalid' })).error, 'fixture loopback only; browser origin denied');
+  assert.equal((await hostCall('hub_execution_claim', {})).error.code, -32602);
+  assert.equal((await hostCall('hub_dispatch_registered_git', selection)).error.code, 1003);
+  assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
+  assert.deepEqual(hub.inspect().tasks, []);
+
+  server = createRunnerServer({ claim: (...args) => hub.claim(...args), status(peer) {
+    const enrollment = hub.status(peer);
+    if (enrollment.state === 'active') wirePeer = peer;
+    return enrollment;
+  }, start: (...args) => controller.start(...args), result: (...args) => controller.result(...args) }, tls);
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  const send = (action, body) => runnerRequest({
+    url: 'https://127.0.0.1:' + server.address().port, ...client, ca: tls.cert,
+  }, action, body);
+  assert.equal((await send('status', {})).runner, runnerId);
+  assert.equal(wirePeer.fingerprint, identity.fingerprint);
+  standing = false;
+  assert.equal((await hostCall('hub_dispatch_registered_git', selection)).error.code, 1003);
+  assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
+  standing = true;
+
+  controller = launched.controller;
+  const interrupted = await hostCall('hub_dispatch_registered_git', selection);
   assert.match(interrupted.error.message, /fixture lost acknowledgement/);
   const ledger = await loadData(dataPath);
   const [prepared] = ledger.workflow.registeredGitHandoffs;
@@ -151,14 +197,6 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     return saved;
   } };
   controller = createRegisteredRunnerDispatch({ dataPath, queue: interruptedResultQueue, readStandingTicket });
-  server = createRunnerServer({ ...hub, status: (...args) => hub.status(...args), start: (...args) => controller.start(...args),
-    result: (...args) => controller.result(...args) }, tls);
-  const listening = once(server, 'listening');
-  server.listen(0, '127.0.0.1');
-  await listening;
-  const send = (action, body) => runnerRequest({
-    url: `https://127.0.0.1:${server.address().port}`, ...client, ca: tls.cert,
-  }, action, body);
   const claim = await send('claim', { gitProfile: GIT_PROFILE });
   assert.equal(claim.workId, workId);
   assert.equal(claim.attemptId, queued.attemptId);

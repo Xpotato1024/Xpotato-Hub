@@ -165,9 +165,9 @@ async function main(args) {
 
     const fromApp = createRequire(join(work, 'apps/local-hub/server.mjs'));
     if (mcp) {
-      const { runReadOnlyStdio } = fromApp('./mcp/stdio-readonly.mjs');
+      const { launchHeadlessMcp } = fromApp('./mcp/stdio-readonly.mjs');
       error = 'Read-only MCP stdio transport failed.';
-      await runReadOnlyStdio(args.slice(1));
+      await launchHeadlessMcp(args.slice(1));
       return;
     }
 
