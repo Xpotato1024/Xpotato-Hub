@@ -251,10 +251,12 @@ export function mountTaskCreate(doc, win, { onCreated }) {
         if (row?.commandId === saved?.commandId && saved && !sameRow(row, saved)) {
           // 同じ操作の保存状態だけを引き継ぐ。他画面の入力とは混ぜない。
           showRow(saved);
-        } else if (row && !sameRow(row, saved)) {
-          // 別画面が操作を解決した。現在の入力は消さない。
+        } else if (row?.state === "draft" && !sameRow(row, saved)) {
+          // 確実に未受理だった下書きだけ解除し、現在の入力は消さない。
           showRow(null);
         }
+        // 保存結果が不明な送信は、別画面が保存データを片付けても
+        // 元の操作IDのままにする。新規登録へ戻すと二重登録になり得る。
       } catch {
         if (disposed) return;
         ready = false;

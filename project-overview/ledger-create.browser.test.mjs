@@ -29,11 +29,21 @@ test('通常画面の起票は応答消失と再読込の後も元の一件を�
     await context.route('**/*', r => new URL(r.request().url()).origin === origin ? r.continue() : r.abort());
     const sent = [];
     let dropBeforeWrite = false;
+    let delayAfterCommit;
     await context.route('**/api/tasks', async route => {
       if (route.request().method() !== 'PUT') return route.continue();
       sent.push(route.request().postDataJSON());
       if (dropBeforeWrite) {
         dropBeforeWrite = false;
+        return route.abort('failed');
+      }
+      if (delayAfterCommit) {
+        const delay = delayAfterCommit;
+        delayAfterCommit = undefined;
+        const reply = await route.fetch();
+        assert.equal(reply.status(), 200);
+        delay.committed();
+        await delay.wait;
         return route.abort('failed');
       }
       if (sent.length !== 1) return route.continue();
@@ -111,6 +121,32 @@ test('通常画面の起票は応答消失と再読込の後も元の一件を�
     const resolved = await loadData(path);
     assert.equal(resolved.tasks.length, 2);
     assert.equal(resolved.history.filter(h => h.operation === 'task.create').length, 2);
+    // 別タブの確認が、元タブの通信エラー通知より先でも、新規登録に戻さない。
+    await page.goto(origin + '/project/');
+    await page.locator('#task-create-panel > summary').click();
+    await page.locator('#task-create-project').fill('架空の研究');
+    await page.locator('#task-create-title').fill('別タブで確認する測定');
+    await page.locator('#task-create-owner').fill('研究担当');
+    await page.locator('#task-create-next').fill('測定値を照合する');
+    const committedSignal = Promise.withResolvers();
+    const allowFailure = Promise.withResolvers();
+    delayAfterCommit = {committed:committedSignal.resolve, wait:allowFailure.promise};
+    try {
+      await page.locator('#task-create-submit').click();
+      await committedSignal.promise;
+      await other.goto(origin + '/project/');
+      await otherRecover.click();
+      await other.waitForURL(url => url.searchParams.has('task'));
+    } finally {
+      allowFailure.resolve();
+    }
+    await page.getByText('起票の結果を確認できません。同じ内容で登録を再試行できます。').waitFor();
+    assert.equal(await page.locator('#task-create-submit').isDisabled(), true);
+    await page.locator('#task-create-recover').click();
+    await page.waitForURL(url => url.searchParams.get('task') === new URL(other.url()).searchParams.get('task'));
+    const final = await loadData(path);
+    assert.equal(final.tasks.length, 3);
+    assert.equal(final.history.filter(h => h.operation === 'task.create').length, 3);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
