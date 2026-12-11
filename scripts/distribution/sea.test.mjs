@@ -72,6 +72,11 @@ test('SEA observation is disabled by default and cannot be enabled through argv 
     const refused=await fetch(new URL('runner/v1/observation',address),{
       method:'POST',headers:{'content-type':'application/json'},body:'{}' });
     assert.equal(refused.status,405);
+    const mcp = await fetch(new URL('mcp',address), {
+      method:'POST', headers:{'content-type':'application/json',authorization:'Bearer fixture-only'},
+      body:'{}',
+    });
+    assert.equal(mcp.status,405);
     assert.deepEqual(readFileSync(fixture),original);
   } finally {
     lines.close();
