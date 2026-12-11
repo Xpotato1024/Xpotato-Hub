@@ -12,8 +12,8 @@ import {agentProviderLabel, esc, evidenceHTML} from "./ui/views.mjs";
 import {taskLabelHTML} from "./ui/task-label.mjs";
 import {taskCatalog} from "./application/task-scope.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
-import {showReviewContext} from "./ui/review-context.mjs";
-import {openReviewPage} from "./review.mjs";
+import {reviewTaskTitle, showReviewContext} from "./ui/review-context.mjs";
+import {mountReviewLab} from "./simulation/ui/lab.mjs";
 import {createHost, findAction, findAnyAction, findAncestorTag, findField} from "./simulation/ui/fake-dom.mjs";
 
 const shell = readFileSync(new URL("./index.html", import.meta.url), "utf8");
@@ -660,7 +660,11 @@ test("the selected map PR completes a revision through the mounted review page a
     .map(id => [id, doc.createElement("div")]));
   controls.set("review-lab", host);
   doc.getElementById = id => controls.get(id);
-  const lab = openReviewPage(doc, new URL(href, "http://localhost/").search);
+  const target = showReviewContext(doc, new URL(href, "http://localhost/").search);
+  assert.ok(target);
+  const lab = mountReviewLab(host, {
+    taskId: target.taskId, fixedTask: true, taskTitle: reviewTaskTitle(target),
+  });
   const click = key => {
     const action = findAction(host, key);
     assert.ok(action && !action.disabled, "expected enabled " + key);

@@ -49,6 +49,9 @@ async function afterObservedChild(onStart) {
 test('one host opt-in mTLS observation reads real signed fixture lease and recorded Runner start without extending it', {
   timeout:10000, skip:spawnSync(openssl,['version'],{stdio:'ignore'}).status!==0 && 'OpenSSL unavailable',
 }, async t => {
+  // Control receiver freshness while keeping TLS and child process timing real.
+  let receiverNow=0;
+  t.mock.method(performance,'now',()=>receiverNow);
   const temp=await realpath(await mkdtemp(join(tmpdir(),'hub-observation-canonical-')));
   const dataPath=join(temp,'ledger.json');
   const queue=openHub(join(temp,'runner.sqlite'));
@@ -218,13 +221,8 @@ test('one host opt-in mTLS observation reads real signed fixture lease and recor
     assert.deepEqual(Object.keys(shown).sort(),['registeredMachine','serverObservedAtMs','status']);
     assert.equal(shown.status,'fresh');
     assert.deepEqual(await readEndpointCounts(),{[runnerId]:1,'unobserved-runner':null});
-    let stale;
-    const staleDeadline=Date.now()+1000;
-    do {
-      stale=(await readOwner()).body.fixedGitObservation;
-      if(stale?.status==='stale')break;
-      await new Promise(resolve=>setTimeout(resolve,16));
-    } while(Date.now()<staleDeadline);
+    receiverNow=301;
+    const stale=(await readOwner()).body.fixedGitObservation;
     assert.deepEqual(stale,{...shown,status:'stale'});
     assert.deepEqual(await readEndpointCounts(),{[runnerId]:0,'unobserved-runner':null});
     revoked=true;
