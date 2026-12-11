@@ -64,6 +64,18 @@ test("local DTO projects stored rows without synthetic authority and preserves i
   assert.equal(first.reviewLink, undefined);
 });
 
+test("task history is available only when the local server advertises it, and is read on demand", async () => {
+  const page = {events:[], hasMore:false, next:null};
+  const mock = browser((url) => new URL(url).pathname === "/api/tasks" ? response(page) : {
+    ...response(local), headers:new Headers({"X-Hub-Local-Task-History":"available"}),
+  });
+  const source = await createUiSource(mock.win).read();
+  assert.equal(source.capabilities.taskHistory, true);
+  assert.equal(mock.calls.length, 1);
+  assert.deepEqual(await source.readHistory({projectId, taskId:"stored-task", before:null}), page);
+  assert.equal(mock.calls[1][0].toString(), "http://localhost:4173/api/tasks?id=stored-task&historyProject=" + projectId);
+});
+
 test("malformed, failed, and unknown sources fail closed without fixture fallback", async () => {
   for (const reply of [response({...local, version:2}), response({...local, catalog:{...local.catalog,
     tasks:[{...local.catalog.tasks[0], source:"fixture"}]}}), response({version:1, source:"unknown"}),

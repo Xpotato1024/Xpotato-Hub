@@ -306,11 +306,12 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const graph = isGraph();
     const detail = isDetail();
     changes.select(capabilities.history && currentHistory && graph && projectsById().has(project) ? project : null);
-    taskEvents.select(capabilities.history && currentHistory && detail && selected ? selected.projectId : null,
-      capabilities.history && currentHistory && detail ? selected?.id : null);
+    const canReadTaskHistory = detail && selected && !empty && currentHistory &&
+      (capabilities.history || capabilities.taskHistory) && matchesScope(selected, catalog, filters);
+    taskEvents.select(canReadTaskHistory ? selected.projectId : null, canReadTaskHistory ? selected.id : null);
     el("project-changes-hint").textContent = capabilities.history ?
       "変更履歴はプロジェクトを選ぶと表示できます。" : "変更履歴はこの接続では利用できません。";
-    el("task-events").hidden = !capabilities.history || !detail;
+    el("task-events").hidden = !canReadTaskHistory;
     el("no-project-selection").hidden = !empty;
     el("progress").hidden = empty || view !== "progress";
     el("branch-view").hidden = !graph;
