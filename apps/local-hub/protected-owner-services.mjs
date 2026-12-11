@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import { normalizeResearchAggregate } from '../../packages/hub-contracts/research-evidence-summary.mjs';
-import { createOwnerSession } from './owner-session.mjs';
+import { createOwnerSession, parseOwnerSessionConfiguration } from './owner-session.mjs';
 import { canonicalOwnerBootstrapScope, createOwnerBootstrapClaimStore } from './owner-bootstrap-claim.mjs';
 
 const scopeId=value=>typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{1,99}$/u.test(value);
@@ -14,16 +14,142 @@ function coarseAggregate(value,taskId,runId) {
   return {unit,count,minimumMilliunits,maximumMilliunits,meanMilliunits};
 }
 
+function readPin(reader, scope) {
+  try {
+    const pin = reader(scope);
+    if (pin === null) return null;
+    if (types.isPromise(pin)) {
+      Promise.prototype.then.call(pin, undefined, () => {});
+      return;
+    }
+    if (!pin || typeof pin !== 'object' || types.isProxy(pin) ||
+        ![Object.prototype, null].includes(Object.getPrototypeOf(pin))) return;
+    const fields = Object.getOwnPropertyDescriptors(pin);
+    if (Reflect.ownKeys(fields).length !== 2 ||
+        !['credentialId', 'version'].every(key => Object.hasOwn(fields, key) &&
+          Object.hasOwn(fields[key], 'value'))) return;
+    const credentialId = fields.credentialId.value;
+    const version = fields.version.value;
+    if (typeof credentialId === 'string' && /^[A-Za-z0-9_-]+$/u.test(credentialId) &&
+        typeof version === 'string' && version.length && !version.includes('\0')) return { credentialId, version };
+  } catch { /* fail closed */ }
+}
+
+function createPinnedOwnerHolder(configuration, scope, readPinnedOwner) {
+  const { verifyIngress, readOwnerCredential, updateOwnerCounter } = configuration;
+  let bound;
+  let hasBound = false;
+  let stopped = false;
+
+  function clear(binding) {
+    if (bound !== binding) return;
+    bound = undefined;
+    binding?.session.stop();
+  }
+
+  function stop() {
+    stopped = true;
+    clear(bound);
+  }
+
+  function matchingCredential(pin, credentialScope) {
+    if (stopped || !pin) return;
+    try {
+      const credential = readOwnerCredential(credentialScope);
+      const { publicKey, counter } = credential ?? {};
+      if (!stopped && credential?.id === pin.credentialId && credential.version === pin.version &&
+          types.isUint8Array(publicKey) && publicKey.length &&
+          Number.isInteger(counter) && counter >= 0 && counter <= 0xffffffff) {
+        return credential;
+      }
+    } catch { /* fail closed */ }
+  }
+
+  function currentCredential(binding) {
+    if (stopped || bound !== binding) return;
+    const pin = readPin(readPinnedOwner, scope);
+    const { anchor } = binding;
+    const credential = bound === binding && pin?.credentialId === anchor.credentialId && pin.version === anchor.version
+      ? matchingCredential(pin, anchor.scope) : undefined;
+    if (stopped || bound !== binding) return;
+    if (!credential) {
+      clear(binding);
+      return;
+    }
+    hasBound = true;
+    return credential;
+  }
+
+  function begin(context) {
+    if (stopped) return;
+    if (!bound) {
+      const pin = readPin(readPinnedOwner, scope);
+      if (!pin || stopped || bound) return;
+      const credentialScope = Object.freeze({ ...scope, credentialId: pin.credentialId });
+      const binding = { anchor: { ...pin, scope: credentialScope } };
+      const readCredential = () => currentCredential(binding);
+      binding.session = createOwnerSession({
+        ...configuration, credentialId: pin.credentialId,
+        verifyIngress: context => readCredential() ? verifyIngress(context) : undefined,
+        readOwnerCredential: readCredential,
+        updateOwnerCounter(update) {
+          if (!readCredential()) return false;
+          return updateOwnerCounter(update);
+        },
+      });
+      bound = binding;
+    }
+    const binding = bound;
+    const challenge = binding.session.begin(context);
+    return currentCredential(binding) ? challenge : undefined;
+  }
+
+  return Object.freeze({
+    begin,
+    async finish(context, input) {
+      const binding = bound;
+      if (!binding) return;
+      const sessionId = await binding.session.finish(context, input);
+      return currentCredential(binding) ? sessionId : undefined;
+    },
+    read(context, sessionId) {
+      const binding = bound;
+      if (!binding) return;
+      const self = binding.session.read(context, sessionId);
+      return currentCredential(binding) ? self : undefined;
+    },
+    logout(context) {
+      bound?.session.logout(context);
+    },
+    stop,
+    canEnroll() {
+      if (bound) {
+        currentCredential(bound);
+        return false;
+      }
+      // Losing the session does not reopen initial enrollment.
+      return !stopped && !hasBound && readPin(readPinnedOwner, scope) === null &&
+        !stopped && !hasBound && !bound;
+    },
+  });
+}
+
 // Separable composition. The installer must supply a separately protected
 // ingress, pinned operator verifier and protected stores. Normal CLI/SEA
 // and the Tailnet viewer do not call this initializer or expose these methods.
-export function createProtectedOwnerServices({ sessionConfiguration, resolveOwnerRequest, bootstrap, researchPreview } = {}) {
+export function createProtectedOwnerServices({
+  sessionConfiguration, resolveOwnerRequest, bootstrap, researchPreview, readPinnedOwner,
+} = {}) {
   if (typeof resolveOwnerRequest !== 'function' || types.isAsyncFunction(resolveOwnerRequest)) {
     throw new TypeError('Verified owner request resolver required');
   }
   if (bootstrap === undefined && researchPreview!==undefined && (!researchPreview ||
       typeof researchPreview.readTask!=='function' || typeof researchPreview.readAggregate!=='function')) {
     throw new TypeError('Protected research preview callbacks required');
+  }
+  const pinned = readPinnedOwner !== undefined;
+  if (pinned && (typeof readPinnedOwner !== 'function' || types.isAsyncFunction(readPinnedOwner))) {
+    throw new TypeError('Synchronous owner pin reader required');
   }
   let verifiedScope, session, expectedOrigin;
   if (bootstrap !== undefined) {
@@ -33,7 +159,10 @@ export function createProtectedOwnerServices({ sessionConfiguration, resolveOwne
     const deployment = Object.getOwnPropertyDescriptor(bootstrap, 'deployment');
     verifiedScope = deployment && Object.hasOwn(deployment, 'value') &&
       canonicalOwnerBootstrapScope(deployment.value);
-    if (!verifiedScope || !sessionConfiguration || typeof sessionConfiguration !== 'object' ||
+    if (!verifiedScope) throw new TypeError('Owner session and bootstrap scope mismatch');
+  }
+  if (bootstrap !== undefined || pinned) {
+    if (!sessionConfiguration || typeof sessionConfiguration !== 'object' ||
         types.isProxy(sessionConfiguration) ||
         ![Object.prototype, null].includes(Object.getPrototypeOf(sessionConfiguration))) {
       throw new TypeError('Owner session and bootstrap scope mismatch');
@@ -41,17 +170,27 @@ export function createProtectedOwnerServices({ sessionConfiguration, resolveOwne
     const fields = Object.getOwnPropertyDescriptors(sessionConfiguration);
     if (!Reflect.ownKeys(fields).every(key => Object.hasOwn(fields[key], 'value')) ||
         !['issuer', 'origin', 'rpID'].every(key => Object.hasOwn(fields, key) &&
-          fields[key].value === verifiedScope[key])) throw new TypeError('Owner session and bootstrap scope mismatch');
+          (!verifiedScope || fields[key].value === verifiedScope[key]))) {
+      throw new TypeError('Owner session and bootstrap scope mismatch');
+    }
     const snapshot = Object.freeze(Object.fromEntries(Reflect.ownKeys(fields).map(key => [key, fields[key].value])));
-    session = createOwnerSession(snapshot);
     expectedOrigin = snapshot.origin;
-    if (typeof bootstrap.consumeVerifiedConsent !== 'function' ||
-        types.isAsyncFunction(bootstrap.consumeVerifiedConsent)) {
-      throw new TypeError('Independently verified bootstrap consent required');
+    if (pinned) {
+      const configuration = parseOwnerSessionConfiguration(snapshot, true);
+      const { issuer, origin, rpID } = configuration;
+      const scope = verifiedScope ?? canonicalOwnerBootstrapScope({ issuer, origin, rpID });
+      if (!scope) throw new TypeError('Invalid pinned owner session configuration');
+      session = createPinnedOwnerHolder(configuration, scope, readPinnedOwner);
+    } else {
+      session = createOwnerSession(snapshot);
     }
   } else {
     session = createOwnerSession(sessionConfiguration);
     expectedOrigin = sessionConfiguration.origin;
+  }
+  if (bootstrap !== undefined && (typeof bootstrap.consumeVerifiedConsent !== 'function' ||
+      types.isAsyncFunction(bootstrap.consumeVerifiedConsent))) {
+    throw new TypeError('Independently verified bootstrap consent required');
   }
   if (bootstrap !== undefined && researchPreview!==undefined && (!researchPreview || typeof researchPreview.readTask!=='function' ||
       typeof researchPreview.readAggregate!=='function')) throw new TypeError('Protected research preview callbacks required');
@@ -114,7 +253,8 @@ export function createProtectedOwnerServices({ sessionConfiguration, resolveOwne
   return Object.freeze({
     ownerSelf,...(researchPreview!==undefined ? {ownerResearchPreview} : {}),beginOwnerSession:session.begin, finishOwnerSession:session.finish,
     logoutOwnerSession:session.logout, stopOwnerSessions:session.stop,
-    issueBootstrap: receipt=>claims?.issue(receipt),
-    consumeBootstrap: (claim,recipient,writeCredential)=>claims?.consume(claim,recipient,writeCredential) ?? false,
+    issueBootstrap: receipt=>claims && (!pinned || session.canEnroll()) ? claims.issue(receipt) : undefined,
+    consumeBootstrap: (claim,recipient,writeCredential)=>claims && (!pinned || session.canEnroll())
+      ? claims.consume(claim,recipient,writeCredential) : false,
   });
 }

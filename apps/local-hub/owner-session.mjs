@@ -37,26 +37,33 @@ function authenticationResponse(input, id) {
   return { ...response, response: data, clientExtensionResults: {} };
 }
 
-// verifyIngress returns the verified HTTPS origin and a stable private browser object.
-// updateOwnerCounter synchronously checks the exact active scope, version and old
-// counter, and returns true only after committing. Re-enrollment must change version.
-export function createOwnerSession(input) {
-  const config = fields(input, ['issuer', 'origin', 'rpID', 'credentialId', 'verifyIngress',
-    'readOwnerCredential', 'updateOwnerCounter'], ['monotonicClock', 'wallClock', 'readVerifiedSetupConfiguration']);
+// Internal configuration parser shared by static sessions and pinned holders.
+export function parseOwnerSessionConfiguration(input, pinned = false) {
+  const required = ['issuer', 'origin', 'rpID', 'verifyIngress', 'readOwnerCredential', 'updateOwnerCounter'];
+  if (!pinned) required.push('credentialId');
+  const config = fields(input, required, ['monotonicClock', 'wallClock', 'readVerifiedSetupConfiguration']);
   const { issuer, origin, rpID, credentialId, verifyIngress, readOwnerCredential, updateOwnerCounter } = config ?? {};
   const { monotonicClock = () => performance.now(), wallClock = Date.now, readVerifiedSetupConfiguration } = config ?? {};
   const url = typeof origin === 'string' ? URL.parse(origin) : null;
   if (url?.protocol !== 'https:' || url.origin !== origin ||
       typeof rpID !== 'string' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/u.test(rpID) ||
       (url.hostname !== rpID && !url.hostname.endsWith('.' + rpID)) ||
-      typeof issuer !== 'string' || !issuer.trim() || issuer.includes('\0') || !isBase64url(credentialId) ||
+      typeof issuer !== 'string' || !issuer.trim() || issuer.includes('\0') || (!pinned && !isBase64url(credentialId)) ||
       ![verifyIngress, readOwnerCredential, updateOwnerCounter, monotonicClock, wallClock]
         .every(callback => typeof callback === 'function') || types.isAsyncFunction(updateOwnerCounter) ||
       (readVerifiedSetupConfiguration !== undefined &&
         (typeof readVerifiedSetupConfiguration !== 'function' || types.isAsyncFunction(readVerifiedSetupConfiguration)))) {
     throw new TypeError('Invalid owner session configuration');
   }
+  return { ...config, monotonicClock, wallClock };
+}
 
+// verifyIngress returns the verified HTTPS origin and a stable private browser object.
+// updateOwnerCounter synchronously checks the exact active scope, version and old
+// counter, and returns true only after committing. Re-enrollment must change version.
+export function createOwnerSession(input) {
+  const { issuer, origin, rpID, credentialId, verifyIngress, readOwnerCredential, updateOwnerCounter,
+    monotonicClock, wallClock, readVerifiedSetupConfiguration } = parseOwnerSessionConfiguration(input);
   const scope = Object.freeze({ issuer, origin, rpID, credentialId });
   let pending;
   let active;

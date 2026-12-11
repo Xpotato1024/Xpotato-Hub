@@ -581,3 +581,126 @@ test('explicit trusted host port feeds only the existing one-use enrollment with
   assert.equal(bootstrap.issue(approved),undefined);
   assert.equal(count(),0);
 });
+
+test('first owner enrollment enables signed sessions and rechecks the independent pin after restart and revocation', async t => {
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const { createOwnerCredentialReader } = await import('./owner-credential-reader.mjs');
+  const { createOwnerCredentialCounter } = await import('./owner-credential-counter.mjs');
+  const initial = fixture(t);
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const { x, y } = publicKey.export({ format: 'jwk' });
+  const publicKeyBytes = Buffer.concat([
+    Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x, 'base64url'),
+    Buffer.from('225820', 'hex'), Buffer.from(y, 'base64url'),
+  ]);
+  const enrolled = { id: 'b3duZXI', version: 'v1', publicKey: publicKeyBytes, counter: 0 };
+  const context = {}, browser = {};
+  const approved = Object.freeze({});
+  const approvals = new Map([[approved, scope]]);
+  // This represents a separately protected active-owner store, not the credential database.
+  let pin = null;
+  const readPinnedOwner = selected => {
+    assert.ok(Object.isFrozen(selected));
+    assert.deepEqual(selected, scope);
+    return pin && { ...pin };
+  };
+  function mount({ db, ownerStoreLock }) {
+    return createProtectedOwnerServices({
+      readPinnedOwner,
+      sessionConfiguration: {
+        ...scope, wallClock: () => 1000, monotonicClock: () => 1000,
+        verifyIngress: value => value === context ? { origin: scope.origin, browser } : undefined,
+        readOwnerCredential: createOwnerCredentialReader(db),
+        updateOwnerCounter: createOwnerCredentialCounter(db),
+      },
+      resolveOwnerRequest: req => req.fixtureContext === context && req.fixtureOrigin === scope.origin
+        ? { context, origin: scope.origin, sessionId: req.sessionId } : undefined,
+      bootstrap: {
+        ownerStoreLock, deployment: scope, monotonicNow: () => 100,
+        consumeVerifiedConsent(receipt, selected) {
+          assert.ok(Object.isFrozen(selected));
+          assert.deepEqual(selected, scope);
+          const allowed = approvals.get(receipt);
+          if (allowed !== selected && (!allowed || allowed.issuer !== selected.issuer ||
+              allowed.origin !== selected.origin || allowed.rpID !== selected.rpID)) return false;
+          approvals.delete(receipt);
+          return true;
+        },
+      },
+    });
+  }
+  function assertion(begun, counter) {
+    const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get',
+      challenge: begun.options.challenge, origin: scope.origin }));
+    const authenticatorData = Buffer.concat([createHash('sha256').update(scope.rpID).digest(), Buffer.alloc(5)]);
+    authenticatorData[32] = 0x05;
+    authenticatorData.writeUInt32BE(counter, 33);
+    const signed = Buffer.concat([authenticatorData, createHash('sha256').update(clientData).digest()]);
+    return { browserBinding: begun.browserBinding, response: {
+      id: enrolled.id, rawId: enrolled.id, type: 'public-key', clientExtensionResults: {},
+      response: { clientDataJSON: clientData.toString('base64url'),
+        authenticatorData: authenticatorData.toString('base64url'),
+        signature: sign('sha256', signed, privateKey).toString('base64url') },
+    } };
+  }
+  const count = db => db.prepare('SELECT count(*) AS n FROM main.owner_passkey_credentials').get().n;
+  const status = (service, sessionId) => {
+    let result;
+    service.ownerSelf({ method: 'GET', headers: {}, fixtureContext: context,
+      fixtureOrigin: scope.origin, sessionId }, {
+      writeHead(code) { result = code; return this; }, end() {},
+    });
+    return result;
+  };
+  const services = mount(initial);
+  t.after(() => services.stopOwnerSessions());
+  assert.equal(services.beginOwnerSession(context), undefined);
+  assert.equal(services.issueBootstrap(), undefined);
+  assert.equal(services.issueBootstrap(Object.freeze({})), undefined);
+  assert.equal(count(initial.db), 0);
+  const claim = services.issueBootstrap(approved);
+  assert.match(claim, /^[A-Za-z0-9_-]{43}$/u);
+  assert.equal(services.consumeBootstrap(claim, { ...scope, issuer: 'other' }, () => assert.fail()), false);
+  assert.equal(services.consumeBootstrap(fakeClaim, scope, () => assert.fail()), false);
+  assert.equal(count(initial.db), 0);
+  // The callback is trusted fixture registration, not a cryptographic registration ceremony.
+  assert.equal(services.consumeBootstrap(claim, scope, insert => insert(enrolled)), true);
+  assert.equal(count(initial.db), 1);
+  pin = { credentialId: enrolled.id, version: enrolled.version };
+  const begun = services.beginOwnerSession(context);
+  const session = await services.finishOwnerSession(context, assertion(begun, 1));
+  assert.match(session, /^[A-Za-z0-9_-]{43}$/u);
+  assert.equal(status(services, session), 200);
+  assert.equal(initial.db.prepare('SELECT counter FROM main.owner_passkey_credentials').get().counter, 1);
+  services.stopOwnerSessions();
+  initial.close();
+
+  const reopened = initial.reopen();
+  const restarted = mount(reopened);
+  t.after(() => restarted.stopOwnerSessions());
+  assert.equal(status(restarted, session), 403);
+  assert.equal(await restarted.finishOwnerSession(context, assertion(begun, 2)), undefined);
+  const fresh = restarted.beginOwnerSession(context);
+  const freshSession = await restarted.finishOwnerSession(context, assertion(fresh, 2));
+  assert.match(freshSession, /^[A-Za-z0-9_-]{43}$/u);
+  assert.equal(status(restarted, freshSession), 200);
+  const stale = restarted.beginOwnerSession(context);
+  pin = null;
+  assert.equal(status(restarted, freshSession), 403);
+  assert.equal(await restarted.finishOwnerSession(context, assertion(stale, 3)), undefined);
+  assert.equal(restarted.beginOwnerSession(context), undefined);
+  assert.equal(reopened.db.prepare('SELECT counter FROM main.owner_passkey_credentials').get().counter, 2);
+  pin = { credentialId: enrolled.id, version: enrolled.version };
+  assert.equal(status(restarted, freshSession), 403);
+  assert.equal(await restarted.finishOwnerSession(context, assertion(stale, 3)), undefined);
+  const recovered = restarted.beginOwnerSession(context);
+  assert.notEqual(recovered.options.challenge, stale.options.challenge);
+  const recoveredSession = await restarted.finishOwnerSession(context, assertion(recovered, 3));
+  assert.match(recoveredSession, /^[A-Za-z0-9_-]{43}$/u);
+  assert.equal(status(restarted, recoveredSession), 200);
+  assert.equal(status(restarted, freshSession), 403);
+  restarted.stopOwnerSessions();
+  assert.equal(status(restarted, recoveredSession), 403);
+  assert.equal(restarted.beginOwnerSession(context), undefined);
+  assert.equal(await restarted.finishOwnerSession(context, assertion(recovered, 4)), undefined);
+});
