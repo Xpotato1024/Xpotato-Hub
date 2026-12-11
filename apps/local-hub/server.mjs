@@ -71,6 +71,7 @@ function createServerWithHistory(dataPath, readHistory, {
           const { tasks } = await loadData(dataPath);
           source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
           res.setHeader('X-Hub-Local-Task-History', 'available');
+          res.setHeader('X-Hub-Task-Detail', 'available');
           const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
           const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
           if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);

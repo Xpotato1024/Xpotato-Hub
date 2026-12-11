@@ -17,7 +17,7 @@ const {chromium}=await import(pathToFileURL(HUB_QA_PLAYWRIGHT));
 const parent=await realpath(tmpdir());
 const dir=await mkdtemp(join(parent,'hub-editor-e2e-'));
 const at=new Date().toISOString(), path=join(dir,'tasks.json');
-const task={id:'fixture-work',project:'Quality lab',title:'Tracked work',status:'未確認',nextAction:'Review the original',owner:'Unassigned',deadline:null,updatedAt:at,verifiedAt:null,sourceUrl:null,progressThread:null,progressRef:null,notes:'',completionNote:''};
+const task={id:'fixture-work',project:'Quality lab',title:'研究の作業を確認する',status:'未確認',nextAction:'Review the original',owner:'Unassigned',deadline:null,updatedAt:at,verifiedAt:null,sourceUrl:null,progressThread:null,progressRef:null,notes:'',completionNote:''};
 await writeData(path,{schemaVersion:1,revision:1,seededAt:at,updatedAt:at,sourceNote:'Isolated browser review',sourceThread:null,tasks:[task],history:[]});
 const hub=createServer(path); hub.listen(0,'127.0.0.1'); await once(hub,'listening');
 const origin='http://127.0.0.1:'+hub.address().port;
@@ -29,6 +29,7 @@ try {
  let readAttempts=0;
  await context.route('**/api/tasks?id=fixture-work',route=>{
    if(route.request().method()!=='GET') return route.continue();
+   if (!route.request().frame().url().includes('maintenance=1')) return route.continue();
    readAttempts++;
    if(readAttempts===1) return route.fulfill({status:503,contentType:'application/json',body:'{}'});
    if(readAttempts===2) return route.abort('failed');
@@ -36,7 +37,15 @@ try {
  });
  const page=await context.newPage();page.setDefaultTimeout(6500);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.goto(origin+'/project/index.html?f=1&view=overview&mode=task&task=fixture-work');
+ const detail=origin+'/project/index.html?f=1&view=overview&mode=task&task=fixture-work';
+ await page.goto(detail);
+ assert.equal(await page.locator('#task-code').textContent(),'fixture-work');
+ assert.match(await page.locator('#page-name').textContent(),/研究の作業を確認する/);
+ await page.locator('#full-path').waitFor();
+ assert.equal(await page.locator('#task-ledger-editor').isVisible(),false);
+ assert.doesNotMatch(await page.locator('#task-context').textContent(),/fixture-work/);
+ await page.waitForFunction(()=>document.querySelector('#task-recorded-next-value').textContent==='Review the original');
+ await page.goto(detail+'&maintenance=1');
  await page.locator('#task-events-toggle').click();
  await page.getByText('この範囲に履歴はありません。').waitFor();
  await page.locator('#task-ledger-editor > summary').click();

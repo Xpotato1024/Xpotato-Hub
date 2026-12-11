@@ -24,10 +24,10 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   const openTask = el("open-task");
   const ledgerEditor = el("task-ledger-editor");
   const ledgerRetry = el("task-ledger-retry");
+  const recordedNext = el("task-recorded-next");
+  const recordedNextValue = el("task-recorded-next-value");
   const canEditLedger = ledgerEditor && ledgerRetry && uiSource === undefined && !initialSnapshot &&
-    watch === watchUiSource && doc === globalThis.document && win === globalThis.window &&
-    ["http:", "https:"].includes(win.location.protocol) && win.origin === win.location.origin &&
-    ["localhost", "127.0.0.1", "[::1]"].includes(win.location.hostname);
+    /^https?:$/.test(win.location.protocol);
   uiSource ??= createUiSource(win);
   const ledgerForm = el("task-ledger-form");
   const ledgerFields = el("task-ledger-fields");
@@ -99,7 +99,15 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     }));
   }
 
-  function showLedgerReadError() {
+  function showRecordedNext(value) {
+    if (!recordedNext || !recordedNextValue) return;
+    const text = typeof value === "string" ? value.trim() : "";
+    recordedNextValue.textContent = text;
+    recordedNext.hidden = !text;
+  }
+
+  function showLedgerReadError(edit) {
+    if (!edit.maintenance) return;
     ledgerFields.disabled = true;
     ledgerEditor.hidden = false;
     ledgerRetry.hidden = false;
@@ -116,7 +124,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       const data = available ? await response.json() : null;
       if (edit !== ledgerEdit) return;
       if (response.status >= 500 || response.status === 408 || response.status === 429) {
-        showLedgerReadError();
+        showLedgerReadError(edit);
         return;
       }
       const task = data?.task;
@@ -128,6 +136,8 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
         ledgerEditor.open = false;
         return;
       }
+      showRecordedNext(task.nextAction);
+      if (!edit.maintenance) return;
       edit.task = task;
       edit.revision = data.revision;
       const choices = task.status === "完了" ? [...ledgerStatuses, task.status] : ledgerStatuses;
@@ -144,7 +154,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       if (doc.activeElement === ledgerRetry) ledgerStatus.focus();
       ledgerRetry.hidden = true;
     } catch {
-      if (edit === ledgerEdit) showLedgerReadError();
+      if (edit === ledgerEdit) showLedgerReadError(edit);
     } finally {
       edit.loading = false;
       if (edit === ledgerEdit) ledgerRetry.removeAttribute("aria-disabled");
@@ -152,20 +162,25 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   }
 
   function selectLedgerTask(selected) {
-    const id = canEditLedger && lastLocal ? selected?.id : undefined;
-    if (id === ledgerEdit?.id) return;
+    const id = canEditLedger && lastLocal?.capabilities?.taskDetail ? selected?.id : undefined;
+    const query = new URLSearchParams(win.location.search);
+    const localMaintenance = win.location.protocol === "http:" && ["localhost", "127.0.0.1"].includes(win.location.hostname);
+    const maintenance = localMaintenance && !!id && query.getAll("maintenance").length === 1 && query.get("maintenance") === "1" &&
+      query.getAll("task").length === 1 && query.get("task") === id && query.get("mode") === "task";
+    if (id === ledgerEdit?.id && maintenance === (ledgerEdit?.maintenance ?? false)) return;
+    showRecordedNext();
     ledgerEditor.hidden = true;
     ledgerEditor.open = false;
     ledgerForm.reset();
     ledgerRetry.hidden = true;
     ledgerMessage.textContent = "";
-    ledgerEdit = id ? {id} : undefined;
+    ledgerEdit = id ? {id, maintenance} : undefined;
     if (ledgerEdit) void loadLedgerTask(ledgerEdit);
   }
 
   function retryLedgerTask() {
     const edit = ledgerEdit;
-    if (ledgerEditor.open && edit && !edit.task && !edit.loading && !edit.saving) {
+    if (ledgerEditor.open && edit?.maintenance && !edit.task && !edit.loading && !edit.saving) {
       void loadLedgerTask(edit);
     }
   }
@@ -177,8 +192,8 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   async function saveLedgerTask(event) {
     event.preventDefault();
     const edit = ledgerEdit;
-    if (!edit?.task || edit.saving || ledgerEditor.hidden || !ledgerEditor.open ||
-        !isDetail() || route.task !== edit.id || !lastLocal) return;
+    if (!edit?.maintenance || !edit.task || edit.saving || ledgerEditor.hidden || !ledgerEditor.open ||
+        !isDetail() || route.task !== edit.id || !lastLocal?.capabilities?.taskDetail) return;
     const status = ledgerStatus.value;
     const nextAction = ledgerNext.value === edit.nextValue ? edit.task.nextAction : ledgerNext.value;
     const owner = ledgerOwner.value === edit.ownerValue ? edit.task.owner : ledgerOwner.value;
@@ -203,6 +218,8 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     if (edit === ledgerEdit) {
       if (response?.ok || response?.status === 409) edit.task = undefined;
       else ledgerFields.disabled = false;
+      if (response?.ok) showRecordedNext(nextAction);
+      else if (response?.status === 409) showRecordedNext();
       ledgerMessage.textContent = response?.ok ? "保存しました。続けて編集するには編集欄を開き直してください。"
         : response?.status === 409 ? "原本が更新されました。入力内容を確認し、編集欄を開き直してから保存してください。"
         : response?.status === 400 ? "選択した状態を確認し、担当者、次のアクション、変更理由を各1〜2000文字で入力してください。"
@@ -256,7 +273,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       if (!selected) return;
       const identity = taskIdentity(selected, catalog);
       htmlIfChanged(el("task-context"), "リポジトリ　" + esc(identity.repoName) +
-        " · プロジェクト　" + esc(identity.projectName) + " · 内部タスク ID　" + esc(identity.id));
+        " · プロジェクト　" + esc(identity.projectName));
       panel(el("full-path"), taskDetailHTML(selected, frame,
         {...catalog, capabilities, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (route.view === "progress") {
