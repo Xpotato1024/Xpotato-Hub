@@ -142,6 +142,13 @@ async function main(args) {
       'apps/local-hub/intake-cli.mjs',
       'apps/local-hub/intake-core.mjs',
       'apps/local-hub/intake-store.mjs',
+      ...(args[1] === 'formalize' ? [
+        'apps/local-hub/intake-owner.mjs',
+        'apps/local-hub/domain/intake-formalize-plan.mjs',
+        'apps/local-hub/domain/workflow.mjs',
+        'apps/local-hub/storage/store.mjs',
+        'public/model.mjs',
+      ] : []),
     ] : getAssetKeys();
     for (const name of names) {
       const path = join(work, name);

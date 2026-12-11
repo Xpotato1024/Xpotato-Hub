@@ -142,10 +142,14 @@ test('after a lost final journal write, exact CLI retry recovers the single comm
 
 test('an interrupted journal-only attempt requires a fresh challenge and creates one task', async t => {
   const {intake, anchor, ledger, ids}=await makePair(t);
-  const before=readFileSync(ledger,'utf8');
   const pair=JSON.parse(readFileSync(anchor,'utf8'));
   const interrupted={kind:'begin',candidateId:ids[0],ledgerRevision:pair.ledgerRevision,challengeDigest:'b'.repeat(64)};
   writeFileSync(anchor,JSON.stringify(interrupted)+'\n',{flag:'a'});
+  const unrelated=JSON.parse(readFileSync(ledger,'utf8'));
+  unrelated.revision++;
+  unrelated.sourceNote='An unrelated change survived';
+  await writeData(ledger,unrelated);
+  const before=readFileSync(ledger,'utf8');
   const fresh=await invoke(anchor,['formalize',intake,ids[0],'1'],undefined,()=> {
     assert.equal(readFileSync(ledger,'utf8'),before);
   });
@@ -154,7 +158,10 @@ test('an interrupted journal-only attempt requires a fresh challenge and creates
   const events=readFileSync(anchor,'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(events.map(event=>event.kind),['pair','begin','abort','begin','commit']);
   assert.notEqual(events[1].challengeDigest,events[3].challengeDigest);
-  assert.equal(JSON.parse(readFileSync(ledger,'utf8')).tasks.length,1);
+  const after=JSON.parse(readFileSync(ledger,'utf8'));
+  assert.equal(after.tasks.length,1);
+  assert.equal(after.sourceNote,unrelated.sourceNote);
+  assert.equal(after.revision,unrelated.revision+1);
   const replay=await invoke(anchor,['formalize',intake,ids[0],'1']);
   assert.equal(replay.status,0,replay.err);
   assert.equal(replay.prompted,false);
