@@ -1,5 +1,6 @@
-import { constants } from 'node:crypto';
+import { constants, createHash } from 'node:crypto';
 import { createServer, request } from 'node:https';
+import { createSecureContext } from 'node:tls';
 import { fail, fields, MAX_BODY, PREFIX, validId } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE } from './git-contract.mjs';
@@ -160,14 +161,41 @@ export function httpsEndpoint(value) {
   return url;
 }
 
+const runnerTlsContexts = new WeakMap();
+
+function runnerTlsOptions(config, origin, agent) {
+  const { ca, cert, key } = config;
+  const options = { minVersion: 'TLSv1.3', ca, cert, key };
+  const credentials = [ca, cert, key];
+  if (agent !== false || !credentials.every(value => typeof value === 'string' || Buffer.isBuffer(value))) {
+    runnerTlsContexts.delete(config);
+    return options;
+  }
+
+  // Check the current PEM bytes, including in-place Buffer changes, without holding a copy.
+  const hash = createHash('sha256');
+  for (const value of credentials) hash.update(`${Buffer.byteLength(value)}:`).update(value);
+  const digest = hash.digest('hex');
+  const cached = runnerTlsContexts.get(config);
+  if (cached?.origin === origin && cached.digest === digest) return { secureContext: cached.secureContext };
+
+  runnerTlsContexts.delete(config);
+  const secureContext = createSecureContext(options);
+  runnerTlsContexts.set(config, { origin, digest, secureContext });
+  return { secureContext };
+}
+
 export function runnerRequest(config, action, body = {}, agent = false) {
-  if (!config.ca) fail(400, 'A pinned CA or server certificate is required');
+  if (!config.ca) {
+    runnerTlsContexts.delete(config);
+    fail(400, 'A pinned CA or server certificate is required');
+  }
   const endpoint = httpsEndpoint(config.url);
   const payload = Buffer.from(JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = request(new URL(PREFIX + action, endpoint), {
-      method: 'POST', agent, minVersion: 'TLSv1.3', rejectUnauthorized: true,
-      ca: config.ca, cert: config.cert, key: config.key,
+      ...runnerTlsOptions(config, endpoint.origin, agent),
+      method: 'POST', agent, rejectUnauthorized: true,
       headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length },
       signal: AbortSignal.timeout(20000),
     }, async (res) => {
