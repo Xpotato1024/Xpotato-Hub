@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 
 import { browserAssets } from '../../project-overview/browser-assets.mjs';
 
+import { checkedXdgCoreAssets } from './xdg-core-assets.mjs';
+
 const assets = [
+  'apps/local-hub/domain/assignment-advisor.mjs',
+  'apps/local-hub/domain/delegated-execution-evidence.mjs',
+  'apps/local-hub/domain/project-role-roster.mjs',
+  ...checkedXdgCoreAssets(),
   'apps/local-hub/server.mjs',
   'apps/local-hub/intake-cli.mjs',
   'apps/local-hub/intake-core.mjs',

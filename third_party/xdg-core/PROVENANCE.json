@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/Xpotato1024/xpotato-hub",
+  "revision": "380d6ed20829d59663241494a3b514b315d38ba9",
+  "license": "Apache-2.0 (upstream-derived material)",
+  "files": [
+    {
+      "path": "src/delegated-execution-evidence.mjs",
+      "origin_path": "apps/local-hub/domain/delegated-execution-evidence.mjs",
+      "origin_blob_sha": "08099e467b4e6669401062f5467fe5349f10fe5d",
+      "notes": "Verbatim snapshot"
+    },
+    {
+      "path": "test/delegated-execution-evidence.test.mjs",
+      "origin_path": "apps/local-hub/domain/delegated-execution-evidence.test.mjs",
+      "origin_blob_sha": "24e03c1dbe5005f624d815267565775c87cd4ea5",
+      "notes": "Modified import path; original assertions retained. Added explicit upstream attribution and modification notice."
+    },
+    {
+      "path": "src/assignment-advisor.mjs",
+      "origin_path": "apps/local-hub/domain/assignment-advisor.mjs",
+      "origin_blob_sha": "fc022bd9426746a22baddc6ab0dc3791fc17945c",
+      "notes": "Verbatim snapshot"
+    },
+    {
+      "path": "test/assignment-advisor.test.mjs",
+      "origin_path": "apps/local-hub/domain/assignment-advisor.test.mjs",
+      "origin_blob_sha": "91c14d92d58014c3f1606558a69e478c05936d9e",
+      "notes": "Modified import path; original assertions retained. Added explicit upstream attribution and modification notice."
+    },
+    {
+      "path": "src/review-evidence.mjs",
+      "origin_path": "packages/hub-review-permit/permit.mjs",
+      "origin_blob_sha": "41863137a6b71c3e8cc75e036bcd07c9ffb55874",
+      "notes": "Modified: extracted pure snapshot checks; added explicitly non-authorizing public wrapper."
+    },
+    {
+      "path": "src/internal/shadow-permit.mjs",
+      "origin_path": "packages/hub-review-permit/permit.mjs",
+      "origin_blob_sha": "41863137a6b71c3e8cc75e036bcd07c9ffb55874",
+      "notes": "Modified: transaction adapter now imports extracted evaluator; retained internally only to test compatibility."
+    },
+    {
+      "path": "test/shadow-permit.test.mjs",
+      "origin_path": "packages/hub-review-permit/permit.test.mjs",
+      "origin_blob_sha": "283af0083e23612b8d94aa642a76aef11a5a10d7",
+      "notes": "Modified import path; original assertions retained. Added explicit upstream attribution and modification notice."
+    },
+    {
+      "path": "licenses/hub/LICENSE",
+      "origin_path": "LICENSE",
+      "origin_blob_sha": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+      "notes": "Verbatim snapshot"
+    },
+    {
+      "path": "licenses/hub/NOTICE",
+      "origin_path": "NOTICE",
+      "origin_blob_sha": "2ffa06b199443e755405ef6b3248f41472f30bf7",
+      "notes": "Verbatim snapshot"
+    }
+  ],
+  "sync_policy": "Frozen one-time import. No fetch at build/runtime. Do not automatically sync or treat both implementations as authoritative after Hub migration. Review changes using pinned parity fixtures."
+}
