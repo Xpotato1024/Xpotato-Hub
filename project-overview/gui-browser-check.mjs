@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import {isAbsolute, join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {DatabaseSync} from "node:sqlite";
 import {createServer} from "../apps/local-hub/server.mjs";
 import {agentCheckpointsHTML} from "./ui/agent-checkpoints.mjs";
 import {createOverviewRequestHandler} from "./server.mjs";
+import {fixtureBrowserAssets} from "./adapters/fixture-browser-assets.mjs";
 
 // No listener is started. Playwright fulfills requests using the normal Hub handler.
 const {HUB_QA_PLAYWRIGHT, HUB_QA_EDGE, TEMP} = process.env;
@@ -59,6 +61,14 @@ async function preparePage() {
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
+    if (url.href === origin + "/project/app.mjs" || url.href === origin + "/project/work.mjs") {
+      const app = await readFile(new URL("." + url.pathname.slice("/project".length), import.meta.url), "utf8");
+      const autoMount = /if \(typeof document !== "undefined"\) mount\(document, window\);\s*$/;
+      assert.match(app, autoMount);
+      const body = app.replace(autoMount, `import {createFixtureSource} from "./adapters/ui-fixture.mjs";
+mount(document, window, {uiSource:createFixtureSource(window)});`);
+      return route.fulfill({body, contentType:"text/javascript"});
+    }
     const headers = {...route.request().headers(), host:url.host};
     const req = {url:url.pathname + url.search, method:route.request().method(), headers,
       socket:{localPort:Number(url.port), remoteAddress:"127.0.0.1"}};
@@ -70,7 +80,8 @@ async function preparePage() {
         writeHead(code, fields) { status = code; Object.assign(headers, fields); },
         end(body) { resolve({status:status ?? this.statusCode, headers, body}); },
       };
-      const fixtureAsset = ["/project/ui-source.json", "/project/adapters/ui-fixture.mjs"].includes(req.url);
+      const fixtureAsset = req.url.startsWith("/project/") &&
+        fixtureBrowserAssets.has(req.url.slice("/project".length));
       Promise.resolve(fixtureAsset ? fixtureRequest(req, res, req.url.slice("/project".length)) : request(req, res)).catch(reject);
     });
     if (response.status >= 400) errors.push(response.status + " " + req.url);

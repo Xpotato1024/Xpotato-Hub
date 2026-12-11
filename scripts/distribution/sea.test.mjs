@@ -325,6 +325,9 @@ async function assertServed(work, env, dataPath, expectedTasks) {
         assert.ok(body.length > 0, path);
         if (path === '/project/') assert.match(body, /<!doctype html>/i);
         if (path === '/project/' || path === '/management') assert.doesNotMatch(body, /desk-link|タスクデスクへ/);
+        if (path === '/project/application/ui-source.mjs') {
+          assert.doesNotMatch(body, /ui-fixture\.mjs|createFixtureSource|source\s*===\s*['"]fixture['"]/);
+        }
       }
     }
     const source = await request('/project/ui-source.json');
@@ -340,7 +343,14 @@ async function assertServed(work, env, dataPath, expectedTasks) {
     for (const task of projection.catalog.tasks) {
       assert.deepEqual(Object.keys(task), ['id', 'title', 'projectId', 'hubTaskId', 'ledgerStatus']);
     }
-    assert.equal((await request('/project/adapters/ui-fixture.mjs')).status, 404);
+    for (const path of ['/project/demo.mjs', '/project/api/demo.json',
+      '/project/adapters/synthetic.mjs', '/project/adapters/history-demo.mjs',
+      '/project/adapters/ui-fixture.mjs', '/project/simulation/ui/lab.mjs',
+      '/project/simulation/ui/lab.css']) {
+      const response = await request(path);
+      assert.equal(response.status, 404, path);
+      assert.doesNotMatch(await response.text(), /"source"\s*:\s*"fixture"/, path);
+    }
   });
 }
 
@@ -409,17 +419,19 @@ test('SEA executable mounts task-scoped GitHub review only for a trusted reposit
       ['review.mjs', /javascript/],
       ['ui/github-review.mjs', /javascript/],
       ['domain/github-review.mjs', /javascript/],
-      ['ui/review-context.mjs', /javascript/],
-      ['simulation/ui/lab.mjs', /javascript/],
       ['styles.css', /^text\/css\b/],
       ['ui/progress.css', /^text\/css\b/],
-      ['simulation/ui/lab.css', /^text\/css\b/],
       ['ui/github-review.css', /^text\/css\b/],
     ]) {
       const response = await request(`/local-review/${asset}`);
       assert.equal(response.status, 200, asset);
       assert.match(response.headers.get('Content-Type') ?? '', type, asset);
       assert.ok((await response.text()).length > 0, asset);
+    }
+    for (const asset of ['ui/review-context.mjs', 'simulation/ui/lab.mjs', 'simulation/ui/lab.css']) {
+      const response = await request(`/local-review/${asset}`);
+      assert.equal(response.status, 404, asset);
+      assert.doesNotMatch(await response.text(), /"source"\s*:\s*"fixture"/, asset);
     }
   });
   assert.deepEqual(readFileSync(dataPath), original);

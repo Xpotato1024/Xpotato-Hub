@@ -140,23 +140,14 @@ for (const phase of ["headers", "body"]) {
   });
 }
 
-test("explicit fixture starts at zero on the injected clock and advances in five-second buckets", async () => {
+test("ordinary source refuses an explicit fixture response", async () => {
   const fake = browser(response({version:1, source:"fixture"}));
-  const source = createUiSource(fake.win);
-  const first = await source.read();
-  assert.equal(first.status, "ready");
-  assert.equal(first.capabilities.history, true);
-  assert.equal(typeof first.readHistory, "function");
-  assert.equal(Object.hasOwn(first, "reviewLink"), false);
-  assert.equal(first.frame.now, Date.parse("2026-12-05T09:00:00+09:00"));
-  fake.setClock(5_999);
-  const same = await source.read();
-  assert.strictEqual(same.frame, first.frame);
-  assert.strictEqual(same.catalog, first.catalog);
-  fake.setClock(6_000);
-  const later = await source.read();
-  assert.equal(later.frame.now - first.frame.now, 5_000);
-  assert.strictEqual(later.tasks, first.tasks);
+  const result = await createUiSource(fake.win).read();
+  assert.equal(result.status, "error");
+  assert.deepEqual(result.projects, []);
+  assert.deepEqual(result.tasks, []);
+  assert.equal(result.readHistory, undefined);
+  assert.deepEqual(fake.calls.map(([url]) => url), ["http://localhost:4173/project/ui-source.json"]);
 });
 
 test("watch serializes reads, ignores hidden stale results, and refreshes after visibility and bfcache", async () => {

@@ -228,7 +228,6 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   const review = doc.getElementById("github-review");
   const isCurrent = () => activeReviews.get(doc) === selection && !review.hidden;
   doc.title = "GitHub レビュー · Xpotato Hub";
-  doc.getElementById("review-lab").hidden = true;
   review.hidden = false;
   element("title").textContent = "GitHub レビュー";
   element("repository").textContent = "";

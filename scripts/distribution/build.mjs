@@ -38,7 +38,7 @@ const assets = [
   'apps/local-hub/supervised-correction.mjs',
   'apps/local-runner/git-preflight.mjs',
   'apps/local-runner/source-correction.mjs',
-  'apps/review-acceptance-fixture/correction-queue.mjs',
+  'apps/local-hub/domain/correction-queue.mjs',
   'apps/local-hub/runner-management.mjs',
   'apps/local-hub/ci-job-observation.mjs',
   'apps/local-hub/ci-observation-reader.mjs',
@@ -80,7 +80,8 @@ const assets = [
   'project-overview/browser-assets.mjs',
   ...Array.from(browserAssets.values(), ([filename]) => 'project-overview/' + filename),
   // Local review request handler and its optional GitHub adapter.
-  'project-overview/server.mjs',
+  'project-overview/github-review-http.mjs',
+  'project-overview/github-readers.mjs',
   'project-overview/github-canary.mjs',
   'project-overview/adapters/github-readonly.mjs',
 ];

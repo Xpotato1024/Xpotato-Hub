@@ -96,7 +96,6 @@ async function readPayload(win, url) {
 
 /** Read only the source selected by the ordinary page's same-origin server. */
 export function createUiSource(win) {
-  let fixture;
   let local;
   let localSignature;
 
@@ -118,10 +117,6 @@ export function createUiSource(win) {
         const {status, body, reviewLink, taskHistory, taskDetail, taskEdit, progressCITask} = await readPayload(win, url);
         if (status) return empty(status, win);
         if (body?.version !== 1) return empty("error", win);
-        if (body.source === "fixture" && ownKeys(body, ["version", "source"])) {
-          fixture ??= import("../adapters/ui-fixture.mjs").then(module => module.createFixtureSource(win));
-          return (await fixture).read();
-        }
         if (body.source !== "local" || !ownKeys(body, ["version", "source", "catalog"])) {
           return empty("error", win);
         }

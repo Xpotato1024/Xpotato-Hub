@@ -17,10 +17,15 @@ test("詳細から検索に戻り、クリア前後の所属と検索語を復�
     const url = new URL(route.request().url());
     if (!url.href.startsWith(base)) return route.abort();
     const file = url.pathname.slice("/project/".length);
-    if (file === "ui-source.json") return route.fulfill({json:{version:1, source:"fixture"}});
     const type = {mjs:"text/javascript", css:"text/css", html:"text/html"}[file.split(".").pop()];
     if (!type) return route.abort();
     let body = await readFile(new URL(file, import.meta.url), "utf8");
+    if (url.href === base + "app.mjs" || url.href === base + "work.mjs") {
+      const autoMount = /if \(typeof document !== "undefined"\) mount\(document, window\);\s*$/;
+      assert.match(body, autoMount);
+      body = body.replace(autoMount, `import {createFixtureSource} from "./adapters/ui-fixture.mjs";
+mount(document, window, {uiSource:createFixtureSource(window)});`);
+    }
     if (file === "adapters/synthetic.mjs") body += `
       projects.push({id:"atlas", name:"Atlas", ownerId:"fixture-org", origin:{kind:"hub"}});
       tasks.push({...tasks[0], id:"ATL-001", code:"ATL-001", hubTaskId:"ATL-001", projectId:"atlas"});

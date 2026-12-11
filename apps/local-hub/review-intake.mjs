@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { CORRECTION_RELEASE_MAX_MS, correctionIsFresh, correctionRelease,
   encodeCorrectionResult } from '../local-runner/git-contract.mjs';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
-import { applyCorrection } from '../review-acceptance-fixture/correction-queue.mjs';
+import { applyCorrection } from './domain/correction-queue.mjs';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { localReviewPullNumber } from '../../public/model.mjs';
 import { correctionBinding, sameCorrectionBinding } from './correction-revision.mjs';

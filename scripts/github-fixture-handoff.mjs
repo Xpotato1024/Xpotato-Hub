@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { encodeResult, expectedAnswer, PROFILE, SCOPE, sumBrief } from '../apps/local-runner/protocol.mjs';
 import { runOnce } from '../apps/local-runner/runner.mjs';
-import { applyCorrection } from '../apps/review-acceptance-fixture/correction-queue.mjs';
+import { applyCorrection } from '../apps/local-hub/domain/correction-queue.mjs';
 import { smokeLocalGitHub } from './github-local-smoke.mjs';
 
 const repository = 'Xpotato1024/hub-github-fixture';

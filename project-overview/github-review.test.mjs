@@ -8,11 +8,10 @@ function documentFixture({intake = false} = {}) {
     set innerHTML(value) { assert.fail(`Unexpected HTML sink: ${value}`); },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; }});
-  const nodes = new Map(["review-lab", "github-review", "github-review-title", "github-review-repository",
+  const nodes = new Map(["github-review", "github-review-title", "github-review-repository",
     "github-review-link", "github-review-base", "github-review-head", "github-review-time",
     "github-review-details", "github-review-status", "github-review-checks", "github-review-files-controls",
     "github-review-files-button", "github-review-files-status", "github-review-files-list"].map(id => [id, node()]));
-  nodes.get("review-lab").hidden = false;
   if (intake) {
     for (const suffix of ["", "-form", "-text", "-status", "-fallback", "-refresh", "-direct", "-original"]) {
       nodes.set("github-review-intake" + suffix, node());
@@ -41,7 +40,7 @@ test("the explicit GitHub review loads only the live evidence through the same o
     assert.equal(options.credentials, "omit");
     return Response.json(snapshot);
   });
-  assert.equal(doc.getElementById("review-lab").hidden, true);
+  assert.equal(doc.getElementById("review-lab"), undefined);
   assert.equal(doc.getElementById("github-review").hidden, false);
   await pending;
   assert.equal(reads, 1);
@@ -131,11 +130,11 @@ test("only fresh explicit PR-head failures with unique check names are repair ca
     ["check · スキップ", "check · タイムアウト", "check · エラー"]);
 });
 
-test("invalid and unavailable live reviews keep the demo hidden and empty evidence has its own state", async () => {
+test("invalid and unavailable live reviews show no demo and empty evidence has its own state", async () => {
   const render = async (search, fetchImpl) => {
     const doc = documentFixture();
     await openReviewPage(doc, search, fetchImpl);
-    assert.equal(doc.getElementById("review-lab").hidden, true);
+    assert.equal(doc.getElementById("review-lab"), undefined);
     assert.equal(doc.getElementById("github-review-link").hidden, true);
     assert.equal(doc.getElementById("github-review-checks").children.length, 0);
     return doc.getElementById("github-review-status").textContent;
@@ -152,6 +151,20 @@ test("invalid and unavailable live reviews keep the demo hidden and empty eviden
   assert.match(await render(search, async () => Response.json({...snapshot, number: 8})), /取得できません/);
   assert.match(await render(search, async () => Response.json({...snapshot,
     status: "no-checks", checks: [], repository: "../invalid"})), /見つかりません/);
+});
+
+test("demo and unspecified sources show unavailable without fetching or falling back", async () => {
+  for (const search of ["", "?source=demo", "?source=demo&pr=7"]) {
+    const doc = documentFixture();
+    let reads = 0;
+    await openReviewPage(doc, search, async () => { reads++; });
+    assert.equal(reads, 0);
+    assert.equal(doc.getElementById("review-lab"), undefined);
+    assert.equal(doc.getElementById("github-review").hidden, false);
+    assert.match(doc.getElementById("github-review-status").textContent, /URL/);
+    assert.equal(doc.getElementById("github-review-link").hidden, true);
+    assert.deepEqual(doc.getElementById("github-review-checks").children, []);
+  }
 });
 
 const fileSnapshot = {...snapshot, status: "no-checks", checks: [], installationId: 10,
@@ -199,7 +212,7 @@ test("real file previews load only on click after empty checks and render provid
   assert.match(filesElement(doc, "status").textContent, /先頭ページ/);
 });
 
-test("stale file requests cannot overwrite the new selection or activate mock review", async () => {
+test("stale file requests cannot overwrite the new selection", async () => {
   const doc = documentFixture();
   const button = filesElement(doc, "button");
   let finish;
@@ -216,7 +229,7 @@ test("stale file requests cannot overwrite the new selection or activate mock re
   await pending;
   assert.equal(filesElement(doc, "status").textContent, message);
   assert.deepEqual(filesElement(doc, "list").children, []);
-  assert.equal(doc.getElementById("review-lab").hidden, true);
+  assert.equal(doc.getElementById("review-lab"), undefined);
 });
 
 test("unavailable metadata hides the file action and out-of-bounds file data stays empty", async () => {
@@ -228,7 +241,7 @@ test("unavailable metadata hides the file action and out-of-bounds file data sta
   await filesElement(doc, "button").onclick();
   assert.match(filesElement(doc, "status").textContent, /取得できません/);
   assert.deepEqual(filesElement(doc, "list").children, []);
-  assert.equal(doc.getElementById("review-lab").hidden, true);
+  assert.equal(doc.getElementById("review-lab"), undefined);
 });
 
 test("a stale intake reply cannot enable buttons while a newer selection is pending", async () => {

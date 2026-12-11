@@ -9,6 +9,7 @@ import { readRunnerSnapshot, runnerProjects, projectEndpointObservationCounts } 
 import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
+import { parseGitHubPullNumber, parseGitHubReviewFilesQuery } from '../../project-overview/domain/github-review.mjs';
 import { taskHistoryRequest } from './task-history-request.mjs';
 import { isTrustedReviewIngress } from './trusted-review-ingress.mjs';
 
@@ -180,11 +181,26 @@ function createServerWithHistory(dataPath, readHistory, {
         }
         if (!reviewEnabled) return reply(404, '{"error":"見つかりません"}');
         const target = req.url.slice(reviewMount.length);
-        if (['/ui-source.json', '/adapters/ui-fixture.mjs'].includes(target.split('?', 1)[0])) {
+        const [pathname] = target.split('?', 1);
+        if (['/ui-source.json', '/adapters/ui-fixture.mjs'].includes(pathname)) {
           return reply(404, '{"error":"見つかりません"}');
         }
+        if (pathname === '/api/github-review' || pathname === '/api/github-review-files') {
+          const prefix = pathname === '/api/github-review' ? `${pathname}?pr=` : `${pathname}?`;
+          const query = target.startsWith(prefix) ? target.slice(prefix.length) : '';
+          const pr = pathname === '/api/github-review' ? parseGitHubPullNumber(query)
+            : parseGitHubReviewFilesQuery(query)?.number ?? null;
+          if (pr === null) return reply(400, '{"status":"unavailable"}');
+          if (reviewIntake || visibleProjectIds !== undefined || readOnlyData !== undefined) {
+            const { tasks } = await readVisibleTasks();
+            if (!tasks.some(task => (!reviewIntake || task.id === reviewIntake.taskId) &&
+                localReviewPullNumber(task.sourceUrl, reviewRepo) === pr)) {
+              return reply(404, '{"status":"unavailable"}');
+            }
+          }
+        }
         const queryAt = target.indexOf('?');
-        if (queryAt >= 0 && target.slice(0, queryAt) === '/review.html') {
+        if (queryAt >= 0 && pathname === '/review.html') {
           const params = new URLSearchParams(target.slice(queryAt + 1));
           if (params.has('task')) {
             const id = params.get('task');
@@ -361,8 +377,10 @@ export async function loadLocalReviewOptions(dependencies) {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
   if (reviewRepo === undefined) return {};
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
-  const { createOverviewRequestHandler, createGitHubReviewReader, createGitHubProgressReader } =
-    await import(new URL('project-overview/server.mjs', repositoryRoot).href);
+  const { createGitHubReviewRequestHandler } =
+    await import(new URL('project-overview/github-review-http.mjs', repositoryRoot).href);
+  const { createGitHubReviewReader, createGitHubProgressReader } =
+    await import(new URL('project-overview/github-readers.mjs', repositoryRoot).href);
   const path = process.env.HUB_REVIEW_INTAKE_DB;
   const operatorKey = process.env.HUB_REVIEW_INTAKE_OPERATOR_KEY;
   const taskId = process.env.HUB_REVIEW_INTAKE_TASK_ID;
@@ -376,7 +394,7 @@ export async function loadLocalReviewOptions(dependencies) {
     throw new Error('修正確認にはローカルレビュー受付の設定が必要です');
   }
   const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
-  const reviewHandler = createOverviewRequestHandler({ reviewRepo, readReview });
+  const reviewHandler = createGitHubReviewRequestHandler(readReview);
   if (!intakeEnabled) return { reviewHandler, reviewRepo };
   let correction;
   if (correctionEnabled) {
