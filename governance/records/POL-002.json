@@ -1,0 +1,15 @@
+{
+  "id": "POL-002",
+  "kind": "policy",
+  "status": "active",
+  "scope": [
+    "*"
+  ],
+  "depends_on": [
+    "POL-001"
+  ],
+  "data": {
+    "ref": "framework#/incompleteness"
+  },
+  "bootstrap": true
+}
