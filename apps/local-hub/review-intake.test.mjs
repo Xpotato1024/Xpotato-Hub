@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createGitHubReviewReader, createOverviewRequestHandler } from '../../project-overview/server.mjs';
 import { launchBrowser } from '../../scripts/readability-browser.mjs';
+import { openHub } from '../local-runner/storage.mjs';
 import { initReviewIntake, createReviewIntake } from './review-intake.mjs';
 import { createServer } from './server.mjs';
 import { viewRejection } from './tailnet-view.mjs';
@@ -79,10 +80,10 @@ async function fixture(t, { app = false } = {}) {
       { ...observation, observedAt: Date.now(), expiresAt: Date.now() + 5000 };
     return override ? { ...actual, ...override } : actual;
   };
-  const start = async ({ correction, ...options } = {}) => {
+  const start = async ({ correction, registered, ...options } = {}) => {
     const server = createServer(dataPath, {
       reviewHandler: createOverviewRequestHandler({ readReview }), reviewRepo,
-      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }), ...options,
+      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction, registered }), ...options,
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -113,6 +114,58 @@ async function fixture(t, { app = false } = {}) {
   return { start, observation, temp, onObserve: callback => { beforeObserve = callback; },
     failApp: callback => { failApp = callback; } };
 }
+
+test('registered intake recovers a lost queue acknowledgement without claiming execution', async t => {
+  const { start, observation } = await fixture(t);
+  const queue = openHub(':memory:');
+  t.after(() => queue.close());
+  const fingerprint = Array(32).fill('AB').join(':');
+  const runner = 'sample-runner';
+  const repoId = 'sample-repo';
+  queue.join({ fingerprint, validFrom: 0, validTo: Date.now() + 60_000 }, queue.invite(runner).token);
+  queue.approve(runner, fingerprint);
+  queue.approveGit(runner, fingerprint, repoId);
+  let calls = 0;
+  const correction = { repositoryId: '20', prepare: async () => ({ file: 'fixture.txt' }),
+    verify: async () => assert.fail('an unbound local result must never acknowledge this dispatch') };
+  const registered = { runner, fingerprint, repoId, expectedBytes: 1, expectedSha256: 'c'.repeat(64),
+    releaseCorrection(workId, release) {
+      const receipt = queue.releaseCorrection(workId, release);
+      if (++calls === 1) throw new Error('fixture lost the receipt');
+      return receipt;
+    } };
+  let server = await start({ correction, registered });
+  const { scopeId } = (await server.call('browser', { ...scope, operation: 'inspect' })).body.scope;
+  const key = { ...scope, scopeId };
+  await server.call('browser', { ...key, operation: 'submit', feedback });
+  const direct = await server.call('browser', { ...key, operation: 'direct' });
+  const { attemptId } = direct.body.attempt;
+  const dispatch = { ...key, attemptId, operation: 'start-correction' };
+  assert.equal((await server.call('browser', dispatch)).status, 400);
+  assert.equal(calls, 0);
+  assert.equal((await server.call('operator', dispatch)).status, 503);
+  const observe = { ...dispatch, operation: 'observe-correction' };
+  const pending = await server.call('operator', observe);
+  assert.equal(pending.body.attempt.status, 'dispatch-pending');
+  assert.equal(pending.body.attempt.startedAt, undefined);
+  assert.equal(queue.inspect().tasks.length, 1);
+  assert.equal((await server.call('operator', { ...dispatch, operation: 'finish-correction' })).status, 409);
+  await server.close();
+  server = await start({ correction, registered });
+  observation.headSha = 'd'.repeat(40);
+  assert.equal((await server.call('operator', dispatch)).status, 409);
+  assert.equal(calls, 1);
+  observation.headSha = headSha;
+  const accepted = await server.call('operator', dispatch);
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.body.attempt.status, 'dispatched');
+  assert.equal(accepted.body.attempt.startedAt, undefined);
+  assert.deepEqual(accepted.body.attempt.dispatch, { status: 'accepted' });
+  assert.deepEqual(await server.call('operator', dispatch), accepted);
+  assert.equal(calls, 2);
+  assert.equal(queue.inspect().tasks.length, 1);
+  assert.equal((await server.call('operator', { ...dispatch, operation: 'finish-correction' })).status, 409);
+});
 
 test('rough Japanese is stored verbatim on the exact scope and requires a resolved supplement or direct send', async t => {
   const { start, observation } = await fixture(t);

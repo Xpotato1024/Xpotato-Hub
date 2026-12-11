@@ -3,6 +3,7 @@ import { closeSync, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { correctionRelease, CORRECTION_RELEASE_MAX_MS } from '../local-runner/git-contract.mjs';
 import { expectedAnswer, sumBrief } from '../local-runner/protocol.mjs';
 import { applyCorrection } from '../review-acceptance-fixture/correction-queue.mjs';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
@@ -66,7 +67,7 @@ const canFinish = status => status === 'running' || status === 'pending-verifica
 
 function correctionEpoch(db) {
   const { started, busy } = db.prepare(`SELECT count(json_extract(attempt, '$.startedAt')) AS started,
-    count(CASE WHEN json_extract(attempt, '$.status') IN ('running', 'pending-verification', 'needs-reconciliation') THEN 1 END) AS busy
+    count(CASE WHEN json_extract(attempt, '$.status') IN ('running', 'pending-verification', 'needs-reconciliation', 'dispatch-pending', 'dispatched') THEN 1 END) AS busy
     FROM intake`).get();
   if (busy) throw fail(409, 'correction-reconciliation-required');
   return started;
@@ -193,7 +194,14 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
     if (attempt.profile !== CORRECTION_PROFILE || !sameCorrectionBinding(attempt.binding, binding)) {
       throw fail(409, 'stale-attempt');
     }
-    if (operation === 'start-correction') {
+    if (attempt.dispatch && operation !== 'start-correction' && operation !== 'observe-correction') {
+      throw fail(409, 'runner-evidence-required');
+    }
+    if (operation === 'start-correction' && attempt.dispatch) {
+      if (!result?.registered || !['dispatch-pending', 'dispatched'].includes(attempt.status)) {
+        throw fail(409, 'registered-dispatch-required');
+      }
+    } else if (operation === 'start-correction') {
       if (attempt.status !== 'assigned' || entry.state !== 'released') throw fail(409, 'intake-conflict');
       if (correctionEpoch(db) !== result.epoch || !result.measurement) throw fail(409, 'checkout-preflight');
       const { measurement } = result;
@@ -206,10 +214,17 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
         work: { workId: scopeId, scope: runnerScope, revision: 0, claimedBy: null }, prior: null,
       });
       if (claim.kind !== 'claim') throw fail(409, 'correction-claim-rejected');
-      handoff = { binding, file: measurement.file, original: entry.request.feedback,
-        supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null, release: attempt.release };
-      attempt = { ...attempt, start: measurement, status: 'running',
-        startedAt: now, claimReceipt: claim.record.receipt };
+      if (result.registered) {
+        const release = correctionRelease({ ...result.registered, ...binding, file: measurement.file,
+          releasedAt: now, expiresAt: Math.min(body.expiresAt, now + CORRECTION_RELEASE_MAX_MS) });
+        attempt = { ...attempt, start: measurement, claimReceipt: claim.record.receipt,
+          status: 'dispatch-pending', dispatch: { release } };
+      } else {
+        handoff = { binding, file: measurement.file, original: entry.request.feedback,
+          supplement: entry.addendum ? JSON.parse(entry.addendum.text) : null, release: attempt.release };
+        attempt = { ...attempt, start: measurement, status: 'running',
+          startedAt: now, claimReceipt: claim.record.receipt };
+      }
       saveAttempt();
     } else if (operation === 'finish-correction' && canFinish(attempt.status)) {
       const { evidence, fresh, expiresAt, retryable } = result;
@@ -239,7 +254,8 @@ function transact(db, scope, body, supplement, elevated, correction, now, result
   }
 
   return { scope: storedScope, state: entry?.state ?? 'empty', original: entry?.request.feedback ?? null,
-    attempt: attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}), ...(handoff ? { handoff } : {}) };
+    attempt: attempt?.dispatch ? { ...attempt,
+      dispatch: { status: attempt.dispatch.receipt ? 'accepted' : 'pending' } } : attempt ?? null, ...(elevated ? { supplement: proposed ?? null } : {}), ...(handoff ? { handoff } : {}) };
 }
 
 async function readBody(req) {
@@ -257,12 +273,19 @@ async function readBody(req) {
   }
 }
 
-export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, clock = Date.now, correction }) {
+export function createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, clock = Date.now, correction, registered }) {
   if (typeof path !== 'string' || !isAbsolute(path) || !/^[a-f0-9]{64}$/.test(operatorKey ?? '') ||
       !/^[a-z0-9][a-z0-9-]{1,79}$/.test(taskId ?? '') || typeof readReview !== 'function') {
     throw new Error('レビュー受付の DB・運用者キー・対象タスク・読み取り設定を確認してください');
   }
   const expectedKey = Buffer.from(digest(`Bearer ${operatorKey}`));
+  if (registered && (!correction || typeof registered.releaseCorrection !== 'function')) {
+    throw new Error('Expected a bounded Runner release adapter');
+  }
+  const target = registered && Object.freeze({
+    runner: registered.runner, fingerprint: registered.fingerprint, repoId: registered.repoId,
+    expectedBytes: registered.expectedBytes, expectedSha256: registered.expectedSha256,
+  });
   async function handle(req, { readTasks, reply, elevated, host }) {
     try {
       if (req.method !== 'POST') throw fail(405, 'method');
@@ -323,6 +346,9 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           }
           return transact(db, scope, { ...body, operation: 'observe-correction' }, undefined, true, correction, clock());
         });
+        if (stored.attempt?.dispatch && body.operation !== 'observe-correction') {
+          throw fail(409, 'runner-evidence-required');
+        }
         let result;
         if (body.operation === 'finish-correction' && canFinish(stored.attempt.status)) {
           const measure = () => correction.verify(stored.attempt.binding, stored.attempt.start);
@@ -361,9 +387,16 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         if (correction?.repositoryId !== observed.scope.repositoryId) throw fail(403, 'correction-not-allowlisted');
         const binding = correctionBinding(observed.scope, { taskId, attemptId: body.attemptId });
         if (!binding) throw fail(409, 'stale-attempt');
-        const epoch = withLedger(path, correctionEpoch);
-        start = { epoch, measurement: await correction.prepare(binding) };
-        observed = await observe();
+        const before = observed.scope;
+        const preflight = withLedger(path, db => {
+          const row = db.prepare('SELECT attempt FROM intake WHERE id = ?').get(before.scopeId);
+          const attempt = row?.attempt && JSON.parse(row.attempt);
+          if (target && attempt?.attemptId === body.attemptId && attempt.dispatch) return null;
+          return { epoch: correctionEpoch(db) };
+        });
+        start = preflight ? { ...preflight, measurement: await correction.prepare(binding), registered: target }
+          : { registered: target };
+        observed = await observe(before);
       }
       const { scope, fresh, expiresAt } = observed;
       const view = withLedger(path, db => {
@@ -371,6 +404,30 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         if (!fresh(now)) throw fail(503, 'review-unavailable');
         return transact(db, scope, { ...body, expiresAt }, supplement, elevated, correction, now, start);
       });
+      if (target && body.operation === 'start-correction') {
+        const sent = withLedger(path, db => {
+          const row = db.prepare('SELECT attempt FROM intake WHERE id = ?').get(scope.scopeId);
+          const attempt = row?.attempt && JSON.parse(row.attempt);
+          const release = attempt?.dispatch?.release;
+          if (attempt?.attemptId !== body.attemptId || !release ||
+              !Object.keys(target).every(key => target[key] === release[key])) {
+            throw fail(409, 'stale-dispatch');
+          }
+          if (attempt.status === 'dispatched') return attempt;
+          const now = clock();
+          if (attempt.status !== 'dispatch-pending' || !fresh(now) || now < release.releasedAt || now >= release.expiresAt) {
+            throw fail(409, 'stale-dispatch');
+          }
+          const receipt = registered.releaseCorrection(scope.scopeId, release);
+          if (!hasKeys(receipt, ['workId', 'runner']) || receipt.workId !== scope.scopeId ||
+              receipt.runner !== release.runner) throw fail(503, 'invalid-dispatch-receipt');
+          const accepted = { ...attempt, status: 'dispatched', dispatch: { release, receipt } };
+          db.prepare('UPDATE intake SET attempt = ? WHERE id = ?')
+            .run(JSON.stringify(accepted), scope.scopeId);
+          return accepted;
+        });
+        return reply(202, JSON.stringify({ ...view, attempt: { ...sent, dispatch: { status: 'accepted' } } }));
+      }
       return reply(view.handoff ? 202 : 200, JSON.stringify(view));
     } catch (error) {
       return reply(error.status ?? 503, JSON.stringify({ error: error.status ? error.message : 'intake-unavailable' }));
