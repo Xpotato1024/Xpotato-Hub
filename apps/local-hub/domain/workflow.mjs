@@ -94,7 +94,9 @@ function ownedRun(item, request, actor, now) {
   return run;
 }
 // Pure mutation: called only inside store.transaction by UI and MCP alike.
-export function applyCommand(data, request, actor, now = new Date()) {
+// In-process evidence path only. API input cannot construct the token.
+export const registeredRunnerResultAuthority = Symbol('registered-runner-result-authority');
+export function applyCommand(data, request, actor, now = new Date(), evidenceAuthority) {
   validateCommand(request); authorize(actor, request.taskId);
   const w = ensureWorkflow(data), hash = digest(request);
   const replay = w.commands.find(c => c.actorId === actor.id && c.commandId === request.commandId);
@@ -139,6 +141,10 @@ export function applyCommand(data, request, actor, now = new Date()) {
       item.waiting = request.waiting ?? null; item.state = item.waiting ? 'waiting' : 'running';
     } else if (request.operation === 'result') {
       const run = ownedRun(item, request, actor, now.getTime());
+      if (w.registeredGitHandoffs?.some(row => {
+        const b = row.packet?.binding;
+        return b?.taskId === task.id && b.runId === run.id && b.fence === run.fence;
+      }) && evidenceAuthority !== registeredRunnerResultAuthority) fail('登録Runnerの検証済み結果が必要です', 403);
       if (!['success', 'failed', 'cancelled'].includes(request.outcome) || !nonempty(request.summary) || !Array.isArray(request.evidenceUrls) || request.evidenceUrls.length > 20 || request.evidenceUrls.some(u => !safeUrl(u)) || !nonempty(request.nextAction)) fail('結果・根拠URL・次actionを指定してください');
       run.result = { outcome: request.outcome, summary: request.summary, evidenceUrls: request.evidenceUrls, at };
       item.nextAction = request.nextAction;

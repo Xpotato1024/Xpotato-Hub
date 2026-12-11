@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { openHub } from '../../local-runner/storage.mjs';
+import { createRunnerServer, runnerRequest } from '../../local-runner/transport.mjs';
+import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
+import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
+import { createMCPServer, protocolVersion } from '../mcp/server.mjs';
+import { createRegisteredRunnerDispatch } from './registered-runner-dispatch.mjs';
+
+const openssl = process.env.HUB_PILOT_OPENSSL ?? 'openssl';
+function cert() {
+  const certPair = spawnSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+    '-noenc', '-days', '1', '-subj', '/CN=handoff-fixture', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-keyout', '-', '-out', '-'], { encoding: 'utf8' });
+  assert.equal(certPair.status, 0, certPair.error?.message ?? certPair.stderr);
+  return {
+    key: certPair.stdout.match(/-----BEGIN PRIVATE KEY-----[\s\S]+?-----END PRIVATE KEY-----/u)[0],
+    cert: certPair.stdout.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/u)[0],
+  };
+}
+
+test('headless standing ticket persists one Runner assignment across a lost acknowledgement, then gates real wire start', {
+  skip: spawnSync(openssl, ['version'], { stdio: 'ignore' }).status !== 0 && 'OpenSSL is required for synthetic certificates',
+}, async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'registered-handoff-'));
+  const dataPath = join(temp, 'data.json'), dbPath = join(temp, 'runner.sqlite');
+  let hub = openHub(dbPath), server, mcp, controller;
+  t.after(async () => {
+    for (const listener of [server, mcp]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
+    hub.close();
+    await rm(temp, { recursive: true, force: true });
+  });
+  const at = new Date().toISOString(), taskId = 'research-task', project = 'Research';
+  await writeData(dataPath, {
+    schemaVersion: 1, revision: 1, seededAt: at, updatedAt: at, sourceNote: 'synthetic', sourceThread: null, history: [],
+    tasks: [{ id: taskId, project, title: 'Check pinned research checkout', status: '準備済', nextAction: 'Verify input revision',
+      owner: 'fixture', deadline: null, updatedAt: at, verifiedAt: null, sourceUrl: null, progressThread: null,
+      progressRef: null, notes: '', completionNote: '' }],
+  });
+  const actor = { id: 'registered-orch', role: 'orchestrator', kind: 'agent', taskIds: [taskId], allowedEnvironments: ['LLM-01'] };
+  const op = async (operation, fields, principal) => {
+    const { revision } = await loadData(dataPath);
+    return execute(dataPath, { taskId, revision, commandId: `command-${revision}`, reason: 'fixture', operation, ...fields }, principal);
+  };
+  const policy = { environment: 'LLM-01', scope: 'git-preflight-readonly', approvalRef: 'standing-approval',
+    executionApproved: true, authorizedKinds: ['agent'], nextAction: 'Verify input revision' };
+  // Existing initial project setup only; orchestrator cannot issue its own grant.
+  await assert.rejects(op('register', policy, actor), { status: 403 });
+  await op('register', policy);
+  const orchestratorToken = randomBytes(24).toString('hex'), workerToken = randomBytes(24).toString('hex');
+  const outsideToken = randomBytes(24).toString('hex');
+  mcp = createMCPServer({ dataPath, registeredDispatch: { submit: (...args) => controller.submit(...args) },
+    async authenticate(req) {
+      if (req.headers.authorization === `Bearer ${orchestratorToken}`) return actor;
+      if (req.headers.authorization === `Bearer ${workerToken}`) return { ...actor, id: 'ordinary-worker', role: 'worker' };
+      if (req.headers.authorization === `Bearer ${outsideToken}`) return { ...actor, id: 'outside-orch', taskIds: ['other-task'] };
+      return null;
+    } });
+  const mcpListening = once(mcp, 'listening');
+  mcp.listen(0, '127.0.0.1');
+  await mcpListening;
+  let id = 0;
+  async function invoke(name, args, token = orchestratorToken) {
+    const response = await fetch(`http://127.0.0.1:${mcp.address().port}/mcp`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+        'mcp-protocol-version': protocolVersion, 'mcp-method': 'tools/call', 'mcp-name': name },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: ++id,
+        params: { name, arguments: args, _meta: { 'io.modelcontextprotocol/protocolVersion': protocolVersion,
+          'io.modelcontextprotocol/clientCapabilities': {} } } }),
+    });
+    return response.json();
+  }
+  const claimReply = await invoke('hub_execution_claim', { taskId, revision: (await loadData(dataPath)).revision,
+    commandId: 'claim-live-mcp', reason: 'registered headless orchestrator' });
+  const { result: { structuredContent: { receipt: { runId, fence } } } } = claimReply;
+  const client = cert(), tls = cert();
+  const x509 = new X509Certificate(client.cert);
+  const identity = { fingerprint: x509.fingerprint256, validFrom: Date.parse(x509.validFrom), validTo: Date.parse(x509.validTo) };
+  const runnerId = 'fixture-runner', repoId = 'fixture-repo';
+  hub.join(identity, hub.invite(runnerId).token);
+  hub.approve(runnerId, identity.fingerprint);
+  hub.approveGit(runnerId, identity.fingerprint, repoId);
+  const candidate = {
+    ticketId: 'approved-ticket', planVersion: 3, projectId: localProjectId(project), taskId, actorId: actor.id,
+    approvalRef: policy.approvalRef, environment: policy.environment, scope: policy.scope, intentRef: 'frozen-brief-v3',
+    runId, fence, runnerId, fingerprint: identity.fingerprint, repoId, expectedSha: 'b'.repeat(40), profile: GIT_PROFILE,
+  };
+  let standing = true;
+  const approved = { principal: actor, ticket: { binding: structuredClone(candidate), expiresAtMs: Date.now() + 60_000 },
+    planVersion: candidate.planVersion, intentRef: candidate.intentRef };
+  const readStandingTicket = selector => standing && selector.projectId === candidate.projectId &&
+    selector.taskId === taskId && selector.ticketId === candidate.ticketId ? approved : null;
+
+  let lost = true;
+  const lostQueue = { ...hub, dispatchRegisteredGit(...args) {
+    const receipt = hub.dispatchRegisteredGit(...args);
+    if (lost) { lost = false; throw new Error('fixture lost acknowledgement'); }
+    return receipt;
+  } };
+  controller = createRegisteredRunnerDispatch({ dataPath, queue: lostQueue, readStandingTicket });
+  const selection = { taskId, ticketId: candidate.ticketId };
+  const submit = (args = selection, token = orchestratorToken) => invoke('hub_dispatch_registered_git', args, token);
+  const beforeRejectedDispatches = await loadData(dataPath);
+  const selfIssued = await submit({ ...selection, ticketId: 'self-issued' });
+  assert.equal(selfIssued.error.code, 1003);
+  assert.equal((await submit(selection, workerToken)).error.code, -32602);
+  assert.equal((await submit(selection, outsideToken)).error.code, 1003);
+  assert.equal((await submit({ ...selection, runnerId: 'unapproved-runner' })).error.code, -32602);
+  assert.deepEqual(hub.inspect().tasks, []);
+  assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
+
+  const interrupted = await submit();
+  assert.match(interrupted.error.message, /fixture lost acknowledgement/);
+  const ledger = await loadData(dataPath);
+  const [prepared] = ledger.workflow.registeredGitHandoffs;
+  assert.equal(prepared.state, 'pending');
+  const workId = prepared.packet.workId;
+  const queued = hub.readRegisteredGit(workId);
+  assert.throws(() => hub.dispatchGit(runnerId, workId, repoId, candidate.expectedSha), { status: 400 });
+  assert.equal(hub.inspect().tasks.length, 1);
+  assert.equal(hub.claim(identity, undefined, GIT_PROFILE).attemptId, queued.attemptId);
+  assert.throws(() => hub.start(identity, workId, queued.attemptId), { status: 403 });
+
+  hub.close();
+  hub = openHub(dbPath);
+  controller = createRegisteredRunnerDispatch({ dataPath, queue: hub, readStandingTicket });
+  const dispatchReplies = await Promise.all(Array.from({ length: 3 }, () => submit()));
+  const { result: { structuredContent: confirmed } } = dispatchReplies[0];
+  for (const reply of dispatchReplies) assert.deepEqual(reply.result?.structuredContent, confirmed);
+  assert.deepEqual(confirmed, { taskId, runId, fence, workId, attemptId: queued.attemptId, state: 'accepted' });
+  assert.deepEqual((await submit()).result.structuredContent, confirmed);
+  assert.equal(hub.inspect().tasks.length, 1);
+  const readyData = await loadData(dataPath);
+  assert.equal(readyData.workflow.registeredGitHandoffs.length, 1);
+  const fabricated = await invoke('hub_execution_result', { taskId, revision: readyData.revision,
+    commandId: 'fake-result', reason: 'does not prove Runner execution', runId, fence, outcome: 'success',
+    summary: 'forged', evidenceUrls: [], nextAction: 'accept' });
+  assert.equal(fabricated.error.code, 1003);
+  assert.equal((await loadData(dataPath)).workflow.items[0].runs[0].result, null);
+
+  server = createRunnerServer({ ...hub, start: controller.start, result: controller.result }, tls);
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  const send = (action, body) => runnerRequest({
+    url: `https://127.0.0.1:${server.address().port}`, ...client, ca: tls.cert,
+  }, action, body);
+  const claim = await send('claim', { gitProfile: GIT_PROFILE });
+  assert.equal(claim.workId, workId);
+  assert.equal(claim.attemptId, queued.attemptId);
+  standing = false;
+  await assert.rejects(send('start', { workId, attemptId: claim.attemptId }), { status: 403 });
+  standing = true;
+  const competingStarts = await Promise.allSettled(Array.from({ length: 3 }, () =>
+    send('start', { workId, attemptId: claim.attemptId })));
+  const acceptedStarts = competingStarts.filter(result => result.status === 'fulfilled');
+  const refusedStarts = competingStarts.filter(result => result.status === 'rejected');
+  assert.equal(acceptedStarts.length, 1);
+  assert.ok(Number.isSafeInteger(acceptedStarts[0].value.startedAt));
+  assert.equal(refusedStarts.length, 2);
+  assert.deepEqual(refusedStarts.map(({ reason }) => reason.status), [409, 409]);
+  await assert.rejects(send('start', { workId, attemptId: claim.attemptId }), { status: 409 });
+  // Bounded synthetic result delivery, not an actual provider/checkout launch.
+  const payload = { workId, attemptId: claim.attemptId,
+    result: { status: 'matched', headSha: candidate.expectedSha, dirty: false } };
+  const result = await send('result', payload);
+  assert.equal(result.attemptId, queued.attemptId);
+  assert.equal((await invoke('hub_task_get', { taskId }, outsideToken)).error.code, 1003);
+  const observed = (await invoke('hub_task_get', { taskId })).result.structuredContent;
+  assert.equal(observed.task.status, '準備済');
+  assert.equal(observed.executionState, 'verification');
+  const [run] = observed.execution.runs;
+  assert.equal(run.id, runId);
+  assert.equal(run.fence, fence);
+  assert.equal(run.result.outcome, 'success');
+  assert.equal(run.review, undefined);
+  assert.deepEqual(await send('result', payload), result);
+  assert.equal((await loadData(dataPath)).revision, observed.revision);
+});
