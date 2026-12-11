@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openHub } from '../../local-runner/storage.mjs';
 import { createRunnerServer, runnerRequest } from '../../local-runner/transport.mjs';
@@ -151,9 +152,14 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const grant = { actorId: actor.id, projectId: brief.projectId, action: 'brief-intake', sourceRef: 'fixture-origin',
     grantRef: 'fixture-grant', notBeforeMs: Date.now() - 500, expiresAtMs: Date.now() + 60_000 };
   openOrchestratorBriefStore(intakePath, { resolveStanding: async () => null }, { create: true }).close();
+  const residentHandoff = { ...brief, sourceRef: grant.sourceRef, residentId: 'fixture-resident',
+    orchestratorId: actor.id };
+  let source = residentHandoff;
   const scopedHost = {
     projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket,
-    intake: { path: intakePath, resolveStanding: async selector => selector.commandId === brief.commandId ? grant : null },
+    intake: { path: intakePath,
+      resolveStanding: async selector => selector.commandId === brief.commandId ?
+        { ...grant, residentHandoff: source } : null },
     readVerifiedRunner: runner => runner === runnerId ? wirePeer : null,
     authenticate(req) {
       if (req.headers.authorization === 'Bearer ' + orchestratorToken) return { ...actor, projectId: candidate.projectId };
@@ -186,12 +192,29 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal((await hostCall(receiptTool, receiptSelector, outsideToken)).error, 'Unauthorized');
   assert.equal((await hostCall(receiptTool, { ...receiptSelector, projectId: 'outside' })).error.code, 1003);
   assert.equal((await hostCall(receiptTool, { ...receiptSelector, taskId })).error.code, -32602);
-  const receipt = (await hostCall(briefTool, brief)).result.structuredContent;
+  assert.equal((await hostCall(briefTool, { ...brief, objective: 'changed' })).error.code, 1003);
+  source = { ...residentHandoff, orchestratorId: 'outside' };
+  assert.equal((await hostCall(briefTool, brief)).error.code, 1003);
+  assert.ok((await hostCall(receiptTool, receiptSelector)).error);
+  source = residentHandoff;
+  const replies = await Promise.all(Array.from({ length: 3 }, () => hostCall(briefTool, brief)));
+  const receipt = replies[0].result.structuredContent;
+  const count = new DatabaseSync(intakePath, { readOnly: true });
+  try { assert.equal(count.prepare('SELECT count(*) AS n FROM intake_orchestrator_brief').get().n, 1); }
+  finally { count.close(); }
+  assert.ok(replies.every(reply => reply.result?.structuredContent?.receiptId === receipt.receiptId));
   assert.deepEqual((await hostCall(receiptTool, receiptSelector)).result.structuredContent, receipt);
   assert.deepEqual(receipt, { receiptId: receipt.receiptId, projectId: brief.projectId, state: 'pending',
     dispatchAuthorized: false });
   assert.deepEqual((await hostCall(briefTool, { ...brief, title: 'Verify pinned checkout' })).result.structuredContent,
     receipt);
+  source = { ...residentHandoff, objective: 'new immutable handoff content' };
+  assert.ok((await hostCall(receiptTool, receiptSelector)).error);
+  assert.ok((await hostCall(briefTool, { ...brief, objective: source.objective })).error);
+  source = undefined;
+  assert.equal((await hostCall(receiptTool, receiptSelector)).error.code, 1003);
+  source = residentHandoff;
+  assert.deepEqual((await hostCall(receiptTool, receiptSelector)).result.structuredContent, receipt);
   assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
   assert.deepEqual(hub.inspect().tasks, []);
 

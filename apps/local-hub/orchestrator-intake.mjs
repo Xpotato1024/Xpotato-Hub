@@ -25,7 +25,7 @@ function briefText(value, cap) {
 // Private intake store, not the canonical workflow or Runner queue. The
 // launcher authenticates principal; resolveStanding is a trusted host lookup,
 // never request data. This receipt never conveys task or dispatch authority.
-export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }, { create = false } = {}) {
+export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }, { create = false, requireResidentHandoff = false } = {}) {
   if (typeof resolveStanding !== 'function') throw new TypeError('standing intake authority required');
   if (create) db.exec(`
     CREATE TABLE IF NOT EXISTS intake_orchestrator_brief (
@@ -63,7 +63,23 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
         !Number.isSafeInteger(grant.notBeforeMs) || !Number.isSafeInteger(grant.expiresAtMs) ||
         receivedAt < grant.notBeforeMs || receivedAt >= grant.expiresAtMs)
       throw fail(403, 'orchestrator-intake-denied');
-    return { grant, receivedAt };
+    // A launcher configured for resident handoffs is bound to host-verified
+    // source data. Neither resident identity nor verification can be supplied
+    // through MCP; the standing lookup is responsible for verification.
+    if (requireResidentHandoff) {
+      const resident = grant.residentHandoff;
+      if (!shape(resident, ['sourceRef', 'residentId', 'projectId', 'commandId', 'orchestratorId', 'title', 'objective']) ||
+          !id(resident.residentId) || resident.sourceRef !== grant.sourceRef ||
+          resident.projectId !== projectId || resident.commandId !== commandId || resident.orchestratorId !== actorId)
+        throw fail(403, 'resident-handoff-denied');
+      let contentHash;
+      try {
+        contentHash = hash(['orchestrator-brief-v1', projectId, grant.sourceRef,
+          briefText(resident.title, 240), briefText(resident.objective, 1200)]);
+      } catch { throw fail(403, 'resident-handoff-denied'); }
+      return { grant, receivedAt, contentHash };
+    }
+    return { grant, receivedAt, contentHash: null };
   }
   const receipt = (receiptId, projectId) => ({ receiptId, projectId, state: 'pending', dispatchAuthorized: false });
   async function readBriefReceipt(principal, input) {
@@ -71,9 +87,9 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
     if (!shape(input, ['projectId', 'commandId']) || !id(input.projectId) || !id(input.commandId))
       throw fail(400, 'invalid-orchestrator-receipt');
     const { projectId, commandId } = input;
-    const { grant } = await authority(actorId, projectId, commandId);
+    const { grant, contentHash } = await authority(actorId, projectId, commandId);
     const row = read.get(actorId, projectId, commandId);
-    if (!row || row.sourceRef !== grant.sourceRef)
+    if (!row || row.sourceRef !== grant.sourceRef || (contentHash !== null && row.requestHash !== contentHash))
       throw fail(404, 'orchestrator-receipt-not-found');
     return receipt(row.receiptId, projectId);
   }
@@ -83,8 +99,9 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
         !id(input.projectId) || !id(input.commandId)) throw fail(400, 'invalid-orchestrator-brief');
     const { projectId, commandId } = input;
     const title = briefText(input.title, 240), objective = briefText(input.objective, 1200);
-    const { grant, receivedAt } = await authority(actorId, projectId, commandId);
+    const { grant, receivedAt, contentHash } = await authority(actorId, projectId, commandId);
     const requestHash = hash(['orchestrator-brief-v1', projectId, grant.sourceRef, title, objective]);
+    if (contentHash !== null && contentHash !== requestHash) throw fail(403, 'resident-handoff-denied');
     const receiptId = hash(['orchestrator-receipt-v1', actorId, projectId, commandId]);
     db.exec('BEGIN IMMEDIATE');
     try {

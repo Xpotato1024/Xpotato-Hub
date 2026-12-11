@@ -43,7 +43,8 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
   const accessBrief = method => async (args, principal) => {
     const deny = () => Object.assign(new Error('orchestrator-intake-denied'), { status: 403 });
     if (args.projectId !== projectId) throw deny();
-    const store = openOrchestratorBriefStore(intake.path, { resolveStanding: intake.resolveStanding, now: clock });
+    const store = openOrchestratorBriefStore(intake.path, { resolveStanding: intake.resolveStanding, now: clock },
+      { requireResidentHandoff: true });
     if (!store) throw deny();
     try { return await store[method](principal, args); }
     finally { store.close(); }
