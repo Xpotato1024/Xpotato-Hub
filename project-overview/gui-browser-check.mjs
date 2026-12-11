@@ -80,6 +80,12 @@ async function preparePage() {
 
 const options = () => page.locator("#project-filter");
 const choice = (field, value) => options().locator(`input[data-filter-field="${field}"][value="${value}"]`);
+const pressChoice = async (field, value) => {
+  const input = choice(field, value);
+  const group = input.locator("xpath=ancestor::details[1]");
+  if (!await group.evaluate(node => node.open)) await group.locator(":scope > summary").click();
+  await input.press("Space");
+};
 const openFilter = async () => {
   const toggle = page.locator("#filter-toggle:enabled");
   await toggle.waitFor();
@@ -174,7 +180,7 @@ try {
     await page.keyboard.press("Shift+Tab");
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-apply");
     await page.keyboard.press("Tab");
-    const toggles = options().locator("legend button");
+    const toggles = options().locator("details > summary");
     assert.equal(await toggles.count(), await options().locator("fieldset").count());
     await page.keyboard.press("Tab");
     for (const [index, key] of ["Enter", "Space"].entries()) {
@@ -182,18 +188,18 @@ try {
       assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
       await page.keyboard.press(key);
       assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
-      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(await toggle.evaluate(node => node.parentElement.open), false);
       assert.equal(await options().locator("fieldset").nth(index).locator("input:visible").count(), 0);
       await page.keyboard.press("Tab");
     }
-    assert.equal(await toggles.nth(0).getAttribute("aria-expanded"), "false");
+    assert.equal(await toggles.nth(0).evaluate(node => node.parentElement.open), false);
     assert.equal(await toggles.nth(2).evaluate(node => node === document.activeElement), true);
-    await choice("activity", "active").press("Space");
+    await pressChoice("activity", "active");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-toggle");
     await openFilter();
     assert.equal(await choice("activity", "active").isChecked(), false);
-    await choice("activity", "active").press("Space");
+    await pressChoice("activity", "active");
     await page.keyboard.press("Enter");
     assert.equal(new URL(page.url()).searchParams.get("activity"), "active");
     const graph = await page.locator("#branch-plot").evaluate(plot => ({
@@ -344,7 +350,7 @@ try {
   await openFilter();
   for (const [field, value] of [["model", "GPT-6.2 sol"], ["role", "実装"], ["location", "LLM-01"],
     ["connection", "connected"], ["freshness", "fresh"], ["run", "active"], ["ci", "running"]]) {
-    await choice(field, value).press("Space");
+    await pressChoice(field, value);
   }
   await page.locator("#filter-apply").press("Enter");
   const filtered = page.locator('#agent-map [data-task-id="HUB-024"]');
@@ -408,7 +414,7 @@ try {
   assert.equal(await page.locator("#agent-map").count(), 0);
   await openFilter();
   await options().getByText("端末登録（保存記録）", {exact:true}).waitFor();
-  await choice("registration", "certificate-expired").press("Space");
+  await pressChoice("registration", "certificate-expired");
   await page.locator("#filter-apply").press("Enter");
   await page.locator("#management-status").filter({hasText:/^端末 1 台/}).waitFor();
   assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.dataset.device)), ["fixture-expired"]);
@@ -417,7 +423,7 @@ try {
   assert.equal(await page.locator(".management-work li").count(), 0);
   await openFilter();
   await page.locator("#filter-reset").press("Enter");
-  await choice("registration", "active").press("Space");
+  await pressChoice("registration", "active");
   await page.locator("#filter-apply").press("Enter");
   const activeCard = cards.and(page.locator('[data-device="fixture-a"]'));
   const workRecord = activeCard.locator(".management-work li");
