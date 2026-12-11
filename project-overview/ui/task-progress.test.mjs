@@ -27,6 +27,9 @@ test("progress links from the title row independently of native task and agent d
   assert.equal(summary.split(task.title).length - 1, 1);
   assert.match(summary, /role="img" aria-label="実行 2件。試行順に 実行中、承認待ち"/);
   assert.match(summary, /data-trial-shape="play"[^]*data-trial-shape="pause"/);
+  assert.match(summary, /class="task-compact-checkpoints"[^]*class="agent-checkpoints"/);
+  assert.match(summary, /class="agent-progress" aria-hidden="true"/);
+  assert.doesNotMatch(summary, /<(?:div|ol|li)\b|class="sr-only"|aria-current/);
   assert.doesNotMatch(summary, />実行 2件/);
   assert.doesNotMatch(summary, /<(a|button|input|details)\b/);
   assert.doesNotMatch(html, /\b(onkeydown|tabindex|aria-expanded|role="button")\b/);
@@ -64,6 +67,7 @@ test("the canonical task identity groups repeat inputs and keeps separate no-run
   assert.match(html, /data-detail-key="task-progress:repo\/a:&quot;123&quot;"/);
   assert.match(html, /data-detail-key="task-progress:repo\/b:123"/);
   assert.doesNotMatch(html, /agent-row|agent-task-focus/);
+  assert.doesNotMatch(html, /task-compact-checkpoints/);
 });
 
 test("an empty task scope has its own empty state", () => {

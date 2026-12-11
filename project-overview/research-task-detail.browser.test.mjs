@@ -58,7 +58,36 @@ test("正式タスクの詳細を ID と所属プロジェクトで照合する"
     return page.goto(origin + "/project/index.html?" + query);
   }
 
+  await t.test("タスク初回表示の読み込み中に Tab で選んだ位置から移動を続ける", async () => {
+    const gate = Promise.withResolvers();
+    await page.route(origin + "/project/ui-source.json", route => gate.resolve(route), {times:1});
+    await open(a.id, "hub:" + projectA);
+    const request = await gate.promise;
+    const focus = () => page.evaluate(() => document.activeElement.id);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await focus(), "hub-logo");
+    await request.continue();
+    await detail.getByText(a.nextAction, {exact:true}).waitFor();
+    const after = await focus();
+    await page.keyboard.press("Tab");
+    assert.deepEqual([after, await focus()], ["hub-logo", "filter-toggle"]);
+    await page.keyboard.press("Tab");
+    assert.equal(await focus(), "settings-toggle");
+    let reachedTask = false;
+    for (let i = 0; i < 30; i++) {
+      await page.keyboard.press("Tab");
+      const id = await focus();
+      assert.equal(await page.locator("dialog[open], dialog :focus, [hidden] :focus, [hidden]:focus").count(), 0);
+      if (id === "full-path") reachedTask = true;
+      if (id === "hub-logo") break;
+    }
+    assert.ok(reachedTask);
+    assert.equal(await focus(), "hub-logo");
+  });
+
   await t.test("所属が一致する深いリンクから同名タスクを ID で開く", async () => {
+    detailReads.length = 0;
     const source = await fetch(origin + "/project/ui-source.json");
     assert.equal(source.headers.get("X-Hub-Task-Detail"), "available");
     assert.deepEqual(await source.json(), {version:1, source:"local", catalog:{
@@ -70,6 +99,7 @@ test("正式タスクの詳細を ID と所属プロジェクトで照合する"
     for (const [row, projectId] of [[a, projectA], [b, projectB]]) {
       await open(row.id, "hub:" + projectId);
       await detail.waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), "page-name");
       assert.equal(await page.locator("#task-code").textContent(), row.id);
       assert.equal(await page.locator("#task-context").textContent(), row.project);
       await detail.getByText(row.nextAction, {exact:true}).waitFor();

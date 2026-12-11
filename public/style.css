@@ -349,6 +349,8 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
   justify-content: space-between;
   gap: 10px;
 }
+.management-heading h1 span { white-space: nowrap; }
+.management-heading a:link, .management-heading a:visited { color: var(--hub-accent); }
 .management-heading p, .management-card-heading p, .management-card small, #management-status {
   margin: 0;
   color: var(--hub-muted);
@@ -384,7 +386,19 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
   color: var(--hub-ink);
   font-size: .875rem;
 }
+.management-registration[data-state="certificate-expired"] {
+  display: inline-flex;
+  align-items: center;
+  gap: .3em;
+  border-color: #a33240;
+  color: #78212d;
+  background: #fff1f2;
+  font-weight: 700;
+}
+.management-registration[data-state="certificate-expired"] .management-icon { color: inherit; }
+.management-registration[data-state="certificate-expired"] svg { width: 1em; height: 1em; }
 .management-resources {
+  container-type: inline-size;
   display: grid;
   gap: 4px;
   margin-block: 10px 4px;
@@ -405,6 +419,12 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
   margin: 0;
   text-align: end;
   font-variant-numeric: tabular-nums;
+}
+@container (max-width: 18rem) {
+  .management-metric { grid-template-columns: minmax(0, 1fr) auto; }
+  .management-metric dd { display: contents; }
+  .management-metric dd .management-meter { grid-column: 1 / -1; grid-row: 2; }
+  .management-metric dd span:last-child { grid-column: 2; grid-row: 1; white-space: nowrap; }
 }
 .management-meter {
   display: block;

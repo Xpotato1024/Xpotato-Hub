@@ -195,7 +195,43 @@ try {
     await open("/project/?project=hub&task=HUB-024");
     await visible('[data-branch-task="HUB-024"]');
     await fit();
+    if (width <= 390) {
+      const graphNodes = page.locator('#branch-plot button[data-branch-task]');
+      assert.ok(await graphNodes.count() >= 3);
+      await graphNodes.nth(1).evaluate(node => { node.disabled = true; });
+      await graphNodes.first().focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await graphNodes.nth(2).evaluate(node => node === document.activeElement), true);
+      const box = await graphNodes.nth(2).evaluate(node => {
+        const r = node.getBoundingClientRect(), p = node.closest('#branch-plot').getBoundingClientRect();
+        return {top:r.top, bottom:r.bottom, plotTop:p.top, plotBottom:p.bottom,
+          navBottom:document.querySelector('.hub-nav').getBoundingClientRect().bottom, viewport:innerHeight};
+      });
+      assert.ok(box.top >= box.plotTop-1 && box.top >= box.navBottom-1 && box.top < box.viewport, JSON.stringify(box));
+      if (box.bottom-box.top <= Math.min(box.plotBottom-box.plotTop,box.viewport-box.navBottom))
+        assert.ok(box.bottom <= Math.min(box.plotBottom,box.viewport)+1, JSON.stringify(box));
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await graphNodes.first().evaluate(node => node === document.activeElement), true);
+      await graphNodes.last().focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await graphNodes.last().evaluate(node => node === document.activeElement), false);
+      await graphNodes.nth(1).evaluate(node => { node.disabled = false; });
+      await graphNodes.first().focus();
+      const panBefore = await page.locator('#branch-plot').evaluate(plot => {
+        plot.scrollLeft = 35;
+        window.dispatchEvent(new Event('resize'));
+        return plot.scrollLeft;
+      });
+      assert.ok(panBefore > 0, 'fixture can pan');
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator('#branch-plot').evaluate(plot => plot.scrollLeft), panBefore, 'reflow preserves intentional pan');
+      await open('/project/?project=hub&task=HUB-024');
+      await visible('[data-branch-task="HUB-024"]');
+    }
     if (width === 320) {
+      const controlsBox = await page.locator(".branch-scale-controls").boundingBox();
+      const plotBox = await page.locator("#branch-plot").boundingBox();
+      assert.ok(controlsBox && plotBox && controlsBox.y + controlsBox.height <= plotBox.y + 1, "zoom controls must not overlap the branch plot");
       const pan = await page.locator("#branch-plot").evaluate(plot => {
         const y = window.scrollY;
         plot.scrollLeft = 40;
@@ -251,7 +287,8 @@ try {
     assert.equal(await page.locator(":focus").getAttribute("id"), "open-task");
     assert.equal(await page.locator('[data-zoom="reset"]').textContent(), "125%");
     const nav = page.locator("#nav a");
-    assert.deepEqual(await nav.allTextContents(), ["概要（分岐図）", "進捗", "PR・CI"]);
+    assert.deepEqual(await nav.allInnerTexts(), [width === 1280 ? "概要（分岐図）" : "概要", "進捗", "PR・CI"]);
+    assert.equal(await page.locator("#nav").getByRole("link", {name:"概要（分岐図）", exact:true}).count(), 1);
     const widths = await nav.evaluateAll(links => links.map(link => link.getBoundingClientRect().width));
     assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
     await nav.nth(1).press("Enter");
@@ -288,10 +325,13 @@ try {
       closedTitle.disclosureHeight >= 44 && closedTitle.separated && closedTitle.atEdge &&
       closedTitle.titleOffset === 0 && closedTitle.fits, JSON.stringify(closedTitle));
     await summary.press("Enter");
-    assert.deepEqual(await titleLayout(), closedTitle);
+    const openTitle = await titleLayout();
+    assert.ok(openTitle.disclosureHeight >= 44 && openTitle.disclosureHeight <= closedTitle.disclosureHeight,
+      JSON.stringify({closedTitle, openTitle}));
+    assert.deepEqual({...openTitle, disclosureHeight:closedTitle.disclosureHeight}, closedTitle);
     assert.equal(await progress.locator(".agent-entry").count(), 2);
-    await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
-    const connector = progress.locator('.agent-checkpoint-line[data-interval="underway"]').first();
+    await visible('#agent-map [data-task-id="HUB-024"] .task-progress-body .agent-checkpoints');
+    const connector = progress.locator('.task-progress-body .agent-checkpoint-line[data-interval="underway"]').first();
     assertCheckpointRail(await connector.evaluate(readCheckpointRail), ["underway", 50]);
     const technical = progress.locator(".agent-entry details summary").first();
     const card = progress.locator(".agent-entry").first();
@@ -337,7 +377,7 @@ try {
     await visible("#branch-view");
     assert.equal(await page.locator('[data-zoom="reset"]').textContent(), "125%");
     await page.goForward();
-    await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
+    await visible('#agent-map [data-task-id="HUB-024"] .task-progress-body .agent-checkpoints');
     assert.equal(await technical.evaluate(node => node.parentElement.open), true);
     assert.equal(await ci.locator(".ci-detail").isVisible(), true);
     await nav.nth(2).press("Enter");
@@ -350,6 +390,18 @@ try {
     assert.equal(await historyCI.locator(".ci-detail").isVisible(), true);
     await fit();
   }
+  await page.setViewportSize({width:1280, height:1800});
+  await open('/project/?project=hub&task=HUB-024');
+  const stablePlot = page.locator('#branch-plot');
+  const stableNodes = stablePlot.locator('button[data-branch-task]');
+  await stableNodes.first().waitFor();
+  await stablePlot.evaluate(plot => plot.scrollIntoView({block:'center'}));
+  await stableNodes.first().focus();
+  const pageBefore = await page.evaluate(() => scrollY);
+  await page.keyboard.press('Tab');
+  assert.equal(await stableNodes.nth(1).evaluate(node => node === document.activeElement), true);
+  assert.equal(await page.evaluate(() => scrollY), pageBefore, 'visible plot does not move page');
+
   await page.setViewportSize({width:1280, height:900});
   await open("/project/index.html?f=1&view=overview&mode=task&task=HUB-024&owner=fixture-person");
   await visible("#task-route-notice");
@@ -477,6 +529,20 @@ try {
     assert.equal(await page.locator("html").evaluate(node => node.style.fontSize), "200%");
     await fit();
     if (path === "/management") {
+      const first = cards.and(page.locator('[data-device="fixture-a"]'));
+      const metric = first.locator('.management-metric').first();
+      assert.equal(await metric.locator('.management-meter').getAttribute('data-state'), 'unknown');
+      assert.equal(await metric.locator('dd span').last().innerText(), '未計測');
+      const sizes = await metric.evaluate(node => ({
+        row:node.getBoundingClientRect().width, track:node.querySelector('.management-meter').getBoundingClientRect().width,
+        wrapping:getComputedStyle(node.querySelector('dd span:last-child')).whiteSpace,
+      }));
+      assert.ok(sizes.track > sizes.row * .95 && sizes.wrapping === 'nowrap', JSON.stringify(sizes));
+      const badge = expiredCard.locator('.management-registration');
+      assert.equal(await badge.getAttribute('data-state'), 'certificate-expired');
+      assert.equal(await badge.locator('svg').count(), 1);
+      assert.notEqual(await badge.evaluate(node => getComputedStyle(node).color),
+        await first.locator('.management-registration').evaluate(node => getComputedStyle(node).color));
       const summary = expiredCard.locator(".management-details summary");
       await summary.getByText("証明書の説明", {exact:false}).click();
       await expiredCard.getByText("保存スナップショットに記録された証明書の期限が切れています。現在のオンライン状態やプロバイダーの認証状態は確認していません。",

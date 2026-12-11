@@ -1,5 +1,6 @@
 import {esc} from "./project-label.mjs";
 import {agentTrialCardHTML, evidenceHTML, icon, trialMarkersHTML} from "./views.mjs";
+import {agentCheckpointsHTML} from "./agent-checkpoints.mjs";
 
 /**
  * 絞り込み済みのタスクを渡す。taskIdentity は表示や並び順に依存しない一意なキーを返す。
@@ -18,6 +19,7 @@ export function taskProgressHTML(tasks, {
     if (seen.has(taskId)) continue;
     seen.add(taskId);
     const entries = runsForTask(task) ?? [];
+    const checkpoints = entries.map(({run, evidence}) => agentCheckpointsHTML(evidence?.checkpoints, run, {compact:true})).filter(Boolean);
     const key = "task-progress:" + taskId;
     const href = taskDetailHref?.(task);
     const link = href ? '<a class="agent-task-focus" href="' + esc(href) +
@@ -38,7 +40,8 @@ export function taskProgressHTML(tasks, {
         esc(task.ledgerStatus) + '</span>' : '') +
       (capabilities.runs === false ? '<span class="trial-markers" role="img" aria-label="実行状況は未確認">' +
         '<span class="trial-marker trial-marker-empty">' + icon("unknown") + '</span></span>' :
-        trialMarkersHTML(entries)) + '</span></summary>' +
+        trialMarkersHTML(entries)) + (checkpoints.length ? '<span class="task-compact-checkpoints">' +
+        checkpoints.join("") + '</span>' : '') + '</span></summary>' +
       '<div class="task-progress-body">' + cards + ci + '</div></details></div>');
   }
   return '<section class="agent-map task-progress" aria-label="進捗">' +

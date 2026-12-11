@@ -89,3 +89,29 @@ test("a save during the newest task history load requests one fresh read", async
   assert.equal(calls, 2);
   assert.equal(session.state.page.events[0].seq, 3);
 });
+
+test("project retry keeps the last good page and only consumes the checked events", async () => {
+  const rows = Array.from({length:4096}, (_, i) => ({...event, seq:4096-i}));
+  const first = historyPage(scope, rows.slice(0, 21));
+  let page = first;
+  const requests = [];
+  const session = createHistorySession(scope, {now:() => now, changed() {},
+    read(request) { requests.push(request); return page; },
+  });
+  await session.toggle();
+  const previous = session.state.page;
+  assert.equal(previous.events.length, 20);
+  page = {events:rows, hasMore:false, next:null};
+  await session.more();
+  assert.equal(session.state.error, true);
+  assert.equal(session.state.page, previous);
+  assert.equal(session.canAcknowledge(), false);
+
+  let reads = 0;
+  const older = rows.slice(20);
+  page = {get events() { return ++reads <= 2 ? older.slice(0, 1) : older; }, hasMore:false, next:null};
+  await session.reload();
+  assert.deepEqual(requests[2], requests[1]);
+  assert.deepEqual(session.state.page.events.map(row => row.seq), [older[0].seq]);
+  assert.equal(reads, 1);
+});

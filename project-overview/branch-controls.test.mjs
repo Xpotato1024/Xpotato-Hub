@@ -63,7 +63,6 @@ function measuredDiagram() {
   const {doc, plot} = diagramFixture();
   const canvas = doc.createElement("div");
   const zoom = createBranchZoom(plot, canvas);
-  const frame = plot.parentNode;
   const graph = {width:600, height:900};
   Object.assign(plot, {clientWidth:300, clientHeight:400, clientLeft:0, clientTop:0,
     offsetWidth:315, scrollLeft:0, scrollTop:0});
@@ -72,11 +71,10 @@ function measuredDiagram() {
     width:graph.width * zoom.scale, height:graph.height * zoom.scale});
   const surface = {height:52};
   zoom.controls.getBoundingClientRect = () => surface;
-  // Simulate the scrollport's resolved padding, including both 6px clearances.
+  // The toolbar is outside the scrollport, so only the plot padding applies.
   doc.defaultView = {getComputedStyle:() => ({
     paddingLeft:"5px", paddingRight:"5px", paddingTop:"5px",
-    paddingBottom:(12 + parseFloat(frame.style["--branch-scrollbar"]) +
-      parseFloat(frame.style["--branch-controls-height"])) + "px",
+    paddingBottom:"5px",
   })};
   const [out, reset, enlarge, fit] = zoom.controls.children;
   return {zoom, graph, surface, plot, out, reset, enlarge, fit};
@@ -86,13 +84,13 @@ test("fit follows the limiting axis after the controls wrap and the viewport res
   const {zoom, graph, surface, plot, fit} = measuredDiagram();
   plot.scrollTop = plot.scrollLeft = 60;
   fit.click();
-  assert.ok(Math.abs(900 * zoom.scale - 315) < 0.001);
+  assert.ok(Math.abs(900 * zoom.scale - 389) < 0.001);
   assert.equal(plot.scrollTop, 0);
   assert.equal(plot.scrollLeft, 0);
 
   surface.height = 101.5;
   zoom.measure();
-  assert.ok(Math.abs(900 * zoom.scale - 265) < 0.001);
+  assert.ok(Math.abs(900 * zoom.scale - 389) < 0.001);
   graph.width = 1200;
   plot.clientWidth = 250;
   plot.offsetWidth = 265;
@@ -112,13 +110,13 @@ test("revealing a selected card clears a wrapped toolbar and aligns an oversized
   const card = {getBoundingClientRect:() => bounds};
   zoom.revealNode(card);
   assert.equal(plot.scrollLeft, 50);
-  assert.equal(plot.scrollTop, 99);
+  assert.equal(plot.scrollTop, 0);
   Object.assign(bounds, {left:200, right:300, top:191, bottom:271});
   zoom.revealNode(card);
-  assert.equal(plot.scrollTop, 99);
-  Object.assign(bounds, {top:10, height:350, bottom:360});
+  assert.equal(plot.scrollTop, 0);
+  Object.assign(bounds, {top:10, height:450, bottom:460});
   zoom.revealNode(card);
-  assert.equal(plot.scrollTop, 109);
+  assert.equal(plot.scrollTop, 10);
   zoom.dispose();
 });
 
@@ -128,7 +126,7 @@ test("rapid clicks zoom twice around the clear viewport and keep the active cont
   enlarge.click();
   enlarge.click();
   assert.equal(zoom.scale, 1.5625);
-  assert.equal(plot.scrollTop, (zoom.scale - 1) * 321 / 2);
+  assert.equal(plot.scrollTop, (zoom.scale - 1) * 395 / 2);
   assert.equal(enlarge.ownerDocument.activeElement, enlarge);
   assert.match(reset.textContent, /^156%$/);
   out.click();
@@ -142,13 +140,12 @@ test("rapid clicks zoom twice around the clear viewport and keep the active cont
   zoom.dispose();
 });
 
-test("the corner group wraps at the frame edge and only its zoom buttons claim rapid taps", () => {
+test("the separate toolbar wraps and only its zoom buttons claim rapid taps", () => {
   const css = readFileSync(new URL("./ui/branch.css", import.meta.url), "utf8");
   const rule = selector => css.split(selector + " {")[1].split("}")[0];
   assert.match(rule(".branch-diagram-frame"), /position:\s*relative/);
   const controls = rule(".branch-scale-controls");
-  for (const declaration of ["position: absolute", "inset-inline-end:", "inset-block-end:",
-    "inline-size: max-content", "max-inline-size:", "flex-wrap: wrap"]) assert.ok(controls.includes(declaration));
+  for (const declaration of ["position: relative", "inline-size: 100%", "flex-wrap: wrap"]) assert.ok(controls.includes(declaration));
   const button = rule(".branch-scale-controls button");
   assert.match(button, /min-inline-size:\s*44px/);
   assert.match(button, /min-block-size:\s*44px/);
@@ -156,6 +153,5 @@ test("the corner group wraps at the frame edge and only its zoom buttons claim r
     [".branch-scale-controls > button[data-zoom]"]);
   const plot = rule("#branch-plot, .branch-plot");
   assert.match(plot, /touch-action:\s*pan-x pan-y/);
-  assert.match(plot, /padding-block-end:\s*var\(--branch-controls-space\)/);
-  assert.match(plot, /scroll-padding-block-end:\s*var\(--branch-controls-space\)/);
+  assert.doesNotMatch(plot, /branch-controls-space/);
 });

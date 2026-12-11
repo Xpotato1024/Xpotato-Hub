@@ -126,6 +126,7 @@ export function historyPanel(doc, hostId, options) {
       if (active === next && key) return;
       active = next;
       rows.replaceChildren();
+      status.textContent = "";
       shownPage = undefined;
       paint();
     },

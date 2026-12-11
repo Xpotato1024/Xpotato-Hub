@@ -1,5 +1,13 @@
 import {compareHistoryKeys, FIRST_VISIT_MS, HISTORY_PAGE_SIZE, historyCursor, historyRequest, normalizeHistoryEvent} from "../domain/history.mjs";
 
+// Snapshot the checked rows so a changing source cannot expand the page during normalization.
+export function checkedHistoryPage({events, hasMore, next}) {
+  const length = Array.isArray(events) ? events.length : -1;
+  if (!Number.isInteger(length) || length < 0 || length > HISTORY_PAGE_SIZE || typeof hasMore !== "boolean" ||
+      (hasMore ? length !== HISTORY_PAGE_SIZE : next !== null)) throw new Error("Invalid history page");
+  return {events:Array.from({length}, (_, i) => events[i]), hasMore, next};
+}
+
 // A session holds one visible page. The newest key survives paging so an
 // acknowledgment covers exactly the completed window, even if new events arrive.
 export function createHistorySession(scope, {read, now, storage, changed}) {
@@ -37,9 +45,7 @@ export function createHistorySession(scope, {read, now, storage, changed}) {
     state.notice = "";
     changed();
     try {
-      const page = await read(request);
-      if (!Array.isArray(page.events) || page.events.length > HISTORY_PAGE_SIZE || typeof page.hasMore !== "boolean" ||
-          (page.hasMore ? page.events.length !== HISTORY_PAGE_SIZE : page.next !== null)) throw new Error("Invalid history page");
+      const page = checkedHistoryPage(await read(request));
       const events = page.events.map(normalizeHistoryEvent);
       let previous = request.before;
       for (const event of events) {

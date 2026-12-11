@@ -202,3 +202,15 @@ test("watch serializes reads, ignores hidden stale results, and refreshes after 
   assert.equal(handlers.size, 0);
   assert.equal(events.size, 0);
 });
+
+test("local task history rejects oversized responses before returning a page", async () => {
+  const page = {events:[], hasMore:false, next:null};
+  const mock = browser(url => new URL(url).pathname === "/api/tasks" ? response(page) : {
+    ...response(local), headers:new Headers({"X-Hub-Local-Task-History":"available"}),
+  });
+  const source = await createUiSource(mock.win).read();
+  for (const length of [21, 4096]) {
+    page.events = Array(length).fill(null);
+    await assert.rejects(source.readHistory({projectId, taskId:"stored-task"}), /Invalid history page/);
+  }
+});

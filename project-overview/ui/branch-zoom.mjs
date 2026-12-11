@@ -88,9 +88,6 @@ export function createBranchZoom(plot, canvas) {
     if (!(rect.width > 0 && rect.height > 0 && plot.clientWidth && plot.clientHeight)) return;
     width = rect.width / scale;
     height = rect.height / scale;
-    // The stable inline gutter also clears classic horizontal scrollbars when zoomed.
-    frame.style.setProperty("--branch-scrollbar", (plot.offsetWidth - plot.clientWidth) + "px");
-    frame.style.setProperty("--branch-controls-height", Math.ceil(controls.getBoundingClientRect().height) + "px");
     const style = doc.defaultView.getComputedStyle(plot);
     const viewWidth = plot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     const viewHeight = visibleHeight() - parseFloat(style.paddingTop);

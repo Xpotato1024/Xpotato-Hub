@@ -1,3 +1,4 @@
+import {checkedHistoryPage} from "./history.mjs";
 import {taskCatalog} from "./task-scope.mjs";
 import {prepareFrame} from "./progress.mjs";
 
@@ -105,7 +106,7 @@ export function createUiSource(win) {
     const url = new URL("/api/tasks?" + query, win.location.origin);
     const {status, body} = await readPayload(win, url);
     if (status) throw new Error("タスクの履歴を読み込めませんでした。");
-    return body;
+    return checkedHistoryPage(body);
   }
 
   return {

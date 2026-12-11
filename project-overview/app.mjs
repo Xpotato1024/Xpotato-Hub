@@ -664,8 +664,9 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const link = doc.createElement("a");
     link.dataset.page = page;
     link.dataset.focusKey = "nav:" + page;
-    const navLabel = page === "overview" ? label.replace("（", "<wbr>（") : label;
-    link.innerHTML = icon(page === "overview" ? "relations" : page) + "<span>" + navLabel + "</span>";
+    const navLabel = page === "overview" ? '<span class="nav-label-full">概要（分岐図）</span><span class="nav-label-compact" aria-hidden="true">概要</span>' : "<span>" + label + "</span>";
+    if (page === "overview") link.setAttribute("aria-label", label);
+    link.innerHTML = icon(page === "overview" ? "relations" : page) + navLabel;
     link.href = page === "overview" ? "./index.html" : "./index.html?view=" + page;
     connect(link, () => go(destination(page), page === "overview" ? "overview" : "heading", link));
     el("nav").append(link);
@@ -800,7 +801,12 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const address = returning ? href() : legacy ? href() + win.location.hash : undefined;
     win.history.replaceState({hubEntry:entryId, position:snapshot, source, workBack}, "", address);
     const initialIntent = isDetail() || query.has("task") ? "deep" : "initial";
-    if (!focusFragment()) place(snapshot ? "history" : initialIntent, snapshot);
+    if (focusFragment()) return;
+    // 読み込み中に利用者が移したフォーカスを初回の見出しで奪わない。
+    const active = doc.activeElement;
+    const hasFocus = active && active !== doc.body && active !== doc.documentElement;
+    if (isDetail() && !snapshot && !returning && hasFocus) return;
+    place(snapshot ? "history" : initialIntent, snapshot);
   }
   function acceptSnapshot(next) {
     const stale = next?.status === "transient" && lastLocal;

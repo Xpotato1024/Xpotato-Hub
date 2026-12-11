@@ -733,7 +733,8 @@ test("the document opens on the graph and exposes three peer destinations", () =
   const links = get("nav").children;
   assert.deepEqual(links.map(link => link.dataset.page), ["overview", "progress", "history"]);
   assert.equal(links[0].getAttribute("aria-current"), "page");
-  assert.match(links[0].innerHTML, /概要<wbr>（分岐図）/);
+  assert.equal(links[0].getAttribute("aria-label"), "概要（分岐図）");
+  assert.match(links[0].innerHTML, /class="nav-label-compact" aria-hidden="true">概要</);
   assert.equal(get("progress").hidden, true);
   assert.equal(get("branch-view").hidden, false);
   links[1].fire("click");
@@ -1058,14 +1059,20 @@ test("compact CI keeps the completion evidence and puts all job details behind a
   const summary = html.match(/<summary[^>]*>.*?<\/summary>/)[0];
   const body = html.split("</summary>")[1];
   assert.match(summary, /PR #24.*data-ci="failure".*CI失敗 · 対応中/);
-  assert.match(summary, /class="ci-track" aria-hidden="true".*<span>2\/6<\/span>/);
+  assert.match(summary, /class="ci-track" aria-hidden="true".*<span>完了 2\/6<\/span>/);
+  assert.match(summary, /class="ci-status" data-ci="failure"><svg/);
+  assert.equal((summary.match(/<span>完了 2\/6<\/span>/g) ?? []).length, 1);
   assert.match(summary, /aria-label="PR #24 CI失敗 · 対応中 ジョブ完了 2\/6 CI の詳細"/);
   assert.doesNotMatch(summary, /合成データ|試行|追加の検証|datetime|ci-estimate/);
   assert.match(body, new RegExp("<code>" + failed.sha + "</code>"));
-  assert.match(body, /<li><strong>追加の検証<\/strong><span data-ci="failure">失敗<\/span>/);
+  assert.match(body, /<li><strong>追加の検証<\/strong><span class="ci-job-state" data-ci="failure">失敗<\/span><span class="ci-job-time">/);
   assert.equal((body.match(/<li>/g) ?? []).length, 6);
   assert.match(body, /<time datetime=.*JST/);
   assert.match(body, /成功 1 件/);
+  const allFailed = evidenceHTML({...failed, jobs:[extraJob], progress:{done:1, total:1, passed:0}}, frame.now, "HUB-024");
+  assert.match(allFailed, /class="ci-completion" data-ci="failure"/);
+  assert.match(allFailed, /<span>完了 1\/1<\/span>/);
+  assert.match(allFailed, /成功 0 件/);
   const key = markup => markup.match(/data-detail-key="([^"]+)"/)[1];
   assert.equal(key(html), key(evidenceHTML({...current, attempt:2}, frame.now, "HUB-024")));
   const unknown = evidenceHTML({...current, status:"unknown", progress:null, etaMinutes:null}, frame.now, "HUB-024");
@@ -1472,4 +1479,48 @@ test("task history expands on demand, retaining rows and the exclusive cursor on
   } finally {
     view.stop();
   }
+});
+
+test("switching projects clears task history and isolates a late reload failure", async t => {
+  const calls = [];
+  const pending = Promise.withResolvers();
+  const readHistory = async ({projectId, taskId, before}) => {
+    calls.push([projectId, taskId, before]);
+    if (calls.length === 2) return pending.promise;
+    const events = [{projectId, taskIds:[taskId], seq:calls.length, at:frame.now, kind:"change", title:projectId + " event"}];
+    return {events, hasMore:false, next:null};
+  };
+  const {get, win, stop} = openView(false, "?project=hub&view=overview&mode=task&task=HUB-024", {readHistory});
+  t.after(stop);
+  const rows = get("task-events-rows"), status = get("task-events-status");
+  get("task-events-toggle").fire("click");
+  await flushPromises();
+  assert.match(elementText(rows), /hub event/);
+  get("task-events-reload").fire("click");
+
+  get("filter-toggle").fire("click");
+  const inputs = descendants(get("filter-fields")).filter(node => node.dataset.filterField === "project");
+  for (const input of inputs.filter(node => node.checked || node.value === "hub:viewer")) {
+    input.checked = input.value === "hub:viewer";
+    input.fire("change");
+  }
+  get("filter-apply").fire("click");
+  const id = new URLSearchParams(win.location.search).get("task");
+  assert.equal(task(id)?.projectId, "viewer");
+  assert.equal(rows.children.length, 0);
+  assert.equal(status.textContent, "");
+  get("open-task").fire("click");
+  assert.equal(get("task-events").hidden, false);
+  assert.equal(get("task-events-body").hidden, true);
+  const hub = ["hub", "HUB-024", null];
+  assert.deepEqual(calls, [hub, hub]);
+  get("task-events-toggle").fire("click");
+  await flushPromises();
+  assert.match(elementText(rows), /viewer event/);
+  pending.reject(new Error("old scope"));
+  await flushPromises();
+  assert.deepEqual(calls, [hub, hub, ["viewer", id, null]]);
+  assert.equal(status.textContent, "履歴 · 1 件");
+  assert.match(elementText(rows), /viewer event/);
+  assert.doesNotMatch(elementText(rows), /hub event/);
 });

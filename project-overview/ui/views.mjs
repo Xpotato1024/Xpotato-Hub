@@ -195,10 +195,10 @@ function evidenceSummaryHTML(ci, includePR) {
   const {label, count, estimate} = compactCI(ci);
   const pr = includePR && ci.pr !== null ? "PR #" + ci.pr : "";
   const identity = pr ? '<span class="ci-pr">' + esc(pr) + '</span>' : "";
-  const completion = count ? '<span class="ci-completion">' +
+  const completion = count ? '<span class="ci-completion" data-ci="' + esc(ci.status) + '">' +
     '<svg class="ci-track" aria-hidden="true" focusable="false" viewBox="0 0 100 8" preserveAspectRatio="none">' +
     '<rect width="' + ci.progress.done / ci.progress.total * 100 + '" height="8" fill="currentColor"/></svg>' +
-    '<span>' + ci.progress.done + '/' + ci.progress.total + '</span></span>' : "";
+    '<span>' + esc(count) + '</span></span>' : "";
   const accessible = [pr, label, count && "ジョブ" + count, estimate, "CI の詳細"].filter(Boolean).join(" ");
   return {accessible, html:'<span class="ci-summary-line">' + identity +
     '<strong class="ci-status" data-ci="' + esc(ci.status) + '">' + icon(ciShapes[ci.status] ?? "unknown") +
@@ -210,11 +210,11 @@ function evidenceDetailsHTML(ci, now) {
   const revision = {"pr-head":"PR head", "merge-candidate":"マージ候補", "merge-group":"マージグループ"}[ci.revision];
   const priority = ["failure", "timed_out", "cancelled", "missing", "running", "queued", "unknown", "neutral", "skipped", "success"];
   const sorted = [...ci.jobs].sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status));
-  const rows = sorted.map(job => '<li><strong>' + esc(job.name) + '</strong><span data-ci="' +
-    esc(job.status) + '">' + esc(jobLabels[job.status]) + '</span><span>' + observed(job.at, now, true) + '</span></li>');
+  const rows = sorted.map(job => '<li><strong>' + esc(job.name) + '</strong><span class="ci-job-state" data-ci="' +
+    esc(job.status) + '">' + esc(jobLabels[job.status]) + '</span><span class="ci-job-time">' + observed(job.at, now, true) + '</span></li>');
   return '<div class="ci-detail">' + (ci.originLabel ? '<p class="ci-origin">' + esc(ci.originLabel) + '</p>' : '') +
     (ci.pr === null ? '<p>評価対象 PR 未確認</p>' : '') +
-    (ci.sha ? '<p>' + esc(ci.workflow) + ' · ' + revision + ' <code>' + esc(ci.sha) + '</code>' +
+    (ci.sha ? '<p class="ci-source"><strong>' + esc(ci.workflow) + '</strong><br>' + revision + ' <code>' + esc(ci.sha) + '</code>' +
       (ci.attempt === null ? '' : ' · 試行 ' + ci.attempt) + '</p>' : '') +
     (ci.observedAt === null ? '' : '<p>最終確認 ' + observed(ci.observedAt, now, true) + '</p>') +
     (ci.progress ? '<p>成功 ' + ci.progress.passed + ' 件</p>' : '') +

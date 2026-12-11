@@ -190,7 +190,11 @@ function updateCard(card, endpoint, names) {
   const state = registrationState(endpoint);
   const expiredCertificate = state === 'certificate-expired';
   const badge = node('span', registrationLabels[state], 'management-registration');
-  if (expiredCertificate) badge.title = certificateExpiryInfo;
+  badge.dataset.state = state;
+  if (expiredCertificate) {
+    badge.title = certificateExpiryInfo;
+    badge.prepend(icon('expired'));
+  }
   heading.replaceChildren(identity, badge);
   const sample = profile?.measurement;
   const stale = sample && Date.now() - sample.measuredAt >= staleAfterMs;

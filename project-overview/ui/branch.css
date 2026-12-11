@@ -1,7 +1,5 @@
 @layer components {
   .branch-diagram-frame {
-    --branch-controls-offset: calc(6px + var(--branch-scrollbar, 0px));
-    --branch-controls-space: calc(var(--branch-controls-height, 52px) + var(--branch-controls-offset) + 6px);
     position: relative;
     isolation: isolate;
     min-inline-size: 0;
@@ -16,7 +14,7 @@
     min-inline-size: 0;
     block-size: min(65vh, 32rem);
     block-size: min(65svh, 32rem);
-    min-block-size: calc(var(--branch-controls-space) + 4rem);
+    min-block-size: 4rem;
     overflow: auto;
     overflow-anchor: none;
     touch-action: pan-x pan-y;
@@ -26,16 +24,10 @@
     scrollbar-gutter: stable;
     border-radius: inherit;
     padding: .35rem;
-    padding-block-end: var(--branch-controls-space);
-    scroll-padding-block-end: var(--branch-controls-space);
   }
   .branch-scale-controls {
-    position: absolute;
-    z-index: 1;
-    inset-block-end: var(--branch-controls-offset);
-    inset-inline-end: var(--branch-controls-offset);
-    inline-size: max-content;
-    max-inline-size: calc(100% - var(--branch-controls-offset) - 6px);
+    position: relative;
+    inline-size: 100%;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
