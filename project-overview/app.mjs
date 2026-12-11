@@ -1,3 +1,4 @@
+import {mountTaskCreate} from "./ui/ledger-create.mjs";
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
@@ -28,6 +29,9 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     watch === watchUiSource && doc === globalThis.document && win === globalThis.window &&
     ["http:", "https:"].includes(win.location.protocol) && win.origin === win.location.origin &&
     ["localhost", "127.0.0.1", "[::1]"].includes(win.location.hostname);
+  const taskCreate = canEditLedger ? mountTaskCreate(doc, win, {
+    onCreated: task => win.location.assign(mapLink({view:"overview", mode:"task", task, project:"*"}) + "#page-name"),
+  }) : undefined;
   uiSource ??= createUiSource(win);
   const ledgerForm = el("task-ledger-form");
   const ledgerFields = el("task-ledger-fields");
@@ -328,6 +332,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
 
     const graph = isGraph();
     const detail = isDetail();
+    if (taskCreate) el("task-create-entry").hidden = !lastLocal || view !== "overview" || detail;
     changes.select(capabilities.history && currentHistory && graph && projectsById().has(project) ? project : null);
     taskEvents.select(capabilities.history && currentHistory && detail && selected ? selected.projectId : null,
       capabilities.history && currentHistory && detail ? selected?.id : null);
@@ -647,6 +652,8 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     if (stale || (lastLocal && next === lastLocal)) return;
     const status = ["ready", "unavailable", "unauthorized"].includes(next?.status) ? next.status : "error";
     lastLocal = status === "ready" && next.source === "local" ? next : undefined;
+    if (taskCreate && !lastLocal) el("task-create-entry").hidden = true;
+    if (lastLocal) void taskCreate?.activate();
     setSourceStatus(status);
     if (status !== "ready") {
       catalog = taskCatalog({});
@@ -705,6 +712,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   else stopWatch = watch(doc, win, uiSource, acceptSnapshot);
   return () => {
     stopWatch?.();
+    taskCreate?.dispose();
     selectLedgerTask();
     if (canEditLedger) {
       ledgerEditor.removeEventListener("toggle", reopenLedgerEditor);

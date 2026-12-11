@@ -57,6 +57,24 @@
     <p id="task-route-notice" role="status" hidden>指定のタスクは現在の範囲にないか、登録されていません。</p>
     <p id="no-project-selection" hidden>選択なしの条件があるため、結果は 0 件です。</p>
     <p id="no-filter-results" hidden>条件に一致する記録はありません。</p>
+    <div id="task-create-entry" hidden>
+        <details id="task-create-panel" class="event-panel" hidden>
+          <summary>タスクを登録</summary>
+          <div class="event-body">
+            <p id="task-create-visibility">入力内容と履歴は、閲覧用のHubにも表示されます。非公開の資料、URL、認証情報は入力しないでください。</p>
+            <form id="task-create-form" aria-describedby="task-create-visibility">
+              <p><label>プロジェクト <input id="task-create-project" class="hub-control" list="task-create-project-options" maxlength="2000" required></label></p>
+              <datalist id="task-create-project-options"></datalist>
+              <p><label>タスク名 <input id="task-create-title" class="hub-control" maxlength="2000" required></label></p>
+              <p><label>担当者 <input id="task-create-owner" class="hub-control" maxlength="2000" required></label></p>
+              <p><label>次の行動 <textarea id="task-create-next" class="hub-control" rows="2" maxlength="2000" required></textarea></label></p>
+              <button id="task-create-submit" class="hub-control" type="submit">登録</button>
+            </form>
+            <p id="task-create-message" role="status"></p>
+            <button id="task-create-recover" class="hub-control" type="button" hidden>前回の登録を再試行</button>
+          </div>
+        </details>
+    </div>
       <section id="branch-view" aria-labelledby="branch-heading" hidden>
         <div id="project-changes" class="event-panel" role="group" aria-label="プロジェクトの変更">
           <div class="overview-history-entry">
@@ -96,7 +114,8 @@
       </div>
       <details id="task-ledger-editor" class="event-panel" hidden>
         <summary>タスクを編集</summary>
-        <form id="task-ledger-form">
+        <form id="task-ledger-form" aria-describedby="task-ledger-visibility">
+          <p id="task-ledger-visibility">入力内容と履歴は、閲覧用のHubにも表示されます。非公開の資料、URL、認証情報は入力しないでください。</p>
           <fieldset id="task-ledger-fields" class="event-body" disabled>
             <legend>タスクの更新</legend>
             <p><label>状態 <select id="task-ledger-status" class="hub-control" required></select></label></p>

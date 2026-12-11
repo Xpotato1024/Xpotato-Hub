@@ -70,7 +70,12 @@ export async function mutate(path, request, actor = localHuman) {
     const hash = digest(semantic), w = ensureWorkflow(data);
     const previous = w.commands.find(c => c.actorId === actor.id && c.commandId === request.commandId);
     if (request.commandId && previous) { if (previous.hash !== hash) fail('commandIdの内容が異なります', 409); return { replay: true, receipt: previous }; }
-    if (request.revision !== data.revision) fail('別の更新があります。再読込してから保存してください', 409);
+    if (request.revision !== data.revision) {
+      const error = Object.assign(new Error('別の更新があります。再読込してから保存してください'), {
+        status: 409, code: 'HUB_TASK_STALE_REVISION',
+      });
+      throw error;
+    }
     if (typeof request.reason !== 'string' || !request.reason.trim() || request.reason.length > 2000) fail('更新理由は1〜2000文字で入力してください');
     const errors = validateTask(request.task); if (errors.length) fail(errors.join('\n'));
     const at = new Date().toISOString(), task = structuredClone(request.task);

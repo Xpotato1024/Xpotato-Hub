@@ -180,7 +180,7 @@ export function createServer(dataPath = defaultDataPath, {
         return reply(200, JSON.stringify({ revision, task }));
       }
       if (req.url === '/api/tasks' && req.method === 'GET') {
-        res.setHeader('X-Hub-Local-Management', 'available');
+        if (readOnlyData === undefined) res.setHeader('X-Hub-Local-Management', 'available');
         const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
         return reply(200, JSON.stringify(data));
@@ -230,7 +230,11 @@ export function createServer(dataPath = defaultDataPath, {
         return reply(200, req.method === 'HEAD' ? '' : await readFile(resolve(publicPath, 'style.css')), 'text/css; charset=utf-8');
       }
       return reply(404, '{"error":"見つかりません"}');
-    } catch (e) { reply(e.status || 400, JSON.stringify({ error: e.message })); }
+    } catch (e) {
+      const code = req.method === 'PUT' && req.url === '/api/tasks' && e.code === 'HUB_TASK_STALE_REVISION'
+        ? { code: e.code } : {};
+      reply(e.status || 400, JSON.stringify({ error: e.message, ...code }));
+    }
   });
 }
 
