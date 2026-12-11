@@ -1,6 +1,8 @@
 import { isAbsolute } from 'node:path';
 import { openOrchestratorBriefStore } from '../orchestrator-intake.mjs';
-import { createMCPServer } from './server.mjs';
+import http from 'node:http';
+import { openResidentBriefSource } from './resident-brief-source.mjs';
+import { createMCPRequestHandler } from './server.mjs';
 import { createRegisteredRunnerDispatch } from '../domain/registered-runner-dispatch.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 
@@ -17,8 +19,9 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
       [authenticate, readStandingTicket, readVerifiedRunner, queue?.status].some(fn => typeof fn !== 'function')) {
     throw new Error('An authenticated, project-scoped Hub host is required');
   }
-  if (intake !== undefined && (typeof intake?.path !== 'string' ||
-      !isAbsolute(intake.path) || typeof intake.resolveStanding !== 'function')) {
+  if (intake !== undefined && (typeof intake?.path !== 'string' || !isAbsolute(intake.path) ||
+      (typeof intake.resolveResidentPolicy !== 'function' && typeof intake.resolveStanding !== 'function') ||
+      (intake.resolveResidentPolicy !== undefined && intake.resolveStanding !== undefined))) {
     throw new Error('An existing private intake store and standing lookup are required');
   }
   const controller = createRegisteredRunnerDispatch({
@@ -40,16 +43,27 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
       } catch { return null; }
     },
   });
+  const openResidentSource = () => openResidentBriefSource(intake.path, {
+    authenticate, resolvePolicy: scope => scope === projectId ? intake.resolveResidentPolicy(scope) : null, clock,
+  });
+  const residentSourceConfigured = typeof intake?.resolveResidentPolicy === 'function';
+  async function useResidentSource(method, ...args) {
+    const source = openResidentSource();
+    if (!source) throw Object.assign(new Error('orchestrator-intake-storage-unavailable'), { status: 503 });
+    try { return await source[method](...args); } finally { source.close(); }
+  }
+  const resolveIntakeStanding = residentSourceConfigured ?
+    selector => useResidentSource('resolveStanding', selector) : intake?.resolveStanding;
   const accessBrief = method => async (args, principal) => {
     const deny = () => Object.assign(new Error('orchestrator-intake-denied'), { status: 403 });
     if (args.projectId !== projectId) throw deny();
-    const store = openOrchestratorBriefStore(intake.path, { resolveStanding: intake.resolveStanding, now: clock },
+    const store = openOrchestratorBriefStore(intake.path, { resolveStanding: resolveIntakeStanding, now: clock },
       { requireResidentHandoff: true });
     if (!store) throw deny();
     try { return await store[method](principal, args); }
     finally { store.close(); }
   };
-  const server = createMCPServer({
+  const handleRequest = createMCPRequestHandler({
     dataPath, registeredDispatch: controller, exposedTools: [dispatchName, ...(intake ? [briefName, receiptName] : [])],
     pendingBrief: intake ? accessBrief('acceptBrief') : null,
     briefReceipt: intake ? accessBrief('readBriefReceipt') : null,
@@ -61,5 +75,12 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
       return Object.freeze({ ...principal, taskIds: Object.freeze([...principal.taskIds]) });
     },
   });
-  return { server, controller };
+  // An ordinary Hub host mounts this existing pathname on its own listener.
+  // The fixture can still request an unbound standalone server explicitly.
+  let fixtureServer;
+  return {
+    handleRequest, controller,
+    ...(residentSourceConfigured ? { recordResidentBrief: (request, input) => useResidentSource('record', request, input) } : {}),
+    get server() { return fixtureServer ??= http.createServer(handleRequest); },
+  };
 }

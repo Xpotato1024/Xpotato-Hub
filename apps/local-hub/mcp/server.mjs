@@ -120,10 +120,16 @@ export function createDispatcher({ dataPath, mockEvents = null, registeredDispat
 }
 // No CLI listener and no auth credentials are configured. This factory is exercised
 // on isolated localhost fixtures. Deployment/authentication need a separate approval.
-export function createMCPServer({ dataPath, authenticate, mockEvents = null, registeredDispatch = null, pendingBrief = null, briefReceipt = null, exposedTools = null }) {
+export function createMCPServer(options) {
+  return http.createServer(createMCPRequestHandler(options));
+}
+
+// Host-owned mount for the existing listener. The same socket, browser-origin,
+// path and principal checks apply as on the standalone fixture server.
+export function createMCPRequestHandler({ dataPath, authenticate, mockEvents = null, registeredDispatch = null, pendingBrief = null, briefReceipt = null, exposedTools = null }) {
   if (typeof authenticate !== 'function') throw Error('認証adapter未設定。MCP endpointは起動できません');
   const dispatch = createDispatcher({ dataPath, mockEvents, registeredDispatch, pendingBrief, briefReceipt, exposedTools });
-  return http.createServer(async (req, res) => {
+  return async (req, res) => {
     const reply = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(value)); };
     const host = `127.0.0.1:${req.socket.localPort}`;
     if (req.headers.host !== host || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || req.headers.origin !== undefined) return reply(403, { error: 'fixture loopback only; browser origin denied' });
@@ -152,5 +158,5 @@ export function createMCPServer({ dataPath, authenticate, mockEvents = null, reg
       const output = await dispatch(message, actor);
       reply(output.error?.code === -32601 ? 404 : output.error && output.error.code < 0 ? 400 : 200, output);
     } catch { reply(400, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' } }); }
-  });
+  };
 }
