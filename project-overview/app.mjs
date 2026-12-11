@@ -140,6 +140,19 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     else received.removeAttribute("datetime");
   }
 
+  function clearLiveLedger() {
+    showLatestRun();
+    showFixedGitReceipt();
+  }
+
+  function cancelLedgerRead(edit) {
+    const controller = edit?.readController;
+    if (!controller) return;
+    edit.readController = undefined;
+    edit.loading = false;
+    controller.abort();
+  }
+
   function showLedgerReadError(edit) {
     if (!edit.maintenance) return;
     ledgerFields.disabled = true;
@@ -151,14 +164,19 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   async function loadLedgerTask(edit) {
     if (edit.loading) return;
     edit.loading = true;
+    const controller = new AbortController();
+    edit.readController = controller;
+    const active = () => edit === ledgerEdit && edit.readController === controller;
+    const timeout = win.setTimeout(() => controller.abort(), 4000);
     ledgerFields.disabled = true;
     ledgerRetry.setAttribute("aria-disabled", "true");
     try {
-      const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, {...ledgerRequest, signal:AbortSignal.timeout(4000)});
+      const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, {...ledgerRequest, signal:controller.signal});
       const available = response.ok && response.headers.get("X-Hub-Local-Management") === "available";
       const data = available ? await response.json() : null;
-      if (edit !== ledgerEdit) return;
-      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+      if (!active()) return;
+      if (controller.signal.aborted || response.status >= 500 || response.status === 408 || response.status === 429) {
+        clearLiveLedger();
         showLedgerReadError(edit);
         return;
       }
@@ -166,16 +184,20 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       if (task?.id !== edit.id || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
           typeof task.nextAction !== "string" || typeof task.owner !== "string" ||
           !(ledgerStatuses.includes(task.status) || task.status === "完了")) {
-        showLatestRun();
-        showFixedGitReceipt();
+        clearLiveLedger();
+        showRecordedNext();
         ledgerRetry.hidden = true;
         ledgerEditor.hidden = true;
         ledgerEditor.open = false;
         return;
       }
       showRecordedNext(task.nextAction);
-      showLatestRun(data.latestRun);
-      showFixedGitReceipt(data.latestRun && data.fixedGitObservation);
+      const run = data.latestRun;
+      const validRun = run && typeof run === "object" && !Array.isArray(run) &&
+        Object.hasOwn(runLabels, run.state) && Object.keys(run).every(key => ["state", "registeredResult"].includes(key)) &&
+        (!Object.hasOwn(run, "registeredResult") || Object.hasOwn(resultLabels, run.registeredResult));
+      showLatestRun(validRun ? run : undefined);
+      showFixedGitReceipt(validRun ? data.fixedGitObservation : undefined);
       if (!edit.maintenance) return;
       edit.task = task;
       edit.revision = data.revision;
@@ -193,23 +215,32 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       if (doc.activeElement === ledgerRetry) ledgerStatus.focus();
       ledgerRetry.hidden = true;
     } catch {
-      if (edit === ledgerEdit) showLedgerReadError(edit);
+      if (active()) {
+        clearLiveLedger();
+        showLedgerReadError(edit);
+      }
     } finally {
-      edit.loading = false;
-      if (edit === ledgerEdit) ledgerRetry.removeAttribute("aria-disabled");
+      win.clearTimeout(timeout);
+      if (active()) {
+        edit.loading = false;
+        edit.readController = undefined;
+        ledgerRetry.removeAttribute("aria-disabled");
+      }
     }
   }
 
   function selectLedgerTask(selected) {
-    const id = canEditLedger && lastLocal?.capabilities?.taskEdit ? selected?.id : undefined;
+    const id = canEditLedger && lastLocal?.capabilities?.taskDetail ? selected?.id : undefined;
     const query = new URLSearchParams(win.location.search);
     const localMaintenance = win.location.protocol === "http:" && ["localhost", "127.0.0.1"].includes(win.location.hostname);
-    const maintenance = localMaintenance && !!id && query.getAll("maintenance").length === 1 && query.get("maintenance") === "1" &&
+    const maintenance = localMaintenance && !!id && lastLocal?.capabilities?.taskEdit === true &&
+      query.getAll("maintenance").length === 1 && query.get("maintenance") === "1" &&
       query.getAll("task").length === 1 && query.get("task") === id && query.get("mode") === "task";
     if (id === ledgerEdit?.id && maintenance === (ledgerEdit?.maintenance ?? false)) return;
+    cancelLedgerRead(ledgerEdit);
     showRecordedNext();
-    showLatestRun();
-    showFixedGitReceipt();
+    clearLiveLedger();
+    ledgerRetry.removeAttribute("aria-disabled");
     ledgerEditor.hidden = true;
     ledgerEditor.open = false;
     ledgerForm.reset();
@@ -702,7 +733,11 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const notice = el("source-stale");
     const message = stale ? "更新できません。前回のデータを表示中。" : "";
     if (notice.textContent !== message) notice.textContent = message;
-    if (stale) return;
+    if (stale) {
+      cancelLedgerRead(ledgerEdit);
+      clearLiveLedger();
+      return;
+    }
     if (lastLocal && next === lastLocal) {
       if (ledgerEdit && !ledgerEdit.maintenance) void loadLedgerTask(ledgerEdit);
       return;
@@ -711,6 +746,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     lastLocal = status === "ready" && next.source === "local" ? next : undefined;
     setSourceStatus(status);
     if (status !== "ready") {
+      selectLedgerTask();
       catalog = taskCatalog({});
       projects = [];
       tasks = [];
