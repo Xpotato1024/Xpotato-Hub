@@ -144,7 +144,15 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(fabricated.error.code, 1003);
   assert.equal((await loadData(dataPath)).workflow.items[0].runs[0].result, null);
 
-  server = createRunnerServer({ ...hub, start: controller.start, result: controller.result }, tls);
+  let lostResult = true;
+  const interruptedResultQueue = { ...hub, result(...args) {
+    const saved = hub.result(...args);
+    if (lostResult) { lostResult = false; throw new Error('fixture lost completed SQLite acknowledgement'); }
+    return saved;
+  } };
+  controller = createRegisteredRunnerDispatch({ dataPath, queue: interruptedResultQueue, readStandingTicket });
+  server = createRunnerServer({ ...hub, status: (...args) => hub.status(...args), start: (...args) => controller.start(...args),
+    result: (...args) => controller.result(...args) }, tls);
   const listening = once(server, 'listening');
   server.listen(0, '127.0.0.1');
   await listening;
@@ -175,6 +183,18 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(hub.readRegisteredGit(workId).completedAt, null);
   assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
   standing = true;
+  await assert.rejects(send('result', payload), { status: 500 });
+  assert.ok(Number.isSafeInteger(hub.readRegisteredGit(workId).completedAt));
+  assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
+  hub.close();
+  hub = openHub(dbPath);
+  controller = createRegisteredRunnerDispatch({ dataPath, queue: hub, readStandingTicket });
+  standing = false;
+  await assert.rejects(send('result', payload), { status: 403 });
+  assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
+  standing = true;
+  await assert.rejects(send('result', { ...payload, result: { ...payload.result, dirty: true } }), { status: 409 });
+  assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
   const result = await send('result', payload);
   assert.equal(result.attemptId, queued.attemptId);
   assert.equal((await invoke('hub_task_get', { taskId }, outsideToken)).error.code, 1003);
@@ -187,5 +207,15 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(run.result.outcome, 'success');
   assert.equal(run.review, undefined);
   assert.deepEqual(await send('result', payload), result);
+  assert.deepEqual((await submit()).result.structuredContent, confirmed);
+  assert.equal(hub.inspect().tasks.length, 1);
+  standing = false;
+  await assert.rejects(send('result', payload), { status: 403 });
+  assert.equal((await submit()).error.code, 1003);
+  standing = true;
+  controller = createRegisteredRunnerDispatch({ dataPath, queue: hub, readStandingTicket,
+    clock: () => approved.ticket.expiresAtMs });
+  await assert.rejects(send('result', payload), { status: 403 });
+  assert.equal((await submit()).error.code, 1003);
   assert.equal((await loadData(dataPath)).revision, observed.revision);
 });
