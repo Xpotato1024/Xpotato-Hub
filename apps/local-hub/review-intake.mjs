@@ -397,7 +397,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
     runner: registered.runner, fingerprint: registered.fingerprint, repoId: registered.repoId,
     expectedBytes: registered.expectedBytes, expectedSha256: registered.expectedSha256,
   };
-  async function handle(req, { readTasks, reply, elevated, host }) {
+  async function handle(req, { readTasks, reply, elevated, host, authorize, isReady }) {
     try {
       if (req.method !== 'POST') throw fail(405, 'method');
       if (req.headers['content-type'] !== 'application/json') throw fail(403, 'forbidden');
@@ -421,15 +421,39 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       const supplement = body.operation === 'supplement' ? supplementOf(body.supplement) : undefined;
       if (body.taskId !== taskId) throw fail(404, 'task-unavailable');
       const findTask = async () => (await readTasks()).tasks.find(task => task.id === taskId);
-      const observe = async expected => {
+      const taskIdentity = ({ id, project, sourceUrl, owner }) => Object.freeze({ id, project, sourceUrl, owner });
+      let authorizedTask;
+      if (authorize !== undefined) {
         const task = await findTask();
+        if (localReviewPullNumber(task?.sourceUrl, reviewRepo) === null) throw fail(404, 'task-unavailable');
+        authorizedTask = taskIdentity(task);
+        const action = Object.freeze({
+          operation: body.operation, task: authorizedTask, baseSha: body.baseSha, headSha: body.headSha,
+          scopeId: body.scopeId, attemptId: body.attemptId,
+          ...(supplement ? { supplementDigest: digest(supplement) } : {}),
+        });
+        if (!isReady()) throw fail(503, 'intake-unavailable');
+        let allowed;
+        try { allowed = await authorize(action); } catch { throw fail(403, 'forbidden'); }
+        if (allowed !== true) throw fail(403, 'forbidden');
+      }
+      const revalidateTask = async () => {
+        const task = await findTask();
+        if (authorizedTask && (!task || !isDeepStrictEqual(taskIdentity(task), authorizedTask))) {
+          throw fail(409, 'stale-review');
+        }
+        if (isReady && !isReady()) throw fail(503, 'intake-unavailable');
+        return task;
+      };
+      const observe = async expected => {
+        const task = await revalidateTask();
         const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
         if (number === null) throw fail(404, 'task-unavailable');
         if (expected && (number !== expected.number || `project:${digest(task.project)}` !== expected.projectId)) {
           throw fail(409, 'stale-review');
         }
         const observed = await readReview(number, undefined, expected);
-        const latest = await findTask();
+        const latest = await revalidateTask();
         if (latest?.sourceUrl !== task.sourceUrl || latest.project !== task.project) throw fail(409, 'stale-review');
         if (!['observed', 'no-checks'].includes(observed?.status)) {
           throw reviewUnavailable(observed?.status === 'unavailable' && observed.retryable === true);
@@ -449,12 +473,16 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         return { scope, fresh, expiresAt };
       };
       if (storedOperations.has(body.operation)) {
+        if (authorizedTask) await revalidateTask();
         const { stored, dispatch, canonicalAttempt } = withLedger(path, db => {
           const row = db.prepare('SELECT scope, attempt FROM intake WHERE id = ?').get(body.scopeId);
           const scope = row && JSON.parse(row.scope);
           if (!scope || scope.taskId !== taskId || scope.baseSha !== body.baseSha || scope.headSha !== body.headSha) {
             throw fail(409, 'stale-attempt');
           }
+          if (authorizedTask && (scope.repository !== reviewRepo ||
+              scope.number !== localReviewPullNumber(authorizedTask.sourceUrl, reviewRepo) ||
+              scope.projectId !== `project:${digest(authorizedTask.project)}`)) throw fail(409, 'stale-review');
           const stored = transact(db, scope, { ...body, operation: 'observe-correction' }, undefined, true, correction, clock());
           const canonicalAttempt = row.attempt ? JSON.parse(row.attempt) : null;
           return { stored, canonicalAttempt, dispatch: stored.attempt?.dispatch && canonicalAttempt?.dispatch };
@@ -473,6 +501,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           } catch {
             // Missing, mismatched, revoked, and unavailable results cannot advance intake.
           }
+          if (authorizedTask) await revalidateTask();
           const release = dispatch.release;
           const terminalEvidence = hasTerminalRunnerEvidence(outcome, dispatch, body.scopeId);
           const view = withLedger(path, db => {
@@ -525,6 +554,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
             }
           }
           result = { evidence, fresh: observed?.fresh, expiresAt: observed?.expiresAt, retryable };
+          if (authorizedTask) await revalidateTask();
         }
         const view = body.operation === 'observe-correction' || (body.operation === 'finish-correction' && !result)
           ? stored

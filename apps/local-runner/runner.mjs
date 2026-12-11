@@ -7,6 +7,7 @@ import { InsufficientWorkspaceCapacity } from './workspace-allocation.mjs';
 import { collectHostMemory, hostMemoryTask } from './host-memory-task.mjs';
 import { authenticatedHome } from './workspace-paths.mjs';
 import { registeredCorrectionIsEligible } from './registered-correction.mjs';
+import { createRegisteredCorrectionMxc } from './registered-correction-mxc.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
@@ -131,10 +132,15 @@ async function postResult(request, outbox, envelope, onResultReceipt) {
   onResultReceipt?.({ workId: receipt.workId, attemptId: receipt.attemptId, completedAt: receipt.completedAt });
 }
 
-export async function runOnce(request, outbox, launch, {
-  reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, clock = Date.now,
-  hostMemoryEnabled = false, openGitObservation, onResultReceipt,
-} = {}) {
+export async function runOnce(request, outbox, launch, options = {}) {
+  let { correction } = options;
+  const { reviewEnabled = false, launchGit, signal, beforeCodexStart, clock = Date.now,
+    hostMemoryEnabled = false, openGitObservation, onResultReceipt } = options;
+  if (Object.hasOwn(options, 'heldCorrection')) {
+    if (Object.hasOwn(options, 'correction')) throw new TypeError('Conflicting correction options');
+    correction = createRegisteredCorrectionMxc(options.heldCorrection, { clock });
+    if (!correction) throw new TypeError('Invalid held correction');
+  }
   const approved = correction && correctionRelease(correction.release);
   const boundApproval = correction?.approval;
   const registeredEligible = async () => {

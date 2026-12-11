@@ -446,6 +446,26 @@ test('ordinary management reads two independent authenticated endpoints without 
     const observed='稼働を観測した Git 事前確認: 1 件';
     const observedAt=id=>card(id)+'.querySelector(".management-observation-summary").textContent.includes('+JSON.stringify(observed)+')';
     await browser.waitFor(observedAt('fixture-a')+' && '+observedAt('fixture-b')+' && !'+observedAt('fixture-unobserved'));
+    const summary=card('fixture-a')+'.querySelector(".management-observation-summary")';
+    const lines=()=>browser.evaluate('[...'+summary+'.querySelectorAll("p")].map(p=>p.textContent)');
+    const before=await lines();
+    assert.equal(before.length,3);
+    assert.match(before[1],/^Git 事前確認の最終観測 · /u);
+    assert.equal(before[2],aiLabel);
+    const observedHeight=await height('fixture-a');
+    const snapshot=new DatabaseSync(snapshotPath);
+    try { snapshot.exec('ALTER TABLE runners DROP COLUMN cert_until;'); }
+    finally { snapshot.close(); }
+    await reload();
+    await browser.waitFor('!'+aiAt('fixture-a')+' && '+observedAt('fixture-a'));
+    assert.deepEqual(await lines(),before.slice(0,2));
+    assert.equal(await height('fixture-a'),observedHeight,
+      'expanded card changed height when only the provider label disappeared after an observation');
+    const restored=new DatabaseSync(snapshotPath);
+    try {
+      restored.exec('ALTER TABLE runners ADD COLUMN cert_until INTEGER;');
+      restored.prepare('UPDATE runners SET cert_until = ?').run(Date.now()+60000);
+    } finally { restored.close(); }
   }
   receiverNow+=staleAfterMs-staggerMs-1;
   await until([1,1,null]);

@@ -499,7 +499,7 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
 }
 .management-observation-summary {
   display: grid;
-  grid-template-rows: repeat(2, minmax(1lh, auto));
+  grid-template-rows: repeat(3, minmax(1lh, auto));
   margin-block: 4px 8px;
 }
 .management-agent .management-observation-summary p { margin: 0; }

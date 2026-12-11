@@ -208,7 +208,7 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
       refresh.hidden = false;
       section.hidden = false;
     } finally {
-      save.disabled = direct.disabled = refresh.disabled = false;
+      if (isCurrent()) save.disabled = direct.disabled = refresh.disabled = false;
     }
   }
 

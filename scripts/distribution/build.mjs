@@ -16,6 +16,8 @@ const assets = [
   'apps/local-hub/server.mjs',
   'apps/local-hub/task-history-request.mjs',
   'apps/local-hub/local-runtime.mjs',
+  'apps/local-hub/trusted-review-ingress.mjs',
+  'apps/local-hub/registered-review-lifecycle.mjs',
   'apps/local-runner/transport.mjs',
   'apps/local-runner/observation-transport.mjs',
   'apps/local-runner/fixed-git-observer.mjs',

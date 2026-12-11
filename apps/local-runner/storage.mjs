@@ -31,9 +31,14 @@ const isResearchAssignment = task => task?.brief === RESEARCH_EVIDENCE_SUMMARY_P
 const isHostMemoryAssignment = (task) => task.brief === HOST_MEMORY_PROFILE;
 const expiredUnissuedReady = new WeakMap();
 
-export const isExpiredUnissuedSealingReady = hub => {
-  try { return expiredUnissuedReady.get(hub)?.() === true; } catch { return false; }
+export const readyRegisteredReviewQueue = hub => {
+  try {
+    const registered = expiredUnissuedReady.get(hub);
+    return registered?.isReady() === true ? registered : null;
+  } catch { return null; }
 };
+
+export const isExpiredUnissuedSealingReady = hub => readyRegisteredReviewQueue(hub) !== null;
 
 const hostMemoryPeerIsCurrent = (row, identity, now) =>
   row.fingerprint === identity?.fingerprint && /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u.test(row.fingerprint) &&
@@ -1036,7 +1041,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
   if (!readOnly && typeof resolveExpiredUnissuedApproval === 'function' &&
       resolveExpiredUnissuedApproval.constructor?.name !== 'AsyncFunction' &&
       get("SELECT file FROM pragma_database_list WHERE name = 'main'")?.file && expiredSchemaReady()) {
-    expiredUnissuedReady.set(hub, expiredSchemaReady);
+    expiredUnissuedReady.set(hub, Object.freeze({
+      isReady: expiredSchemaReady,
+      releaseCorrection: hub.releaseCorrection.bind(hub),
+      readCorrectionOutcome: hub.readCorrectionOutcome.bind(hub),
+    }));
   }
   return hub;
 }

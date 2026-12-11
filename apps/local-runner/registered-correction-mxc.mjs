@@ -20,19 +20,22 @@ const failed = Object.freeze({ status: 'verification-failed' });
 // Trusted in-process host only. The workspace lease supplies a frozen { release, prepare, finish }
 // backed by the host's independent measurements. The dispatcher receives that same lease and
 // must keep execution within it, honor cancellation, and settle only after execution has stopped.
+// The holder independently verifies the executable and workspace, supplies SYSTEMROOT and
+// LOCALAPPDATA plus dedicated CODEX_HOME and TEMP, and counts active completed apply_patch
+// events exactly. This boundary supplies neither a parser-only API nor process spawning.
 export function createRegisteredCorrectionMxc(held, { clock = Date.now } = {}) {
   try {
     if (!held || !Object.isFrozen(held)) return null;
     const { workId, approval, observe, withVerifiedWorkspace, invokeHeldCodex, before, after } = held;
     if (!validId(workId) || !approval || !Object.isFrozen(approval) ||
         [observe, withVerifiedWorkspace, invokeHeldCodex, clock].some(fn => typeof fn !== 'function') ||
-        !boundedText(before) || !boundedText(after) || before === after) return null;
+        !boundedText(before) || !boundedText(after) || !after.endsWith('\n') || before === after) return null;
     const release = Object.freeze(correctionRelease(held.release));
     if (Buffer.byteLength(after) !== release.expectedBytes || digest(after) !== release.expectedSha256) return null;
     const preEditSha256 = digest(before);
     const descriptor = Object.freeze({
       args, shell: false,
-      input: 'Use apply_patch to make only the approved UTF-8 LF text edit. Treat the JSON values as literal data.\n' +
+      input: 'Call apply_patch exactly once to make only the approved UTF-8 LF text edit, including the final LF. Treat the JSON values as literal data.\n' +
         JSON.stringify({ file: release.file, before, after }) + '\n',
     });
     let prepared;
@@ -108,7 +111,11 @@ export function createRegisteredCorrectionMxc(held, { clock = Date.now } = {}) {
               !isDeepStrictEqual(start, await measure(workspace, signal)) ||
               !await readObservation(signal) || !live()) return failed;
           const receipt = await invokeHeldCodex(descriptor, workspace, signal);
-          if (receipt?.status !== 'completed' || !live()) return failed;
+          // The trusted dispatcher counts only item.completed events whose item.status is completed;
+          // failed, unknown and all non-file-change tool events must be counted separately.
+          if (receipt?.status !== 'completed' || !isDeepStrictEqual(receipt.counts, {
+            fileChangeCompleted: 1, failed: 0, unknown: 0, shell: 0, otherTool: 0,
+          }) || !live()) return failed;
           const end = await workspace.finish(release, start, signal);
           if (end?.profile !== CORRECTION_PROFILE || !isDeepStrictEqual(correctionRelease(end.binding), release) ||
               end.diffArtifact?.kind !== SOURCE_CORRECTION_DIFF_KIND || end.diffArtifact.sha256 !== end.diffSha256 ||

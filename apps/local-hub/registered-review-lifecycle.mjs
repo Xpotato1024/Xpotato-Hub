@@ -1,8 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import { correctionRelease } from '../local-runner/git-contract.mjs';
 import { fail } from '../local-runner/protocol.mjs';
-import { isExpiredUnissuedSealingReady } from '../local-runner/storage.mjs';
+import { isExpiredUnissuedSealingReady, readyRegisteredReviewQueue } from '../local-runner/storage.mjs';
 import { consumeIntakeDispatch } from './review-intake.mjs';
+
+const heldAdapters = new WeakSet();
+const heldQueues = new WeakMap();
+
+export const isHeldRegisteredReviewAdapterReady = adapter =>
+  heldAdapters.has(adapter) && isExpiredUnissuedSealingReady(heldQueues.get(adapter));
 
 // Supply the result through createLocalReviewIntake's trusted in-process callback.
 // The caller owns the verified grant and the open queue's lifetime.
@@ -19,10 +25,10 @@ export function createRegisteredReviewAdapter({ workId, scope, validFrom, validT
   delete held.releasedAt;
   delete held.expiresAt;
   if (!isDeepStrictEqual(scope, held)) fail(400, 'Invalid registered review scope');
-  if (!isExpiredUnissuedSealingReady(queue)) fail(503, 'Registered review queue is unavailable');
+  const registeredQueue = readyRegisteredReviewQueue(queue);
+  if (!registeredQueue) fail(503, 'Registered review queue is unavailable');
   Object.freeze(held);
-  const enqueue = queue.releaseCorrection.bind(queue);
-  const readOutcome = queue.readCorrectionOutcome.bind(queue);
+  const { releaseCorrection: enqueue, readCorrectionOutcome: readOutcome } = registeredQueue;
   const matchesGrant = (requestedWorkId, identity) =>
     requestedWorkId === workId && isDeepStrictEqual(identity, held);
   const check = (requestedWorkId, requestedRelease) => {
@@ -36,7 +42,7 @@ export function createRegisteredReviewAdapter({ workId, scope, validFrom, validT
     }
   };
   const { runner, fingerprint, repoId, expectedBytes, expectedSha256 } = held;
-  return Object.freeze({
+  const adapter = Object.freeze({
     runner, fingerprint, repoId, expectedBytes, expectedSha256,
     preflightCorrection(requestedWorkId, candidate) {
       const { releasedAt, expiresAt, ...identity } = correctionRelease(candidate);
@@ -54,4 +60,7 @@ export function createRegisteredReviewAdapter({ workId, scope, validFrom, validT
       return readOutcome(workId, requestedRelease);
     },
   });
+  heldQueues.set(adapter, queue);
+  heldAdapters.add(adapter);
+  return adapter;
 }

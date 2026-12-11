@@ -13,7 +13,7 @@ const close = server => (server?.listening ? new Promise(resolve => server.close
 // environment, requests or the database can create a trusted host adapter.
 // An embedding owner-verified host may inject existing authorization, the
 // existing Runner queue and TLS configuration, and one loopback Runner port.
-export async function startLocalHubRuntime({ dataPath, port, viewerOptions, signal }, trustedObservation) {
+export async function startLocalHubRuntime({ dataPath, port, viewerOptions, signal, trustedReview }, trustedObservation) {
   if (typeof dataPath !== 'string' || !isAbsolute(dataPath) || !isPort(port)) throw new TypeError('Invalid Hub startup options');
   if (viewerOptions?.readWorkerObservation !== undefined || viewerOptions?.readEndpointObservationCounts !== undefined ||
       viewerOptions?.readOnlyData !== undefined ||
@@ -33,12 +33,15 @@ export async function startLocalHubRuntime({ dataPath, port, viewerOptions, sign
   }
   await loadData(dataPath);
   if (signal?.aborted) return null;
+  const reviewIngress = trustedReview === undefined ? undefined :
+    await (await import('./trusted-review-ingress.mjs')).createTrustedReviewIngress(trustedReview);
+  if (signal?.aborted) return null;
   const authority = trustedObservation === undefined ? null : createHeadlessMcp({ dataPath, host:trustedObservation.host, visibleProjectIds:viewerOptions?.visibleProjectIds });
   const runner = authority?.createRunnerTransport(trustedObservation.tls);
   const viewer = createServer(dataPath, { ...viewerOptions,
     ...(authority ? { readWorkerObservation:authority.readWorkerObservation,
       readEndpointObservationCounts:authority.readEndpointObservationCounts } : {}),
-    ...(authority?.recordResidentBrief ? { handleHostedMcp:authority.handleRequest } : {}) });
+    ...(authority?.recordResidentBrief ? { handleHostedMcp:authority.handleRequest } : {}) }, reviewIngress);
   try {
     if (runner) await open(runner, trustedObservation.port);
     if (signal?.aborted) { await close(runner); return null; }

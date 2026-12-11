@@ -78,7 +78,9 @@ function fixture() {
       calls.push('dispatch');
       if (state.abortDuringDispatch) controller.abort();
       if (state.throwDuringDispatch) throw new Error('fixture dispatch error');
-      return { status: 'completed' };
+      return state.receipt ?? { status: 'completed', counts: {
+        fileChangeCompleted: 1, failed: 0, unknown: 0, shell: 0, otherTool: 0,
+      } };
     },
   });
   const correction = createRegisteredCorrectionMxc(held, { clock });
@@ -103,7 +105,8 @@ test('runOnce dispatches the fixed descriptor inside the remeasured lease after 
     if (action === 'start') return { startedAt: now };
     assert.deepEqual(body, saved);
     return { workId, attemptId, completedAt: now };
-  }, outbox, () => assert.fail('generic launch'), trial);
+  }, outbox, () => assert.fail('generic launch'),
+  { heldCorrection: trial.held, clock: trial.clock, signal: trial.signal });
   assert.deepEqual(trial.calls, ['claim', 'open', 'measure', 'close', 'start',
     'open', 'measure', 'dispatch', 'finish', 'close', 'result']);
   assert.equal(trial.invocations.length, 1);
@@ -118,6 +121,7 @@ test('runOnce dispatches the fixed descriptor inside the remeasured lease after 
     '--disable', 'remote_plugin', '--disable', 'skill_mcp_dependency_install', '--json', '-',
   ]);
   assert.equal(descriptor.shell, false);
+  assert.match(descriptor.input, /Call apply_patch exactly once/u);
   assert.deepEqual(Object.keys(descriptor), ['args', 'shell', 'input']);
   assert.deepEqual(JSON.parse(descriptor.input.split('\n')[1]), { file: release.file, before, after });
   assert.deepEqual(outcome, { state: 'returned', workId, result: {
@@ -126,11 +130,51 @@ test('runOnce dispatches the fixed descriptor inside the remeasured lease after 
   } });
 });
 
+test('runOnce rejects malformed or conflicting held options before any request or outbox access', async () => {
+  const trial = fixture();
+  for (const options of [
+    { heldCorrection: undefined }, { heldCorrection: {} },
+    { heldCorrection: trial.held, correction: trial.correction },
+    { heldCorrection: trial.held, correction: undefined },
+  ]) {
+    await assert.rejects(runOnce(() => assert.fail('remote request'), {
+      pending: () => assert.fail('outbox access'),
+    }, () => assert.fail('generic launch'), options), TypeError);
+  }
+});
+
+test('held correction result is replayed without a second dispatch after a lost acknowledgement', async () => {
+  const trial = fixture();
+  let saved;
+  let loseResult = true;
+  const attemptId = 'fixture-runner-attempt';
+  const outbox = { pending: () => saved ? [saved] : [], hasStart: () => false, reserveStart: () => true,
+    save: envelope => { saved = envelope; }, ack: () => { saved = undefined; } };
+  let claimed = false;
+  const request = async action => {
+    if (action === 'claim') {
+      if (claimed) return null;
+      claimed = true;
+      return { workId, attemptId, release, profile: CORRECTION_PROFILE, scope: gitScope(release.repoId),
+        receipt: { status: 'claimed', requestId: attemptId, expectedRevision: 0, revision: 1 }, startedAt: null };
+    }
+    if (action === 'start') return { startedAt: now };
+    if (loseResult) { loseResult = false; throw new Error('lost acknowledgement'); }
+    return { workId, attemptId, completedAt: now };
+  };
+  const run = () => runOnce(request, outbox, () => assert.fail('generic launch'),
+    { heldCorrection: trial.held, clock: trial.clock, signal: trial.signal });
+  await assert.rejects(run(), /lost acknowledgement/u);
+  assert.deepEqual(await run(), { state: 'idle', replayed: 1 });
+  assert.equal(trial.invocations.length, 1);
+});
+
 test('missing capability or unsealed text keeps the adapter disabled', () => {
   const { held } = fixture();
   for (const candidate of [undefined, { ...held }, ...[
     { invokeHeldCodex: undefined }, { withVerifiedWorkspace: undefined }, { observe: undefined },
     { before: 'bad\r\n' }, { before: 'x'.repeat(16 * 1024 + 1) }, { after: 'wrong' },
+    { after: after.trimEnd(), release: { ...release, expectedBytes: Buffer.byteLength(after.trimEnd()), expectedSha256: hash(after.trimEnd()) } },
   ].map(overrides => Object.freeze({ ...held, ...overrides }))]) {
     assert.equal(createRegisteredCorrectionMxc(candidate), null);
   }
@@ -167,6 +211,11 @@ test('completion fails closed on changed bindings, cancellation, or invalid fini
     ['changed workspace policy', { start: { ...start, policy: hash('different workspace') } }, 0],
     ['cancelled dispatcher', { abortDuringDispatch: true }, 1],
     ['failed dispatcher', { throwDuringDispatch: true }, 1],
+    ['missing counts', { receipt: { status: 'completed' } }, 1],
+    ['no-op', { receipt: { status: 'completed', counts: { fileChangeCompleted: 0, failed: 0, unknown: 0, shell: 0, otherTool: 0 } } }, 1],
+    ['failed event', { receipt: { status: 'completed', counts: { fileChangeCompleted: 1, failed: 1, unknown: 0, shell: 0, otherTool: 0 } } }, 1],
+    ['unknown event', { receipt: { status: 'completed', counts: { fileChangeCompleted: 1, failed: 0, unknown: 1, shell: 0, otherTool: 0 } } }, 1],
+    ['shell event', { receipt: { status: 'completed', counts: { fileChangeCompleted: 1, failed: 0, unknown: 0, shell: 1, otherTool: 0 } } }, 1],
     ['wrong finish binding', { end: { ...end, binding: { ...release, prId: '789' } } }, 1],
     ['extra changed path', { end: { ...end, changedPaths: [release.file, 'other.txt'] } }, 1],
     ['wrong content', { end: { ...end, fileSha256: hash('wrong') } }, 1],

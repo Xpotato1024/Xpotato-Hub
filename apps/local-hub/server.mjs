@@ -10,6 +10,7 @@ import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
 import { taskHistoryRequest } from './task-history-request.mjs';
+import { isTrustedReviewIngress } from './trusted-review-ingress.mjs';
 
 import { isRegisteredResultKind } from '../../project-overview/domain/registered-result.mjs';
 
@@ -97,15 +98,15 @@ function localSourceCatalog(tasks) {
   };
 }
 
-export function createServer(dataPath = defaultDataPath, options) {
-  return createServerWithHistory(dataPath, createTaskHistoryReader(dataPath), options);
+export function createServer(dataPath = defaultDataPath, options, reviewIngress) {
+  return createServerWithHistory(dataPath, createTaskHistoryReader(dataPath), options, reviewIngress);
 }
 
 function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
   readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, readEndpointObservationCounts,
   handleHostedMcp, readProgressCI,
-} = {}) {
+} = {}, reviewIngress) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
   const visibleTask = projectVisibility(visibleProjectIds);
@@ -125,6 +126,10 @@ function createServerWithHistory(dataPath, readHistory, {
       return reply(404, '{"error":"見つかりません"}');
     }
     if (req.url === '/mcp' && typeof handleHostedMcp === 'function') return handleHostedMcp(req, res);
+    if (readOnlyData === undefined && isTrustedReviewIngress(reviewIngress) && req.method === 'POST' &&
+        req.url === '/local-review/api/intake-operator') {
+      return reviewIngress(req, { readTasks: readVisibleTasks, reply });
+    }
     // A loopback connection and a matching Origin do not identify the owner.
     // Embedded MCP has its own authenticated authority; viewer routes do not.
     if (!['GET', 'HEAD'].includes(req.method)) {

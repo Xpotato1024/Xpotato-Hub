@@ -17,7 +17,8 @@ function documentFixture({intake = false} = {}) {
     for (const suffix of ["", "-form", "-text", "-status", "-fallback", "-refresh", "-direct", "-original"]) {
       nodes.set("github-review-intake" + suffix, node());
     }
-    nodes.get("github-review-intake-form").querySelector = () => node("button");
+    const save = node("button");
+    nodes.get("github-review-intake-form").querySelector = () => save;
     nodes.get("github-review").prepend = child => nodes.get("github-review").children.unshift(child);
   }
   return {getElementById: id => nodes.get(id), createElement: node, title: ""};
@@ -228,6 +229,38 @@ test("unavailable metadata hides the file action and out-of-bounds file data sta
   assert.match(filesElement(doc, "status").textContent, /取得できません/);
   assert.deepEqual(filesElement(doc, "list").children, []);
   assert.equal(doc.getElementById("review-lab").hidden, true);
+});
+
+test("a stale intake reply cannot enable buttons while a newer selection is pending", async () => {
+  const doc = documentFixture({intake: true});
+  const element = name => doc.getElementById("github-review-intake-" + name);
+  const buttons = [element("form").querySelector("button"), element("direct"), element("refresh")];
+  const observation = {...fileSnapshot, pullState: "open"};
+  const pending = new Map();
+  const open = (taskId, headSha) => openReviewPage(doc, "?source=github&pr=7&task=" + taskId, (url, options) => {
+    if (url !== "./api/intake") return Response.json({...observation, headSha});
+    assert.equal(JSON.parse(options.body).taskId, taskId);
+    return new Promise(resolve => pending.set(taskId, resolve));
+  }, "/local-review/review.html");
+  const reply = (taskId, headSha, original) => Response.json({state: "awaiting_intake", original,
+    scope: {taskId, scopeId: "1".repeat(64), repository: observation.repository, number: 7,
+      prId: "40", repositoryId: "20", ownerId: "30", installationId: "10",
+      baseSha: observation.baseSha, headSha}});
+  const a = open("fixture-a", "a".repeat(40));
+  await setImmediate();
+  const b = open("fixture-b", "c".repeat(40));
+  await setImmediate();
+  assert.equal(pending.size, 2);
+  assert.ok(buttons.every(button => button.disabled));
+  pending.get("fixture-a")(reply("fixture-a", "a".repeat(40), "A の理由"));
+  await a;
+  assert.ok(buttons.every(button => button.disabled));
+  assert.equal(element("original").textContent, "");
+  pending.get("fixture-b")(reply("fixture-b", "c".repeat(40), "B の理由"));
+  await b;
+  assert.ok(buttons.every(button => !button.disabled));
+  assert.equal(element("original").textContent, "B の理由");
+  assert.equal(doc.getElementById("github-review-head").title, "c".repeat(40));
 });
 
 test("local return reasons are cleared when refresh cannot confirm the selected task and revision", async () => {
