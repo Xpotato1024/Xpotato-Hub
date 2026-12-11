@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, sumBrief, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
@@ -370,7 +371,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           fail(403, 'Correction Runner or repository is not approved');
         }
         if (!correctionIsFresh(release, now)) fail(409, 'Correction release is not fresh');
-        if (get('SELECT 1 FROM tasks WHERE work_id = ?', workId) ||
+        const persisted = get('SELECT release FROM correction_releases WHERE work_id = ?', workId);
+        if (persisted && isDeepStrictEqual(JSON.parse(persisted.release), release)) {
+          return { workId, runner: release.runner };
+        }
+        if (persisted || get('SELECT 1 FROM tasks WHERE work_id = ?', workId) ||
           get('SELECT 1 FROM correction_releases WHERE review_attempt_id = ?', release.attemptId)) {
           fail(409, 'Correction already released');
         }

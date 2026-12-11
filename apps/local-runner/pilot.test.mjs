@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { Duplex } from 'node:stream';
+import { Duplex, Readable } from 'node:stream';
 import { Agent } from 'node:https';
 import { connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,7 @@ import { PROFILE, sumBrief } from './protocol.mjs';
 import { MAX_TEXT_BYTES, REVIEW_PROFILE, reviewSnapshot } from './document-review.mjs';
 import { CORRECTION_PROFILE, GIT_PROFILE, gitScope } from './git-contract.mjs';
 import { createServer } from '../local-hub/server.mjs';
+import { createReviewIntake, initReviewIntake } from '../local-hub/review-intake.mjs';
 import { createSupervisedCorrection } from '../local-hub/supervised-correction.mjs';
 
 const briefA = sumBrief('17, 25');
@@ -244,8 +245,9 @@ test('Local Hub schedules host-memory work completed by the Runner CLI over loop
   }
 });
 
-test('registered correction release and receipt survive restart over loopback mTLS', {
+test('human-released correction binds intake and registered Runner receipts across restart', {
   skip: (!opensslAvailable || !durableRoot || !fixtureGit) && 'requires OpenSSL, native Git and a registered disposable root',
+  timeout: 60_000,
 }, async (t) => {
   assert.ok(isAbsolute(durableRoot));
   const dir = await mkdtemp(join(await realpath(durableRoot), 'correction-pilot-'));
@@ -265,7 +267,7 @@ test('registered correction release and receipt survive restart over loopback mT
   await mkdir(checkout);
   assert.ok(isAbsolute(fixtureGit));
   const git = async (...args) => (await promisify(execFile)(fixtureGit, ['-c', 'core.hooksPath=/dev/null', ...args], {
-    cwd: checkout, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:systemroot|windir|temp|tmp)$/iu.test(key))),
+    cwd: checkout, timeout: 5000, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:systemroot|windir|temp|tmp)$/iu.test(key))),
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' },
   })).stdout.trim();
@@ -302,9 +304,54 @@ test('registered correction release and receipt survive restart over loopback mT
   await send('join', { token: hub.invite('another-runner').token }, another);
   hub.approve('another-runner', new X509Certificate(another.cert).fingerprint256);
 
-  const release = { runner: 'correction-runner', fingerprint, repoId: 'fixture', taskId: 'review-1',
-    attemptId: `correction:${'a'.repeat(64)}`, repositoryId, prId: '456', number: 1, headSha,
-    file, expectedBytes: expected.length, expectedSha256, releasedAt: now, expiresAt: now + 10000 };
+  const intakePath = join(dir, 'intake.sqlite');
+  initReviewIntake(intakePath);
+  const taskId = 'review-1';
+  const reviewRepo = 'fixture-owner/review';
+  const operatorKey = 'f'.repeat(64);
+  const baseSha = 'b'.repeat(40);
+  const intake = createReviewIntake({ path: intakePath, operatorKey, taskId, reviewRepo, clock: () => now, correction: inspection,
+    readReview: async (number) => ({ status: 'no-checks', pullState: 'open', repository: reviewRepo, repositoryId,
+      installationId: '10', ownerId: '30', pullId: '456', number, baseSha, headSha,
+      observedAt: now, expiresAt: now + 10_000 }) });
+  const intakeRequest = (body, elevated = false) => {
+    const host = '127.0.0.1';
+    return intake.handle(Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+      method: 'POST', headers: { 'content-type': 'application/json', ...(elevated
+        ? { authorization: `Bearer ${operatorKey}` }
+        : { origin: `http://${host}`, 'sec-fetch-site': 'same-origin', 'x-hub-review': '1' }) },
+    }), {
+      elevated, host,
+      readTasks: async () => ({ tasks: [{ id: taskId, project: 'Fixture', sourceUrl: `https://github.com/${reviewRepo}/pull/1` }] }),
+      reply: (status, body) => ({ status, body: JSON.parse(body) }),
+    });
+  };
+  const target = { taskId, baseSha, headSha };
+  const inspected = await intakeRequest({ ...target, operation: 'inspect' });
+  assert.equal(inspected.status, 200);
+  const { scopeId } = inspected.body.scope;
+  const exact = { ...target, scopeId };
+  const saved = await intakeRequest({ ...exact, operation: 'submit', feedback: 'Update the fixture marker.' });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.state, 'awaiting_intake');
+  assert.equal(saved.body.attempt, null);
+  assert.deepEqual(hub.inspect().tasks, []);
+  const direct = { ...exact, operation: 'direct' };
+  const released = await intakeRequest(direct);
+  assert.equal(released.status, 200);
+  assert.equal(released.body.state, 'released');
+  const { attemptId, binding } = released.body.attempt;
+  assert.equal(released.body.attempt.release.mode, 'human_direct');
+  assert.deepEqual(binding, { taskId, attemptId, repositoryId,
+    prId: '456', number: 1, headSha });
+  assert.deepEqual(await intakeRequest(direct), released);
+  const started = await intakeRequest({ ...exact, operation: 'start-correction', attemptId }, true);
+  assert.equal(started.status, 202);
+  assert.deepEqual(started.body.handoff.binding, binding);
+  assert.deepEqual(started.body.handoff.release, released.body.attempt.release);
+  const release = { runner: 'correction-runner', fingerprint, repoId: 'fixture', ...started.body.handoff.binding,
+    file: started.body.handoff.file, expectedBytes: expected.length, expectedSha256,
+    releasedAt: now, expiresAt: now + 10_000 };
   const claim = { correctionProfile: CORRECTION_PROFILE };
   assert.equal(await send('claim', claim), null);
   assert.throws(() => hub.releaseCorrection('correction-work', release), { status: 403 });
@@ -314,7 +361,12 @@ test('registered correction release and receipt survive restart over loopback mT
   assert.throws(() => hub.releaseCorrection('correction-work', { ...release, expiresAt: now, releasedAt: now - 1 }), { status: 409 });
   assert.throws(() => hub.releaseCorrection('correction-work', { ...release,
     fingerprint: new X509Certificate(another.cert).fingerprint256 }), { status: 403 });
-  hub.releaseCorrection('correction-work', release);
+  const acceptedRelease = hub.releaseCorrection('correction-work', release);
+  assert.deepEqual(acceptedRelease, { workId: 'correction-work', runner: release.runner });
+  assert.deepEqual(hub.releaseCorrection('correction-work', { ...release }), acceptedRelease);
+  assert.throws(() => hub.releaseCorrection('correction-work', {
+    ...release, expiresAt: release.expiresAt - 1,
+  }), { status: 409, message: 'Correction already released' });
   assert.throws(() => hub.releaseCorrection('duplicate-work', release), { status: 409 });
   assert.equal(await send('claim'), null);
   assert.equal(await send('claim', claim, another), null);
@@ -323,6 +375,8 @@ test('registered correction release and receipt survive restart over loopback mT
   assert.deepEqual(task.release, release);
   assert.deepEqual(task.scope, gitScope('fixture'));
   const pair = { workId: task.workId, attemptId: task.attemptId };
+  assert.equal(task.receipt.requestId, pair.attemptId);
+  assert.notEqual(pair.attemptId, attemptId);
   await assert.rejects(send('start', pair, another), { status: 404 });
 
   await new Promise((resolve) => server.close(resolve));
@@ -364,6 +418,7 @@ test('registered correction release and receipt survive restart over loopback mT
   await assert.rejects(runOnce(send, outbox, noPilot, { clock, correction: { ...correction,
     release: { ...release, headSha: '0'.repeat(40) } } }), { status: 403 });
   assert.equal(hub.inspect().tasks[0].startedAt, null);
+  let runnerReceipt;
   await assert.rejects(runOnce(async (action, body) => {
     if (action !== 'result') return send(action, body);
     assert.ok(result);
@@ -372,14 +427,34 @@ test('registered correction release and receipt survive restart over loopback mT
       { changedPaths: [release.file, 'other.txt'] }, { diffSha256: 'bad' }]) {
       await assert.rejects(send('result', { ...pair, result: { ...result, ...bad } }), { status: 409 });
     }
-    await send(action, body);
+    runnerReceipt = await send(action, body);
+    await assert.rejects(send('result', { ...pair, result: { status: 'verification-failed' } }), { status: 409 });
     throw new Error('fixture lost the result acknowledgement');
   }, outbox, noPilot, { clock, correction }), /lost the result acknowledgement/);
   outbox.close();
   outbox = openOutbox(outboxPath);
-  assert.deepEqual(await runOnce(send, outbox, noPilot, { clock, correction }), { state: 'idle', replayed: 1 });
+  assert.deepEqual(await runOnce(async (action, body) => {
+    const receipt = await send(action, body);
+    if (action === 'result') assert.deepEqual(receipt, runnerReceipt);
+    return receipt;
+  }, outbox, noPilot, { clock, correction }), { state: 'idle', replayed: 1 });
   assert.equal(completions, 1);
   assert.deepEqual(hub.inspect().tasks[0].result, result);
+  assert.deepEqual(runnerReceipt, { ...pair, completedAt: now });
+
+  const finish = () => intakeRequest({ ...exact, operation: 'finish-correction', attemptId }, true);
+  const finished = await finish();
+  assert.equal(finished.status, 200);
+  assert.equal(finished.body.state, 'acknowledged');
+  assert.equal(finished.body.attempt.attemptId, attemptId);
+  assert.equal(finished.body.attempt.claimReceipt.requestId, attemptId);
+  const { receipt } = finished.body.attempt;
+  assert.deepEqual(receipt.binding, binding);
+  assert.equal(receipt.preEditHeadSha, result.headSha);
+  assert.deepEqual(receipt.changedPaths, result.changedPaths);
+  assert.equal(receipt.fileSha256, result.fileSha256);
+  assert.equal(receipt.diffSha256, result.diffSha256);
+  assert.deepEqual(await finish(), finished);
 
   const expiring = { ...release, attemptId: `correction:${'b'.repeat(64)}` };
   hub.releaseCorrection('expiring-work', expiring);
