@@ -11,6 +11,9 @@ import { createRunnerServer, runnerRequest } from '../../local-runner/transport.
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
 import { createMCPServer, protocolVersion } from '../mcp/server.mjs';
+import { createServer as createViewer } from '../server.mjs';
+import { createTailnetTaskProxy } from '../tailnet-task-edit-proxy.mjs';
+import { request } from 'node:http';
 import { createRegisteredRunnerDispatch } from './registered-runner-dispatch.mjs';
 import { openOrchestratorBriefStore } from '../orchestrator-intake.mjs';
 import { launchHeadlessMcp } from '../mcp/stdio-readonly.mjs';
@@ -32,9 +35,9 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
 }, async t => {
   const temp = await mkdtemp(join(tmpdir(), 'registered-handoff-'));
   const dataPath = join(temp, 'data.json'), dbPath = join(temp, 'runner.sqlite');
-  let hub = openHub(dbPath), server, mcp, headless, controller;
+  let hub = openHub(dbPath), server, mcp, headless, viewer, proxy, controller;
   t.after(async () => {
-    for (const listener of [server, mcp, headless]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
+    for (const listener of [server, mcp, headless, proxy, viewer]) if (listener?.listening) await new Promise(resolve => listener.close(resolve));
     hub.close();
     await rm(temp, { recursive: true, force: true });
   });
@@ -45,6 +48,27 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
       owner: 'fixture', deadline: null, updatedAt: at, verifiedAt: null, sourceUrl: null, progressThread: null,
       progressRef: null, notes: '', completionNote: '' }],
   });
+  viewer = createViewer(dataPath);
+  const loadedViewer = once(viewer, 'listening');
+  viewer.listen(0, '127.0.0.1');
+  await loadedViewer;
+  const publicOrigin = 'https://hub.tailfixture.ts.net:48443';
+  const ownerLogin = 'owner@example.invalid';
+  proxy = createTailnetTaskProxy({publicOrigin, ownerLogin, backendPort:viewer.address().port});
+  const loadedProxy = once(proxy, 'listening');
+  proxy.listen(0, '127.0.0.1');
+  await loadedProxy;
+  const detail = (owner = true, id = taskId) => new Promise((resolve, reject) => {
+    const req = request({host:'127.0.0.1', port:proxy.address().port, path:'/api/tasks?id=' + id,
+      headers:{Host:new URL(publicOrigin).host, ...(owner ? {'Tailscale-User-Login':ownerLogin} : {})}}, async res => {
+      let body = '';
+      for await (const chunk of res) body += chunk;
+      resolve({status:res.statusCode, body:body ? JSON.parse(body) : null});
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal((await detail()).body.latestRun, undefined);
   const actor = { id: 'registered-orch', role: 'orchestrator', kind: 'agent', taskIds: [taskId], allowedEnvironments: ['LLM-01'] };
   const op = async (operation, fields, principal) => {
     const { revision } = await loadData(dataPath);
@@ -81,6 +105,9 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const claimReply = await invoke('hub_execution_claim', { taskId, revision: (await loadData(dataPath)).revision,
     commandId: 'claim-live-mcp', reason: 'registered headless orchestrator' });
   const { result: { structuredContent: { receipt: { runId, fence } } } } = claimReply;
+  assert.deepEqual((await detail()).body.latestRun, {state:'claimed'});
+  assert.deepEqual(await detail(false), {status:403,body:null});
+  assert.deepEqual(await detail(true, 'outside-task'), {status:404,body:null});
   const client = cert(), tls = cert();
   const x509 = new X509Certificate(client.cert);
   const identity = { fingerprint: x509.fingerprint256, validFrom: Date.parse(x509.validFrom), validTo: Date.parse(x509.validTo) };
@@ -262,6 +289,13 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(run.id, runId);
   assert.equal(run.fence, fence);
   assert.equal(run.result.outcome, 'success');
+  const shown = (await detail()).body;
+  assert.deepEqual(shown.latestRun, {state:'verification',registeredResult:'success'});
+  assert.deepEqual(Object.keys(shown),['revision','task','latestRun']);
+  assert.deepEqual(Object.keys(shown.task),['id','status','owner','nextAction']);
+  for (const secret of [runId, confirmed.workId, confirmed.attemptId, candidate.expectedSha, grant.sourceRef]) {
+    assert.ok(!JSON.stringify(shown).includes(secret));
+  }
   assert.equal(run.review, undefined);
   assert.deepEqual(await send('result', payload), result);
   assert.deepEqual((await submit()).result.structuredContent, confirmed);

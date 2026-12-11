@@ -26,6 +26,12 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   const ledgerRetry = el("task-ledger-retry");
   const recordedNext = el("task-recorded-next");
   const recordedNextValue = el("task-recorded-next-value");
+  const latestRun = el("task-latest-run");
+  const latestState = el("task-latest-run-state");
+  const latestResult = el("task-latest-run-result");
+  const runLabels = {ready:"実行待ち", claimed:"割り当て済み", running:"実行中", waiting:"待機中",
+    verification:"確認待ち", failed:"実行失敗", accepted:"確認済み", recovery:"実行の確認が必要"};
+  const resultLabels = {success:"Runnerの事前確認に成功", failed:"Runnerの事前確認に失敗"};
   const canEditLedger = ledgerEditor && ledgerRetry && uiSource === undefined && !initialSnapshot &&
     /^https?:$/.test(win.location.protocol);
   uiSource ??= createUiSource(win);
@@ -106,6 +112,15 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     recordedNext.hidden = !text;
   }
 
+  function showLatestRun(value) {
+    if (!latestRun || !latestState || !latestResult) return;
+    const state = value && Object.hasOwn(runLabels, value.state) ? runLabels[value.state] : "";
+    const result = state && Object.hasOwn(resultLabels, value.registeredResult) ? resultLabels[value.registeredResult] : "";
+    if (latestState.textContent !== state) latestState.textContent = state;
+    if (latestResult.textContent !== result) latestResult.textContent = result;
+    latestRun.hidden = !state;
+  }
+
   function showLedgerReadError(edit) {
     if (!edit.maintenance) return;
     ledgerFields.disabled = true;
@@ -115,11 +130,12 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   }
 
   async function loadLedgerTask(edit) {
+    if (edit.loading) return;
     edit.loading = true;
     ledgerFields.disabled = true;
     ledgerRetry.setAttribute("aria-disabled", "true");
     try {
-      const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, ledgerRequest);
+      const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, {...ledgerRequest, signal:AbortSignal.timeout(4000)});
       const available = response.ok && response.headers.get("X-Hub-Local-Management") === "available";
       const data = available ? await response.json() : null;
       if (edit !== ledgerEdit) return;
@@ -131,12 +147,14 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       if (task?.id !== edit.id || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
           typeof task.nextAction !== "string" || typeof task.owner !== "string" ||
           !(ledgerStatuses.includes(task.status) || task.status === "完了")) {
+        showLatestRun();
         ledgerRetry.hidden = true;
         ledgerEditor.hidden = true;
         ledgerEditor.open = false;
         return;
       }
       showRecordedNext(task.nextAction);
+      showLatestRun(data.latestRun);
       if (!edit.maintenance) return;
       edit.task = task;
       edit.revision = data.revision;
@@ -169,6 +187,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       query.getAll("task").length === 1 && query.get("task") === id && query.get("mode") === "task";
     if (id === ledgerEdit?.id && maintenance === (ledgerEdit?.maintenance ?? false)) return;
     showRecordedNext();
+    showLatestRun();
     ledgerEditor.hidden = true;
     ledgerEditor.open = false;
     ledgerForm.reset();
@@ -665,7 +684,11 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const notice = el("source-stale");
     const message = stale ? "更新できません。前回のデータを表示中。" : "";
     if (notice.textContent !== message) notice.textContent = message;
-    if (stale || (lastLocal && next === lastLocal)) return;
+    if (stale) return;
+    if (lastLocal && next === lastLocal) {
+      if (ledgerEdit && !ledgerEdit.maintenance) void loadLedgerTask(ledgerEdit);
+      return;
+    }
     const status = ["ready", "unavailable", "unauthorized"].includes(next?.status) ? next.status : "error";
     lastLocal = status === "ready" && next.source === "local" ? next : undefined;
     setSourceStatus(status);

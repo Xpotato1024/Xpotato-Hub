@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadData, localProjectId, mutate, execute, patchTask, createTaskHistoryReader } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
+import { executionState } from './domain/workflow.mjs';
 import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
 import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
@@ -15,6 +16,25 @@ const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
 const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', repositoryRoot));
 
 const reviewMount = '/local-review';
+
+// Do not expose the raw run, receipt, proposal, actor, or repository here.
+function latestRunProjection(workflow, task) {
+  const item = workflow?.items.find(row => row.taskId === task.id);
+  const run = item?.runs.at(-1);
+  if (!run || run.reconciledAt) return undefined;
+  const state = executionState(item);
+  const result = run.result?.outcome;
+  const settled = workflow.registeredGitHandoffs?.findLast(row => {
+    const binding = row.packet.binding;
+    const command = row.resultReceipt?.command;
+    return row.state === 'accepted' && binding.projectId === localProjectId(task.project) &&
+      binding.taskId === task.id && binding.runId === run.id && binding.fence === run.fence &&
+      command?.operation === 'result' && command.taskId === task.id && command.runId === run.id &&
+      command.fence === run.fence && command.actorId === run.actor.id &&
+      command.commandId === 'runner-result-' + row.packet.workId && command.at === run.result?.at;
+  });
+  return { state, ...(settled && ['success', 'failed'].includes(result) ? { registeredResult: result } : {}) };
+}
 
 function localSourceCatalog(tasks) {
   const ids = new Map();
@@ -194,11 +214,12 @@ function createServerWithHistory(dataPath, readHistory, {
         if (!id) {
           return reply(400, '{"error":"タスクIDが不正です"}');
         }
-        const { revision, tasks } = await readTasks();
+        const { revision, tasks, workflow } = await readTasks();
         const task = tasks.find(task => task.id === id);
         if (!task) return reply(404, '{"error":"見つかりません"}');
         res.setHeader('X-Hub-Local-Management', 'available');
-        return reply(200, JSON.stringify({ revision, task }));
+        const latestRun = latestRunProjection(workflow, task);
+        return reply(200, JSON.stringify({ revision, task, ...(latestRun ? { latestRun } : {}) }));
       }
       if (req.url === '/api/tasks' && req.method === 'GET') {
         res.setHeader('X-Hub-Local-Management', 'available');
