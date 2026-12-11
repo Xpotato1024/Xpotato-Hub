@@ -11,6 +11,8 @@ const assets = [
   'apps/local-hub/intake-cli.mjs',
   'apps/local-hub/intake-core.mjs',
   'apps/local-hub/intake-store.mjs',
+  'apps/local-hub/intake-owner.mjs',
+  'apps/local-hub/domain/intake-formalize-plan.mjs',
   'apps/local-hub/review-intake.mjs',
   'apps/review-acceptance-fixture/correction-queue.mjs',
   'apps/local-hub/runner-management.mjs',

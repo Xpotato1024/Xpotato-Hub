@@ -152,11 +152,11 @@ export async function formalizeOwnerIntake(intakePath, lookup, { anchorPath, std
     };
     verifyDraft(displayed);
     const before = await readLedger();
-    if (pending && before.revision === pending.ledgerRevision) {
+    if (pending && before.revision >= pending.ledgerRevision) {
       const sqlite = readSQLite();
       if (!sqlite.reservations.some(row => row.candidateId === pending.candidateId)) {
         verifySnapshot(pair, entries, sqlite, before);
-        // The journal was written but neither store changed. Discard this challenge;
+        // The attempt changed neither store. Unrelated ledger updates can remain.
         // even the original candidate needs a new interactive confirmation.
         append(path, { kind: 'abort', candidateId: pending.candidateId, challengeDigest: pending.challengeDigest });
         pending = null;
