@@ -338,8 +338,17 @@ test('registered correction release and receipt survive restart over loopback mT
   assert.equal(await inspection.prepare({ headSha: '0'.repeat(40) }), null);
   let result;
   let completions = 0;
+  const approval = Object.freeze({ taskId: release.taskId, attemptId: release.attemptId,
+    repositoryId: release.repositoryId, prId: release.prId, number: release.number, headSha: release.headSha,
+    repository: 'fixture-owner/fixture-repo', ownerId: '101', installationId: '102',
+    baseSha: headSha === 'd'.repeat(40) ? 'e'.repeat(40) : 'd'.repeat(40) });
   const correction = {
-    workId: pair.workId, release, prepare: inspection.prepare,
+    route: 'registered', workId: pair.workId, release, approval,
+    observe: async () => ({ status: 'observed', pullState: 'open', repository: approval.repository,
+      number: approval.number, repositoryId: approval.repositoryId, pullId: approval.prId, ownerId: approval.ownerId,
+      installationId: approval.installationId, baseSha: approval.baseSha, headSha: approval.headSha,
+      observedAt: now, expiresAt: now + 1 }),
+    prepare: inspection.prepare,
     async complete(binding, preEdit) {
       completions++;
       assert.equal(preEdit.preEditHeadSha, headSha);

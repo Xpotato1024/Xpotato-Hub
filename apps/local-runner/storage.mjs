@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { decideWorkClaim } from '../../packages/hub-contracts/work-claim.ts';
 import { encodeResult, expectedAnswer, fail, PROFILE, RECONCILIATION_DISPOSITIONS, SCOPE, sumBrief, validId } from './protocol.mjs';
 import { openDatabase } from './sqlite.mjs';
@@ -28,6 +29,11 @@ const {
 } = hostMemoryTask;
 const isResearchAssignment = task => task?.brief === RESEARCH_EVIDENCE_SUMMARY_PROFILE;
 const isHostMemoryAssignment = (task) => task.brief === HOST_MEMORY_PROFILE;
+const expiredUnissuedReady = new WeakMap();
+
+export const isExpiredUnissuedSealingReady = hub => {
+  try { return expiredUnissuedReady.get(hub)?.() === true; } catch { return false; }
+};
 
 const hostMemoryPeerIsCurrent = (row, identity, now) =>
   row.fingerprint === identity?.fingerprint && /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u.test(row.fingerprint) &&
@@ -51,7 +57,8 @@ function encodeHostMemoryResult(value) {
   });
 }
 
-export function openHub(path, clock = Date.now, { existing = false, readOnly = false, resolveResearchScope } = {}) {
+export function openHub(path, clock = Date.now, { existing = false, readOnly = false, resolveResearchScope,
+  resolveExpiredUnissuedApproval } = {}) {
   const db = openDatabase(path, existing ? 'PRAGMA trusted_schema = OFF;' : `
     CREATE TABLE IF NOT EXISTS invitations (
       runner TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL
@@ -83,6 +90,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       work_id TEXT PRIMARY KEY REFERENCES tasks(work_id),
       review_attempt_id TEXT UNIQUE NOT NULL,
       expires_at_ms INTEGER NOT NULL,
+      release TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS expired_correction_releases (
+      work_id TEXT PRIMARY KEY,
+      review_attempt_id TEXT UNIQUE NOT NULL,
       release TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS runner_schedules (
@@ -241,6 +253,30 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
   };
   const correctionApproved = (row, release) => row.runner === release.runner && row.fingerprint === release.fingerprint
     && gitApproved(row.runner, release.repoId);
+  const correctionRunnerAvailable = (release, now) => {
+    const row = byRunner(release.runner);
+    return row?.state === 'active' && now < row.cert_until && correctionApproved(row, release);
+  };
+  const expiredCorrectionRelease = (workId, attemptId) => get(
+    'SELECT * FROM expired_correction_releases WHERE work_id = ? OR review_attempt_id = ?', workId, attemptId);
+  const hasExpiredCorrectionReleases = Boolean(get(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'expired_correction_releases'"));
+  const expiredSchemaReady = () => {
+    if (!hasExpiredCorrectionReleases) return false;
+    const table = get("SELECT strict FROM pragma_table_list WHERE schema = 'main' AND name = 'expired_correction_releases' AND type = 'table'");
+    const columns = all("SELECT name, type, [notnull], pk, hidden FROM pragma_table_xinfo('expired_correction_releases')");
+    const expected = [
+      { name: 'work_id', type: 'TEXT', notnull: 1, pk: 1, hidden: 0 },
+      { name: 'review_attempt_id', type: 'TEXT', notnull: 1, pk: 0, hidden: 0 },
+      { name: 'release', type: 'TEXT', notnull: 1, pk: 0, hidden: 0 },
+    ];
+    const uniqueAttempt = all("SELECT name FROM pragma_index_list('expired_correction_releases') WHERE [unique] = 1 AND partial = 0")
+      .some(({ name }) => {
+        const index = all('SELECT name FROM pragma_index_info(?) ORDER BY seqno', name);
+        return index.length === 1 && index[0].name === 'review_attempt_id';
+      });
+    return table?.strict === 1 && isDeepStrictEqual(columns.map(row => ({ ...row })), expected) && uniqueAttempt;
+  };
   const assignment = (task, snapshot, git, release, includeText = true) => ({
     workId: task.work_id, attemptId: task.attempt_id,
     profile: release ? CORRECTION_PROFILE : git ? GIT_PROFILE : snapshot ? REVIEW_PROFILE
@@ -456,9 +492,9 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     },
   } : {};
 
-  return {
+  const hub = {
     ...researchOperations,
-    close: () => db.close(),
+    close: () => { expiredUnissuedReady.delete(hub); db.close(); },
     invite(runner) {
       if (!validId(runner)) fail(400, 'Invalid Runner name');
       return tx((now) => {
@@ -581,13 +617,18 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       if (!validId(workId) || registeredGitWorkId(workId)) fail(400, 'Invalid work ID');
       const release = correctionRelease(value);
       return tx((now) => {
-        const row = byRunner(release.runner);
-        if (!runnerAvailable(release.runner, now) || !correctionApproved(row, release)) {
+        if (!correctionRunnerAvailable(release, now)) {
           fail(403, 'Correction Runner or repository is not approved');
         }
         if (!correctionIsFresh(release, now)) fail(409, 'Correction release is not fresh');
-        if (get('SELECT 1 FROM tasks WHERE work_id = ?', workId) ||
-          get('SELECT 1 FROM correction_releases WHERE review_attempt_id = ?', release.attemptId)) {
+        const task = get('SELECT * FROM tasks WHERE work_id = ?', workId);
+        if (task?.runner === release.runner && task.reconciliation === null && task.expired_at_ms === null &&
+            isDeepStrictEqual(correctionFor(task), release)) {
+          return { workId, runner: release.runner };
+        }
+        if (task ||
+          get('SELECT 1 FROM correction_releases WHERE review_attempt_id = ?', release.attemptId) ||
+          (hasExpiredCorrectionReleases && expiredCorrectionRelease(workId, release.attemptId))) {
           fail(409, 'Correction already released');
         }
         expireUnstarted(now, 'runner = ?', release.runner);
@@ -895,6 +936,89 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         return { workId, attemptId, completedAt: task.completed_at ?? now };
       });
     },
+    readCorrectionOutcome(workId, value) {
+      if (!validId(workId) || registeredGitWorkId(workId)) fail(400, 'Invalid work ID');
+      const expected = correctionRelease(value);
+      return tx((now) => {
+        const task = get('SELECT * FROM tasks WHERE work_id = ?', workId);
+        if (!task) {
+          if (!hasExpiredCorrectionReleases) return null;
+          const prior = expiredCorrectionRelease(workId, expected.attemptId);
+          if (prior && (prior.work_id !== workId || !isDeepStrictEqual(JSON.parse(prior.release), expected))) {
+            fail(409, 'Correction release mismatch');
+          }
+          if (!prior) {
+            if (now < expected.expiresAt) return null;
+            const runner = byRunner(expected.runner);
+            // A stored grant proves prior approval even after revocation or certificate expiry.
+            if (!runner || !correctionApproved(runner, expected)) {
+              // The injected synchronous resolver is a trusted runtime capability. It must
+              // return the current durable intake binding, not an assertion from a caller.
+              let proof;
+              try { proof = resolveExpiredUnissuedApproval?.(workId); } catch { /* fail closed */ }
+              if (!proof || !isDeepStrictEqual(proof, { workId, release: expected })) {
+                fail(403, 'Correction is not approved');
+              }
+            }
+            if (openTask(expected.runner) ||
+                get('SELECT 1 FROM tasks WHERE attempt_id = ?', expected.attemptId) ||
+                get('SELECT 1 FROM correction_releases WHERE review_attempt_id = ?', expected.attemptId)) return null;
+            // Seal the non-issuance in the same ledger that could have accepted the release.
+            run('INSERT INTO expired_correction_releases VALUES (?, ?, ?)', workId, expected.attemptId,
+              JSON.stringify(expected));
+          }
+          return { status: 'expired-unissued', workId, release: expected };
+        }
+        const release = correctionFor(task);
+        if (task.runner !== expected.runner || !isDeepStrictEqual(release, expected)) {
+          fail(409, 'Correction release mismatch');
+        }
+        const receipt = { workId, runner: task.runner };
+        const evidence = { workId, attemptId: task.attempt_id, release, receipt };
+        // Terminal evidence from this ledger carries no Runner result.
+        if (task.result === null && task.completed_at === null) {
+          if (task.reconciliation !== null) return { status: 'reconciled', ...evidence };
+          if (task.started_at === null && (task.expired_at_ms !== null || now >= release.expiresAt)) {
+            if (task.expired_at_ms === null && !expireUnstarted(now, 'work_id = ?', workId)) {
+              fail(500, 'Inconsistent correction expiry');
+            }
+            return { status: 'expired-unstarted', ...evidence };
+          }
+        }
+        if (!correctionRunnerAvailable(release, now)) {
+          // Only a complete, internally consistent ledger entry can release the
+          // caller's busy state after the grant disappears. Never expose its result.
+          try {
+            const row = byRunner(release.runner);
+            const binding = get('SELECT * FROM correction_releases WHERE work_id = ?', workId);
+            const claim = JSON.parse(task.claim_receipt);
+            if (!row || row.runner !== release.runner || row.fingerprint !== release.fingerprint || !binding ||
+                binding.review_attempt_id !== release.attemptId || binding.expires_at_ms !== release.expiresAt ||
+                task.brief !== CORRECTION_PROFILE || !validId(task.attempt_id) ||
+                task.reconciliation !== null || task.expired_at_ms !== null ||
+                ![now, task.started_at, task.completed_at].every(Number.isSafeInteger) ||
+                !correctionIsFresh(release, task.started_at) || task.completed_at < task.started_at ||
+                task.completed_at > now || task.result === null ||
+                !isDeepStrictEqual(claim, { requestId: task.attempt_id, expectedRevision: 0,
+                  status: 'claimed', revision: 1 })) throw new Error('Invalid terminal evidence');
+            encodeCorrectionResult(JSON.parse(task.result), release);
+            return { status: 'reconciled', ...evidence };
+          } catch {
+            fail(403, 'Correction is not approved');
+          }
+        }
+        if (task.result === null && task.completed_at === null) {
+          return { status: task.started_at === null ? 'pending' : 'running' };
+        }
+        if (task.result === null || task.started_at === null || task.claim_receipt === null ||
+            task.completed_at === null || task.completed_at < task.started_at) {
+          fail(500, 'Inconsistent correction outcome');
+        }
+        const result = JSON.parse(encodeCorrectionResult(JSON.parse(task.result), release));
+        return { status: result.status, ...evidence,
+          startedAt: task.started_at, completedAt: task.completed_at, result };
+      });
+    },
     inspect() {
       return {
         runners: all('SELECT runner, fingerprint, state FROM runners ORDER BY runner').map(view),
@@ -909,4 +1033,10 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       };
     },
   };
+  if (!readOnly && typeof resolveExpiredUnissuedApproval === 'function' &&
+      resolveExpiredUnissuedApproval.constructor?.name !== 'AsyncFunction' &&
+      get("SELECT file FROM pragma_database_list WHERE name = 'main'")?.file && expiredSchemaReady()) {
+    expiredUnissuedReady.set(hub, expiredSchemaReady);
+  }
+  return hub;
 }

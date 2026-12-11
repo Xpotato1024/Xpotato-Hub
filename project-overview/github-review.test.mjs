@@ -282,3 +282,35 @@ test("local return reasons are cleared when refresh cannot confirm the selected 
   assert.equal(element("original").textContent, "");
   assert.match(doc.getElementById("github-review").children[0].href, /fixture-other/);
 });
+
+test("operator dispatch states and outcomes never imply business completion", async () => {
+  const doc = documentFixture({intake: true});
+  const observation = {...fileSnapshot, pullState: "open"};
+  const scope = {taskId: "fixture-current", scopeId: "1".repeat(64),
+    repository: observation.repository, number: observation.number, prId: "40",
+    repositoryId: "20", ownerId: "30", installationId: "10",
+    baseSha: observation.baseSha, headSha: observation.headSha};
+  const cases = [
+    [{status: "dispatch-pending"}, "Runner の受付確認待ち"],
+    [{status: "dispatched"}, "Runner 受付済み · 結果待ち"],
+    [{status: "dispatch-terminal", dispatch: {outcome: "verified"}}, "試行終了 · 検証済み"],
+    [{status: "dispatch-terminal", dispatch: {outcome: "verification-failed"}}, "試行終了 · 検証に失敗"],
+    [{status: "dispatch-terminal", dispatch: {outcome: "expired-unstarted"}}, "試行終了 · 未開始で期限切れ"],
+    [{status: "dispatch-terminal", dispatch: {outcome: "expired-unissued"}}, "試行終了 · 未送出で期限切れ"],
+    [{status: "dispatch-terminal", dispatch: {outcome: "reconciled"}}, "試行終了 · 状態を照合済み"],
+    [{status: "dispatch-terminal"}, "試行終了 · 記録を確認"],
+    [{status: "dispatch-terminal", dispatch: {outcome: "unknown"}}, "試行終了 · 記録を確認"],
+    [{status: "dispatch-terminal", dispatch: {outcome: "__proto__"}}, "試行終了 · 記録を確認"],
+    [{status: "running"}, "ローカル修正を確認中"],
+    [{status: "pending-verification"}, "ローカル修正済み · 運用者による完了の再確認待ち"],
+  ];
+  for (const [attempt, expected] of cases) {
+    await openReviewPage(doc, "?source=github&pr=7&task=" + scope.taskId, url =>
+      Response.json(url === "./api/github-review?pr=7" ? observation : {
+        scope, state: "acknowledged", original: null,
+        attempt: {profile: "operator-text-correction-v1", ...attempt},
+      }), "/local-review/review.html");
+    assert.equal(doc.getElementById("github-review-intake-status").textContent, expected,
+      JSON.stringify(attempt));
+  }
+});

@@ -6,6 +6,7 @@ import vm from 'node:vm';
 export const runnerAssets = [
   'cli.mjs', 'runner.mjs', 'transport.mjs', 'observation-transport.mjs', 'sqlite.mjs', 'protocol.mjs',
   'host-memory-task.mjs', 'fixed-git-observer.mjs', 'observation-client.mjs',
+  'registered-correction.mjs', 'correction-binding.mjs',
   'watch.mjs', 'document-review.mjs', 'git-preflight.mjs', 'git-contract.mjs',
   'workspace-inventory.mjs', 'workspace-paths.mjs', 'workspace-allocation.mjs',
 ];

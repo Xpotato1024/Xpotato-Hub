@@ -6,6 +6,7 @@ import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrect
 import { InsufficientWorkspaceCapacity } from './workspace-allocation.mjs';
 import { collectHostMemory, hostMemoryTask } from './host-memory-task.mjs';
 import { authenticatedHome } from './workspace-paths.mjs';
+import { registeredCorrectionIsEligible } from './registered-correction.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
@@ -135,6 +136,17 @@ export async function runOnce(request, outbox, launch, {
   hostMemoryEnabled = false, openGitObservation, onResultReceipt,
 } = {}) {
   const approved = correction && correctionRelease(correction.release);
+  const boundApproval = correction?.approval;
+  const registeredEligible = async () => {
+    if (correction?.route !== 'registered' || !boundApproval || !Object.isFrozen(boundApproval) ||
+        typeof correction.observe !== 'function') return false;
+    try {
+      const observation = await correction.observe(signal);
+      return registeredCorrectionIsEligible(boundApproval, approved, observation, clock());
+    } catch {
+      return false;
+    }
+  };
   const hostMemory = hostMemoryEnabled === true && !correction && !reviewEnabled && !launchGit;
   const stopped = { state: 'stopped' };
   let replayed = 0;
@@ -185,10 +197,14 @@ export async function runOnce(request, outbox, launch, {
   let prepared;
   if (release) {
     if (outbox.hasStart(attemptId)) return uncertain;
-    if (!correctionIsFresh(release, clock())) return { state: 'correction-preflight-rejected', workId };
+    if (!correctionIsFresh(release, clock()) || !await registeredEligible()) {
+      return { state: 'correction-preflight-rejected', workId };
+    }
     prepared = await correction.prepare(approved, signal);
     if (signal?.aborted) return stopped;
-    if (!prepared || !correctionIsFresh(release, clock())) return { state: 'correction-preflight-rejected', workId };
+    if (!prepared || !correctionIsFresh(release, clock()) || !await registeredEligible() || signal?.aborted) {
+      return { state: 'correction-preflight-rejected', workId };
+    }
   } else if (!git && !review && !hostMemory && beforeCodexStart) {
     if (outbox.hasStart(attemptId)) return uncertain;
     try {
@@ -220,7 +236,7 @@ export async function runOnce(request, outbox, launch, {
   let result;
   if (release) {
     result = { status: 'verification-failed' };
-    if (!signal?.aborted && correctionIsFresh(release, clock())) {
+    if (!signal?.aborted && correctionIsFresh(release, clock()) && await registeredEligible() && !signal?.aborted) {
       try {
         result = JSON.parse(encodeCorrectionResult(await correction.complete(approved, prepared, signal), approved));
       } catch {

@@ -98,7 +98,8 @@ function checkoutIdentity({ checkout, commonGitDir }) {
     pointer, commonLink, backlink]), configVersion: fileVersion(identify(configPath, 'isFile').stat) };
 }
 
-function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline, signal, observeChild) {
+function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline, signal,
+  { observeChild, encoding = 'utf8' } = {}) {
   if (signal?.aborted) throw fault('aborted');
   const remaining = Math.ceil(deadline - performance.now());
   if (remaining <= 0) throw fault('timeout');
@@ -111,7 +112,7 @@ function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline,
   };
   return new Promise((resolve, reject) => {
     const child = execFile(executable, [...GIT_OPTIONS, ...args], {
-      cwd: checkout, env, timeout: remaining, maxBuffer: MAX_OUTPUT, signal, shell: false, windowsHide: true,
+      cwd: checkout, env, encoding, timeout: remaining, maxBuffer: MAX_OUTPUT, signal, shell: false, windowsHide: true,
     }, (error, stdout) => {
       if (!error) resolve(stdout);
       else if (error.name === 'AbortError') reject(fault('aborted'));
@@ -193,15 +194,15 @@ function createGitInspector(config, timeoutMs, correction) {
       // Git's config builtin from setting up the checkout before checking the file.
       const configProbe = { checkout, gitDir: join(before.configPath, '.git') };
       validateConfig(await readGit(executable, configProbe,
-        ['config', '--file', before.configPath, '--no-includes', '--null', '--list'], deadline, signal, observeChild));
+        ['config', '--file', before.configPath, '--no-includes', '--null', '--list'], deadline, signal, { observeChild }));
       const verifyIdentity = () => {
         const after = checkoutIdentity(grant);
         if (after.layout !== layout || after.configVersion !== before.configVersion
           || identify(executable, 'isFile').id !== executableId) throw fault('checkout-changed');
       };
-      const git = (args) => {
+      const git = (args, options) => {
         verifyIdentity();
-        return readGit(executable, grant, args, deadline, signal);
+        return readGit(executable, grant, args, deadline, signal, options);
       };
       const identity = (await git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir']))
         .replace(/\r?\n$/u, '').split(/\r?\n/u);
@@ -225,8 +226,9 @@ function createGitInspector(config, timeoutMs, correction) {
         }
         if (porcelain) {
           patch = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
-            '--binary', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD', '--', correction]);
-          if (!patch.startsWith(`diff --git a/${correction} b/${correction}\n`)) {
+            '--binary', '--src-prefix=a/', '--dst-prefix=b/', 'HEAD', '--', correction], { encoding: 'buffer' });
+          const header = Buffer.from(`diff --git a/${correction} b/${correction}\n`);
+          if (!patch.subarray(0, header.length).equals(header)) {
             throw fault('invalid-output');
           }
         }

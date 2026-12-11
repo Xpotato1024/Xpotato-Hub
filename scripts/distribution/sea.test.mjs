@@ -512,3 +512,39 @@ test('SEA init creates a blank Hub file once and Web serves it', { skip: !exe },
 
   await assertServed(work, env, dataPath, []);
 }));
+
+test('SEA enables configured review intake without exposing viewer writes', { skip: !exe || !mcpData }, () => withTemp(async (work, env) => {
+  const ledger = JSON.parse(readFileSync(resolve(mcpData), 'utf8'));
+  assert.ok(ledger.tasks.length > 0, 'Use synthetic tasks');
+  const task = ledger.tasks[0];
+  task.sourceUrl = 'https://github.com/fixture-owner/trusted-repo/pull/42';
+  const dataPath = join(work, 'review-intake-tasks.json');
+  writeFileSync(dataPath, JSON.stringify(ledger), { flag: 'wx' });
+  // Entirely synthetic binding. No GitHub API route is requested.
+  const isolated = { SystemRoot: env.SystemRoot, TMP: work, TEMP: work, PATH: '',
+    HUB_LOCAL_REVIEW_REPOSITORY: 'fixture-owner/trusted-repo',
+    HUB_REVIEW_INTAKE_DB: join(work, 'intake.db'),
+    HUB_REVIEW_INTAKE_OPERATOR_KEY: 'f'.repeat(64), HUB_REVIEW_INTAKE_TASK_ID: task.id,
+    HUB_GITHUB_LIVE_REVIEW_ENABLED: '1', HUB_GITHUB_CANARY_ENABLED: '1',
+    HUB_GITHUB_INSTALLATION_ID: '10', HUB_GITHUB_REPOSITORY_ID: '20', HUB_GITHUB_OWNER_ID: '30',
+    HUB_GITHUB_TOKEN_INSTALLATION_ID: '10', HUB_GITHUB_INSTALLATION_TOKEN: 'opaque-fixture-value',
+    HUB_GITHUB_TOKEN_EXPIRES_AT: '2099-01-01T00:00:00Z' };
+  const malformed = runExe(work, { ...isolated, HUB_REVIEW_INTAKE_OPERATOR_KEY: 'bad' },
+    ['--data', dataPath, '--port', '0']);
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /Could not configure local review/);
+  assert.doesNotMatch(malformed.stderr, /intake\.db|\bbad\b/);
+  await withServed(work, isolated, dataPath, async request => {
+    for (const path of ['/api/tasks', '/local-review/review.html?source=github&pr=42&task=' + encodeURIComponent(task.id) + '',
+      '/local-review/review.mjs']) {
+      const response = await request(path);
+      assert.equal(response.status, 200, path);
+      await response.arrayBuffer();
+    }
+    for (const route of ['intake', 'intake-operator']) {
+      const response = await request('/local-review/api/' + route, { method: 'POST' });
+      assert.equal(response.status, 405, route);
+      await response.arrayBuffer();
+    }
+  });
+}));

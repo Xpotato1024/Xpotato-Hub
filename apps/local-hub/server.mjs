@@ -335,7 +335,24 @@ function createServerWithHistory(dataPath, readHistory, {
   });
 }
 
-export async function loadLocalReviewOptions() {
+export async function createLocalReviewIntake(options, dependencies = {}) {
+  const { createReviewIntake } = await import('./review-intake.mjs');
+  let registered;
+  if ('getRegisteredReviewAdapter' in dependencies) {
+    const { getRegisteredReviewAdapter } = dependencies;
+    if (typeof getRegisteredReviewAdapter !== 'function') {
+      throw new Error('Expected a registered review adapter getter');
+    }
+    registered = await getRegisteredReviewAdapter();
+    if (!registered || ['preflightCorrection', 'readCorrectionOutcome', 'releaseCorrection']
+      .some(method => typeof registered[method] !== 'function')) {
+      throw new Error('Expected a complete registered review adapter');
+    }
+  }
+  return createReviewIntake({ ...options, registered });
+}
+
+export async function loadLocalReviewOptions(dependencies) {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
   if (reviewRepo === undefined) return {};
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
@@ -356,7 +373,6 @@ export async function loadLocalReviewOptions() {
   const readReview = createGitHubReviewReader(process.env, undefined, Date.now, reviewRepo, undefined, intakeEnabled);
   const reviewHandler = createOverviewRequestHandler({ reviewRepo, readReview });
   if (!intakeEnabled) return { reviewHandler, reviewRepo };
-  const { createReviewIntake } = await import('./review-intake.mjs');
   let correction;
   if (correctionEnabled) {
     const { createSupervisedCorrection } = await import('./supervised-correction.mjs');
@@ -365,16 +381,16 @@ export async function loadLocalReviewOptions() {
   }
   return { reviewHandler, reviewRepo,
     readProgressCI: createGitHubProgressReader(process.env, undefined, Date.now, reviewRepo),
-    reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }) };
+    reviewIntake: await createLocalReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }, dependencies) };
 }
 
-export async function startServer(deviceProfilesPath) {
+export async function startServer(deviceProfilesPath, dependencies) {
   const port = Number(process.env.PORT || 4317);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
   const readHistory = createTaskHistoryReader(defaultDataPath);
   await readHistory();
   const server = createServerWithHistory(defaultDataPath, readHistory, {
-    ...await loadLocalReviewOptions(), ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
+    ...await loadLocalReviewOptions(dependencies), ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
     runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
   });
   server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));

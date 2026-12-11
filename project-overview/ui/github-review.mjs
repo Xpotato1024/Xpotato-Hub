@@ -167,15 +167,28 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
         "pending-verification": "ローカル修正済み · 運用者による完了の再確認待ち",
         "needs-reconciliation": "ローカル修正の状態を運用者が確認する必要があります",
       };
+      const dispatchOutcomes = {
+        verified: "試行終了 · 検証済み",
+        "verification-failed": "試行終了 · 検証に失敗",
+        "expired-unstarted": "試行終了 · 未開始で期限切れ",
+        "expired-unissued": "試行終了 · 未送出で期限切れ",
+        reconciled: "試行終了 · 状態を照合済み",
+      };
+      const attempt = result.attempt;
+      const dispatchStatus = attempt?.profile === "operator-text-correction-v1" ? {
+        "dispatch-pending": "Runner の受付確認待ち",
+        dispatched: "Runner 受付済み · 結果待ち",
+        "dispatch-terminal": Object.hasOwn(dispatchOutcomes, attempt.dispatch?.outcome)
+          ? dispatchOutcomes[attempt.dispatch.outcome] : "試行終了 · 記録を確認",
+      }[attempt.status] : undefined;
       const hasCorrectionStatus = ["local-verification-text-v1", "operator-text-correction-v1"]
-        .includes(result.attempt?.profile) &&
-        Object.hasOwn(correctionStatus, result.attempt.status);
-      status.textContent = hasCorrectionStatus ? correctionStatus[result.attempt.status] : {
+        .includes(attempt?.profile) && Object.hasOwn(correctionStatus, attempt.status);
+      status.textContent = dispatchStatus ?? (hasCorrectionStatus ? correctionStatus[attempt.status] : {
         empty: "この版にメモを保存します。",
         awaiting_intake: "保存済み · 文脈確認待ち",
         released: "送出済み · 試行の実行待ち",
         acknowledged: "送出済み · 試験実行完了",
-      }[result.state];
+      }[result.state]);
       form.hidden = result.state !== "empty";
       original.hidden = result.original === null;
       original.textContent = result.original ?? "";

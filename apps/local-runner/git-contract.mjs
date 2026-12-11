@@ -33,7 +33,7 @@ export function encodeGitResult(result, expectedSha) {
 }
 
 export const CORRECTION_PROFILE = 'registered-text-correction-v1';
-const MAX_RELEASE_MS = 5 * 60 * 1000;
+export const CORRECTION_RELEASE_MAX_MS = 5 * 60 * 1000;
 const MAX_TEXT_BYTES = 16 * 1024;
 const hex = (value, length) => typeof value === 'string' && value.length === length && !/[^0-9a-f]/u.test(value);
 const numericId = (value) => typeof value === 'string' && /^[1-9][0-9]{0,19}$/u.test(value);
@@ -53,7 +53,7 @@ export function correctionRelease(value) {
     /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.txt$/u.test(value.file) ||
     !sized(value.expectedBytes) || !hex(value.expectedSha256, 64) ||
     !Number.isSafeInteger(value.releasedAt) || !Number.isSafeInteger(value.expiresAt) || value.releasedAt < 0 ||
-    value.expiresAt <= value.releasedAt || value.expiresAt - value.releasedAt > MAX_RELEASE_MS) {
+    value.expiresAt <= value.releasedAt || value.expiresAt - value.releasedAt > CORRECTION_RELEASE_MAX_MS) {
     fail(400, 'Invalid text correction release');
   }
   return Object.fromEntries(keys.map((key) => [key, value[key]]));
