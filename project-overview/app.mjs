@@ -194,8 +194,10 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       showRecordedNext(task.nextAction);
       const run = data.latestRun;
       const validRun = run && typeof run === "object" && !Array.isArray(run) &&
-        Object.hasOwn(runLabels, run.state) && Object.keys(run).every(key => ["state", "registeredResult"].includes(key)) &&
-        (!Object.hasOwn(run, "registeredResult") || Object.hasOwn(resultLabels, run.registeredResult));
+        typeof run.state === "string" && Object.hasOwn(runLabels, run.state) &&
+        Object.keys(run).every(key => ["state", "registeredResult"].includes(key)) &&
+        (!Object.hasOwn(run, "registeredResult") ||
+          (typeof run.registeredResult === "string" && Object.hasOwn(resultLabels, run.registeredResult)));
       showLatestRun(validRun ? run : undefined);
       showFixedGitReceipt(validRun ? data.fixedGitObservation : undefined);
       if (!edit.maintenance) return;

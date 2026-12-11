@@ -109,9 +109,15 @@ test('packaged owner detail clears stale execution without abandoning its catalo
     await tick();key=await nextRead(key);
     await respond(key,'fixture-a','Restored');await shown('Restored');
   }
-  await tick();key=await nextRead(key);
-  await respond(key,'fixture-a','Invalid-Run',{state:'not-a-known-state'});
-  await hidden();
+  for (const run of [{state:'not-a-known-state'}, {state:['running']},
+    {state:'verification',registeredResult:['success']}]) {
+    await tick();key=await nextRead(key);
+    await respond(key,'fixture-a','Invalid-Run',run);await hidden();
+    assert.match(await value('document.querySelector("#page-name").textContent'),/fixture-a/);
+    assert.equal(await value('document.querySelector("#task-recorded-next")?.hidden===false'),true);
+    await tick();key=await nextRead(key);
+    await respond(key,'fixture-a','Restored');await shown('Restored');
+  }
   await tick();const sameOld=await nextRead(key);
   await value('window.fixture.catalogDown=true;document.dispatchEvent(new Event("visibilitychange"));true');
   await wait('document.querySelector("#source-stale")?.textContent.length>0','Catalog did not enter transient state');
