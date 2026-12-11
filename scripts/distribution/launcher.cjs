@@ -9,6 +9,8 @@ const usage = [
   'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
   '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
+  '       xpotato-hub.exe inspect-backup WORKSPACE_ID',
+  '       xpotato-hub.exe list-ci-repair-candidates <database-path> [limit (1-100)]',
   '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
 ].join('\n');
 
@@ -123,15 +125,18 @@ async function main(args) {
   const init = args[0] === 'init';
   const intake = args[0] === 'intake';
   const recover = args[0] === 'recover-snapshot';
-  const options = mcp || init || intake || recover ? undefined : parse(args);
-  if (!mcp && !init && !intake && !recover && !options) return fail(usage);
+  const inspectBackup = args[0] === 'inspect-backup';
+  const listCiRepairs = args[0] === 'list-ci-repair-candidates';
+  const subcommand = mcp || init || intake || recover || inspectBackup || listCiRepairs;
+  const options = subcommand ? undefined : parse(args);
+  if (!subcommand && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
   if (recover) return recoverSnapshot(args.slice(1));
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();
-  const signals = mcp || intake ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+  const signals = subcommand ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
   let work;
   let error = 'Could not unpack or load the embedded application.';
@@ -150,6 +155,12 @@ async function main(args) {
         'project-overview/domain/history.mjs',
         'public/model.mjs',
       ] : []),
+    ] : inspectBackup ? [
+      'packages/hub-backup/inspect-cli.mjs',
+      'packages/hub-backup/index.mjs',
+    ] : listCiRepairs ? [
+      'apps/local-hub/ci-repair-candidates-cli.mjs',
+      'apps/local-hub/ci-repair-candidates-db.mjs',
     ] : getAssetKeys();
     for (const name of names) {
       const path = join(work, name);
@@ -160,6 +171,18 @@ async function main(args) {
       const entry = join(work, 'apps/local-hub/intake-cli.mjs');
       const { runTaskIntake } = createRequire(entry)(entry);
       process.exitCode = await runTaskIntake(args.slice(1), { command: 'xpotato-hub.exe intake' });
+      return;
+    }
+    if (inspectBackup) {
+      const entry = join(work, 'packages/hub-backup/inspect-cli.mjs');
+      const { runInspectBackup } = createRequire(entry)(entry);
+      process.exitCode = await runInspectBackup(args.slice(1), { command: 'xpotato-hub.exe inspect-backup' });
+      return;
+    }
+    if (listCiRepairs) {
+      const entry = join(work, 'apps/local-hub/ci-repair-candidates-cli.mjs');
+      const { runCiRepairCandidates } = createRequire(entry)(entry);
+      process.exitCode = runCiRepairCandidates(args.slice(1), { command: 'xpotato-hub.exe list-ci-repair-candidates' });
       return;
     }
 

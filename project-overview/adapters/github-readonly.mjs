@@ -1,4 +1,5 @@
 import {normalizeCiJobObservation} from "../../apps/local-hub/ci-job-observation.mjs";
+import {readCiJobObservation} from "../../apps/local-hub/ci-observation-reader.mjs";
 import {githubReviewFilesQuery, isGitHubRepositorySlug} from "../domain/github-review.mjs";
 import {isProjectV2NodeId, projectKey} from "../domain/project-origin.mjs";
 
@@ -209,7 +210,8 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
     Number.isSafeInteger(expiresAt) && expiresAt > startedAt &&
     expiresAt - startedAt <= TOKEN_LIFETIME_MS, "credential-unavailable");
   const signal = AbortSignal.timeout(30_000);
-  const get = async (path, query, operation) => {
+  const verifyDeadline = () => signal.throwIfAborted();
+  const get = async (path, query, operation, boundedRead = bounded) => {
     const url = new URL(path, ORIGIN);
     if (query) url.search = new URLSearchParams(query);
     requireEvidence(url.origin === ORIGIN && !url.username && !url.password, "provider-error");
@@ -221,7 +223,7 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
         await response.body?.cancel().catch(() => {});
         throw new ProbeError(response.redirected ? "unexpected-redirect" : "provider-error", response.status, operation);
       }
-      const body = bounded ? await readBoundedJSON(response) : await response.json();
+      const body = boundedRead ? await readBoundedJSON(response) : await response.json();
       return {body, headers: response.headers};
     } catch (error) {
       if (error instanceof DOMException && (error.name === "TimeoutError" ||
@@ -260,7 +262,8 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
     requireEvidence(finishedAt < validUntil, "observation-stale");
     return finishedAt;
   };
-  return {approved, token, startedAt, validUntil, get, repoPath, pullPath, verifyBinding, verifyPull, verifyFreshness};
+  return {approved, token, startedAt, validUntil, get, repoPath, pullPath, verifyBinding, verifyPull,
+    verifyFreshness, verifyDeadline};
 }
 
 // Only explicitly scoped readers request policy reads. Keep rule names and provider bodies inside the adapter.
@@ -348,6 +351,73 @@ function summarizeRequiredPolicy(policy, current, checks, statuses, includeProgr
     {progress:{completed:satisfied, total:entries.length}} : {})};
 }
 
+async function verifyUniqueWorkflowRun(get, repoPath, repositoryId, pull, run) {
+  const {body, headers} = await get(repoPath + "/actions/workflows/" + run.workflow_id + "/runs",
+    {head_sha: pull.headSha, per_page: String(PAGE_SIZE), page: "1"}, "workflow-runs");
+  const runs = body?.workflow_runs;
+  // A second run makes the result ambiguous even if it has no PR association.
+  requireEvidence(body?.total_count === 1 && Array.isArray(runs) && runs.length === 1 &&
+    headers.get("link") === null, "ambiguous-workflow-run");
+  const [current] = runs;
+  const linked = current?.pull_requests;
+  requireEvidence(current?.id === run.id && current.run_attempt === run.run_attempt &&
+    current.workflow_id === run.workflow_id && current.repository?.id === repositoryId &&
+    current.head_sha === pull.headSha && current.event === "pull_request" &&
+    Array.isArray(linked) && linked.length === 1 && linked[0]?.id === pull.pullId &&
+    linked[0].number === pull.number && linked[0].base?.repo?.id === repositoryId &&
+    linked[0].head?.sha === pull.headSha, "stale-ci");
+}
+
+async function readReviewFailedJob(get, {approved, repoPath, repositorySlug, pull, checks}) {
+  const detailsPrefix = "https://github.com/" + repositorySlug + "/actions/runs/";
+  for (const check of checks) {
+    if (check.app?.slug !== "github-actions" || check.status !== "completed" || check.conclusion !== "failure" ||
+        typeof check.details_url !== "string" || !check.details_url.startsWith(detailsPrefix)) continue;
+    const selection = /^([1-9][0-9]{0,19})\/job\/([1-9][0-9]{0,19})$/.exec(check.details_url.slice(detailsPrefix.length));
+    if (!selection || check.details_url !== detailsPrefix + selection[0]) continue;
+    const [, runId, jobId] = selection;
+    const root = "/repos/" + repositorySlug;
+    const checkPath = "/check-runs/" + check.id;
+    if (check.url !== ORIGIN + root + checkPath || checks.filter(row => row.url === check.url).length !== 1) return null;
+
+    const pullPath = "/pulls/" + pull.number;
+    const runPath = "/actions/runs/" + runId;
+    let run;
+    const getJson = async (path) => {
+      // The verifier names resources by slug. Keep the transport on the approved immutable repo ID.
+      const [resource, search] = path.slice(root.length).split("?");
+      const query = search === undefined ? undefined : Object.fromEntries(new URLSearchParams(search));
+      const isJobsPage = query && resource.startsWith(runPath + "/attempts/");
+      requireEvidence(resource === pullPath || resource === runPath || resource === checkPath || isJobsPage,
+        "missing-job-check");
+      const {body, headers} = await get(repoPath + resource, query, "failed-job");
+      if (resource === pullPath) {
+        const current = readPull(body, approved, pull.number);
+        requireEvidence(pull.title === current.title && Object.keys(pull).every(key => pull[key] === current[key]),
+          "pull-changed");
+      } else if (resource === runPath) {
+        run ??= body;
+      } else if (isJobsPage) {
+        const {page, ...pagination} = query;
+        requireEvidence(!hasNext(headers, repoPath + resource, pagination, Number(page)) ||
+          Number(page) * PAGE_SIZE < body?.total_count, "incomplete-pagination");
+      } else {
+        requireEvidence(body?.id === check.id && body.url === check.url && body.head_sha === check.head_sha &&
+          body.status === check.status && body.conclusion === check.conclusion && body.app?.id === check.app.id &&
+          body.app.slug === check.app.slug && body.details_url === check.details_url, "missing-job-check");
+        // The verifier rereads the PR and run after this inventory has been checked.
+        await verifyUniqueWorkflowRun(get, repoPath, approved.repositoryId, pull, run);
+      }
+      return body;
+    };
+    const [owner, repo] = repositorySlug.split("/");
+    const result = await readCiJobObservation({getJson, normalizeCiJobObservation, owner, repo,
+      prNumber: pull.number, runId, jobId});
+    return result.status === "verified" ? result.observation : null;
+  }
+  return null;
+}
+
 export async function probeGitHubCI(options) {
   const readPolicy = options.expectedVisibility !== undefined || options.includeRequiredPolicy === true;
   const expected = options.expectedReview;
@@ -363,9 +433,10 @@ export async function probeGitHubCI(options) {
         expected.repositoryId === String(binding.repositoryId) && expected.installationId === String(binding.installationId) &&
         expected.ownerId === String(binding.ownerId), "bounds-mismatch");
     }
-    const {approved: {repositoryId}, token, startedAt, validUntil, get, repoPath,
-      verifyBinding, verifyPull, verifyFreshness} = await openGitHubRead(options,
+    const {approved, token, startedAt, validUntil, get, repoPath,
+      verifyBinding, verifyPull, verifyFreshness, verifyDeadline} = await openGitHubRead(options,
       {bounded: readPolicy});
+    const {repositoryId} = approved;
     const readCurrentPull = async () => {
       const {pull} = await verifyPull();
       if (expected) requireEvidence(pull.title && pull.state === "open" && String(pull.pullId) === expected.prId &&
@@ -396,7 +467,25 @@ export async function probeGitHubCI(options) {
       "pull-changed");
     requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
     verifyFreshness();
+    let failedJob;
+    if (!readPolicy && expected === undefined && options.includeFailedJob === true && repositorySlug &&
+        !repositorySlug.includes(token) && pull.state === "open") {
+      const getOptional = (path, query, operation) => {
+        verifyDeadline();
+        verifyFreshness();
+        return get(path, query, operation, true);
+      };
+      try {
+        const evidence = await readReviewFailedJob(getOptional, {approved, repoPath, repositorySlug, pull, checks});
+        verifyDeadline();
+        verifyFreshness();
+        failedJob = evidence;
+      } catch {
+        // Optional evidence may be unavailable after the base CI observation is complete.
+      }
+    }
     return {...result, repositoryId,
+      ...(failedJob ? {failedJob} : {}),
       ...(repositorySlug && !repositorySlug.includes(token) ? {repositorySlug} : {}),
       pull: {...pull, headRef: publicName(pull.headRef, token), baseRef: publicName(pull.baseRef, token),
         ...(pull.title === undefined ? {} : {title: publicName(pull.title, token)})}, checkRuns, commitStatuses,

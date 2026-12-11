@@ -5,7 +5,10 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { initializeCiRepairRecorder } from '../../apps/local-hub/ci-repair-candidates.mjs';
+import { exportBackup } from '../../packages/hub-backup/index.mjs';
 
 const exe = process.platform === 'win32' && process.env.HUB_SEA_TEST_EXE;
 const data = process.env.HUB_SEA_TEST_DATA;
@@ -43,6 +46,8 @@ test('SEA executable requires an explicit existing data file and redacts errors'
     'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
+    '       xpotato-hub.exe inspect-backup WORKSPACE_ID',
+    '       xpotato-hub.exe list-ci-repair-candidates <database-path> [limit (1-100)]',
     '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
     '',
   ].join('\n'));
@@ -52,6 +57,46 @@ test('SEA executable requires an explicit existing data file and redacts errors'
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /must exist/);
   assert.doesNotMatch(missing.stdout + missing.stderr, /private-file/);
+}));
+
+test('SEA inspects only a matching logical backup and leaves the fixture directory empty', { skip: !exe }, () => withTemp((work, env) => {
+  const backup = exportBackup({ workspaceId: 'sample-owner', claimIds: ['sample-claim'], approvals: [], journal: [] });
+  const result = runExe(work, env, ['inspect-backup', 'sample-owner'], Buffer.from(backup));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    version: 1,
+    counts: { claims: 1, approvals: 0, journal: 0 },
+    validation: { contract: 'verified', workspaceScope: 'matched' },
+  });
+  const denied = runExe(work, env, ['inspect-backup', 'other-owner'], Buffer.from(backup));
+  assert.equal(denied.status, 1, denied.stderr);
+  assert.equal(denied.stdout, '');
+  assert.match(denied.stderr, /Backup does not match the expected workspace\./);
+  assert.doesNotMatch(denied.stderr, /sample-owner|other-owner/);
+  assert.deepEqual(readdirSync(work), []);
+}));
+
+test('SEA lists existing candidate rows without creating a database or sidecars', { skip: !exe }, () => withTemp((work, env) => {
+  const path = join(work, 'candidate #1.sqlite');
+  const db = new DatabaseSync(path);
+  try {
+    initializeCiRepairRecorder(db);
+    db.prepare('INSERT INTO ci_repair_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('10', '20', 104, 'a'.repeat(40), '30', 1, '50', '40', 100, 101, 'repairable');
+  } finally {
+    db.close();
+  }
+  const original = readFileSync(path);
+  const result = runExe(work, env, ['list-ci-repair-candidates', path, '1']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).map(row => row.check_run_id), ['50']);
+  const missing = runExe(work, env, ['list-ci-repair-candidates', join(work, 'missing.sqlite')]);
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /Could not list CI repair candidates from the existing database\./);
+  assert.doesNotMatch(missing.stderr, /missing\.sqlite/);
+  assert.deepEqual(readdirSync(work), ['candidate #1.sqlite']);
+  assert.deepEqual(readFileSync(path), original);
 }));
 
 test('SEA observation is disabled by default and cannot be enabled through argv or environment', { skip: !exe }, () => withTemp(async (work, env) => {

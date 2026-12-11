@@ -1,12 +1,8 @@
 import { observeGitHubRepairableJob } from "../../project-overview/adapters/github-readonly.mjs";
+import { CI_REPAIR_APPLICATION_ID, readApplicationId } from './ci-repair-candidates-db.mjs';
 
-const CI_REPAIR_APPLICATION_ID = 0x43495250; // CIRP
 const MAX_IDENTIFIER_DIGITS = 20;
 const MAX_TARGET_VERSION_LENGTH = 128;
-
-function readApplicationId(db) {
-  return db.prepare('PRAGMA main.application_id').get().application_id;
-}
 
 // The caller owns this dedicated database and publishes approved PR and run bindings atomically.
 // Change target_version when approval or head changes. Remove the target when approval is revoked.

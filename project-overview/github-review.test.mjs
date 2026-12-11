@@ -6,6 +6,7 @@ import {openReviewPage} from "./review.mjs";
 function documentFixture({intake = false} = {}) {
   const node = tagName => ({tagName, hidden: true, textContent: "", children: [],
     set innerHTML(value) { assert.fail(`Unexpected HTML sink: ${value}`); },
+    append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; }});
   const nodes = new Map(["review-lab", "github-review", "github-review-title", "github-review-repository",
     "github-review-link", "github-review-base", "github-review-head", "github-review-time",
@@ -34,6 +35,7 @@ test("the explicit GitHub review loads only the live evidence through the same o
     reads++;
     assert.equal(url, "./api/github-review?pr=7");
     assert.equal(options.headers["X-Hub-Review"], "1");
+    assert.equal(options.headers["X-Hub-Review-Detail"], "failed-job");
     assert.equal(options.mode, "same-origin");
     assert.equal(options.credentials, "omit");
     return Response.json(snapshot);
@@ -52,6 +54,47 @@ test("the explicit GitHub review loads only the live evidence through the same o
   assert.match(doc.getElementById("github-review-time").textContent, /2026/);
   assert.deepEqual(doc.getElementById("github-review-checks").children.map(row => row.textContent),
     ["成功", "待機中・実行中", "失敗", "スキップ"].map(label => `<b>check</b> · ${label}`));
+});
+
+test("only a current standalone review displays the verified failed-job link", async () => {
+  const doc = documentFixture({intake: true});
+  const observedAt = Date.now() - 1_000;
+  const failedJob = {runId: "123456", jobId: "789012"};
+  const current = {...snapshot, ciTarget: "pr-head", observedAt, expiresAt: observedAt + 60_000, failedJob};
+  const search = "?source=github&pr=7";
+  const links = () => doc.getElementById("github-review-checks").children
+    .flatMap(row => row.children).filter(node => node.tagName === "a");
+  const render = data => openReviewPage(doc, search, () => Response.json(data));
+  await render(current);
+  assert.equal(links().length, 1);
+  assert.equal(links()[0].href, "https://github.com/example-owner/example-repo/actions/runs/123456/job/789012");
+  assert.equal(links()[0].rel, "noreferrer");
+  assert.equal(links()[0].textContent, "GitHub で失敗したジョブを開く");
+
+  for (const overrides of [
+    {number: 8}, {expiresAt: observedAt}, {observedAt: current.expiresAt}, {ciTarget: "test-merge"},
+    {headSha: "short"}, {repository: "outside.invalid/a/b"}, {failedJob: undefined},
+    {failedJob: {...failedJob, runId: 123456}}, {failedJob: {...failedJob, jobId: "789012\n"}},
+    {failedJob: {...failedJob, jobId: "789012?redirect=1"}}, {checks: [{name: "ci", status: "success"}]},
+  ]) {
+    await render({...current, ...overrides});
+    assert.deepEqual(links(), [], JSON.stringify(overrides));
+  }
+
+  await openReviewPage(doc, search + "&task=task-7", (url, {headers}) => {
+    assert.equal(url, "./api/github-review?pr=7");
+    assert.deepEqual(headers, {"X-Hub-Review": "1"});
+    return Response.json(current);
+  }, "/local-review/review.html");
+  assert.deepEqual(links(), []);
+
+  let finish;
+  const pending = openReviewPage(doc, search, () => new Promise(resolve => { finish = resolve; }));
+  await openReviewPage(doc, "?source=github&pr=8", () => Response.json({...current, number: 8, failedJob: undefined}));
+  finish(Response.json(current));
+  await pending;
+  assert.match(doc.getElementById("github-review-title").textContent, /^PR #8 /);
+  assert.deepEqual(links(), []);
 });
 
 test("only fresh explicit PR-head failures with unique check names are repair candidates", async () => {
@@ -131,6 +174,7 @@ test("real file previews load only on click after empty checks and render provid
     assert.equal(options.cache, "no-store");
     assert.equal(options.redirect, "error");
     if (reads.length === 1) return Response.json(fileSnapshot);
+    assert.deepEqual(options.headers, {"X-Hub-Review": "1"});
     return new Promise(resolve => { finish = resolve; });
   });
   assert.deepEqual(reads, ["./api/github-review?pr=7"]);

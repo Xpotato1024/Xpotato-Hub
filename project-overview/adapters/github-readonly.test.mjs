@@ -318,6 +318,12 @@ const failedCheck = {...check(401, 51, "failure"),
   url: "https://api.github.com/repos/example-owner/example-repo/check-runs/401"};
 const failedJob = {id: 307, run_id: 301, head_sha: head, name: "ci",
   check_run_url: failedCheck.url, status: "completed", conclusion: "failure"};
+const failedPullPath = pullsPath + "1";
+const failedCheckPath = repoPath + "/check-runs/401";
+const workflowRunsPath = repoPath + "/actions/workflows/501/runs";
+const actionsCheck = {...failedCheck, app: {...failedCheck.app, slug: "github-actions"},
+  details_url: "https://github.com/example-owner/example-repo/actions/runs/301/job/307"};
+const listedRun = {...failedRun, event: "pull_request"};
 
 function failedJobTransport(override = () => undefined) {
   return transport((url, count) => {
@@ -329,6 +335,114 @@ function failedJobTransport(override = () => undefined) {
     if (url.pathname === checksPath) return {total_count: 2, check_runs: [failedCheck, check(402)]};
   });
 }
+
+function manualReviewTransport(override = () => undefined, candidate = actionsCheck) {
+  return failedJobTransport((path, count) => {
+    const supplied = override(path, count);
+    if (supplied !== undefined) return supplied;
+    if (path === failedPullPath) return {...pull, base: {...pull.base,
+      repo: {...jobRepo, full_name: "example-owner/example-repo"}}};
+    if (path === checksPath) return {total_count: 1, check_runs: [candidate]};
+    if (path === failedCheckPath) return actionsCheck;
+    if (path === workflowRunsPath) return {total_count: 1, workflow_runs: [listedRun]};
+  });
+}
+
+const baseReviewReads = [installationPath, repoPath, failedPullPath, commitsPath + "/check-suites",
+  checksPath, statusesPath, failedPullPath, installationPath, repoPath];
+const failedJobReads = [failedPullPath, failedRunPath, attemptJobsPath, failedCheckPath,
+  workflowRunsPath, failedPullPath, failedRunPath];
+
+test("manual CI adds only a verified failed job in the original read session", async () => {
+  const baseline = manualReviewTransport();
+  const baseResult = await run(baseline);
+  assert.equal(baseResult.status, "observed");
+  assert.equal(Object.hasOwn(baseResult, "failedJob"), false);
+  assert.deepEqual(baseline.calls.map(call => call.path), baseReviewReads);
+
+  const fake = manualReviewTransport();
+  let credentials = 0;
+  const result = await run(fake, {includeFailedJob: true,
+    getInstallationToken: async () => { credentials++; return credential; }});
+  assert.equal(credentials, 1);
+  assert.deepEqual(result, {...baseResult, failedJob: {
+    repo_id: "21", pr_id: "41", pr_number: 1, head_sha: head,
+    run_id: "301", run_attempt: 2, job_id: "307", check_run_id: "401",
+    job_status: "completed", job_conclusion: "failure",
+    check_status: "completed", check_conclusion: "failure", classification: "unknown",
+  }});
+  assert.deepEqual(fake.calls.map(call => call.path), [...baseReviewReads, ...failedJobReads]);
+  assert.equal(new URL(fake.calls.find(call => call.path === workflowRunsPath).url).searchParams.get("head_sha"), head);
+  for (const {url, options} of fake.calls) {
+    assert.equal(new URL(url).origin, "https://api.github.com");
+    assert.equal(options.signal, fake.calls[0].options.signal);
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+  }
+});
+
+test("manual CI keeps the base response when optional evidence cannot be verified", async () => {
+  const baseline = await run(manualReviewTransport());
+  const cases = [
+    ["cross-repository details URL", checksPath, 1, {total_count: 1, check_runs: [
+      {...actionsCheck, details_url: actionsCheck.details_url.replace("/example-repo/", "/other/")},
+    ]}],
+    ["unlinked run", failedRunPath, 1, {...failedRun, pull_requests: []}],
+    ["missing job", attemptJobsPath, 1, {total_count: 0, jobs: []}],
+    ["wrong job attempt", attemptJobsPath, 1, {total_count: 1, jobs: [{...failedJob, run_attempt: 1}]}],
+    ["truncated job page", attemptJobsPath, 1, {total_count: 2, jobs: [failedJob]}],
+    ["oversized body", attemptJobsPath, 1, {total_count: 1, jobs: [failedJob], padding: "a".repeat(1024 * 1024)}],
+    ["job read denied", attemptJobsPath, 1, new Response(null, {status: 403})],
+    ["different check", failedCheckPath, 1, {...actionsCheck, id: 402}],
+    ["different check head", failedCheckPath, 1, {...actionsCheck, head_sha: base}],
+    ["changed check outcome", failedCheckPath, 1, {...actionsCheck, conclusion: "success"}],
+    ["unlinked workflow run", workflowRunsPath, 1, {total_count: 1,
+      workflow_runs: [{...listedRun, pull_requests: []}]}],
+    ["another workflow run on the same head", workflowRunsPath, 1, {total_count: 2,
+      workflow_runs: [listedRun, {...listedRun, id: 302, event: "push", pull_requests: []}]}],
+    ["new attempt in inventory", workflowRunsPath, 1, {total_count: 1,
+      workflow_runs: [{...listedRun, run_attempt: 3}]}],
+    ["head drift after reading the inventory", failedPullPath, 4, {...pull, head: {...pull.head, sha: base}}],
+    ["closed after reading the inventory", failedPullPath, 4, {...pull, state: "closed"}],
+    ["attempt drift after reading the inventory", failedRunPath, 2, {...failedRun, run_attempt: 3}],
+    ["workflow drift after reading the inventory", failedRunPath, 2, {...failedRun, workflow_id: 502}],
+  ];
+  for (const [label, path, occurrence, response] of cases) {
+    const fake = manualReviewTransport((candidate, count) =>
+      candidate === path && count === occurrence ? response : undefined);
+    const result = await run(fake, {includeFailedJob: true});
+    assert.equal(Object.hasOwn(result, "failedJob"), false, label);
+    assert.deepEqual(result.checkRuns, baseline.checkRuns, label);
+    assert.equal(result.status, baseline.status, label);
+  }
+});
+
+test("manual CI verifies subsequent attempt job pages before exposing a link", async () => {
+  const firstPage = [failedJob, ...Array.from({length: 99}, (_, offset) => ({...failedJob, id: 500 + offset}))];
+  for (const duplicate of [false, true]) {
+    const fake = manualReviewTransport((path, count) => {
+      if (path !== attemptJobsPath) return;
+      return {total_count: 101, jobs: count === 1 ? firstPage :
+        [duplicate ? failedJob : {...failedJob, id: 700}]};
+    });
+    const result = await run(fake, {includeFailedJob: true});
+    assert.equal(Object.hasOwn(result, "failedJob"), !duplicate);
+    assert.deepEqual(fake.calls.filter(call => call.path === attemptJobsPath)
+      .map(call => new URL(call.url).searchParams.get("page")), ["1", "2"]);
+  }
+});
+
+test("manual CI omits a failed job if the credential expires during its final read", async () => {
+  let clock = now;
+  const fake = manualReviewTransport((path, count) => {
+    if (path === failedRunPath && count === 2) clock = now + 1_000;
+  });
+  const result = await run(fake, {includeFailedJob: true, now: () => clock,
+    getInstallationToken: async () => ({...credential, expiresAt: now + 1_000})});
+  assert.equal(fake.calls.at(-1).path, failedRunPath);
+  assert.equal(result.status, "observed");
+  assert.equal(Object.hasOwn(result, "failedJob"), false);
+});
 
 function observeJob(fake, selection = {}) {
   return observeGitHubFailedJob({binding, pr: 1, runId: 301, jobId: 307, headSha: head,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import test from "node:test";
-import { createOverviewServer } from "./server.mjs";
+import { createGitHubReviewReader, createOverviewRequestHandler, createOverviewServer } from "./server.mjs";
 
 function listen(server) {
   return new Promise((resolve, reject) => {
@@ -423,6 +423,86 @@ test("live review projects scoped observations and suppresses provider errors", 
     assert.deepEqual(JSON.parse(failed.body), {status: "unavailable"});
     assert.equal(calls, beforeFailure + 1);
   }, {env: reviewEnv, fetchImpl, clock: () => reviewNow});
+});
+
+test("manual GitHub review requires host opt-in and a detail request before reading Actions", async () => {
+  const slug = "example-owner/example-repo";
+  const repo = {id: 5, owner: {id: 9, login: "example-owner"}, name: "example-repo",
+    full_name: slug, private: false};
+  const headSha = "a".repeat(40);
+  const baseSha = "b".repeat(40);
+  const pull = {id: 17, number: 7, title: "Fixture pull", state: "open",
+    head: {repo, ref: "topic", sha: headSha}, base: {repo, ref: "main", sha: baseSha}};
+  const repoPath = "/repositories/5";
+  const runPath = repoPath + "/actions/runs/301";
+  const jobsPath = runPath + "/attempts/2/jobs";
+  const checkPath = repoPath + "/check-runs/401";
+  const inventoryPath = repoPath + "/actions/workflows/501/runs";
+  const failure = {status: "completed", conclusion: "failure", head_sha: headSha};
+  const check = {...failure, id: 401, name: "ci", app: {id: 51, slug: "github-actions"},
+    url: "https://api.github.com/repos/" + slug + "/check-runs/401",
+    details_url: "https://github.com/" + slug + "/actions/runs/301/job/307"};
+  const job = {...failure, id: 307, run_id: 301, check_run_url: check.url};
+  const run = {id: 301, run_attempt: 2, workflow_id: 501, head_sha: headSha,
+    repository: repo, pull_requests: [pull], event: "pull_request"};
+  const fixtures = new Map([
+    ["/installation/repositories", {total_count: 1, repositories: [repo]}],
+    [repoPath, repo],
+    [repoPath + "/pulls/7", pull],
+    [repoPath + "/commits/" + headSha + "/check-suites", {total_count: 0, check_suites: []}],
+    [repoPath + "/commits/" + headSha + "/check-runs", {total_count: 1, check_runs: [check]}],
+    [repoPath + "/commits/" + headSha + "/statuses", []],
+    ["/repos/" + slug + "/branches/main", {name: "main", commit: {sha: baseSha}, protected: false}],
+    ["/repos/" + slug + "/rules/branches/main", []],
+    [runPath, run],
+    [jobsPath, {total_count: 1, jobs: [job]}],
+    [checkPath, check],
+    [inventoryPath, {total_count: 1, workflow_runs: [run]}],
+  ]);
+  async function read({optIn, detail = "failed-job", denied = false, intake = false,
+    expectedVisibility, remoteAddress = "127.0.0.1"} = {}) {
+    const paths = [];
+    const env = optIn ? {...reviewEnv, HUB_GITHUB_LIVE_REVIEW_FAILED_JOB: "1"} : reviewEnv;
+    const fetchImpl = async (url, options) => {
+      assert.equal(url.origin, "https://api.github.com");
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "error");
+      paths.push(url.pathname);
+      if (denied && url.pathname === jobsPath) return new Response(null, {status: 403});
+      assert.ok(fixtures.has(url.pathname), url.pathname);
+      return Response.json(fixtures.get(url.pathname));
+    };
+    const clock = () => reviewNow;
+    const readReview = createGitHubReviewReader(env, fetchImpl, clock, slug, expectedVisibility, intake);
+    const handler = createOverviewRequestHandler({clock, readReview});
+    const res = {headers: {}, setHeader(key, value) { this.headers[key.toLowerCase()] = value; },
+      end(bytes) { this.body = bytes.toString("utf8"); }};
+    await handler({method: "GET", url: reviewPath, resume() {},
+      socket: {remoteAddress, localPort: 4173},
+      headers: {host: "127.0.0.1:4173", "x-hub-review": "1", "x-hub-review-detail": detail}}, res);
+    assertPrivateReviewResponse({status: res.statusCode, body: res.body, headers: res.headers},
+      remoteAddress === "127.0.0.1" ? 200 : 403);
+    return {body: JSON.parse(res.body), extraPaths: paths.filter(path =>
+      path.startsWith(repoPath + "/actions/") || path === checkPath)};
+  }
+
+  const baseline = await read();
+  assert.equal(baseline.body.status, "observed");
+  assert.deepEqual(baseline.body.checks, [{name: "ci", status: "failure"}]);
+  assert.equal(Object.hasOwn(baseline.body, "failedJob"), false);
+  assert.deepEqual(baseline.extraPaths, []);
+  assert.deepEqual(await read({optIn: true, detail: null}), baseline);
+  assert.deepEqual(await read({optIn: true, detail: "other"}), baseline);
+  assert.deepEqual(await read({optIn: true}), {body: {...baseline.body, failedJob: {runId: "301", jobId: "307"}},
+    extraPaths: [runPath, jobsPath, checkPath, inventoryPath, runPath]});
+  assert.deepEqual(await read({optIn: true, denied: true}), {body: baseline.body, extraPaths: [runPath, jobsPath]});
+  assert.deepEqual(await read({optIn: true, intake: true}),
+    {body: {...baseline.body, pullState: "open"}, extraPaths: []});
+  const smoke = await read({expectedVisibility: "public"});
+  assert.deepEqual(await read({optIn: true, expectedVisibility: "public"}), smoke);
+  assert.deepEqual(smoke.extraPaths, []);
+  assert.deepEqual(await read({optIn: true, remoteAddress: "192.0.2.1"}),
+    {body: {status: "unavailable"}, extraPaths: []});
 });
 
 test("uses a five-second synthetic clock bucket and honors If-None-Match", async () => {
