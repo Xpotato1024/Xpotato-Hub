@@ -100,3 +100,25 @@ test('recover lost response using only project and command; reject expired and c
     } finally { store.close(); }
   }
 });
+
+test('replacing the standing grant cannot read or replay a durable receipt with identical source and content', async t => {
+  let active = standing;
+  const { open, file } = fixture(t, { resolveStanding: async () => active });
+  const selector = { projectId: brief.projectId, commandId: brief.commandId };
+  let store = open({ create: true });
+  const accepted = await store.acceptBrief(principal, brief);
+  store.close();
+  store = open();
+  try {
+    assert.deepEqual(await store.readBriefReceipt(principal, selector), accepted);
+    assert.deepEqual(await store.acceptBrief(principal, brief), accepted);
+    active = { ...standing, grantRef: 'grant-2' };
+    await assert.rejects(store.readBriefReceipt(principal, selector), { status: 404 });
+    await assert.rejects(store.acceptBrief(principal, brief), { status: 409 });
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      assert.deepEqual(db.prepare('SELECT grantRef FROM intake_orchestrator_brief').all()
+        .map(row => row.grantRef), [standing.grantRef]);
+    } finally { db.close(); }
+  } finally { store.close(); }
+});

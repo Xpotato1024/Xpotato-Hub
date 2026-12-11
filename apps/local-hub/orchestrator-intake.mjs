@@ -41,8 +41,8 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
       receivedAt INTEGER NOT NULL,
       PRIMARY KEY (actorId, projectId, commandId)
     ) STRICT;`);
-  const read = db.prepare(`SELECT receiptId, requestHash, sourceRef FROM intake_orchestrator_brief
-    WHERE actorId = ? AND projectId = ? AND commandId = ?`);
+  const read = db.prepare(`SELECT receiptId, requestHash FROM intake_orchestrator_brief
+    WHERE actorId = ? AND projectId = ? AND commandId = ? AND sourceRef = ? AND grantRef = ?`);
   const insert = db.prepare(`INSERT INTO intake_orchestrator_brief VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(actorId, projectId, commandId) DO NOTHING`);
   function actor(principal) {
@@ -88,8 +88,8 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
       throw fail(400, 'invalid-orchestrator-receipt');
     const { projectId, commandId } = input;
     const { grant, contentHash } = await authority(actorId, projectId, commandId);
-    const row = read.get(actorId, projectId, commandId);
-    if (!row || row.sourceRef !== grant.sourceRef || (contentHash !== null && row.requestHash !== contentHash))
+    const row = read.get(actorId, projectId, commandId, grant.sourceRef, grant.grantRef);
+    if (!row || (contentHash !== null && row.requestHash !== contentHash))
       throw fail(404, 'orchestrator-receipt-not-found');
     return receipt(row.receiptId, projectId);
   }
@@ -109,7 +109,7 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
       if (commitAt < grant.notBeforeMs || commitAt >= grant.expiresAtMs) throw fail(403, 'orchestrator-intake-denied');
       insert.run(actorId, projectId, commandId, receiptId, requestHash,
         grant.sourceRef, grant.grantRef, title, objective, receivedAt);
-      const row = read.get(actorId, projectId, commandId);
+      const row = read.get(actorId, projectId, commandId, grant.sourceRef, grant.grantRef);
       if (row?.receiptId !== receiptId || row.requestHash !== requestHash)
         throw fail(409, 'orchestrator-intake-command-conflict');
       db.exec('COMMIT');
