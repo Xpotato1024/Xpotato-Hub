@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { CORRECTION_PROFILE } from './git-contract.mjs';
 import { openHub } from './storage.mjs';
@@ -32,8 +36,12 @@ test('an identical correction release returns the existing receipt only while au
 
 test('correction readback requires the exact release and distinguishes completion from failed output', t => {
   let now = 1_000;
-  const hub = openHub(':memory:', () => now);
-  t.after(() => hub.close());
+  const directory = mkdtempSync(join(tmpdir(), 'hub-correction-read-'));
+  const path = join(directory, 'runner.sqlite');
+  const hub = openHub(path, () => now);
+  const viewer = openHub(path, () => now, { existing: true, readOnly: true });
+  const observer = openHub(path, () => now, { existing: true });
+  t.after(() => { observer.close(); viewer.close(); hub.close(); rmSync(directory, { recursive: true, force: true }); });
   const fingerprint = Array(32).fill('AB').join(':');
   const identity = { fingerprint, validFrom: 0, validTo: 60_000 };
   const runner = 'sample-runner';
@@ -48,7 +56,14 @@ test('correction readback requires the exact release and distinguishes completio
   assert.equal(hub.readCorrectionOutcome('missing-work', release), null);
   const workId = 'fixture-work';
   hub.releaseCorrection(workId, release);
-  assert.deepEqual(hub.readCorrectionOutcome(workId, release), { status: 'pending' });
+  const writer = new DatabaseSync(path);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    assert.deepEqual(viewer.readCorrectionOutcome(workId, release), { status: 'pending' });
+    assert.deepEqual(observer.readCorrectionOutcome(workId, release), { status: 'pending' });
+  } finally {
+    writer.close(); // Roll back the empty reservation.
+  }
   assert.throws(() => hub.readCorrectionOutcome(workId, { ...release, headSha: 'd'.repeat(40) }), { status: 409 });
   const { attemptId } = hub.claim(identity, undefined, undefined, CORRECTION_PROFILE);
   hub.start(identity, workId, attemptId, true);
@@ -75,5 +90,5 @@ test('correction readback requires the exact release and distinguishes completio
   now = expiring.expiresAt;
   assert.deepEqual(hub.readCorrectionOutcome('expiring-work', expiring), { status: 'expired-unstarted' });
   hub.revoke(runner);
-  assert.throws(() => hub.readCorrectionOutcome(verifiedWork, verified), { status: 403 });
+  assert.throws(() => viewer.readCorrectionOutcome(verifiedWork, verified), { status: 403 });
 });

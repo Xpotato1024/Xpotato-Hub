@@ -678,7 +678,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         const result = JSON.parse(encodeCorrectionResult(JSON.parse(task.result), actual));
         return { status: result.status, workId, attemptId: task.attempt_id,
           startedAt: task.started_at, completedAt: task.completed_at, result };
-      });
+      }, true);
     },
     inspect() {
       return {
