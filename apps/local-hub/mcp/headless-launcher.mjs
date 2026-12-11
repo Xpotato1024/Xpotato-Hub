@@ -5,6 +5,7 @@ import { createRegisteredRunnerDispatch } from '../domain/registered-runner-disp
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 
 const briefName = 'hub_intake_orchestrator_brief';
+const receiptName = 'hub_get_orchestrator_brief_receipt';
 const dispatchName = 'hub_dispatch_registered_git';
 const token = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/u.test(value);
 
@@ -39,16 +40,18 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
       } catch { return null; }
     },
   });
+  const accessBrief = method => async (args, principal) => {
+    const deny = () => Object.assign(new Error('orchestrator-intake-denied'), { status: 403 });
+    if (args.projectId !== projectId) throw deny();
+    const store = openOrchestratorBriefStore(intake.path, { resolveStanding: intake.resolveStanding, now: clock });
+    if (!store) throw deny();
+    try { return await store[method](principal, args); }
+    finally { store.close(); }
+  };
   const server = createMCPServer({
-    dataPath, registeredDispatch: controller, exposedTools: [dispatchName, ...(intake ? [briefName] : [])],
-    pendingBrief: intake ? async (args, principal) => {
-      const deny = () => Object.assign(new Error('orchestrator-intake-denied'), { status: 403 });
-      if (args.projectId !== projectId) throw deny();
-      const store = openOrchestratorBriefStore(intake.path, { resolveStanding: intake.resolveStanding, now: clock });
-      if (!store) throw deny();
-      try { return await store.acceptBrief(principal, args); }
-      finally { store.close(); }
-    } : null,
+    dataPath, registeredDispatch: controller, exposedTools: [dispatchName, ...(intake ? [briefName, receiptName] : [])],
+    pendingBrief: intake ? accessBrief('acceptBrief') : null,
+    briefReceipt: intake ? accessBrief('readBriefReceipt') : null,
     async authenticate(req) {
       const principal = await authenticate(req);
       if (principal?.projectId !== projectId || principal.kind !== 'agent' ||

@@ -72,3 +72,31 @@ test('check grant expiry again at commit, and never replay from another source r
   try { await assert.rejects(store.acceptBrief(principal, brief), { status: 409 }); }
   finally { store.close(); }
 });
+
+
+test('recover lost response using only project and command; reject expired and changed-source lookups', async t => {
+  const { open } = fixture(t);
+  const selector = { projectId: brief.projectId, commandId: brief.commandId };
+  let store = open({ create: true });
+  let accepted;
+  try {
+    await assert.rejects(store.readBriefReceipt(principal, selector), { status: 404 });
+    accepted = await store.acceptBrief(principal, brief);
+  } finally { store.close(); }
+  store = open();
+  try {
+    assert.deepEqual(await store.readBriefReceipt(principal, selector), accepted);
+    await assert.rejects(store.readBriefReceipt({ ...principal, role: 'resident' }, selector), { status: 403 });
+    await assert.rejects(store.readBriefReceipt(principal, { ...selector, runId: 'none' }), { status: 400 });
+  } finally { store.close(); }
+  for (const [override, status, requester = principal] of [
+    [{ now: () => 100 }, 403],
+    [{ resolveStanding: async () => ({ ...standing, sourceRef: 'different-source' }) }, 404],
+    [{ resolveStanding: async ({ actorId }) => ({ ...standing, actorId }) }, 404, { ...principal, id: 'other-orchestrator' }],
+  ]) {
+    store = open(override);
+    try {
+      await assert.rejects(store.readBriefReceipt(requester, selector), { status });
+    } finally { store.close(); }
+  }
+});

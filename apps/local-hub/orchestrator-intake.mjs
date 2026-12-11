@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { openPrivateIntakeExtension } from './intake-store.mjs';
 
 export function openOrchestratorBriefStore(path, dependencies, options) {
-  return openPrivateIntakeExtension(path, db => ({
-    acceptBrief: createOrchestratorIntake(db, dependencies, options),
-  }), options);
+  return openPrivateIntakeExtension(path, db => {
+    const acceptBrief = createOrchestratorIntake(db, dependencies, options);
+    return { acceptBrief, readBriefReceipt: acceptBrief.readBriefReceipt };
+  }, options);
 }
 
 const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -40,23 +41,21 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
       receivedAt INTEGER NOT NULL,
       PRIMARY KEY (actorId, projectId, commandId)
     ) STRICT;`);
-  const read = db.prepare(`SELECT receiptId, requestHash FROM intake_orchestrator_brief
+  const read = db.prepare(`SELECT receiptId, requestHash, sourceRef FROM intake_orchestrator_brief
     WHERE actorId = ? AND projectId = ? AND commandId = ?`);
   const insert = db.prepare(`INSERT INTO intake_orchestrator_brief VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(actorId, projectId, commandId) DO NOTHING`);
-  return async function saveOrchestratorBrief(principal, input) {
+  function actor(principal) {
     if (principal?.kind !== 'agent' || principal?.role !== 'orchestrator' || !id(principal.id))
       throw fail(403, 'orchestrator-intake-denied');
-    if (!shape(input, ['projectId', 'commandId', 'title', 'objective']) ||
-        !id(input.projectId) || !id(input.commandId)) throw fail(400, 'invalid-orchestrator-brief');
-    const { projectId, commandId } = input;
-    const actorId = principal.id;
-    const title = briefText(input.title, 240), objective = briefText(input.objective, 1200);
-    const validAt = () => {
-      const at = now();
-      if (!Number.isSafeInteger(at) || at < 0) throw fail(503, 'orchestrator-intake-clock');
-      return at;
-    };
+    return principal.id;
+  }
+  function validAt() {
+    const at = now();
+    if (!Number.isSafeInteger(at) || at < 0) throw fail(503, 'orchestrator-intake-clock');
+    return at;
+  }
+  async function authority(actorId, projectId, commandId) {
     const grant = await resolveStanding({ actorId, projectId, commandId });
     const receivedAt = validAt();
     if (!grant || grant.actorId !== actorId || grant.projectId !== projectId ||
@@ -64,7 +63,27 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
         !Number.isSafeInteger(grant.notBeforeMs) || !Number.isSafeInteger(grant.expiresAtMs) ||
         receivedAt < grant.notBeforeMs || receivedAt >= grant.expiresAtMs)
       throw fail(403, 'orchestrator-intake-denied');
-
+    return { grant, receivedAt };
+  }
+  const receipt = (receiptId, projectId) => ({ receiptId, projectId, state: 'pending', dispatchAuthorized: false });
+  async function readBriefReceipt(principal, input) {
+    const actorId = actor(principal);
+    if (!shape(input, ['projectId', 'commandId']) || !id(input.projectId) || !id(input.commandId))
+      throw fail(400, 'invalid-orchestrator-receipt');
+    const { projectId, commandId } = input;
+    const { grant } = await authority(actorId, projectId, commandId);
+    const row = read.get(actorId, projectId, commandId);
+    if (!row || row.sourceRef !== grant.sourceRef)
+      throw fail(404, 'orchestrator-receipt-not-found');
+    return receipt(row.receiptId, projectId);
+  }
+  async function saveOrchestratorBrief(principal, input) {
+    const actorId = actor(principal);
+    if (!shape(input, ['projectId', 'commandId', 'title', 'objective']) ||
+        !id(input.projectId) || !id(input.commandId)) throw fail(400, 'invalid-orchestrator-brief');
+    const { projectId, commandId } = input;
+    const title = briefText(input.title, 240), objective = briefText(input.objective, 1200);
+    const { grant, receivedAt } = await authority(actorId, projectId, commandId);
     const requestHash = hash(['orchestrator-brief-v1', projectId, grant.sourceRef, title, objective]);
     const receiptId = hash(['orchestrator-receipt-v1', actorId, projectId, commandId]);
     db.exec('BEGIN IMMEDIATE');
@@ -77,10 +96,11 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
       if (row?.receiptId !== receiptId || row.requestHash !== requestHash)
         throw fail(409, 'orchestrator-intake-command-conflict');
       db.exec('COMMIT');
-      return { receiptId, projectId, state: 'pending', dispatchAuthorized: false };
+      return receipt(receiptId, projectId);
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
-  };
+  }
+  return Object.assign(saveOrchestratorBrief, { readBriefReceipt });
 }

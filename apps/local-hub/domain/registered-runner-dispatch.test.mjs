@@ -180,7 +180,14 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal((await hostCall(briefTool, { ...brief, projectId: 'other-project' })).error.code, 1003);
   assert.equal((await hostCall(briefTool, { ...brief, commandId: 'without-grant' })).error.code, 1003);
   assert.equal((await hostCall(briefTool, { ...brief, runnerId: 'no' })).error.code, -32602);
+  const receiptTool = 'hub_get_orchestrator_brief_receipt';
+  const receiptSelector = { projectId: brief.projectId, commandId: brief.commandId };
+  assert.ok((await hostCall(receiptTool, receiptSelector)).error);
+  assert.equal((await hostCall(receiptTool, receiptSelector, outsideToken)).error, 'Unauthorized');
+  assert.equal((await hostCall(receiptTool, { ...receiptSelector, projectId: 'outside' })).error.code, 1003);
+  assert.equal((await hostCall(receiptTool, { ...receiptSelector, taskId })).error.code, -32602);
   const receipt = (await hostCall(briefTool, brief)).result.structuredContent;
+  assert.deepEqual((await hostCall(receiptTool, receiptSelector)).result.structuredContent, receipt);
   assert.deepEqual(receipt, { receiptId: receipt.receiptId, projectId: brief.projectId, state: 'pending',
     dispatchAuthorized: false });
   assert.deepEqual((await hostCall(briefTool, { ...brief, title: 'Verify pinned checkout' })).result.structuredContent,
