@@ -160,9 +160,12 @@ export async function runRunnerCli([configPath, command, ...extra], { resolveTru
         let outcome;
         try {
           outcome = await runOnce(request, outbox, launch, {
-            launchGit, signal, beforeCodexStart: allocation?.checkAttempt, hostMemoryEnabled: hostMemory,
-            ...(typeof openGitObservation === 'function' && {
-              openGitObservation: (descriptor, launchSignal) => openGitObservation({ config, ...descriptor }, launchSignal),
+            signal,
+            ...(hostMemory ? {hostMemoryEnabled:true} : {
+              launchGit, beforeCodexStart:allocation.checkAttempt,
+              ...(typeof openGitObservation === 'function' && {
+                openGitObservation:(descriptor, launchSignal) => openGitObservation({config, ...descriptor}, launchSignal),
+              }),
             }),
             onResultReceipt(receipt) {
               resultReceiptCount++;

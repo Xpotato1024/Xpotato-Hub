@@ -78,12 +78,12 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
         if (id === "project") section.id = "filter-projects";
         const disclosure = doc.createElement("details");
         disclosure.className = "hub-filter-group";
-        const title = doc.createElement("summary");
-        title.id = "hub-filter-label-" + id;
-        title.textContent = label;
-        section.setAttribute("aria-labelledby", title.id);
+        const summaryEl = doc.createElement("summary");
+        summaryEl.id = "hub-filter-label-" + id;
+        summaryEl.textContent = label;
+        section.setAttribute("aria-labelledby", summaryEl.id);
         disclosure.open = options.length <= maxInitiallyVisibleFilterChoices || config.filters[id] !== undefined;
-        disclosure.append(title, section);
+        disclosure.append(summaryEl, section);
         fields.append(disclosure);
         const listed = [...options];
         for (const value of draft[id] ?? []) {

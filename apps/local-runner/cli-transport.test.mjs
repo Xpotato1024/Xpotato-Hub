@@ -74,10 +74,12 @@ test('registered Runner CLI replays a persisted result without another launch', 
     let claims = 0;
     let starts = 0;
     let failClaim = false;
+    let lastClaim;
     server = createRunnerServer({
       ...hub,
       claim(...args) {
         claims++;
+        lastClaim = args;
         if (failClaim) throw new Error('fixture-secret-error');
         return hub.claim(...args);
       },
@@ -214,6 +216,14 @@ test('registered Runner CLI replays a persisted result without another launch', 
     failClaim = false;
     assert.deepEqual(pending(), []);
     assert.equal(starts, startsBeforeReplay);
+
+    // The explicitly selected
+    // memory-only command must never request the Git profile.
+    await writeFile(config, JSON.stringify(connection));
+    const memoryOutcome = JSON.parse((await run('run-host-memory')).stdout);
+    assert.equal(memoryOutcome.state, 'idle');
+    assert.equal(lastClaim[2], undefined);
+    assert.equal(lastClaim[4], 'builtin-host-memory-v1');
   } finally {
     try {
       if (server?.listening) await new Promise(resolve => server.close(resolve));
