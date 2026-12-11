@@ -23,7 +23,8 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
   const ledgerEditor = el("task-ledger-editor");
-  const canEditLedger = ledgerEditor && uiSource === undefined && !initialSnapshot &&
+  const ledgerRetry = el("task-ledger-retry");
+  const canEditLedger = ledgerEditor && ledgerRetry && uiSource === undefined && !initialSnapshot &&
     watch === watchUiSource && doc === globalThis.document && win === globalThis.window &&
     ["http:", "https:"].includes(win.location.protocol) && win.origin === win.location.origin &&
     ["localhost", "127.0.0.1", "[::1]"].includes(win.location.hostname);
@@ -98,18 +99,31 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     }));
   }
 
+  function showLedgerReadError() {
+    ledgerFields.disabled = true;
+    ledgerEditor.hidden = false;
+    ledgerRetry.hidden = false;
+    ledgerMessage.textContent = "原本を読み込めませんでした。";
+  }
+
   async function loadLedgerTask(edit) {
     edit.loading = true;
     ledgerFields.disabled = true;
+    ledgerRetry.disabled = true;
     try {
       const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, ledgerRequest);
       const available = response.ok && response.headers.get("X-Hub-Local-Management") === "available";
       const data = available ? await response.json() : null;
       if (edit !== ledgerEdit) return;
+      if (response.status >= 500 || response.status === 408 || response.status === 429) {
+        showLedgerReadError();
+        return;
+      }
       const task = data?.task;
       if (task?.id !== edit.id || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
           typeof task.nextAction !== "string" || typeof task.owner !== "string" ||
           !(ledgerStatuses.includes(task.status) || task.status === "完了")) {
+        ledgerRetry.hidden = true;
         ledgerEditor.hidden = true;
         ledgerEditor.open = false;
         return;
@@ -127,10 +141,13 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       ledgerMessage.textContent = "";
       ledgerFields.disabled = false;
       ledgerEditor.hidden = false;
+      if (doc.activeElement === ledgerRetry) ledgerStatus.focus();
+      ledgerRetry.hidden = true;
     } catch {
-      if (edit === ledgerEdit) ledgerMessage.textContent = "原本を読み込めませんでした。編集欄を閉じて開き直してください。";
+      if (edit === ledgerEdit) showLedgerReadError();
     } finally {
       edit.loading = false;
+      if (edit === ledgerEdit) ledgerRetry.disabled = false;
     }
   }
 
@@ -140,16 +157,21 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     ledgerEditor.hidden = true;
     ledgerEditor.open = false;
     ledgerForm.reset();
+    ledgerRetry.hidden = true;
     ledgerMessage.textContent = "";
     ledgerEdit = id ? {id} : undefined;
     if (ledgerEdit) void loadLedgerTask(ledgerEdit);
   }
 
-  function reopenLedgerEditor() {
+  function retryLedgerTask() {
     const edit = ledgerEdit;
     if (ledgerEditor.open && edit && !edit.task && !edit.loading && !edit.saving) {
       void loadLedgerTask(edit);
     }
+  }
+
+  function reopenLedgerEditor() {
+    if (ledgerRetry.hidden) retryLedgerTask();
   }
 
   async function saveLedgerTask(event) {
@@ -190,6 +212,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   }
   if (canEditLedger) {
     ledgerEditor.addEventListener("toggle", reopenLedgerEditor);
+    ledgerRetry.addEventListener("click", retryLedgerTask);
     ledgerForm.addEventListener("submit", saveLedgerTask);
   }
 
@@ -685,6 +708,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     selectLedgerTask();
     if (canEditLedger) {
       ledgerEditor.removeEventListener("toggle", reopenLedgerEditor);
+      ledgerRetry.removeEventListener("click", retryLedgerTask);
       ledgerForm.removeEventListener("submit", saveLedgerTask);
     }
     header.dispose();
