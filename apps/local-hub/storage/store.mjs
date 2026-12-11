@@ -31,7 +31,7 @@ function buildTaskHistoryIndex(data) {
     const task = tasks.get(entry?.after?.id);
     if (!task || entry.after.project !== task.project) continue;
     const key = { at: Date.parse(entry.at), seq: entry.revision };
-    if (!Number.isSafeInteger(key.at) || !Number.isSafeInteger(key.seq) || key.seq < 1) continue;
+    if (!Number.isSafeInteger(key.at) || key.at < 0 || !Number.isSafeInteger(key.seq) || key.seq < 1) continue;
     task.rows.push({ ...key, reason: entry.reason });
   }
   for (const { rows } of tasks.values()) rows.sort((a, b) => compareHistoryKeys(b, a));
@@ -50,15 +50,13 @@ function firstHistoryRow(rows, matches) {
 }
 
 function indexedTaskHistoryPage(tasks, request) {
-  const { projectId, taskId, from, since, before } = request;
+  const { projectId, taskId, before } = request;
   const task = tasks.get(taskId);
   if (!task || task.projectId !== projectId) return null;
 
   const { rows } = task;
   const start = before ? firstHistoryRow(rows, row => compareHistoryKeys(row, before) < 0) : 0;
-  const end = firstHistoryRow(rows, row => row.at < from ||
-    (since && compareHistoryKeys(row, since) <= 0));
-  const pageRows = rows.slice(start, Math.min(end, start + HISTORY_PAGE_SIZE + 1));
+  const pageRows = rows.slice(start, start + HISTORY_PAGE_SIZE + 1);
   return historyPage(request, pageRows.map(({ at, seq, reason }) => normalizeHistoryEvent({
     projectId, seq, at, kind: 'change', taskIds: [taskId],
     title: (typeof reason === 'string' && reason.trim().slice(0, 1024)) || 'タスクを更新',

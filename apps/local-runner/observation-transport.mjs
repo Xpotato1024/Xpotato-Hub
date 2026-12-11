@@ -30,6 +30,11 @@ export function createObservationChannel(withReceiver) {
       fail(400, 'Invalid observation');
     }
     const binding = Object.freeze(Object.fromEntries(bindingKeys.map(key => [key, body[key]])));
+    const isCurrentConnection = () => {
+      const state = connections.get(socket);
+      return state !== undefined && generations.get(state.receiver) === state &&
+        !socket.destroyed && !socket.readableEnded && !socket.writableEnded;
+    };
     return withReceiver(identity, binding, receiver => {
       if (!receiver || socket.destroyed) return refuse();
       let state = connections.get(socket);
@@ -53,6 +58,6 @@ export function createObservationChannel(withReceiver) {
       if (body.generation !== state.generation) return refuse();
       const event = { ...binding, kind: body.kind, seq: body.seq };
       return { accepted: receiver.receive(socket, body.challenge, event) !== null };
-    });
+    }, isCurrentConnection);
   };
 }

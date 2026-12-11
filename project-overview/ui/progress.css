@@ -454,8 +454,6 @@
   .agent-checkpoint-line::before { flex: 0 0 var(--checkpoint-fill); color: var(--color-accent); }
   .agent-checkpoint-line::after { flex: 1; }
   .agent-checkpoint-line[data-interval="reached"] { --checkpoint-fill: 100%; }
-  .agent-checkpoint-line[data-interval="underway"] { --checkpoint-fill: 50%; }
-  .agent-checkpoint-line[data-interval="underway"]::before { border-style: dashed; }
   :is([data-step-state="done"], [data-underway]) > .agent-checkpoint-dot { color: var(--color-accent); }
   [data-step-state="done"] > .agent-checkpoint-dot { background: currentColor; }
   @container agent-progress (min-width: 10rem) {
@@ -578,4 +576,13 @@
   display: inline-grid;
   max-inline-size: calc(100% - .15em);
   vertical-align: .22em;
+}
+
+@media (max-width: 390px) {
+  .task-progress-summary .hub-task-title .hub-task-id {
+    display: block;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin: .25em 0 0;
+  }
 }

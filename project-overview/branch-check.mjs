@@ -541,7 +541,7 @@ async function runCase(width, scale) {
     for (const entry of hubEntries) {
       const identity = entry.querySelector(".agent-identity");
       const facts = [...entry.querySelectorAll(".agent-facts dt")].map(normalizedText);
-      reportCheck(localFailures, /.+ \/ .+ @.+/.test(normalizedText(identity)),
+      reportCheck(localFailures, /.+\/.+ @ .+/.test(normalizedText(identity)),
         `${label}: agent vendor, model and machine are missing`);
       reportCheck(localFailures, facts.join(" ") === "実行状態 接続状況 役割",
         `${label}: execution, connection and role are not separately exposed`);

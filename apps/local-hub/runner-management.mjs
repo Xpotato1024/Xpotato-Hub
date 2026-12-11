@@ -175,7 +175,12 @@ export async function projectEndpointObservationCounts(snapshot, readCounts) {
     try { counts = await readCounts(eligible); } catch { /* unavailable is not zero */ }
   }
   return { ...snapshot, endpoints:snapshot.endpoints.map(row => {
-    const value = eligibleNames.has(row.name) && counts instanceof Map ? counts.get(row.name) : undefined;
-    return { ...row, activeObservedGitJobs:Number.isSafeInteger(value) && value >= 0 && value <= 128 ? value : null };
+    const observed = eligibleNames.has(row.name) && counts instanceof Map ? counts.get(row.name) : undefined;
+    const { activeObservedGitJobs, lastGitObservationAtMs } = observed ?? {};
+    if (!Number.isSafeInteger(activeObservedGitJobs) || activeObservedGitJobs < 0 || activeObservedGitJobs > 128 ||
+        !Number.isSafeInteger(lastGitObservationAtMs) || lastGitObservationAtMs < 0 || lastGitObservationAtMs > 8.64e15) {
+      return { ...row, activeObservedGitJobs: null, lastGitObservationAtMs: null };
+    }
+    return { ...row, activeObservedGitJobs, lastGitObservationAtMs };
   }) };
 }

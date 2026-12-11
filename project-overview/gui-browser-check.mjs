@@ -3,6 +3,7 @@ import {isAbsolute, join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {DatabaseSync} from "node:sqlite";
 import {createServer} from "../apps/local-hub/server.mjs";
+import {agentCheckpointsHTML} from "./ui/agent-checkpoints.mjs";
 import {createOverviewRequestHandler} from "./server.mjs";
 
 // No listener is started. Playwright fulfills requests using the normal Hub handler.
@@ -134,6 +135,25 @@ const fit = async () => {
 
 try {
   await preparePage();
+  const done = {label:"開始", state:"done"};
+  const tracks = [undefined, 0, 28.5, 100].map(progressPercent => agentCheckpointsHTML([
+    done, {...done, label:"到達"}, {label:"作業", state:"current", started:true, progressPercent},
+    {label:"確認", state:"pending"},
+  ], {status:"active", freshness:"fresh"})).join("");
+  await page.setContent(`<!doctype html><link rel="stylesheet" href="${origin}/project/styles.css">
+    <link rel="stylesheet" href="${origin}/project/ui/progress.css">${tracks}`);
+  for (const width of [800, 140]) {
+    const fills = await page.locator(".agent-progress").evaluateAll((tracks, width) => {
+      document.body.style.width = width + "px";
+      const size = width === 800 ? "width" : "height";
+      return tracks.map(track => Array.from(track.querySelectorAll(".agent-checkpoint-line"), line => {
+        const length = line.getBoundingClientRect()[size];
+        const fill = parseFloat(getComputedStyle(line, "::before")[size]);
+        return Math.round(1000 * fill / length) / 10;
+      }));
+    }, width);
+    assert.deepEqual(fills, [[100, 0, 0], [100, 0, 0], [100, 28.5, 0], [100, 0, 0]]);
+  }
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({width, height:900});
     await open("/project/?project=hub&task=HUB-024");
@@ -153,6 +173,21 @@ try {
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-close");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-apply");
+    await page.keyboard.press("Tab");
+    const toggles = options().locator("legend button");
+    assert.equal(await toggles.count(), await options().locator("fieldset").count());
+    await page.keyboard.press("Tab");
+    for (const [index, key] of ["Enter", "Space"].entries()) {
+      const toggle = toggles.nth(index);
+      assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press(key);
+      assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(await options().locator("fieldset").nth(index).locator("input:visible").count(), 0);
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await toggles.nth(0).getAttribute("aria-expanded"), "false");
+    assert.equal(await toggles.nth(2).evaluate(node => node === document.activeElement), true);
     await choice("activity", "active").press("Space");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-toggle");
@@ -221,7 +256,7 @@ try {
     assert.equal(await progress.locator(".agent-entry").count(), 2);
     await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
     const connector = progress.locator('.agent-checkpoint-line[data-interval="underway"]').first();
-    assert.equal(await connector.evaluate(node => getComputedStyle(node).getPropertyValue("--checkpoint-fill").trim()), "50%");
+    assert.equal(await connector.evaluate(node => getComputedStyle(node).getPropertyValue("--checkpoint-fill").trim()), "0%");
     const technical = progress.locator(".agent-entry details summary").first();
     const card = progress.locator(".agent-entry").first();
     const expanded = card.locator(".agent-expanded");

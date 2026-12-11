@@ -360,12 +360,14 @@ test('ordinary management reads two independent authenticated endpoints without 
     if(!value || revoked.has(id) || !verify(null,value.body,publicKey,value.signature))return null;
     return JSON.parse(value.body);
   };
+  let reconcileOnRead;
   const host={projectId,action:GIT_PROFILE,queue,authenticate:()=>actor,
     workerObservation:{staleAfterMs,challengeTtlMs:800},
     readVerifiedRunner:name=>runners.get(name)?.peer ?? null,
     readStandingTicket(selector){
       const ticket=readTicket(selector.ticketId);
       if(!ticket || ticket.binding.taskId!==selector.taskId || ticket.binding.projectId!==selector.projectId)return null;
+      if (selector.taskId === taskIds[1]) reconcileOnRead?.();
       return {principal:actor,ticket,intentRef:ticket.binding.intentRef,planVersion:ticket.binding.planVersion};
     },
   };
@@ -431,10 +433,11 @@ test('ordinary management reads two independent authenticated endpoints without 
     const closed=once(child,'exit');
     children.push({child,closed,producer});
     producer.child(child);
+    return {workId,attemptId};
   }
   await open(0);await until([1,null,null]);
   receiverNow+=staggerMs;
-  await open(1);await until([1,1,null]);
+  const second=await open(1);await until([1,1,null]);
   assert.deepEqual(await counts('/api/local/runner-management?project='+SCOPE.projectId),[1,1,null],
     'endpoint counts are canonical and not recomputed from filtered/project snapshot rows');
   const reload=()=>browser.evaluate('document.querySelector("#management-reload").click()');
@@ -452,6 +455,15 @@ test('ordinary management reads two independent authenticated endpoints without 
   await until([null,1,null]);
   revoked.add('fixture-ticket-1');
   await until([null,null,null]);
+  revoked.delete('fixture-ticket-1');
+  assert.deepEqual(await counts(),[null,1,null]);
+  reconcileOnRead=()=>{
+    reconcileOnRead=undefined;
+    queue.reconcile(labels[1],second.workId,second.attemptId,'stopped-confirmed','fixture owner confirmed');
+  };
+  assert.deepEqual(await counts(),[null,null,null],
+    'a fresh receipt must not count when the current queue read sees reconciliation');
+  assert.equal(queue.readRegisteredGit(second.workId).reconciliation.disposition,'stopped-confirmed');
   if(browser){
     const source=new DatabaseSync(snapshotPath);
     try { source.exec('ALTER TABLE runners DROP COLUMN cert_until;'); }

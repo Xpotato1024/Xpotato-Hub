@@ -363,7 +363,6 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     }
     if (response?.ok) {
       stopWatch.refresh();
-      void taskEvents.refreshAfterTaskWrite(edit.id);
     }
   }
   if (canEditLedger) {

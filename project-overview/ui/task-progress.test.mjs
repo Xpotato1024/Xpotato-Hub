@@ -32,8 +32,8 @@ test("progress links from the title row independently of native task and agent d
   assert.doesNotMatch(html, /\b(onkeydown|tabindex|aria-expanded|role="button")\b/);
   assert.doesNotMatch(body, /agent-task-focus/);
   assert.equal((body.match(/class="agent-entry agent-row"/g) ?? []).length, 2);
-  assert.match(body, /OpenAI \/ GPT-6\.2 sol @LLM-01/);
-  assert.match(body, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
+  assert.match(body, /OpenAI\/GPT-6\.2 sol @ LLM-01/);
+  assert.match(body, /Anthropic\/Claude Sonnet 4\.6 @ WS-01/);
   assert.match(body, /<dt>役割<\/dt><dd>テスト<\/dd>/);
   assert.match(body, /class="agent-checkpoint-line"[^>]+data-interval="underway"/);
   const disclosures = [...body.matchAll(/<details data-detail-key="([^"]+)"><summary class="agent-disclosure" data-focus-key="\1:summary" aria-label="実行の詳細: [^"]+"><strong class="agent-identity">[^<]+<\/strong><svg[^]*?<\/svg><\/summary><dl class="agent-expanded">[^]*?<\/dl><\/details>\s*<dl class="agent-facts">[^]*?<\/dl>(?=\s*<div class="agent-progress")/g)];

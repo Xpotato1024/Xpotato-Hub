@@ -237,6 +237,8 @@ try {
         assert.ok(await page.evaluate(() => document.querySelector('#project-filter').matches(':modal')));
         assert.equal((await box()).dialogOverflow, 0);
         await page.key('Tab');
+        assert.ok(await page.evaluate(() => document.activeElement.matches('#filter-fields legend button[aria-expanded="true"]')));
+        await page.key('Tab');
         assert.equal(await active(), name === 'management' ? 'filter-all' : 'owner');
         await page.key('Escape');
         assert.equal(await active(), 'filter-toggle');

@@ -4,12 +4,16 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Socket } from 'node:net';
+import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../apps/local-hub/server.mjs';
 import { projectEndpointObservationCounts, projectRunnerSnapshot, readRunnerSnapshot, runnerProjects } from '../apps/local-hub/runner-management.mjs';
+import { createRegisteredRunnerObservation } from '../apps/local-hub/domain/registered-runner-observation.mjs';
 import { viewRejection } from '../apps/local-hub/tailnet-view.mjs';
 import { REVIEW_PROFILE } from '../apps/local-runner/document-review.mjs';
 import { GIT_PROFILE } from '../apps/local-runner/git-contract.mjs';
+import { createObservationChannel } from '../apps/local-runner/observation-transport.mjs';
 import { encodeResult, sumBrief } from '../apps/local-runner/protocol.mjs';
 import { openHub } from '../apps/local-runner/storage.mjs';
 
@@ -375,14 +379,88 @@ test('endpoint observation counts follow verified exact names and preserve unkno
     {name:'runner-expired',registration:'active',certificateExpired:true},
   ];
   const existing={status:'snapshot',endpoints};
+  const observation = activeObservedGitJobs => ({ activeObservedGitJobs, lastGitObservationAtMs: start });
   const confirmed=await projectEndpointObservationCounts(existing,async names=>{
     assert.deepEqual(names,['runner-a','runner-b','runner-c']);
-    return new Map([['runner-a',1],['runner-b',2],['runner-c','pending'],
-      ['runner-revoked',7],['runner-expired',7],['external-runner',5]]);
+    return new Map([['runner-a',observation(1)],['runner-b',observation(2)],
+      ['runner-c',{ ...observation(3), lastGitObservationAtMs: 'invalid' }],
+      ['runner-revoked',observation(7)],['runner-expired',observation(7)],['external-runner',observation(5)]]);
   });
-  assert.deepEqual(confirmed.endpoints.map(row=>[row.name,row.activeObservedGitJobs]),[
-    ['runner-a',1],['runner-b',2],['runner-c',null],['runner-revoked',null],['runner-expired',null],
+  assert.deepEqual(confirmed.endpoints.map(row=>[row.name,row.activeObservedGitJobs,row.lastGitObservationAtMs]),[
+    ['runner-a',1,start],['runner-b',2,start],['runner-c',null,null],
+    ['runner-revoked',null,null],['runner-expired',null,null],
   ]);
   const offline=await projectEndpointObservationCounts(existing,async()=>{throw Error('private fixture');});
-  assert.ok(offline.endpoints.every(row=>row.activeObservedGitJobs===null));
+  assert.ok(offline.endpoints.every(row=>row.activeObservedGitJobs===null && row.lastGitObservationAtMs===null));
+});
+
+function endpointObservationFixture(t) {
+  let monotonic = 0;
+  let hubTime = start;
+  t.mock.method(performance, 'now', () => monotonic);
+  const runnerId = 'fixture-runner';
+  const binding = { taskId: 'fixture-task', attemptId: 'fixture-attempt', runId: 'fixture-run', fence: 1 };
+  const identity = {};
+  const controller = {
+    withRunningObservation(peer, slot, accept) {
+      assert.deepEqual(peer, identity);
+      assert.deepEqual(slot, binding);
+      return accept({ workId: 'fixture-work', expiresAtMs: start + 60000, runnerId });
+    },
+  };
+  const registered = createRegisteredRunnerObservation(controller, { staleAfterMs: 500, challengeTtlMs: 250 }, () => hubTime);
+  const observe = createObservationChannel(registered.withReceiver);
+  const snapshot = { endpoints: [{ name: runnerId }, { name: 'unobserved-runner' }] };
+  return {
+    socket() {
+      const socket = new Socket(); // A real socket lifecycle without binding or connecting.
+      t.after(() => socket.destroy());
+      return socket;
+    },
+    challenge: socket => observe(identity, socket, { action: 'challenge', ...binding }),
+    receive: (socket, grant, kind, seq) => observe(identity, socket, { action: 'receipt', ...binding, ...grant, kind, seq }),
+    async read() {
+      const result = await projectEndpointObservationCounts(snapshot, registered.readEndpointObservationCounts);
+      return result.endpoints.map(row => [row.activeObservedGitJobs, row.lastGitObservationAtMs]);
+    },
+    advance(ms) { monotonic += ms; hubTime += ms; },
+  };
+}
+
+test('management counts current Git observation and retains its Hub time at the freshness boundary', async t => {
+  const fixture = endpointObservationFixture(t);
+  const socket = fixture.socket();
+  const grant = fixture.challenge(socket);
+  assert.deepEqual(await fixture.read(), [[null, null], [null, null]]);
+  assert.deepEqual(fixture.receive(socket, grant, 'spawned', 1), { accepted: true });
+  fixture.advance(499);
+  assert.deepEqual(await fixture.read(), [[1, start], [null, null]]);
+  fixture.advance(1);
+  assert.deepEqual(await fixture.read(), [[0, start], [null, null]]);
+});
+
+test('management stops counting on disconnect or generation replacement before receipt age changes', async t => {
+  const fixture = endpointObservationFixture(t);
+  const first = fixture.socket();
+  const initial = fixture.challenge(first);
+  assert.deepEqual(fixture.receive(first, initial, 'spawned', 1), { accepted: true });
+  assert.deepEqual(await fixture.read(), [[1, start], [null, null]]);
+  first.destroy();
+  assert.deepEqual(await fixture.read(), [[0, start], [null, null]]);
+
+  fixture.advance(10);
+  const second = fixture.socket();
+  const resumed = fixture.challenge(second);
+  assert.deepEqual(await fixture.read(), [[0, start], [null, null]]);
+  assert.deepEqual(fixture.receive(second, resumed, 'heartbeat', 2), { accepted: true });
+  assert.deepEqual(await fixture.read(), [[1, start + 10], [null, null]]);
+
+  fixture.advance(10);
+  const third = fixture.socket();
+  const replacement = fixture.challenge(third);
+  assert.equal(second.destroyed, false);
+  assert.deepEqual(await fixture.read(), [[0, start + 10], [null, null]]);
+  assert.deepEqual(fixture.receive(third, replacement, 'heartbeat', 3), { accepted: true });
+  second.destroy();
+  assert.deepEqual(await fixture.read(), [[1, start + 20], [null, null]]);
 });

@@ -79,8 +79,20 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
         const section = doc.createElement("fieldset");
         if (id === "project") section.id = "filter-projects";
         const legend = doc.createElement("legend");
-        legend.textContent = label;
-        section.append(legend);
+        const toggle = doc.createElement("button");
+        toggle.type = "button";
+        toggle.className = "hub-control";
+        toggle.textContent = label;
+        const choices = doc.createElement("div");
+        choices.id = "filter-options-" + id;
+        toggle.setAttribute("aria-controls", choices.id);
+        toggle.setAttribute("aria-expanded", "true");
+        toggle.addEventListener("click", () => {
+          choices.hidden = !choices.hidden;
+          toggle.setAttribute("aria-expanded", String(!choices.hidden));
+        });
+        legend.append(toggle);
+        section.append(legend, choices);
         fields.append(section);
         const listed = [...options];
         for (const value of draft[id] ?? []) {
@@ -97,7 +109,7 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
           input.checked = checked;
           const row = doc.createElement("label");
           row.append(input, caption);
-          section.append(row);
+          choices.append(row);
           return input;
         }
         const unrestricted = checkbox("すべて（制限なし）", "", draft[id] === undefined);

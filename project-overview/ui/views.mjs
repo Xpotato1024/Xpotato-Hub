@@ -129,10 +129,9 @@ function providerLabel(provider) {
 }
 
 function runStatus(run) {
-  if (run.freshness !== "fresh") {
-    return run.status === "waiting-approval" ? "最終観測は承認待ち" : "最終観測は実行中";
-  }
-  return runStates[run.status] || "状態不明";
+  if (!Object.hasOwn(runStates, run.status)) return "状態不明";
+  const label = runStates[run.status];
+  return run.freshness === "fresh" ? label : "最終観測は" + label;
 }
 
 function freshness(run) {
@@ -467,12 +466,16 @@ function stableRunToken(taskId, run) {
   return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
 }
 
+function agentIdentity(run, evidence) {
+  const owner = run.provider === "local" ? "ローカル" : evidence?.vendor?.trim() || "ベンダー未記録";
+  const model = evidence?.model?.trim() || "モデル未記録";
+  return owner + "/" + model + " @ " + location(run);
+}
+
 export function agentTrialCardHTML(run, taskId, now, evidence) {
   const key = "agent:" + taskId + ":" + stableRunToken(taskId, run);
-  const identity = (evidence?.vendor?.trim() || "ベンダー未記録") + " / " +
-    (evidence?.model?.trim() || "モデル未記録") + " @" + location(run);
-  const linkState = run.freshness === "expired" ? connection(run) + "・更新途絶" :
-    run.freshness === "disconnected" || run.freshness === "awaiting-heartbeat" ? freshness(run) : connection(run);
+  const identity = agentIdentity(run, evidence);
+  const linkState = run.freshness === "fresh" ? connection(run) : freshness(run);
   const detail = [
     datum("ツール", esc(run.tool || "未確認")),
     datum("最終観測", observed(run.observedAt, now)),

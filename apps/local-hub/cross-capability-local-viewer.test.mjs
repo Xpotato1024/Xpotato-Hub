@@ -49,9 +49,10 @@ test('normal viewer keeps optional CI and verified endpoint count scopes indepen
         runnerSnapshotPath, visibleProjectIds:[localProjectId(visible.project)],
         ...(ci ? { readProgressCI(pr){ciReads.push(pr);return ciPayload;} } : {}),
         ...(counts ? { readEndpointObservationCounts(names){
-          endpointReads.push([...names]);return new Map([
-            ['fixture-current',7],['fixture-expired',17],['fixture-revoked',27],['fixture-pending',37],
-          ]);
+          endpointReads.push([...names]);return new Map(
+            ['fixture-current','fixture-expired','fixture-revoked','fixture-pending'].map((name, i) =>
+              [name, { activeObservedGitJobs: 7 + i, lastGitObservationAtMs: observedAt }]),
+          );
         }} : {}),
       });
       await once(hub.listen(0,'127.0.0.1'),'listening');
@@ -87,9 +88,11 @@ test('normal viewer keeps optional CI and verified endpoint count scopes indepen
         assert.equal(body.status,'snapshot');
         assert.deepEqual(ciReads,ci?[44]:[]);
         assert.deepEqual(endpointReads,counts?[['fixture-current']]:[]);
-        const projected = new Map(body.endpoints.map(row=>[row.name,row.activeObservedGitJobs]));
-        assert.equal(projected.get('fixture-current'),counts?7:null);
-        for (const name of ['fixture-pending','fixture-revoked','fixture-expired']) assert.equal(projected.get(name),null);
+        const projected = new Map(body.endpoints.map(row=>[row.name,[row.activeObservedGitJobs,row.lastGitObservationAtMs]]));
+        assert.deepEqual(projected.get('fixture-current'),counts?[7,observedAt]:[null,null]);
+        for (const name of ['fixture-pending','fixture-revoked','fixture-expired']) {
+          assert.deepEqual(projected.get(name),[null,null]);
+        }
         assert(!JSON.stringify(body).includes(ciPayload.headSha));
       } finally {
         await new Promise((resolve,reject)=>hub.close(error=>error?reject(error):resolve()));

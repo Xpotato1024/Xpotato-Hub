@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, writeFile, unlink } from 'node:fs/promises';
+import fs, { mkdtemp, readFile, readdir, writeFile, unlink } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID, createHmac } from 'node:crypto';
@@ -8,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { seed } from './fixture.mjs';
 import { loadData, writeData, execute, mutate } from '../apps/local-hub/storage/store.mjs';
-import { executionState, localHuman } from '../apps/local-hub/domain/workflow.mjs';
+import { applyCommand, executionState, localHuman } from '../apps/local-hub/domain/workflow.mjs';
 import { createDispatcher, createMCPServer, protocolVersion } from '../apps/local-hub/mcp/server.mjs';
 import { MockEvents, signedRequest } from '../apps/local-hub/mcp/events.mjs';
 import { createServer } from '../apps/local-hub/server.mjs';
@@ -20,6 +21,55 @@ const registration=()=>command(1,'register',{environment:'cloud-existing',author
 const options={now:clock};
 async function claimed(){const f=await fixture();await execute(f.path,registration(),localHuman,options);const c=command(2,'claim');const r=await execute(f.path,c,dot,options);return{...f,c,r};}
 const owned=r=>({runId:r.receipt.runId,fence:r.receipt.fence});
+
+test('task detail shows the post-reconciliation state after reopening a completed execution', async t => {
+  const data = structuredClone(seed);
+  const advance = (snapshot, request, actor, time = now) => {
+    const { receipt } = applyCommand(snapshot, request, actor, new Date(time));
+    snapshot.revision = receipt.revision;
+    return receipt;
+  };
+  advance(data, registration(), localHuman);
+  const { runId, fence } = advance(data, command(2, 'claim'), dot);
+  advance(data, command(3, 'result', { runId, fence, outcome: 'success', summary: 'Fixture result',
+    evidenceUrls: [], nextAction: 'Review fixture result' }), dot);
+
+  // Reopen the serialized ledger through the ordinary reader, with no file or listener.
+  let serialized;
+  const dataPath = new URL('./reconciled-execution-fixture.json', import.meta.url);
+  const reader = t.mock.method(fs, 'readFile', async (path, encoding) => {
+    assert.equal(path, dataPath);
+    assert.equal(encoding, 'utf8');
+    return serialized;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    reader.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  for (const [retry, state] of [[true, 'ready'], [false, 'waiting']]) {
+    await t.test(state, async () => {
+      const snapshot = structuredClone(data);
+      advance(snapshot, command(4, 'reconcile', { proof: 'Fixture run ended', retry,
+        nextAction: 'Follow the recorded recovery decision' }), localHuman, now + 300_001);
+      serialized = JSON.stringify(snapshot);
+      const [read] = createServer(dataPath).listeners('request');
+      const headers = new Headers();
+      let status, body;
+      await read({ method: 'GET', url: '/api/tasks?id=demo-unknown', headers: { host: 'localhost:4317' },
+        socket: { localPort: 4317, remoteAddress: '127.0.0.1' } }, {
+        setHeader: (name, value) => headers.set(name, value),
+        writeHead: code => { status = code; },
+        end: content => { body = JSON.parse(content); },
+      });
+      assert.equal(status, 200);
+      assert.deepEqual(body, { revision: snapshot.revision, task: seed.tasks[0], latestRun: { state } });
+      assert.equal(headers.has('X-Hub-Task-Planning'), false);
+    });
+  }
+});
+
 test('既存原本を読むだけでは44件などの実行状態・履歴を新設しない',async()=>{const f=await fixture(),before=await readFile(f.path,'utf8'),data=await loadData(f.path);assert.equal(data.workflow,undefined);assert.equal(executionState(null),'unregistered');assert.equal(await readFile(f.path,'utf8'),before);});
 test('登録は実行許可なしなら承認待ち。未知項目・dotによる登録を拒否',async()=>{const f=await fixture();await assert.rejects(execute(f.path,registration(),dot,options),{status:403});await assert.rejects(execute(f.path,{...registration(),shell:'bad'},localHuman,options));const req={...registration(),executionApproved:false,approvalRef:null};const r=await execute(f.path,req,localHuman,options);assert.equal(r.data.workflow.items[0].state,'waiting');await assert.rejects(execute(f.path,command(2,'claim'),dot,options),{status:409});});
 test('並行claimは一つだけ。業務状態は変わらず履歴・event・backupは同じrevision',async()=>{const f=await fixture();await execute(f.path,registration(),localHuman,options);const results=await Promise.allSettled([execute(f.path,command(2,'claim'),dot,options),execute(f.path,command(2,'claim'),agent,options)]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);const d=await loadData(f.path);assert.equal(d.revision,3);assert.equal(d.workflow.items[0].runs.length,1);assert.equal(d.tasks[0].status,'未確認');assert.equal(d.history.length,2);assert.deepEqual(d.workflow.events.map(e=>e.data.revision),[2,3]);assert.equal((await readdir(join(f.dir,'backups'))).length,2);});

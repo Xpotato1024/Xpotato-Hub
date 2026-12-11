@@ -9,7 +9,7 @@ import { readRunnerSnapshot, runnerProjects, projectEndpointObservationCounts } 
 import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
-import { historyRequest } from "../../project-overview/domain/history.mjs";
+import { taskHistoryRequest } from './task-history-request.mjs';
 
 import { isRegisteredResultKind } from '../../project-overview/domain/registered-result.mjs';
 
@@ -23,8 +23,9 @@ const reviewMount = '/local-review';
 function latestRunProjection(workflow, task) {
   const item = workflow?.items.find(row => row.taskId === task.id);
   const run = item?.runs.at(-1);
-  if (!run || run.reconciledAt) return undefined;
+  if (!run) return undefined;
   const state = executionState(item);
+  if (run.reconciledAt) return run.result ? { state } : undefined;
   const result = run.result?.outcome;
   const settled = workflow.registeredGitHandoffs?.findLast(row => {
     const binding = row.packet.binding;
@@ -285,11 +286,9 @@ function createServerWithHistory(dataPath, readHistory, {
             task.id === taskId && localProjectId(task.project) === projectId && visibleTask(task))) {
             return reply(404, '{"error":"見つかりません"}');
           }
-          let request;
-          try {
-            const before = encodedBefore === undefined ? null : JSON.parse(url.searchParams.get('before'));
-            request = historyRequest({ projectId, taskId, before });
-          } catch { return reply(400, '{"error":"履歴のカーソルが不正です"}'); }
+          const request = taskHistoryRequest(projectId, taskId,
+            encodedBefore === undefined ? undefined : url.searchParams.get('before'));
+          if (!request) return reply(400, '{"error":"履歴のカーソルが不正です"}');
           let pageForSnapshot;
           try { pageForSnapshot = await readHistory(); }
           catch { return reply(503, '{"error":"履歴を読み込めませんでした"}'); }

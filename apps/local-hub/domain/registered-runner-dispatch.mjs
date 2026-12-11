@@ -176,7 +176,14 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     }).then(result => result.receipt);
   }
 
-  function verifyCompletedReceipt(row, ctx) {
+  function readQueue(workId) { return queue.readRegisteredGit(workId); }
+
+  function readStatusQueue(workId) {
+    try { return readQueue(workId); }
+    catch { fail('registered-runner-journal-unavailable', 409); }
+  }
+
+  function verifyCompletedReceipt(row, ctx, read = readQueue) {
     const b = row.packet.binding;
     const { item, task, principal, projectId, planVersion, intentRef } = ctx.live;
     const run = item?.runs?.at(-1);
@@ -195,7 +202,7 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       fail('registered-completed-receipt-no-longer-authorized', 403);
     }
     authorize(principal, b.taskId);
-    const queued = matchQueue(row.packet, queue.readRegisteredGit(row.packet.workId));
+    const queued = matchQueue(row.packet, read(row.packet.workId));
     const terminal = verifiedTerminalResult(queued, b.expectedSha);
     if (row.attemptId !== queued.attemptId || row.resultReceipt.completedAt !== queued.completedAt ||
         row.resultReceipt.resultDigest !== digest(terminal) ||
@@ -324,33 +331,34 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
         entry.packet.binding.actorId === principal.id);
       if (!row) return project('unrecorded','no-confirmed-dispatch');
       if (executionState(item, clock()) === 'recovery') return project('blocked','reconciliation-required');
-      let ctx;
       try {
-        ctx = await context(data, row.packet.binding, principal.id, priorFor(row));
+        const ctx = await context(data, row.packet.binding, principal.id);
         if (row.resultReceipt) {
-          verifyCompletedReceipt(row, ctx);
+          verifyCompletedReceipt(row, ctx, readStatusQueue);
           return project('result-recorded');
         }
-        const check = prepareRegisteredRunnerHandoff(ctx);
+        // Read the Runner journal after the async authority lookup so cancellation
+        // during that lookup supersedes a pending or started observation.
+        const queued = readStatusQueue(row.packet.workId);
+        if (queued) {
+          matchQueue(row.packet, queued);
+          if (queued.reconciliation || queued.expiredAtMs !== null) return project('blocked','records-unconfirmed');
+        }
+        const check = prepareRegisteredRunnerHandoff({ ...ctx, prior: { packet:row.packet, state:row.state } });
         if (check.kind !== 'replay' || digest(check.packet) !== digest(row.packet)) {
           return project('blocked','authorization-unconfirmed');
         }
+        if (row.state === 'pending') return project('pending','acceptance-unconfirmed');
+        if (!queued || queued.attemptId !== row.attemptId) return project('blocked','records-unconfirmed');
+        if (queued.completedAt !== null) return queued.result ?
+          project('result-pending','canonical-confirmation-pending') : project('blocked','records-unconfirmed');
+        if (queued.startedAt !== null) return Number.isSafeInteger(queued.startedAt) && queued.startedAt > 0 ?
+          project('start-recorded') : project('blocked','records-unconfirmed');
+        return project('accepted');
       } catch (error) {
         if (error?.status === 403) return project('blocked','authorization-unconfirmed');
         if (error?.status === 409) return project('blocked','records-unconfirmed');
         throw error;
-      }
-      if (row.state === 'pending') return project('pending','acceptance-unconfirmed');
-      try {
-        const acknowledged = matchQueue(row.packet, queue.readRegisteredGit(row.packet.workId));
-        if (acknowledged.attemptId !== row.attemptId) return project('blocked','records-unconfirmed');
-        if (acknowledged.completedAt !== null) return acknowledged.result ?
-          project('result-pending','canonical-confirmation-pending') : project('blocked','records-unconfirmed');
-        if (acknowledged.startedAt !== null) return Number.isSafeInteger(acknowledged.startedAt) && acknowledged.startedAt > 0 ?
-          project('start-recorded') : project('blocked','records-unconfirmed');
-        return project('accepted');
-      } catch {
-        return project('blocked','records-unconfirmed');
       }
     });
     return result.receipt;
@@ -390,8 +398,8 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       const ctx = await context(data, b, undefined, priorFor(row));
       const queued = matchQueue(packet, queue.readRegisteredGit(packet.workId));
       const peer = activePeer(identity, b, ctx.nowMs);
-      if (queued.attemptId !== row.attemptId ||
-          (!Number.isSafeInteger(queued.startedAt) || queued.startedAt <= 0) || queued.completedAt !== null) {
+      if (queued.attemptId !== row.attemptId || queued.reconciliation !== null || queued.expiredAtMs !== null ||
+          !Number.isSafeInteger(queued.startedAt) || queued.startedAt <= 0 || queued.completedAt !== null) {
         fail('registered-observation-denied', 403);
       }
       verifyRegisteredRunnerHandoff(packet, { ...ctx, peer });

@@ -79,6 +79,7 @@ try {
  await page.getByRole('button',{name:'保存',exact:true}).click();
  assert.equal((await response).status(),200);
  await page.getByText('保存しました。',{exact:false}).first().waitFor();
+ await page.locator('#task-events-reload').click();
  await page.locator('#task-events-rows').getByText('Assign the next action').waitFor();
  const data=await loadData(path);
  assert.equal(data.tasks[0].owner,'Research operator');assert.equal(data.tasks[0].status,'作業中');assert.equal(data.tasks[0].nextAction,'Record outcomes');assert.equal(data.history.length,1);

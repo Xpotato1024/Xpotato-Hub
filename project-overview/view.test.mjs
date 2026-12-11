@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {mount} from "./app.mjs";
+import {historyPage} from "./domain/history.mjs";
 import {demoCatalog} from "./application/demo-catalog.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {pathHTML, historyHTML, agentTrialCardHTML} from "./views.mjs";
@@ -111,7 +112,7 @@ class Element extends EventTarget {
         (selector === "a[data-focus-task]" && this.tagName === "A"))) return this;
     return this.parentNode?.closest(selector) ?? null;
   }
-  focus() { this.doc.activeElement = this; }
+  focus(options) { this.doc.activeElement = this; this.focusOptions = options; }
   scrollIntoView(options) { this.scrollOptions = options; }
   fire(type) {
     const event = new Event(type, {bubbles:true, cancelable:true});
@@ -1309,12 +1310,12 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   assert.equal(get("progress").hidden, false);
   const initial = group("HUB-024");
   assert.equal((initial.match(/class="agent-entry agent-row"/g) || []).length, 2);
-  assert.match(initial, /OpenAI \/ GPT-6\.2 sol @LLM-01/);
-  assert.match(initial, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
+  assert.match(initial, /OpenAI\/GPT-6\.2 sol @ LLM-01/);
+  assert.match(initial, /Anthropic\/Claude Sonnet 4\.6 @ WS-01/);
   assert.match(initial, /<dt>実行状態<\/dt><dd>承認待ち<\/dd>/);
   assert.match(initial, /<dt>役割<\/dt><dd>テスト<\/dd>/);
   assert.match(group("HUB-026"), /同期確認[\s\S]*HUB-026[\s\S]*Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span>/);
-  assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
+  assert.match(group("HUB-027"), /ベンダー未記録\/モデル未記録 @ WS-01/);
   assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
   assert.match(group("HUB-027"), /<div class="agent-progress"><p>進捗未記録<\/p>/);
   assert.doesNotMatch(group("HUB-027"), /agent-checkpoints/);
@@ -1334,6 +1335,18 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   at(60);
   assert.equal((group("HUB-024").match(/class="agent-entry agent-row"/g) || []).length, 3);
   assert.equal(progress(), before);
+});
+
+test("local identity survives missing vendor and expired observations without implying availability", () => {
+  const [run] = readTask(frame, task("VIEW-012")).activity.runs;
+  const {model} = frame.agentCardEvidence.get(run.runKey);
+  const html = agentTrialCardHTML({...run, freshness:"expired", alias:"Other", runner:"Other"},
+    "VIEW-012", frame.now, {model});
+  const identity = "ローカル/Qwen4-35b-a3b @ LLM-01";
+  assert.ok(html.includes('<strong class="agent-identity">' + identity + '</strong>'));
+  assert.ok(html.includes('aria-label="実行の詳細: ' + identity + '"'));
+  assert.match(html, /最終観測は実行中.*更新途絶/);
+  assert.doesNotMatch(html, /Other|>実行中<|接続中/);
 });
 
 test("raw IDs are visible only in initially collapsed disclosures, and CI and PR use their own timestamps", () => {
@@ -1408,6 +1421,54 @@ test("project changes paginate explicitly, acknowledge the first-page cursor, an
     await flushPromises();
     assert.deepEqual(calls[2], {projectId:"hub", taskId:null, from:0, since:newest, before:null});
     assert.equal(historyRows(view.get("project-changes-rows")).length, 0);
+  } finally {
+    view.stop();
+  }
+});
+
+test("task history expands on demand, retaining rows and the exclusive cursor on retry", async () => {
+  const taskId = "HUB-024";
+  const events = historyEvents("hub", taskId, 22, 22, 60000);
+  events[20].at = events[19].at;
+  events[21].seq = events[0].seq;
+  const calls = [];
+  const readHistory = async request => {
+    calls.push(request);
+    if (calls.length === 2) throw new Error("offline");
+    return historyPage(request, request.before ? events.slice(20) : events.slice(0, 21));
+  };
+  const view = openView(false, "?project=hub&view=overview&mode=task&task=" + taskId, {readHistory});
+  const get = name => view.get("task-events-" + name);
+  const rows = () => historyRows(get("rows"));
+  try {
+    assert.equal(calls.length, 0);
+    get("toggle").fire("click");
+    await flushPromises();
+    assert.deepEqual(calls, [{projectId:"hub", taskId, from:0, since:null, before:null}]);
+    assert.equal(rows().length, 20);
+    const first = rows()[0];
+    get("more").focus();
+    get("more").fire("click");
+    assert.equal(get("status").focusOptions.preventScroll, true);
+    get("more").fire("click");
+    await flushPromises();
+    assert.equal(calls.length, 2);
+    assert.equal(rows()[0], first);
+    assert.equal(get("reload").textContent, "再試行");
+    get("reload").fire("click");
+    await flushPromises();
+    assert.deepEqual(calls[1].before, {projectId:"hub", taskId, at:41000, seq:3});
+    assert.deepEqual(calls[2], calls[1]);
+    assert.equal(rows()[0], first);
+    assert.deepEqual(rows().map(row => row.dataset.eventSeq), events.slice(0, 21).map(e => String(e.seq)));
+    assert.equal(get("more").hidden, true);
+    get("toggle").fire("click");
+    get("toggle").fire("click");
+    assert.equal(calls.length, 3);
+    get("reload").fire("click");
+    await flushPromises();
+    assert.equal(calls[3].before, null);
+    assert.equal(rows().length, 20);
   } finally {
     view.stop();
   }

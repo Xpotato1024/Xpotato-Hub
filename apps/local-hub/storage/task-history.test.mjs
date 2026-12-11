@@ -40,14 +40,18 @@ test('タスク履歴は21件目で続きを判定し、表示末尾を除いて
   assert.equal(exact.next, null);
 });
 
+function fixtureTask(at) {
+  return { id:'sample-task', project:'架空プロジェクト', title:'テスト', status:'未確認',
+    nextAction:'確認', owner:'担当', deadline:null, updatedAt:at, verifiedAt:null,
+    sourceUrl:null, progressThread:null, progressRef:null, notes:'', completionNote:'' };
+}
+
 test('同じ原本では索引を共有し、原本の置換後は再構築する', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'hub-history-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, 'tasks.json');
   const at = '2026-01-01T00:00:00.000Z';
-  const task = { id:'sample-task', project:'架空プロジェクト', title:'テスト', status:'未確認',
-    nextAction:'確認', owner:'担当', deadline:null, updatedAt:at, verifiedAt:null,
-    sourceUrl:null, progressThread:null, progressRef:null, notes:'', completionNote:'' };
+  const task = fixtureTask(at);
   const ledger = { schemaVersion:1, revision:1, seededAt:at, updatedAt:at, sourceNote:'fixture',
     sourceThread:null, tasks:[task], history:[] };
   const scope = historyRequest({ projectId:localProjectId(task.project), taskId:task.id });
@@ -64,4 +68,37 @@ test('同じ原本では索引を共有し、原本の置換後は再構築す�
   assert.equal(await read(), third);
   await writeFile(path, 'invalid', 'utf8');
   await assert.rejects(read, SyntaxError);
+});
+
+test('タスク履歴は期間を無視し、先頭に追加されても公開順の続きを返す', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'hub-history-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'tasks.json');
+  const at = '2020-01-01T00:00:00.000Z';
+  const later = '2026-01-01T00:00:00.000Z';
+  const task = fixtureTask(at);
+  const history = Array.from({ length:41 }, (_, i) => ({
+    revision:i + 2, at:i === 0 ? later : at, reason:'変更', before:task, after:task,
+  }));
+  const ledger = { schemaVersion:1, revision:42, seededAt:at, updatedAt:later, sourceNote:'fixture',
+    sourceThread:null, tasks:[task], history };
+  await writeData(path, ledger);
+  const read = createTaskHistoryReader(path);
+  const scope = { projectId:localProjectId(task.project), taskId:task.id };
+  const request = historyRequest({ ...scope, from:Date.parse(later),
+    since:{ ...scope, at:Date.parse(at), seq:40 } });
+  const page = await read();
+  const first = page(request);
+  assert.deepEqual(first.next, { ...scope, at:Date.parse(at), seq:24 });
+
+  history.push({ revision:43, at:later, reason:'追加', before:task, after:task });
+  await writeData(path, { ...ledger, revision:43 });
+  const refreshed = await read();
+  assert.equal(refreshed(request).events[0].seq, 43);
+  const second = refreshed(historyRequest({ ...request, before:first.next }));
+  assert.deepEqual(second.next, { ...scope, at:Date.parse(at), seq:4 });
+  const last = (await read())(historyRequest({ ...request, before:second.next }));
+  assert.equal(last.hasMore, false);
+  assert.deepEqual([first, second, last].flatMap(p => p.events.map(e => e.seq)),
+    [2, ...Array.from({ length:40 }, (_, i) => 42 - i)]);
 });

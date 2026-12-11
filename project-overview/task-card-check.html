@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>進捗カードの幅チェック</title>
+<link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./ui/progress.css">
+<link rel="stylesheet" href="./ui/hub-header.css">
+<main></main>
+<output>未検証</output>
+<script type="module">
+import {taskProgressHTML} from "./ui/task-progress.mjs";
+import {taskLabelHTML} from "./ui/task-label.mjs";
+
+const title = "長い作業名と" + "MixedLatin".repeat(8) + "の折り返し確認";
+const hubTaskId = "HUB-" + "0123456789".repeat(6);
+const main = document.querySelector("main");
+main.innerHTML = taskProgressHTML([{id:"local", title, hubTaskId}], {
+  renderTaskLabel:task => taskLabelHTML(task),
+  runsForTask:() => [],
+  taskDetailHref:() => "#detail",
+});
+const heading = main.querySelector(".hub-task-title");
+const badge = heading.querySelector(".hub-task-id");
+const link = main.querySelector(".agent-task-focus");
+const fits = el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 &&
+  el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 1;
+const range = document.createRange();
+range.selectNodeContents(heading.firstChild);
+const check = () => {
+  const box = heading.getBoundingClientRect(), id = badge.getBoundingClientRect();
+  const button = link.getBoundingClientRect();
+  return document.documentElement.clientWidth === 390 && document.documentElement.scrollWidth <= 390 &&
+    heading.firstChild.textContent.trim() === title && badge.innerText === hubTaskId &&
+    fits(heading) && fits(badge) && box.left >= 0 && box.right <= button.left &&
+    id.left >= box.left && id.right <= box.right && id.top >= range.getBoundingClientRect().bottom &&
+    button.width >= 44 && button.height >= 44 && button.right <= innerWidth &&
+    [...range.getClientRects()].every(line => line.left >= box.left && line.right <= box.right + 1);
+};
+const closed = check();
+main.querySelector("details").open = true;
+const opened = check();
+document.querySelector("output").textContent = closed && opened ? "PASS" : "FAIL";
+</script>
+</html>
