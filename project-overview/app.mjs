@@ -61,15 +61,20 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     win.clearTimeout(liveCIExpiry);
     liveCI = undefined;
   }
-  function canReadLiveCI(taskId, filters = filtersOf(route)) {
+  function liveCITarget(taskId, filters = filtersOf(route)) {
     const task = catalog.byId.get(taskId);
-    return route.view === "history" && !capabilities.ci && sourceStatus === "ready" &&
-      lastLocal?.progressCITask === taskId && task && matchesScope(task, catalog, filters);
+    const href = lastLocal?.reviewLink?.href;
+    const pr = lastLocal?.progressCIPr;
+    if (route.view !== "history" || capabilities.ci || sourceStatus !== "ready" ||
+        lastLocal?.progressCITask !== taskId || lastLocal?.reviewLink?.taskId !== taskId ||
+        !task || !matchesScope(task, catalog, filters) || !href || !Number.isSafeInteger(pr)) return null;
+    return {taskId, pr, key:JSON.stringify([task.projectId, taskId, href])};
   }
   async function readProgressCI(taskId) {
-    if (liveCI?.loading || !canReadLiveCI(taskId)) return;
+    const target = liveCITarget(taskId);
+    if (!target || (liveCI?.loading && liveCI.key === target.key)) return;
     clearLiveCI();
-    const request = liveCI = {taskId, loading:true};
+    const request = liveCI = {...target, loading:true};
     render(route, true);
     let value;
     try {
@@ -77,18 +82,19 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
         {...ledgerRequest, signal:AbortSignal.timeout(4000)});
       if (response.ok) value = await response.json();
     } catch { /* Cannot claim an observation if the read fails. */ }
-    if (liveCI !== request || !canReadLiveCI(taskId)) return;
+    if (liveCI !== request || liveCITarget(taskId)?.key !== request.key) return;
     const now = win.Date.now();
-    const valid = Number.isSafeInteger(value?.pr) && value.pr > 0 &&
+    const valid = value?.pr === request.pr &&
       typeof value?.state === "string" && Object.hasOwn(liveCIStates, value.state) &&
       !["stale", "refreshing", "idle"].includes(value.state) &&
       typeof value.headSha === "string" && /^[a-f0-9]{40}$/u.test(value.headSha) &&
       Number.isSafeInteger(value.observedAt) && Number.isSafeInteger(value.expiresAt) &&
       value.observedAt >= 0 && value.observedAt <= now && value.expiresAt > now;
-    liveCI = {taskId, value:valid ? value : {state:"unavailable"}};
+    const result = liveCI = {...target, value:valid ? value : {state:"unavailable"}};
     if (valid) liveCIExpiry = win.setTimeout(() => {
-      liveCI = {taskId, value:{pr:value.pr, state:"stale", observedAt:value.observedAt}};
-      if (route.view === "history") render(route, true);
+      if (liveCI !== result || liveCITarget(taskId)?.key !== result.key) return;
+      liveCI = {...target, value:{pr:value.pr, state:"stale", observedAt:value.observedAt}};
+      render(route, true);
     }, Math.min(value.expiresAt - win.Date.now(), 60_000));
     render(route, true);
   }
@@ -423,7 +429,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       if (!capabilities.ci) {
         const configured = scoped.find(task => task.id === lastLocal?.progressCITask);
         if (configured) {
-          const item = liveCI?.taskId === configured.id ? liveCI : null;
+          const item = liveCI?.key === liveCITarget(configured.id, filters)?.key ? liveCI : null;
           el("history-count").textContent = "";
           if (count) count.textContent = "";
           panel(reviewList, liveProgressCIHTML(configured, item));
@@ -465,7 +471,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const {project, task, view} = route;
     const selected = catalog.byId.get(task);
     const filters = filtersOf(route);
-    if (liveCI && !canReadLiveCI(liveCI.taskId, filters)) clearLiveCI();
+    if (liveCI && liveCITarget(liveCI.taskId, filters)?.key !== liveCI.key) clearLiveCI();
     const groups = filterGroups(catalog, frame, isDetail() ? "projects" : view);
     const empty = hasEmptySelection(groups, filters);
     if (project !== previous?.project) {

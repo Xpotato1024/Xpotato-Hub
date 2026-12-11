@@ -250,6 +250,20 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     receipt: JSON.parse(task.claim_receipt), startedAt: task.started_at,
   });
 
+  function claimTask(row, task, snapshot, git, release, review, now) {
+    const scope = release ? gitScope(release.repoId) : git ? gitScope(git.repoId) : review ? REVIEW_SCOPE : SCOPE;
+    if (task.claim_receipt) return assignment(task, snapshot, git, release);
+    const request = { requestId: task.attempt_id, workId: task.work_id, scope, expectedRevision: 0 };
+    const decision = decideWorkClaim({ runnerId: row.runner, request }, {
+      nowMs: now, grant: { runnerId: row.runner, scope, expiresAtMs: row.cert_until },
+      work: { workId: task.work_id, scope, revision: 0, claimedBy: null }, prior: null,
+    });
+    if (decision.kind !== 'claim') fail(409, 'Claim rejected');
+    const receipt = JSON.stringify(decision.record.receipt);
+    run('UPDATE tasks SET claim_receipt = ? WHERE work_id = ?', receipt, task.work_id);
+    return assignment({ ...task, claim_receipt: receipt }, snapshot, git, release);
+  }
+
   function dispatch(runner, workId, brief, { snapshot, git, registeredFingerprint } = {}) {
     if (!validId(workId) || registeredGitWorkId(workId) !== (registeredFingerprint !== undefined)) fail(400, 'Invalid work ID');
     return tx((now) => {
@@ -617,17 +631,23 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         const snapshot = snapshotFor(task);
         const git = gitFor(task);
         if (git && (gitProfile !== GIT_PROFILE || !gitApproved(row.runner, git.repoId))) return null;
-        const scope = release ? gitScope(release.repoId) : git ? gitScope(git.repoId) : review ? REVIEW_SCOPE : SCOPE;
-        if (task.claim_receipt) return assignment(task, snapshot, git, release);
-        const request = { requestId: task.attempt_id, workId: task.work_id, scope, expectedRevision: 0 };
-        const decision = decideWorkClaim({ runnerId: row.runner, request }, {
-          nowMs: now, grant: { runnerId: row.runner, scope, expiresAtMs: row.cert_until },
-          work: { workId: task.work_id, scope, revision: 0, claimedBy: null }, prior: null,
-        });
-        if (decision.kind !== 'claim') fail(409, 'Claim rejected');
-        const receipt = JSON.stringify(decision.record.receipt);
-        run('UPDATE tasks SET claim_receipt = ? WHERE work_id = ?', receipt, task.work_id);
-        return assignment({ ...task, claim_receipt: receipt }, snapshot, git, release);
+        return claimTask(row, task, snapshot, git, release, review, now);
+      });
+    },
+    // Fixed listener only: no profile selection and no scan or mutation of unrelated assignments.
+    claimRegisteredGit(identity, workId, attemptId, registered) {
+      return tx((now) => {
+        const row = authorized(identity, now);
+        const task = owned(workId, attemptId, row.runner);
+        const git = gitFor(task);
+        if (!registeredGitWorkId(workId) || !git || row.runner !== registered?.runnerId ||
+            row.fingerprint !== registered.fingerprint || git.repoId !== registered.repoId ||
+            git.expectedSha !== registered.expectedSha || !gitApproved(row.runner, git.repoId) ||
+            !Number.isSafeInteger(registered.expiresAtMs) || now >= registered.expiresAtMs ||
+            task.completed_at !== null || task.expired_at_ms !== null || task.reconciliation !== null) {
+          fail(403, 'Registered Git claim requires the exact live Hub lease');
+        }
+        return claimTask(row, task, null, git, null, false, now);
       });
     },
     start(identity, workId, attemptId, correctionEnabled = false, registered) {

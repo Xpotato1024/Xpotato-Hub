@@ -127,15 +127,17 @@ export function createUiSource(win) {
         const signature = JSON.stringify([body.catalog, reviewLink, taskHistory, taskDetail, taskEdit, progressCITask]);
         if (local && signature === localSignature) return local;
         const {projects, tasks} = localCatalog(body.catalog);
-        const reviewTask = /^\/local-review\/review\.html\?source=github&pr=[1-9][0-9]*&task=([a-z0-9][a-z0-9-]{1,79})$/
-          .exec(reviewLink ?? "")?.[1];
+        const target = /^\/local-review\/review\.html\?source=github&pr=([1-9][0-9]*)&task=([a-z0-9][a-z0-9-]{1,79})$/
+          .exec(reviewLink ?? "");
+        const pr = Number(target?.[1]);
+        const reviewTask = Number.isSafeInteger(pr) ? target?.[2] : undefined;
         const catalog = taskCatalog({projects, tasks});
         const now = win.Date.now();
         const frame = prepareFrame({now, state:{now}}, tasks);
         local = {status:"ready", source:"local", catalog, projects, tasks, frame,
           capabilities:{...unavailableCapabilities, ...(taskHistory ? {taskHistory:true} : {}), ...(taskDetail ? {taskDetail:true} : {}), ...(taskEdit ? {taskEdit:true} : {})},
           ...(taskHistory ? {readHistory:readTaskHistory} : {}),
-          ...(reviewTask && reviewTask === progressCITask ? {progressCITask} : {}),
+          ...(reviewTask && reviewTask === progressCITask ? {progressCITask, progressCIPr:pr} : {}),
           ...(reviewTask ? {reviewLink:{taskId:reviewTask, href:reviewLink}} : {})};
         localSignature = signature;
         return local;

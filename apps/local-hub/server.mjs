@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { loadData, localProjectId, mutate, execute, patchTask, createTaskHistoryReader } from './storage/store.mjs';
+import { loadData, localProjectId, createTaskHistoryReader } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { executionState } from './domain/workflow.mjs';
 import { readRunnerSnapshot, runnerProjects, projectEndpointObservationCounts } from './runner-management.mjs';
@@ -103,7 +103,7 @@ export function createServer(dataPath = defaultDataPath, options) {
 function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
   readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, readEndpointObservationCounts,
-  handleHostedMcp, readProgressCI, mountedReadOnly = false,
+  handleHostedMcp, readProgressCI,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
@@ -112,7 +112,6 @@ function createServerWithHistory(dataPath, readHistory, {
     const data = await readTasks();
     return { ...data, tasks: data.tasks.filter(visibleTask) };
   };
-  let writing = false;
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
     const host = req.headers.host || '';
@@ -127,7 +126,7 @@ function createServerWithHistory(dataPath, readHistory, {
     if (req.url === '/mcp' && typeof handleHostedMcp === 'function') return handleHostedMcp(req, res);
     // A loopback connection and a matching Origin do not identify the owner.
     // Embedded MCP has its own authenticated authority; viewer routes do not.
-    if (mountedReadOnly && !['GET', 'HEAD'].includes(req.method)) {
+    if (!['GET', 'HEAD'].includes(req.method)) {
       res.setHeader('Allow', 'GET, HEAD');
       return reply(405, '{"error":"閲覧専用です"}');
     }
@@ -148,7 +147,6 @@ function createServerWithHistory(dataPath, readHistory, {
           source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
           res.setHeader('X-Hub-Local-Task-History', 'available');
           res.setHeader('X-Hub-Task-Detail', 'available');
-          if (!mountedReadOnly) res.setHeader('X-Hub-Task-Edit', 'available');
           const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
           const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
           if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);
@@ -170,11 +168,6 @@ function createServerWithHistory(dataPath, readHistory, {
         return reply(200, req.method === 'HEAD' ? '' : await readFile(new URL('project-overview/' + filename, repositoryRoot)), type);
       }
       if (req.url.startsWith(`${reviewMount}/`)) {
-        if (reviewEnabled && reviewIntake &&
-            ['/local-review/api/intake', '/local-review/api/intake-operator'].includes(req.url)) {
-          const elevated = req.url.endsWith('-operator');
-          return await reviewIntake.handle(req, { readTasks: elevated ? readTasks : readVisibleTasks, reply, host, elevated });
-        }
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');
           return reply(405, '{"error":"不正なmethod"}');
@@ -328,46 +321,9 @@ function createServerWithHistory(dataPath, readHistory, {
         res.setHeader('X-Hub-Local-Management', 'available');
         const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
-        return reply(200, JSON.stringify(mountedReadOnly && visibleProjectIds !== undefined
+        return reply(200, JSON.stringify(visibleProjectIds !== undefined
           ? { revision: data.revision, tasks: data.tasks.filter(visibleTask) } : data));
       }
-      if (req.method === 'PATCH' && (req.url === '/api/tasks' || req.url.startsWith('/api/tasks?'))) {
-        if (req.headers.origin !== `http://${host}`
-          || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))
-          || req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
-          return reply(403, '{"error":"同一originのJSON更新のみ許可"}');
-        }
-        const id = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})$/.exec(req.url)?.[1];
-        if (!id) return reply(400, '{"error":"タスクIDが不正です"}');
-        if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of req) {
-          size += chunk.length;
-          if (size > 100000) return reply(413, '{"error":"入力が大きすぎます"}');
-          chunks.push(chunk);
-        }
-        if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
-        writing = true;
-        try {
-          let request;
-          try { request = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-          catch { return reply(400, '{"error":"更新内容のJSONが不正です"}'); }
-          return reply(200, JSON.stringify(await patchTask(dataPath, id, request)));
-        } finally {
-          writing = false;
-        }
-      }
-      if (url.pathname === '/api/tasks' && req.method === 'PUT' || url.pathname === '/api/execution' && req.method === 'POST') {
-        if (req.headers.origin !== `http://${host}` || !req.headers['content-type']?.startsWith('application/json')) return reply(403, '{"error":"同一originのJSON更新のみ許可"}');
-        if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
-        const chunks = []; let size = 0;
-        for await (const chunk of req) { size += chunk.length; if (size > 100000) return reply(413, '{"error":"入力が大きすぎます"}'); chunks.push(chunk); }
-        if (writing) return reply(409, '{"error":"更新中です。再読込して再試行してください"}');
-        writing = true;
-        try { return reply(200, JSON.stringify(await (url.pathname === '/api/execution' ? execute : mutate)(dataPath, JSON.parse(Buffer.concat(chunks).toString('utf8'))))); } finally { writing = false; }
-      }
-      if (!['GET', 'HEAD'].includes(req.method)) return reply(405, '{"error":"不正なmethod"}');
       if (req.url === '/') {
         res.writeHead(302, { ...headers, Location: '/project/' });
         return res.end();
@@ -420,7 +376,7 @@ export async function startServer(deviceProfilesPath) {
   await readHistory();
   const server = createServerWithHistory(defaultDataPath, readHistory, {
     ...await loadLocalReviewOptions(), ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
-    runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB, mountedReadOnly: true,
+    runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
   });
   server.listen(port, '127.0.0.1', () => console.log(`Xpotato Hub: http://localhost:${port}/project/ (loopback only)`));
   server.on('error', e => { console.error(e.message); process.exitCode = 1; });

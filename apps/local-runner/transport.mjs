@@ -85,7 +85,33 @@ async function handle(hub, req, enableCorrections, observation) {
   return hub.result(identity, body.workId, body.attemptId, body.result, correctionEnabled);
 }
 
-export function createRunnerServer(hub, { key, cert }, { enableCorrections = false, resolveObservationReceiver, withObservationReceiver } = {}) {
+async function handleFixedGit(hub, req, observation) {
+  if (req.method !== 'POST' || !req.url.startsWith(PREFIX)) fail(404, 'Runner route not found');
+  const action = req.url.slice(PREFIX.length);
+  if (!['claim', 'start', 'result', 'observation'].includes(action)) fail(404, 'Runner route not found');
+  const identity = getIdentity(req.socket);
+  if (req.headers.origin || req.headers['content-type'] !== 'application/json') fail(415, 'Expected Runner JSON request');
+  const body = await readJson(req, action === 'observation' ? observationBodyLimit : MAX_BODY);
+  if (action === 'observation') return observation(identity, req.socket, body);
+  if (action === 'claim') {
+    fields(body, ['gitProfile']);
+    if (body.gitProfile !== GIT_PROFILE) fail(403, 'Only registered Git work is available here');
+    return hub.claimRegistered(identity);
+  }
+  fields(body, action === 'start' ? ['workId', 'attemptId'] : ['workId', 'attemptId', 'result']);
+  if (!validId(body.workId) || !validId(body.attemptId)) fail(400, 'Invalid assignment identifiers');
+  if (action === 'start') return hub.startRegistered(identity, body.workId, body.attemptId);
+  return hub.resultRegistered(identity, body.workId, body.attemptId, body.result);
+}
+
+export function createFixedGitRunnerServer(hub, tls, withObservationReceiver) {
+  if (![hub?.claimRegistered, hub?.startRegistered, hub?.resultRegistered, withObservationReceiver].every(
+    fn => typeof fn === 'function')) throw new TypeError('Exact registered Git transport adapters required');
+  const observation = createObservationChannel(withObservationReceiver);
+  return buildRunnerServer(tls, observation, req => handleFixedGit(hub, req, observation));
+}
+
+export function createRunnerServer(hub, tls, { enableCorrections = false, resolveObservationReceiver, withObservationReceiver } = {}) {
   if (resolveObservationReceiver !== undefined && withObservationReceiver !== undefined) {
     throw new TypeError('Only one observation receiver guard may be configured');
   }
@@ -93,6 +119,10 @@ export function createRunnerServer(hub, { key, cert }, { enableCorrections = fal
     (resolveObservationReceiver === undefined ? null :
       (identity, binding, accept) => accept(resolveObservationReceiver(identity, binding)));
   const observation = guard === null ? null : createObservationChannel(guard);
+  return buildRunnerServer(tls, observation, req => handle(hub, req, enableCorrections === true, observation));
+}
+
+function buildRunnerServer({ key, cert }, observation, dispatch) {
   return createServer({
     key, cert, minVersion: 'TLSv1.3', secureOptions: constants.SSL_OP_NO_TICKET,
     requestCert: true,
@@ -103,7 +133,7 @@ export function createRunnerServer(hub, { key, cert }, { enableCorrections = fal
     let status = 200;
     let payload;
     try {
-      payload = await handle(hub, req, enableCorrections === true, observation);
+      payload = await dispatch(req);
     } catch (error) {
       status = error.status || 500;
       payload = { error: status === 500 ? 'Pilot Hub storage or server error' : error.message };

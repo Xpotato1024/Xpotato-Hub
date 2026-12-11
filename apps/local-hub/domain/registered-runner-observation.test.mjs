@@ -12,8 +12,8 @@ import { createHeadlessMcp } from '../mcp/headless-launcher.mjs';
 import { execute, localProjectId, writeData } from '../storage/store.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { openHub } from '../../local-runner/storage.mjs';
-import { SCOPE } from '../../local-runner/protocol.mjs';
-import { runnerRequest } from '../../local-runner/transport.mjs';
+import { SCOPE, sumBrief } from '../../local-runner/protocol.mjs';
+import { createRunnerServer, runnerRequest } from '../../local-runner/transport.mjs';
 import { fixedGitObserver } from '../../local-runner/fixed-git-observer.mjs';
 import { request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
@@ -99,11 +99,52 @@ test('one host opt-in mTLS observation reads real signed fixture lease and recor
   assert.throws(()=>launched.createRunnerTransport(serverCert),/already configured/u);
   await once(listener.listen(0,'127.0.0.1'),'listening');
   const config={...client,ca:serverCert.cert,url:'https://127.0.0.1:'+listener.address().port};
+  // The fixed listener has no generic enrollment/profile or legacy start/result surface.
+  const auxiliary=certificate();
+  const otherCert=new X509Certificate(auxiliary.cert);
+  const otherPeer={fingerprint:otherCert.fingerprint256,validFrom:Date.parse(otherCert.validFrom),validTo:Date.parse(otherCert.validTo)};
+  const otherRunner='ordinary-fixture';
+  queue.join(otherPeer,queue.invite(otherRunner).token);
+  queue.approve(otherRunner,otherPeer.fingerprint);
+  const ordinary=queue.dispatch(otherRunner,'ordinary-fixture-work',sumBrief('17, 25'));
+  const otherConfig={...config,...auxiliary};
+  await assert.rejects(runnerRequest(config,'status'),{status:404});
+  await assert.rejects(runnerRequest(config,'join'),{status:404});
+  await assert.rejects(runnerRequest(config,'host-memory-opt-in'),{status:404});
+  for (const request of [{},{reviewProfile:'fixture'},{hostMemoryProfile:'fixture'}]) {
+    await assert.rejects(runnerRequest(otherConfig,'claim',request),{status:400});
+  }
+  assert.equal(await runnerRequest(otherConfig,'claim',{gitProfile:GIT_PROFILE}),null);
+  const otherBefore=queue.inspect().tasks.find(task=>task.workId===ordinary.workId);
+  assert.equal(otherBefore.startedAt,null);
+  const ordinaryServer=createRunnerServer(queue,serverCert);
+  await once(ordinaryServer.listen(0,'127.0.0.1'),'listening');
+  try {
+    const generalConfig={...otherConfig,url:'https://127.0.0.1:'+ordinaryServer.address().port};
+    const normal=await runnerRequest(generalConfig,'claim');
+    assert.equal(normal.workId,ordinary.workId);
+    const legacy={workId:normal.workId,attemptId:normal.attemptId};
+    await assert.rejects(runnerRequest(otherConfig,'start',legacy),{status:403});
+    await assert.rejects(runnerRequest(otherConfig,'result',{...legacy,result:{status:'completed',answer:42}}),{status:403});
+    assert.equal(queue.inspect().tasks.find(task=>task.workId===ordinary.workId).startedAt,null);
+    await runnerRequest(generalConfig,'start',legacy);
+    await runnerRequest(generalConfig,'result',{...legacy,result:{status:'completed',answer:42}});
+    assert.equal(queue.inspect().tasks.find(task=>task.workId===ordinary.workId).result.answer,42);
+  } finally { await new Promise(resolve=>ordinaryServer.close(resolve)); }
+
   const submitted=await launched.controller.submit({taskId,ticketId:binding.ticketId},actor);
   const wireBinding={taskId,runId,fence,attemptId:submitted.attemptId};
   const challenge=()=>runnerRequest(config,'observation',{action:'challenge',...wireBinding},agent);
   await assert.rejects(challenge(),{status:403}); // lease alone, even confirmed, cannot gain activity
-  await runnerRequest(config,'claim',{gitProfile:GIT_PROFILE});
+  revoked=true;
+  await assert.rejects(runnerRequest(config,'claim',{gitProfile:GIT_PROFILE}),{status:403});
+  revoked=false;
+  const claimed=await runnerRequest(config,'claim',{gitProfile:GIT_PROFILE});
+  assert.equal(claimed.profile,GIT_PROFILE);
+  assert.equal(claimed.attemptId,submitted.attemptId);
+  assert.deepEqual(await runnerRequest(config,'claim',{gitProfile:GIT_PROFILE}),claimed);
+  await assert.rejects(runnerRequest(otherConfig,'start',{
+    workId:submitted.workId,attemptId:submitted.attemptId}),{status:403});
   const acknowledged={workId:submitted.workId,attemptId:submitted.attemptId};
   Object.assign(acknowledged,await runnerRequest(config,'start',acknowledged));
   const before=await readFile(dataPath);

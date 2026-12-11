@@ -58,6 +58,18 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     return q;
   }
 
+  function activePeer(identity, binding, nowMs) {
+    const enrollment = queue.status(identity);
+    if (enrollment?.state !== 'active' || enrollment.runner !== binding.runnerId ||
+        enrollment.fingerprint !== binding.fingerprint || identity.fingerprint !== binding.fingerprint ||
+        !Number.isSafeInteger(identity.validFrom) || !Number.isSafeInteger(identity.validTo) ||
+        !(identity.validFrom <= nowMs && nowMs < identity.validTo)) {
+      fail('registered-runner-peer-no-longer-authorized', 403);
+    }
+    return { runnerId: enrollment.runner, fingerprint: identity.fingerprint,
+      validFromMs: identity.validFrom, validToMs: identity.validTo };
+  }
+
   function priorFor(row, replacement) {
     if (!row) return null;
     const queued = queue.readRegisteredGit(row.packet.workId);
@@ -129,6 +141,10 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     queue.isLegacyNonGitWork?.(workId) !== true;
   function start(identity, workId, attemptId, correctionEnabled) {
     if (!needsRegisteredRoute(workId)) return queue.start(identity, workId, attemptId, correctionEnabled);
+    return startRegistered(identity, workId, attemptId);
+  }
+
+  function startRegistered(identity, workId, attemptId) {
     // The JSON lock surrounds the latest source verification and the SQLite
     // start permit. No JSON business update is needed to issue this permit.
     return transaction(dataPath, async data => {
@@ -138,12 +154,11 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
         fail('registered-runner-receipt-mismatch', 409);
       }
       const ctx = await context(data, row.packet.binding, undefined, priorFor(row));
-      const peer = { runnerId: queue.status(identity).runner, fingerprint: identity.fingerprint,
-        validFromMs: identity.validFrom, validToMs: identity.validTo };
+      const peer = activePeer(identity, row.packet.binding, ctx.nowMs);
       const verified = verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
       if (digest(verified) !== digest(row.packet)) fail('registered-start-packet-mismatch', 409);
       const { runnerId, fingerprint, repoId, expectedSha } = verified.binding;
-      const started = queue.start(identity, workId, attemptId, correctionEnabled,
+      const started = queue.start(identity, workId, attemptId, false,
         { runnerId, fingerprint, repoId, expectedSha, expiresAtMs: verified.expiresAtMs });
       return { replay: true, receipt: started };
     }).then(result => result.receipt);
@@ -224,6 +239,10 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
 
   async function result(identity, workId, attemptId, value, correctionEnabled) {
     if (!needsRegisteredRoute(workId)) return queue.result(identity, workId, attemptId, value, correctionEnabled);
+    return resultRegistered(identity, workId, attemptId, value);
+  }
+
+  async function resultRegistered(identity, workId, attemptId, value) {
     let saved;
     await transaction(dataPath, async data => {
       const row = rows(data).find(entry => entry.packet.workId === workId);
@@ -235,19 +254,12 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       if (digest(ctx.ticket) !== row.packet.ticketDigest || ctx.nowMs >= row.packet.expiresAtMs) {
         fail('registered-result-ticket-no-longer-authorized', 403);
       }
-      const enrollment = queue.status(identity);
-      const peer = { runnerId: enrollment.runner, fingerprint: identity.fingerprint,
-        validFromMs: identity.validFrom, validToMs: identity.validTo };
+      const peer = activePeer(identity, b, ctx.nowMs);
       if (row.resultReceipt) {
-        if (enrollment.state !== 'active' || peer.runnerId !== b.runnerId || peer.fingerprint !== b.fingerprint ||
-            enrollment.fingerprint !== b.fingerprint || !Number.isSafeInteger(peer.validFromMs) ||
-            !Number.isSafeInteger(peer.validToMs) || !(peer.validFromMs <= ctx.nowMs && ctx.nowMs < peer.validToMs)) {
-          fail('registered-completed-receipt-peer-no-longer-authorized', 403);
-        }
         // Re-pin the canonical run and already-committed journal before delegating
         // even an idempotent retry to the authenticated result adapter.
         const queued = verifyCompletedReceipt(row, ctx);
-        saved = queue.result(identity, workId, attemptId, value, correctionEnabled);
+        saved = queue.result(identity, workId, attemptId, value, false);
         if (queued.completedAt !== saved.completedAt || saved.attemptId !== attemptId || saved.workId !== workId) {
           fail('registered-runner-result-mismatch', 409);
         }
@@ -255,7 +267,7 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       }
       verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
       const attempted = digest(JSON.parse(encodeGitResult(value, b.expectedSha)));
-      saved = queue.result(identity, workId, attemptId, value, correctionEnabled);
+      saved = queue.result(identity, workId, attemptId, value, false);
       const queued = matchQueue(row.packet, queue.readRegisteredGit(workId));
       const terminal = verifiedTerminalResult(queued, b.expectedSha);
       const resultDigest = digest(terminal);
@@ -330,6 +342,29 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     return result.receipt;
   }
 
+  async function claimRegistered(identity) {
+    const denied = () => fail('registered-claim-not-authorized', 403);
+    if (typeof queue.claimRegisteredGit !== 'function') denied();
+    const result = await transaction(dataPath, async data => {
+      const peer = queue.status(identity);
+      if (peer.state !== 'active' || peer.fingerprint !== identity.fingerprint) denied();
+      const row = rows(data).findLast(entry => entry.state === 'accepted' && !entry.resultReceipt &&
+        entry.packet.binding.runnerId === peer.runner && entry.packet.binding.fingerprint === peer.fingerprint);
+      if (!row) return { replay: true, receipt: null };
+      const ctx = await context(data, row.packet.binding, undefined, priorFor(row));
+      const verified = verifyRegisteredRunnerHandoff(row.packet, {
+        ...ctx, peer: activePeer(identity, row.packet.binding, ctx.nowMs),
+      });
+      const q = matchQueue(verified, queue.readRegisteredGit(verified.workId));
+      if (q.attemptId !== row.attemptId || q.completedAt !== null) denied();
+      const { runnerId, fingerprint, repoId, expectedSha } = verified.binding;
+      const claimed = queue.claimRegisteredGit(identity, verified.workId, row.attemptId,
+        { runnerId, fingerprint, repoId, expectedSha, expiresAtMs: verified.expiresAtMs });
+      return { replay: true, receipt: claimed };
+    });
+    return result.receipt;
+  }
+
   async function withRunningObservation(identity, binding, accept) {
     if (typeof accept !== 'function') fail('registered-observation-denied', 403);
     const reply = await transaction(dataPath, async data => {
@@ -340,17 +375,15 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
           b?.runId !== binding.runId || b.fence !== binding.fence) fail('registered-observation-denied', 403);
       const ctx = await context(data, b, undefined, priorFor(row));
       const queued = matchQueue(packet, queue.readRegisteredGit(packet.workId));
-      const enrollment = queue.status(identity);
-      if (enrollment.state !== 'active' || queued.attemptId !== row.attemptId ||
-          (!Number.isSafeInteger(queued.startedAt) || queued.startedAt <= 0) || queued.completedAt !== null ||
-          enrollment.fingerprint !== b.fingerprint) fail('registered-observation-denied', 403);
-      verifyRegisteredRunnerHandoff(packet, { ...ctx, peer: {
-        runnerId: enrollment.runner, fingerprint: identity.fingerprint,
-        validFromMs: identity.validFrom, validToMs: identity.validTo,
-      } });
+      const peer = activePeer(identity, b, ctx.nowMs);
+      if (queued.attemptId !== row.attemptId ||
+          (!Number.isSafeInteger(queued.startedAt) || queued.startedAt <= 0) || queued.completedAt !== null) {
+        fail('registered-observation-denied', 403);
+      }
+      verifyRegisteredRunnerHandoff(packet, { ...ctx, peer });
       // Read gate only: no Hub/queue receipt, start or lease update.
       return { replay: true, receipt: accept(Object.freeze({ workId: packet.workId,
-        expiresAtMs: packet.expiresAtMs, runnerId: enrollment.runner })) };
+        expiresAtMs: packet.expiresAtMs, runnerId: peer.runnerId })) };
     });
     return reply.receipt;
   }
@@ -368,5 +401,8 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       return run;
     };
   }
-  return { prepare: serial(prepare), confirm: serial(confirm), start: serial(start), submit: serial(submit), result: serial(result), readStatus: serial(readStatus), withRunningObservation: serial(withRunningObservation) };
+  return { prepare: serial(prepare), confirm: serial(confirm), start: serial(start),
+    submit: serial(submit), result: serial(result), readStatus: serial(readStatus),
+    claimRegistered: serial(claimRegistered), startRegistered: serial(startRegistered),
+    resultRegistered: serial(resultRegistered), withRunningObservation: serial(withRunningObservation) };
 }

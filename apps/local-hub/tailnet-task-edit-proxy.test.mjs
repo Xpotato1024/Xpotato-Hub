@@ -152,9 +152,11 @@ test('operational project scope excludes retired tasks from normal catalog, deta
   assert.equal((await request(hub,{url:legacyHistory,headers:browserHeaders})).status,404);
   const activeHistory = '/api/tasks?id=active-0&historyProject=' + ids[0];
   assert.equal((await request(hub,{url:activeHistory,headers:browserHeaders})).status,200);
-  assert.equal(JSON.parse((await request(hub,{url:'/api/tasks',headers:browserHeaders})).body).tasks.length,62);
-  assert.equal((await request(hub,{url:'/local-review/api/intake',method:'POST',headers:browserHeaders})).status,404);
-  assert.equal((await request(hub,{url:'/local-review/api/intake-operator',method:'POST',headers:browserHeaders})).status,200);
+  const collection=JSON.parse((await request(hub,{url:'/api/tasks',headers:browserHeaders})).body);
+  assert.deepEqual(Object.keys(collection).sort(),['revision','tasks']);
+  assert.deepEqual(collection.tasks.map(task=>task.id),scoped.map(([id])=>id));
+  assert.equal((await request(hub,{url:'/local-review/api/intake',method:'POST',headers:browserHeaders})).status,405);
+  assert.equal((await request(hub,{url:'/local-review/api/intake-operator',method:'POST',headers:browserHeaders})).status,405);
   assert.equal((await request(proxy,{url:'/local-review/api/intake'})).status,404);
   assert.deepEqual(await readFile(path),before);
 });

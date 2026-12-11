@@ -35,7 +35,7 @@ export async function startLocalHubRuntime({ dataPath, port, viewerOptions, sign
   if (signal?.aborted) return null;
   const authority = trustedObservation === undefined ? null : createHeadlessMcp({ dataPath, host:trustedObservation.host, visibleProjectIds:viewerOptions?.visibleProjectIds });
   const runner = authority?.createRunnerTransport(trustedObservation.tls);
-  const viewer = createServer(dataPath, { ...viewerOptions, mountedReadOnly: true,
+  const viewer = createServer(dataPath, { ...viewerOptions,
     ...(authority ? { readWorkerObservation:authority.readWorkerObservation,
       readEndpointObservationCounts:authority.readEndpointObservationCounts } : {}),
     ...(authority?.recordResidentBrief ? { handleHostedMcp:authority.handleRequest } : {}) });

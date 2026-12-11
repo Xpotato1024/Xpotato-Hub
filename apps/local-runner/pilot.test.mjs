@@ -158,7 +158,8 @@ test('Local Hub schedules host-memory work completed by the Runner CLI over loop
       body: JSON.stringify({ scheduleId: id, runner, firstUtc, intervalSeconds: '60', taskKind: plan.kind, planRevision: plan.planRevision }),
     });
     const denied = await postSchedule(new Date(Date.now() + 60_000).toISOString());
-    assert.equal(denied.status, 403);
+    assert.equal(denied.status, 405);
+    assert.throws(()=>hub.createSchedule(id,runner,new Date(Date.now()+60_000).toISOString(),'60',plan),{status:403});
 
     const certPath = join(root, 'runner.pem');
     const keyPath = join(root, 'runner-key.pem');
@@ -176,10 +177,10 @@ test('Local Hub schedules host-memory work completed by the Runner CLI over loop
 
     await run();
     const firstUtc = new Date(Date.now() + 1_000).toISOString();
-    const created = await postSchedule(firstUtc);
-    assert.equal(created.status, 200);
-    assert.equal(created.body.runner, runner);
-    assert.deepEqual(created.body.plan, plan);
+    assert.equal((await postSchedule(firstUtc)).status,405);
+    const created=hub.createSchedule(id,runner,firstUtc,'60',plan);
+    assert.equal(created.runner,runner);
+    assert.deepEqual(created.plan,plan);
     const schedule = () => hub.scheduleOverview().schedules.find(entry => entry.scheduleId === id);
     const assigned = await waitFor(() => {
       const occurrence = schedule()?.latestOccurrence;

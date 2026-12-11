@@ -6,7 +6,7 @@ import { readAssignmentReadiness } from './assignment-readiness.mjs';
 import { createMCPRequestHandler } from './server.mjs';
 import { createRegisteredRunnerDispatch } from '../domain/registered-runner-dispatch.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
-import { createRunnerServer } from '../../local-runner/transport.mjs';
+import { createFixedGitRunnerServer } from '../../local-runner/transport.mjs';
 import { createRegisteredRunnerObservation } from '../domain/registered-runner-observation.mjs';
 
 const briefName = 'hub_intake_orchestrator_brief';
@@ -102,12 +102,7 @@ export function createHeadlessMcp({ dataPath, host, visibleProjectIds, clock = D
       readEndpointObservationCounts: observations.readEndpointObservationCounts,
       createRunnerTransport(tls) {
         if (runnerBuilt) throw new Error('Runner transport already configured');
-        const transport = createRunnerServer({
-          join: (...args) => queue.join(...args), status: (...args) => queue.status(...args),
-          claim: (...args) => queue.claim(...args),
-          setHostMemoryCapability: (...args) => queue.setHostMemoryCapability(...args),
-          start: controller.start, result: controller.result,
-        }, tls, { withObservationReceiver: observations.withReceiver });
+        const transport = createFixedGitRunnerServer(controller, tls, observations.withReceiver);
         runnerBuilt = true;
         return transport;
       },

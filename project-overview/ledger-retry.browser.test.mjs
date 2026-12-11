@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {createServer} from '../apps/local-hub/server.mjs';
-import {loadData,writeData} from '../apps/local-hub/storage/store.mjs';
+import {loadData,patchTask,writeData} from '../apps/local-hub/storage/store.mjs';
 const {HUB_QA_EDGE, HUB_QA_PLAYWRIGHT}=process.env;
 test('local task editor recovers from server and connection failures without leaving the task', {
   skip: !(HUB_QA_EDGE && HUB_QA_PLAYWRIGHT),
@@ -26,8 +26,17 @@ try {
  browser=await chromium.launch({executablePath:process.env.HUB_QA_EDGE,headless:true,args:['--disable-background-networking','--disable-component-update','--disable-sync']});
  const context=await browser.newContext({serviceWorkers:'block',viewport:{width:390,height:844}});
  await context.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+ // Explicit synthetic editor fixture; the stock viewer must not advertise an editor.
+ await context.route('**/project/ui-source.json',async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,headers:{...response.headers(),'x-hub-task-edit':'available'}});
+ });
  let readAttempts=0;
- await context.route('**/api/tasks?id=fixture-work',route=>{
+ await context.route('**/api/tasks?id=fixture-work',async route=>{
+   if(route.request().method()==='PATCH'){
+     const data=await patchTask(path,task.id,route.request().postDataJSON());
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
+   }
    if(route.request().method()!=='GET') return route.continue();
    if (!route.request().frame().url().includes('maintenance=1')) return route.continue();
    readAttempts++;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,56 +125,33 @@ test('永続化: 変更前後の履歴・確認日の維持/明示更新・バ�
     assert.equal(loaded.tasks.find(x => x.id === t.id).status, '未確認');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
-test('HTTP: 読取・同一origin保存・作成・不正origin/Host・秘密ファイル非公開', async () => {
+test('HTTP viewer reads, rejects same-origin writes and refuses a foreign Host', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'task-desk-http-')), path = join(dir, 'tasks.json');
   await writeData(path, seed);
-  const server = createServer(path); await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const original = await readFile(path);
+  const server = createServer(path, { mountedReadOnly:false }); // legacy option cannot enable writes
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
   try {
-    let r = await fetch(`${origin}/api/tasks`); assert.equal(r.status, 200); assert.ok(r.headers.get('content-security-policy').includes("frame-ancestors 'none'"));
-    const initial = await r.json(); assert.equal(initial.tasks.length, seed.tasks.length);
-    r = await fetch(`${origin}/data/tasks.json`); assert.equal(r.status, 404);
-    const badHost = await new Promise((resolve, reject) => { const req = http.get(origin, { headers: { Host: 'evil.example' } }, res => { res.resume(); resolve(res.statusCode); }); req.on('error', reject); }); assert.equal(badHost, 403);
-    const task = fixture(); task.id = 'test-http-create'; task.verifiedAt = null;
-    const body = JSON.stringify({ revision: initial.revision, task, create: true, reason: 'test fixture', confirm: false });
-    r = await fetch(`${origin}/api/tasks`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body }); assert.equal(r.status, 403);
-    r = await fetch(`${origin}/api/tasks`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: origin }, body }); assert.equal(r.status, 200);
-    const saved = await r.json(); assert.equal(saved.tasks.find(t => t.id === task.id).verifiedAt, null);
-    assert.equal(saved.tasks.length, seed.tasks.length + 1);
-    r = await fetch(`${origin}/api/tasks`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: origin }, body }); assert.equal(r.status, 409);
-
-    const backupDir = join(dir, 'backups');
-    const backups = await readdir(backupDir);
-    assert.equal(backups.length, 1);
-    const snapshotPath = join(backupDir, backups[0]);
-    const snapshotBytes = await readFile(snapshotPath);
-    const copyPath = join(dir, 'snapshot-copy.json');
-    await copyFile(snapshotPath, copyPath);
-    const snapshotServer = createServer(copyPath);
-    await new Promise(r => snapshotServer.listen(0, '127.0.0.1', r));
-    try {
-      const snapshotOrigin = `http://127.0.0.1:${snapshotServer.address().port}`;
-      const snapshot = await fetch(`${snapshotOrigin}/api/tasks`);
-      assert.equal(snapshot.status, 200);
-      assert.deepEqual(await snapshot.json(), initial);
-    } finally {
-      await new Promise(r => snapshotServer.close(r));
-    }
-    assert.deepEqual(await readFile(snapshotPath), snapshotBytes);
-
-    r = await fetch(`${origin}/api/tasks`);
-    assert.equal(r.status, 200);
-    const latest = await r.json();
-    assert.equal(latest.revision, initial.revision + 1);
-    assert.deepEqual(latest, saved);
-    const request = { revision: latest.revision, task: { ...task, title: '日本語の更新' }, reason: 'UTF-8分割境界の確認' };
-    const payload = Buffer.from(JSON.stringify(request)); const split = payload.indexOf(Buffer.from('日')) + 1;
-    const fragmented = await new Promise((resolve, reject) => {
-      const req = http.request(`${origin}/api/tasks`, { method: 'PUT', headers: { Origin: origin, 'Content-Type': 'application/json' } }, res => {
-        const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
-      });
-      req.on('error', reject); req.write(payload.subarray(0, split)); setImmediate(() => req.end(payload.subarray(split)));
+    const read = await fetch(origin+'/api/tasks');
+    assert.equal(read.status,200);
+    assert.match(read.headers.get('content-security-policy'),/frame-ancestors 'none'/u);
+    assert.deepEqual(await read.json(), seed);
+    assert.equal((await fetch(origin+'/data/tasks.json')).status,404);
+    const badHost = await new Promise((resolve, reject) => {
+      const req = http.get(origin, {headers:{Host:'evil.example'}}, res => {res.resume();resolve(res.statusCode);});
+      req.on('error',reject);
     });
-    assert.equal(fragmented.status, 200); assert.equal(fragmented.data.tasks.find(t => t.id === task.id).title, '日本語の更新');
-  } finally { await new Promise(r => server.close(r)); await rm(dir, { recursive: true, force: true }); }
+    assert.equal(badHost,403);
+    const catalog=await fetch(origin+'/project/ui-source.json');
+    assert.equal(catalog.headers.get('x-hub-task-edit'),null);
+    for (const [method,route] of [['PUT','/api/tasks'],['PATCH','/api/tasks?id=demo-unknown'],
+      ['POST','/api/execution'],['POST','/api/local/schedules'],['POST','/local-review/api/intake-operator']]) {
+      const denied=await fetch(origin+route,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:'{}'});
+      assert.equal(denied.status,405);
+      assert.equal(denied.headers.get('allow'),'GET, HEAD');
+    }
+    assert.deepEqual(await readFile(path),original);
+    assert.deepEqual(await readdir(dir),['tasks.json']);
+  } finally { await new Promise(r => server.close(r)); await rm(dir,{recursive:true,force:true}); }
 });

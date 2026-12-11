@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createServer } from '../apps/local-hub/server.mjs';
+import { manageSchedules } from '../apps/local-hub/schedule-management.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { hostMemoryTask } from '../apps/local-runner/host-memory-task.mjs';
 import { PROFILE, sumBrief } from '../apps/local-runner/protocol.mjs';
@@ -18,7 +19,18 @@ const api = '/api/local/schedules';
 const page = '/management/schedules';
 
 async function listen(t, options) {
-  const server = createServer(undefined, options);
+  const viewer = createServer(undefined, options);
+  const [read] = viewer.listeners('request');
+  // Preserve schedule-domain write coverage in this synthetic HTTP harness,
+  // never via a product viewer toggle.
+  const server = http.createServer(async (req,res) => {
+    if (options?.readOnlyData !== undefined || !['POST','PATCH'].includes(req.method) ||
+        req.url.split('?',1)[0] !== api) return read(req,res);
+    const reply=(code,body)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(body));};
+    if (req.url!==api) return reply(404,{error:'not found'});
+    try { return reply(200,await manageSchedules(req,options?.runnerScheduleDbPath,options?.runnerSnapshotPath)); }
+    catch(error){ return reply(error.status || 400,{error:error.message}); }
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));

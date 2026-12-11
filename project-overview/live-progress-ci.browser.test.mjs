@@ -55,8 +55,8 @@ test('packaged CI is default-off; the mounted production UI uses exact isolated 
   mounted=createServer(ledger,{reviewHandler(){}, reviewRepo:'fixture/hub',
     reviewIntake:{taskId:'fixture-a'},visibleProjectIds:[localProjectId('Fixture'),localProjectId('Other fixture')],mountedReadOnly:true,
     async readProgressCI(pr){
-      assert.equal(pr,44);const serial=++reads;
-      const state=mode, head=serial===5?'b':'a';
+      assert.ok([44,45].includes(pr));const serial=++reads;
+      const state=mode, head=pr===45?'c':serial===5?'b':'a';
       if(serial===5)await oldResponse;
       const observedAt=Date.now()-50;
       return {pr,state,headSha:head.repeat(40),observedAt,expiresAt:observedAt+2000,
@@ -90,12 +90,17 @@ test('packaged CI is default-off; the mounted production UI uses exact isolated 
   await rpc('Page.enable');
   await rpc('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
     const realFetch=window.fetch.bind(window);
-    window.ciCompleted=0;
+    window.ciCompleted=0;window.bufferCI=false;
     window.fetch=async (...args)=>{
       const response=await realFetch(...args);
       if(!String(args[0]).startsWith('/api/local/progress-ci?'))return response;
       const readJSON=response.json.bind(response);
-      response.json=async()=>{const body=await readJSON();window.ciCompleted++;return body;};
+      const buffer=window.bufferCI;
+      response.json=async()=>{
+        const body=await readJSON();
+        if(buffer)await new Promise(resolve=>{window.releaseBufferedCI=resolve;});
+        window.ciCompleted++;return body;
+      };
       return response;
     };
   })()`});
@@ -155,6 +160,41 @@ test('packaged CI is default-off; the mounted production UI uses exact isolated 
   }
   assert.equal(reads,8);
 
+  // Same selected task/project, but the authoritative PR URL changes.
+  const rebind=async pr=>{
+    const changed=JSON.parse(seed);
+    changed.tasks[0].sourceUrl='https://github.com/fixture/hub/pull/'+pr;
+    await writeFile(ledger,JSON.stringify(changed));
+    await value('document.dispatchEvent(new Event("visibilitychange"));true');
+    await visibleState('idle');
+    assert.equal(await value('document.querySelector(".live-ci-time")===null && !document.querySelector(".live-ci-row small")'),true);
+  };
+  assert.match(await value('document.querySelector(".live-ci-row small").textContent'),/44/u);
+  await rebind(45); // Clears the previous displayed PR and timestamp immediately on the catalog update.
+  mode='pending';
+  await click();await visibleState('pending');
+  assert.equal(await value('document.querySelector(".live-ci-row small").textContent'), 'PR #45');
+  assert.equal(reads,9);
+  await rebind(44);
+  mode='passed';
+  await value('window.bufferCI=true; true');
+  await click();await visibleState('refreshing');
+  await wait('typeof window.releaseBufferedCI==="function"','Old PR response was not buffered after delivering it from real route');
+  assert.equal(reads,10);
+  await rebind(45);
+  await value('window.bufferCI=false; true');
+  mode='required-pending';
+  await click();await visibleState('required-pending');
+  assert.equal(await value('document.querySelector(".live-ci-row small").textContent'), 'PR #45');
+  assert.equal(reads,11);
+  await value('window.releaseBufferedCI();true');
+  await wait('window.ciCompleted===11','Buffered old PR was not delivered to the browser');
+  await visibleState('required-pending');
+  assert.equal(await value('document.querySelector(".live-ci-row small").textContent'), 'PR #45');
+  assert.equal(await value('document.documentElement.scrollWidth'),390);
+  assert.equal(reads,11);
+  await writeFile(ledger,seed);
+
   // Keep live CI configured while opening the existing owner task detail.
   // Only the task detail response is synthetic; retain the actual CI adapter.
   await rpc('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
@@ -172,9 +212,9 @@ test('packaged CI is default-off; the mounted production UI uses exact isolated 
   })()`});
   await rpc('Page.navigate',{url:trusted+'/project/index.html?f=1&view=overview&mode=task&task=fixture-a'});
   await wait('document.querySelector("#task-latest-run-result")?.textContent==="対象の版と一致"', 'Terminal result stays independent of CI');
-  assert.equal(reads,8);
+  assert.equal(reads,11);
   await value('window.fixtureTerminalKind="foreign"; document.dispatchEvent(new Event("visibilitychange"));true');
   await wait('document.querySelector("#task-latest-run")?.hidden===true','Unknown terminal evidence is not accepted');
-  assert.equal(reads,8);
+  assert.equal(reads,11);
   assert.equal(await readFile(ledger,'utf8'),seed);
 });

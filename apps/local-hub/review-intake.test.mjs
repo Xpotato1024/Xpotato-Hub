@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import http from 'node:http';
 import { link, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,7 @@ import { createGitHubReviewReader, createOverviewRequestHandler } from '../../pr
 import { launchBrowser } from '../../scripts/readability-browser.mjs';
 import { initReviewIntake, createReviewIntake } from './review-intake.mjs';
 import { createServer } from './server.mjs';
+import { loadData } from './storage/store.mjs';
 import { viewRejection } from './tailnet-view.mjs';
 import { createSupervisedCorrection } from './supervised-correction.mjs';
 
@@ -80,9 +82,15 @@ async function fixture(t, { app = false } = {}) {
     return override ? { ...actual, ...override } : actual;
   };
   const start = async ({ correction, ...options } = {}) => {
-    const server = createServer(dataPath, {
-      reviewHandler: createOverviewRequestHandler({ readReview }), reviewRepo,
-      reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }), ...options,
+    const reviewIntake=createReviewIntake({path,operatorKey,taskId,readReview,reviewRepo,correction});
+    const viewer = createServer(dataPath,{reviewHandler:createOverviewRequestHandler({readReview}),reviewRepo,reviewIntake,...options});
+    const [read] = viewer.listeners('request');
+    // Synthetic protocol harness, not a product viewer writer or operator pin.
+    const server=http.createServer((req,res)=>{
+      const routes=['/local-review/api/intake','/local-review/api/intake-operator'];
+      if (options.readOnlyData !== undefined || !routes.includes(req.url)) return read(req,res);
+      const reply=(status,body)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8'});res.end(body);};
+      return reviewIntake.handle(req,{readTasks:()=>loadData(dataPath),reply,host:req.headers.host,elevated:req.url.endsWith('-operator')});
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');

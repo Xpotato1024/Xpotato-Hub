@@ -9,7 +9,7 @@ import { createIntakeFormalizePlanner } from '../domain/intake-formalize-plan.mj
 import {createDispatcher} from '../mcp/server.mjs';
 import {createSession} from '../mcp/stdio-readonly-session.mjs';
 import { openIntakeStore, openPrivateIntakeReservationStore } from '../intake-store.mjs';
-import { execute, loadData, localProjectId, mutate, writeData, writeFormalIntakeTask } from './store.mjs';
+import { execute, loadData, localProjectId, mutate, patchTask, writeData, writeFormalIntakeTask } from './store.mjs';
 
 test('formalization persists one task and receipt without dispatch, and retry returns the same receipt', async () => {
   const parent = await realpath(tmpdir());
@@ -126,7 +126,13 @@ test('formalization persists one task and receipt without dispatch, and retry re
         body: JSON.stringify({ revision: detail.revision,
           changes: { status: detail.task.status, owner: 'QA lead', nextAction: 'Review measures' }, reason }),
       });
-      assert.equal(response.status, 200);
+      assert.equal(response.status, 405);
+      assert.equal(response.headers.get('allow'), 'GET, HEAD');
+      assert.equal((await (await fetch(url)).json()).revision, detail.revision);
+      // Exercise the existing local storage primitive without pretending an
+      // HTTP origin is the owner. No authorized HTTP editor exists yet.
+      await patchTask(path,taskId,{revision:detail.revision,
+        changes:{status:detail.task.status,owner:'QA lead',nextAction:'Review measures'},reason});
       const changed = await (await fetch(url)).json();
       assert.equal(changed.task.owner, 'QA lead');
       assert.equal(changed.task.nextAction, 'Review measures');
