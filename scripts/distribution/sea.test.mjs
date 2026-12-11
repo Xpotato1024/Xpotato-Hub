@@ -398,7 +398,7 @@ test('SEA executable accepts an explicit local display configuration without a R
   assert.deepEqual(readFileSync(profilePath), original);
 }));
 
-test('SEA localhost schedule management uses the explicitly configured Runner ledger', { skip: !exe }, () => withTemp(async (work, env) => {
+test('SEA ordinary viewer reads an explicitly configured schedule ledger without granting writes', { skip: !exe }, () => withTemp(async (work, env) => {
   const { openHub } = await import('../../apps/local-runner/storage.mjs');
   const dataPath = join(work, 'tasks.json');
   const ledger = join(work, 'runner ledger.sqlite');
@@ -420,11 +420,11 @@ test('SEA localhost schedule management uses the explicitly configured Runner le
       const create = await request(path, { method: 'POST', headers, body: JSON.stringify({
         scheduleId: 'sea-sum', runner: 'fixture-runner', firstUtc: new Date().toISOString(), intervalSeconds: '60',
       }) });
-      assert.equal(create.status, 200);
-      assert.equal(hub.listSchedules('sea-sum').schedule.enabled, true);
+      assert.equal(create.status, 405);
+      assert.equal(create.headers.get('Allow'), 'GET, HEAD');
       const pause = await request(path, { method: 'PATCH', headers, body: JSON.stringify({ scheduleId: 'sea-sum' }) });
-      assert.equal(pause.status, 200);
-      assert.equal(hub.listSchedules('sea-sum').schedule.enabled, false);
+      assert.equal(pause.status, 405);
+      assert.deepEqual(hub.listSchedules(), []);
     });
   } finally {
     hub.close();
