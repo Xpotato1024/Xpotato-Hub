@@ -13,6 +13,13 @@ const single = (req, name) => {
 const exactKeys = (obj, keys) => obj !== null && typeof obj === 'object' && !Array.isArray(obj) &&
   Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj, key));
 const text = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 2000;
+const runStates = new Set(['ready', 'claimed', 'running', 'waiting', 'verification', 'failed', 'accepted', 'recovery']);
+function projectedRun(run) {
+  const hasResult = !!run && Object.hasOwn(run, 'registeredResult');
+  if (!exactKeys(run, hasResult ? ['state', 'registeredResult'] : ['state']) ||
+      !runStates.has(run.state) || (hasResult && !['success', 'failed'].includes(run.registeredResult))) return undefined;
+  return { state:run.state, ...(hasResult ? { registeredResult:run.registeredResult } : {}) };
+}
 const port = n => Number.isInteger(n) && n >= 1 && n <= 65535;
 
 // This listener is a backend for private Tailscale Serve, not a public service.
@@ -89,6 +96,8 @@ export function createTailnetTaskProxy({ publicOrigin, backendPort, ownerLogin }
               !text(task.status) || typeof task.owner !== 'string' ||
               typeof task.nextAction !== 'string') return refuse(502);
           const output = { revision:body.revision, task:{ id, status:task.status, owner:task.owner, nextAction:task.nextAction } };
+          const latestRun = projectedRun(body.latestRun);
+          if (latestRun) output.latestRun = latestRun;
           headers['x-hub-local-management'] = 'available';
           res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8' });
           res.end(JSON.stringify(output));
