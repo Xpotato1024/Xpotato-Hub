@@ -150,9 +150,14 @@ async function main([configPath, command, ...extra]) {
           }
           return runOnce(request, outbox, undefined, { hostMemoryEnabled: true, signal });
         }
-        : () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
-          launchGit, signal, beforeCodexStart: allocation.checkAttempt,
-        });
+        : async () => {
+          const resultReceipts = [];
+          const outcome = await runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
+            launchGit, signal, beforeCodexStart: allocation.checkAttempt,
+            onResultReceipt: (receipt) => resultReceipts.push(receipt),
+          });
+          return resultReceipts.length ? { ...outcome, runnerFingerprint: config.fingerprint, resultReceipts } : outcome;
+        };
       const report = (outcome) => console.log(JSON.stringify(outcome));
       const outcome = watch ? await watchRunner(step, { signal, report }) : await step();
       report(outcome);

@@ -111,7 +111,7 @@ export async function launchCodex(config, task, signal, allocation) {
   });
 }
 
-async function postResult(request, outbox, envelope) {
+async function postResult(request, outbox, envelope, onResultReceipt) {
   let receipt;
   try {
     receipt = await request('result', envelope);
@@ -127,11 +127,12 @@ async function postResult(request, outbox, envelope) {
   if (receipt?.workId !== envelope.workId || receipt?.attemptId !== envelope.attemptId
     || !Number.isSafeInteger(receipt?.completedAt)) fail(502, 'Result acknowledgement unavailable');
   outbox.ack(envelope.attemptId);
+  onResultReceipt?.({ workId: receipt.workId, attemptId: receipt.attemptId, completedAt: receipt.completedAt });
 }
 
 export async function runOnce(request, outbox, launch, {
   reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, clock = Date.now,
-  hostMemoryEnabled = false,
+  hostMemoryEnabled = false, onResultReceipt,
 } = {}) {
   const approved = correction && correctionRelease(correction.release);
   const hostMemory = hostMemoryEnabled === true && !correction && !reviewEnabled && !launchGit;
@@ -139,7 +140,7 @@ export async function runOnce(request, outbox, launch, {
   let replayed = 0;
   for (const envelope of outbox.pending()) {
     if (signal?.aborted) return stopped;
-    await postResult(request, outbox, envelope);
+    await postResult(request, outbox, envelope, onResultReceipt);
     replayed++;
   }
   if (signal?.aborted) return stopped;
@@ -252,7 +253,7 @@ export async function runOnce(request, outbox, launch, {
   }
   const envelope = { workId, attemptId, result };
   outbox.save(envelope);
-  const disposition = await postResult(request, outbox, envelope);
+  const disposition = await postResult(request, outbox, envelope, onResultReceipt);
   if (disposition) return { state: 'reconciled', workId, disposition };
   return { state: 'returned', workId, result };
 }
