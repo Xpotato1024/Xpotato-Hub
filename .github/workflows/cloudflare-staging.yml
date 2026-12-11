@@ -94,8 +94,13 @@ jobs:
             echo 'OpenTofu のテストファイルは staging.tftest.hcl のみである必要があります。' >&2
             exit 1
           fi
-          tofu test -no-color | awk '
-            { print }
-            $0 == "Success! 11 passed, 0 failed." { summaries++ }
-            END { if (summaries != 1) exit 1 }
-          '
+          check_mock_plans() {
+            tofu test -no-color "$@" | awk '
+              { print }
+              $0 == "Success! 11 passed, 0 failed." { summaries++ }
+              END { if (summaries != 1) exit 1 }
+            '
+          }
+          check_mock_plans
+          # Verify that the checked-in local example also plans zero resources by default.
+          check_mock_plans -var-file=staging.tfvars.example
