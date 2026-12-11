@@ -15,6 +15,8 @@ import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs
 import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
 
+const MAX_RESULT_RECEIPTS = 16;
+
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
   node cli.mjs <Runner 設定 JSON の絶対パス> <run-host-memory|watch-host-memory>
   node cli.mjs <absolute Runner config JSON> workspace-config
@@ -135,31 +137,51 @@ export async function runRunnerCli([configPath, command, ...extra], { resolveTru
     try {
       const { signal } = controller;
       let capability;
-      const step = hostMemory
-        ? async () => {
-          if (!capability || capability.expiresAt <= Date.now() + 60_000) {
-            try {
-              const reply = await request('host-memory-opt-in', {
-                hostMemoryProfile: hostMemoryTask.wireProfile,
-              });
-              fields(reply, ['runner', 'profile', 'expiresAt']);
-              if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
-                  !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
-                throw new Error('メモリ採取の応答が不正です');
-              }
-              capability = reply;
-            } catch {
-              throw new Error('メモリ採取を有効にできませんでした');
+      const launch = hostMemory ? undefined : (task) => launchCodex(config, task, signal, allocation);
+      const step = async () => {
+        if (hostMemory && (!capability || capability.expiresAt <= Date.now() + 60_000)) {
+          try {
+            const reply = await request('host-memory-opt-in', {
+              hostMemoryProfile: hostMemoryTask.wireProfile,
+            });
+            fields(reply, ['runner', 'profile', 'expiresAt']);
+            if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
+                !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
+              throw new Error('メモリ採取の応答が不正です');
             }
+            capability = reply;
+          } catch {
+            throw new Error('メモリ採取を有効にできませんでした');
           }
-          return runOnce(request, outbox, undefined, { hostMemoryEnabled: true, signal });
         }
-        : () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
-          launchGit, signal, beforeCodexStart: allocation.checkAttempt,
-          ...(typeof openGitObservation === 'function' && {
-            openGitObservation: (descriptor, launchSignal) => openGitObservation({ config, ...descriptor }, launchSignal),
-          }),
-        });
+        // Receipt diagnostics are bounded; the Hub ledger remains authoritative.
+        const resultReceipts = [];
+        let resultReceiptCount = 0;
+        let outcome;
+        try {
+          outcome = await runOnce(request, outbox, launch, {
+            launchGit, signal, beforeCodexStart: allocation?.checkAttempt, hostMemoryEnabled: hostMemory,
+            ...(typeof openGitObservation === 'function' && {
+              openGitObservation: (descriptor, launchSignal) => openGitObservation({ config, ...descriptor }, launchSignal),
+            }),
+            onResultReceipt(receipt) {
+              resultReceiptCount++;
+              if (resultReceipts.length < MAX_RESULT_RECEIPTS) resultReceipts.push(receipt);
+            },
+          });
+        } catch (error) {
+          if (!resultReceiptCount) throw error;
+          console.log(JSON.stringify({state:'step-failed', runnerFingerprint:config.fingerprint,
+            resultReceiptCount, resultReceipts}));
+          // Preserve watch retry decisions without exposing an underlying error body.
+          throw Object.assign(new Error('Runner step failed'), {
+            status:error?.status, startUncertain:error?.startUncertain,
+          });
+        }
+        return resultReceiptCount
+          ? { ...outcome, runnerFingerprint: config.fingerprint, resultReceiptCount, resultReceipts }
+          : outcome;
+      };
       const report = (outcome) => console.log(JSON.stringify(outcome));
       const outcome = watch ? await watchRunner(step, { signal, report }) : await step();
       report(outcome);
