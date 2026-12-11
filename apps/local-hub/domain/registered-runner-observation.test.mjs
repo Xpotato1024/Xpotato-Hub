@@ -319,7 +319,8 @@ test('ordinary management reads two independent authenticated endpoints without 
   // Only receiver freshness uses this fixture-controlled monotonic clock.
   // Keep real elapsed time for mTLS, signed ticket expiry and the child process.
   const staleAfterMs=900, staggerMs=325;
-  let receiverNow=performance.now();
+  // Use an integer origin so exact threshold assertions cannot round below it.
+  let receiverNow=0;
   t.mock.method(performance,'now',()=>receiverNow);
   let runtime, closeBrowser;
   t.after(async()=>{
@@ -443,7 +444,9 @@ test('ordinary management reads two independent authenticated endpoints without 
     const observedAt=id=>card(id)+'.querySelector(".management-observation-summary").textContent.includes('+JSON.stringify(observed)+')';
     await browser.waitFor(observedAt('fixture-a')+' && '+observedAt('fixture-b')+' && !'+observedAt('fixture-unobserved'));
   }
-  receiverNow+=staleAfterMs-staggerMs;
+  receiverNow+=staleAfterMs-staggerMs-1;
+  await until([1,1,null]);
+  receiverNow+=1;
   await until([0,1,null]);
   revoked.add('fixture-ticket-0');
   await until([null,1,null]);
