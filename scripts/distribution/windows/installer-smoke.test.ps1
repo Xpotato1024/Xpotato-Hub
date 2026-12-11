@@ -72,3 +72,7 @@ try {
 }
 
 Write-Output 'CLI license validation verified without running Setup.'
+
+# The native child deliberately exits nonzero in each negative fixture.
+# Report standalone smoke success only after every assertion and cleanup passed.
+exit 0
