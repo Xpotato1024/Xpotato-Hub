@@ -16,6 +16,8 @@ import { CORRECTION_PROFILE } from './supervised-correction.mjs';
 const applicationId = 0x48554249; // HUBI
 const recipient = 'local-correction-fixture';
 const operator = 'local-context-operator';
+const localOwner = 'local-owner';
+const submissionAuthor = 'pr-submission';
 const arithmeticProfile = 'fixture-arithmetic';
 const sha = /^[a-f0-9]{40}$/;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -97,7 +99,7 @@ const browserOperations = {
   inspect: [], submit: ['scopeId', 'feedback'], direct: ['scopeId'],
 };
 const operatorOperations = {
-  inspect: [], supplement: ['scopeId', 'supplement'], run: ['scopeId'],
+  inspect: [], submit: ['scopeId', 'feedback'], supplement: ['scopeId', 'supplement'], run: ['scopeId'],
   'start-correction': ['scopeId', 'attemptId'], 'finish-correction': ['scopeId', 'attemptId'],
   'observe-correction': ['scopeId', 'attemptId'], 'abandon-correction': ['scopeId', 'attemptId'],
 };
@@ -214,14 +216,14 @@ function apply(queue, context, command) {
   }
 }
 
-function transact(db, scope, body, supplement, elevated, correction, now, result) {
+function transact(db, scope, body, supplement, elevated, correction, now, result, humanPersonId) {
   const { operation, feedback } = body;
   const { scopeId, projectId, repositoryId, taskId, prId, baseSha, headSha } = scope;
   const locator = { projectId, repositoryId, taskId, requestId: scopeId };
   const current = { projectId, repositoryId, taskId, prId, baseSha, headSha, reviewId: scopeId, reviewedRevision: 1 };
-  const review = { ...current, runId: `submission:${scopeId}`, resultId: `review:${scopeId}`, authorId: 'pr-submission', fence: 1 };
+  const review = { ...current, runId: `submission:${scopeId}`, resultId: `review:${scopeId}`, authorId: submissionAuthor, fence: 1 };
   const context = {
-    current, review, actor: { id: elevated ? operator : 'local-owner', role: elevated ? 'resident' : 'human',
+    current, review, actor: { id: humanPersonId ?? (elevated ? operator : localOwner), role: humanPersonId || !elevated ? 'human' : 'resident',
       scope: current, correctionGrant: true },
     routePolicy: { mode: 'mediated', version: 1, recipientId: recipient, residentId: operator },
   };
@@ -397,7 +399,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
     runner: registered.runner, fingerprint: registered.fingerprint, repoId: registered.repoId,
     expectedBytes: registered.expectedBytes, expectedSha256: registered.expectedSha256,
   };
-  async function handle(req, { readTasks, reply, elevated, host, authorize, isReady }) {
+  async function handle(req, { readTasks, reply, elevated, host, authorize, verifyHumanFeedback, humanPersonId, humanProof, isReady }) {
     try {
       if (req.method !== 'POST') throw fail(405, 'method');
       if (req.headers['content-type'] !== 'application/json') throw fail(403, 'forbidden');
@@ -418,6 +420,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           body.baseSha === body.headSha ||
           (Object.hasOwn(body, 'scopeId') && (typeof body.scopeId !== 'string' || !/^[a-f0-9]{64}$/.test(body.scopeId))) ||
           (body.operation === 'submit' && !text(body.feedback, 2000))) throw fail(400, 'invalid-input');
+      if (elevated && body.operation === 'submit' && (!authorize || !verifyHumanFeedback)) throw fail(403, 'forbidden');
       const supplement = body.operation === 'supplement' ? supplementOf(body.supplement) : undefined;
       if (body.taskId !== taskId) throw fail(404, 'task-unavailable');
       const findTask = async () => (await readTasks()).tasks.find(task => task.id === taskId);
@@ -431,6 +434,7 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
           operation: body.operation, task: authorizedTask, baseSha: body.baseSha, headSha: body.headSha,
           scopeId: body.scopeId, attemptId: body.attemptId,
           ...(supplement ? { supplementDigest: digest(supplement) } : {}),
+          ...(body.operation === 'submit' ? { feedbackDigest: digest(body.feedback) } : {}),
         });
         if (!isReady()) throw fail(503, 'intake-unavailable');
         let allowed;
@@ -576,6 +580,26 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         return reply(200, JSON.stringify(view));
       }
       let observed = await observe();
+      let humanAttestation;
+      if (elevated && body.operation === 'submit') {
+        if (typeof humanPersonId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(humanPersonId) ||
+            [localOwner, operator, recipient, submissionAuthor].includes(humanPersonId) || !text(humanProof, 2000)) throw fail(403, 'forbidden');
+        const offer = Object.freeze({ ...observed.scope, feedbackDigest: digest(body.feedback), personId: humanPersonId, proof: humanProof });
+        try { humanAttestation = structuredClone(await verifyHumanFeedback(offer)); } catch { throw fail(403, 'forbidden'); }
+        const now = clock();
+        if (!hasKeys(humanAttestation, ['scope', 'feedbackDigest', 'sourceId', 'personId', 'kind', 'observedAt', 'expiresAt']) ||
+            !isDeepStrictEqual(humanAttestation.scope, observed.scope) || humanAttestation.feedbackDigest !== offer.feedbackDigest ||
+            !text(humanAttestation.sourceId, 500) || humanAttestation.personId !== humanPersonId || humanAttestation.kind !== 'human' ||
+            !Number.isSafeInteger(humanAttestation.observedAt) || !Number.isSafeInteger(humanAttestation.expiresAt) ||
+            humanAttestation.observedAt > now || humanAttestation.expiresAt <= now ||
+            humanAttestation.expiresAt <= humanAttestation.observedAt) throw fail(403, 'forbidden');
+        // Preserve the validated attestation across the awaited review reread.
+        // The current intake schema stores the signer, but has no provenance field for sourceId.
+        humanAttestation = { scope: { ...observed.scope }, feedbackDigest: humanAttestation.feedbackDigest,
+          sourceId: humanAttestation.sourceId, personId: humanAttestation.personId,
+          observedAt: humanAttestation.observedAt, expiresAt: humanAttestation.expiresAt };
+        observed = await observe(observed.scope);
+      }
       let start;
       if (body.operation === 'start-correction') {
         if (correction?.repositoryId !== observed.scope.repositoryId) throw fail(403, 'correction-not-allowlisted');
@@ -596,7 +620,9 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
       const view = withLedger(path, db => {
         const now = clock();
         if (!fresh(now)) throw fail(503, 'review-unavailable');
-        return transact(db, scope, { ...body, expiresAt }, supplement, elevated, correction, now, start);
+        if (humanAttestation && (now < humanAttestation.observedAt || now >= humanAttestation.expiresAt ||
+            !isDeepStrictEqual(scope, humanAttestation.scope))) throw fail(403, 'forbidden');
+        return transact(db, scope, { ...body, expiresAt }, supplement, elevated, correction, now, start, humanAttestation?.personId);
       });
       if (target && body.operation === 'start-correction') {
         if (view.attempt.status === 'dispatch-terminal') return reply(200, JSON.stringify(view));

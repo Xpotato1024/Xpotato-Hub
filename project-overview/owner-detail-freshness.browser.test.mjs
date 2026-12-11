@@ -97,7 +97,7 @@ test('packaged owner detail clears stale execution without abandoning its catalo
     else r.resolve(new Response(${JSON.stringify(mode)}==="invalid"?"not-json":"{}",
       {status:${JSON.stringify(mode)}==="invalid"?200:503,headers:{"X-Hub-Local-Management":"available"}}));return true;
   })()`);
-  const shown=machine=>wait('document.querySelector("#task-fixed-git-receipt")?.hidden===false && document.querySelector("#task-fixed-git-machine").textContent==='+JSON.stringify(machine),'Verified fixture receipt not shown');
+  const shown=machine=>wait('document.querySelector("#task-fixed-git-receipt")?.hidden===false && document.querySelector("#task-fixed-git-machine").textContent==='+JSON.stringify(machine+' · AIワーカー未観測'),'Verified fixture receipt not shown');
   const hidden=()=>wait('document.querySelector("#task-fixed-git-receipt")?.hidden===true && document.querySelector("#task-latest-run")?.hidden===true','Stale detail remains visible');
   let key=await nextRead(0);
   assert.equal(await pending(key,'fixture-a'),true);

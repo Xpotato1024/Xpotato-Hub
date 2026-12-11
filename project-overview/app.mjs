@@ -189,7 +189,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const valid = ["fresh", "stale"].includes(status) && typeof value?.registeredMachine === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.registeredMachine) &&
       Number.isSafeInteger(time) && time >= Date.UTC(2000, 0, 1) && time <= Date.now();
     row.hidden = !valid;
-    const label = valid ? value.registeredMachine : "";
+    const label = valid ? value.registeredMachine + " · AIワーカー未観測" : "";
     const stamp = valid ? (status === "stale" ? "最終受信 " : "Hub 受信 ") + fixedGitDate.format(time)
       + " JST" + (status === "stale" ? "（更新なし）" : "") : "";
     if (valid) row.dataset.observationStatus = status;

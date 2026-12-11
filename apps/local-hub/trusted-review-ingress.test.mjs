@@ -5,7 +5,6 @@ import { realpath, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Readable } from 'node:stream';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { openHub } from '../local-runner/storage.mjs';
@@ -14,7 +13,7 @@ import { runOnce } from '../local-runner/runner.mjs';
 import { createSupervisedCorrection } from './supervised-correction.mjs';
 import { startLocalHubRuntime } from './local-runtime.mjs';
 import { createRegisteredReviewAdapter } from './registered-review-lifecycle.mjs';
-import { createCanonicalIntakeDispatchReader, createReviewIntake, initReviewIntake } from './review-intake.mjs';
+import { createCanonicalIntakeDispatchReader, initReviewIntake } from './review-intake.mjs';
 import { writeData } from './storage/store.mjs';
 import { createTrustedReviewIngress } from './trusted-review-ingress.mjs';
 import { createServer } from './server.mjs';
@@ -42,7 +41,7 @@ test('trusted review startup fails closed without an authorizer or a genuine hel
   }), /ready held registered adapter/u);
 });
 
-async function exerciseTrustedReview(executable) {
+async function exerciseTrustedReview(executable, loseResultAck = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'hub-trusted-review-')));
   let runtime;
   let queue;
@@ -65,7 +64,7 @@ async function exerciseTrustedReview(executable) {
       git('-C', checkout, 'config', 'core.autocrlf', 'false');
       git('-C', checkout, 'add', '--', file);
       git('-C', checkout, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-        '-c', 'commit.gpgsign=false', 'commit', '-m', 'fixture');
+        '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false', 'commit', '-m', 'fixture');
       headSha = git('-C', checkout, 'rev-parse', 'HEAD').trim();
       correction = createSupervisedCorrection({ checkout, executable, repositoryId: '20', file, expectedSha256 });
     }
@@ -90,32 +89,20 @@ async function exerciseTrustedReview(executable) {
     await writeData(dataPath, ledger);
     initReviewIntake(path);
     const input = { taskId, baseSha: 'b'.repeat(40), headSha };
+    let onReadReview = () => {};
     const intakeOptions = {
       path, taskId, operatorKey, reviewRepo, clock,
       correction,
-      readReview: () => ({
+      readReview: async () => (await onReadReview(), {
         status: 'no-checks', repository: reviewRepo, number: 7, pullState: 'open',
         repositoryId: 20, installationId: 10, ownerId: 30, pullId: 40,
         baseSha: input.baseSha, headSha: input.headSha, observedAt: 1000, expiresAt: 5000,
       }),
     };
-    // Seed an existing assigned intake with the domain API. All ingress checks
-    // and the registered dispatch below go through the real HTTP listener.
-    const seed = createReviewIntake(intakeOptions);
     const origin = 'http://localhost';
-    const seedAction = async body => {
-      const req = Readable.from([Buffer.from(JSON.stringify({ ...input, ...body }))]);
-      req.method = 'POST';
-      req.headers = {
-        origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'x-hub-review': '1',
-      };
-      return seed.handle(req, { host: 'localhost', readTasks: () => ledger, reply(status, result) {
-        assert.equal(status, 200, result);
-        return JSON.parse(result);
-      } });
-    };
-    const { scope: { scopeId } } = await seedAction({ operation: 'inspect' });
-    await seedAction({ operation: 'submit', scopeId, feedback: 'Fixture feedback' });
+    const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const projectId = `project:${digest(task.project)}`;
+    const scopeId = digest([projectId, taskId, reviewRepo, 20, 10, 30, 40, 7, input.baseSha, input.headSha]);
     const attemptId = `correction:${scopeId}`;
     const runner = 'fixture-runner';
     const fingerprint = Array(32).fill('AB').join(':');
@@ -133,8 +120,10 @@ async function exerciseTrustedReview(executable) {
     }, queue);
     const calls = [];
     let authorize = () => false;
+    let verifyHumanFeedback;
     const trustedReview = {
       intakeOptions, getRegisteredReviewAdapter: () => adapter,
+      verifyHumanFeedback: (...args) => verifyHumanFeedback?.(...args),
       authorize(action, context) { calls.push(action); return authorize(action, context); },
     };
     const args = { dataPath, port: 0 };
@@ -142,7 +131,8 @@ async function exerciseTrustedReview(executable) {
       const res = await fetch(`http://127.0.0.1:${runtime.viewer.address().port}${endpoint}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${operatorKey}`, ...headers },
-        body: JSON.stringify({ ...input, operation, scopeId, ...(operation === 'supplement' ? {} : { attemptId }), ...body }),
+        body: JSON.stringify({ ...input, operation, ...(operation === 'inspect' ? {} : { scopeId }),
+          ...(['inspect', 'supplement', 'submit'].includes(operation) ? {} : { attemptId }), ...body }),
       });
       return { status: res.status, body: await res.json() };
     };
@@ -165,8 +155,98 @@ async function exerciseTrustedReview(executable) {
     assert.equal((await call({ headers: { origin } })).status, 403);
     assert.equal((await call({ headers: { 'sec-fetch-site': 'same-origin' } })).status, 403);
     assert.equal(calls.length, 0);
+    authorize = () => true;
+    const inspected = await call({ operation: 'inspect' });
+    assert.equal(inspected.status, 200, JSON.stringify(inspected.body));
+    assert.equal(inspected.body.scope.scopeId, scopeId);
+    const submission = { operation: 'submit', body: { feedback: 'Fixture feedback' } };
+    assert.equal((await call(submission)).status, 403);
+    const headers = { 'x-human-feedback-person': 'person-1', 'x-human-feedback-proof': 'fixture-proof' };
+    const signedOffer = { ...inspected.body.scope, feedbackDigest: digest('Fixture feedback'),
+      personId: 'person-1', proof: 'fixture-proof' };
+    const matching = offer => {
+      assert.deepEqual(offer, signedOffer);
+      const { feedbackDigest, personId, proof: _proof, ...scope } = offer;
+      return { scope, feedbackDigest, sourceId: 'source-1', personId, kind: 'human', observedAt: 1000, expiresAt: 4000 };
+    };
+    verifyHumanFeedback = matching;
+    assert.equal((await call({ ...submission, headers: { ...headers, 'x-human-feedback-proof': 'wrong-proof' } })).status, 403);
+    verifyHumanFeedback = offer => ({ ...matching(offer), personId: 'another-person' });
+    assert.equal((await call({ ...submission, headers })).status, 403);
+    verifyHumanFeedback = offer => ({ ...matching(offer), expiresAt: 2000 });
+    assert.equal((await call({ ...submission, headers })).status, 403);
+    verifyHumanFeedback = offer => ({ ...matching(offer), feedbackDigest: '0'.repeat(64) });
+    assert.equal((await call({ ...submission, headers })).status, 403);
+    verifyHumanFeedback = offer => ({ ...matching(offer), scope: { ...inspected.body.scope, ownerId: '99' } });
+    assert.equal((await call({ ...submission, headers })).status, 403);
+    for (const invalid of [offer => ({ ...matching(offer), kind: 'service' }), () => true]) {
+      verifyHumanFeedback = invalid;
+      assert.equal((await call({ ...submission, headers })).status, 403);
+    }
+    for (const personId of ['local-owner', 'local-context-operator', 'local-correction-fixture', 'pr-submission']) {
+      verifyHumanFeedback = () => assert.fail('reserved person reached verifier');
+      const rejected = await call({ ...submission, headers: { ...headers, 'x-human-feedback-person': personId } });
+      assert.equal(rejected.status, 403);
+      assert.equal(JSON.stringify(rejected.body).includes('fixture-proof'), false);
+    }
+    const assertNoSubmission = () => {
+      const db = new DatabaseSync(path, { readOnly: true });
+      try { assert.equal(db.prepare('SELECT count(*) AS count FROM intake').get().count, 0); } finally { db.close(); }
+      assert.equal(queue.inspect().tasks.length, 0);
+    };
+    assertNoSubmission();
+    const changedTask = () => writeData(dataPath, { ...ledger, revision: 2, tasks: [{ ...task, owner: 'Changed owner' }] });
+    verifyHumanFeedback = async offer => { const attestation = matching(offer); await changedTask(); return attestation; };
+    assert.equal((await call({ ...submission, headers })).status, 409);
+    assertNoSubmission();
+    await writeData(dataPath, ledger);
+    verifyHumanFeedback = offer => {
+      const attestation = matching(offer);
+      onReadReview = changedTask;
+      return attestation;
+    };
+    assert.equal((await call({ ...submission, headers })).status, 409);
+    onReadReview = () => {};
+    assertNoSubmission();
+    await writeData(dataPath, ledger);
+    authorize = (action, context) => {
+      assert.equal(context.headers['x-human-feedback-person'], undefined);
+      assert.equal(context.headers['x-human-feedback-proof'], undefined);
+      assert.equal(context.headers.authorization, undefined);
+      return action.feedbackDigest === signedOffer.feedbackDigest;
+    };
+    assert.equal((await call({ ...submission, headers, body: { feedback: 'mutated feedback' } })).status, 403);
+    verifyHumanFeedback = (offer, context) => {
+      assert.equal(context.headers['x-human-feedback-proof'], undefined);
+      const attestation = matching(offer);
+      onReadReview = () => {
+        attestation.personId = 'person-2';
+        attestation.scope.headSha = '0'.repeat(40);
+      };
+      return attestation;
+    };
+    const submitted = await call({ ...submission, headers });
+    onReadReview = () => {};
+    assert.equal(submitted.status, 200, JSON.stringify(submitted.body));
+    assert.equal(submitted.body.original, 'Fixture feedback');
+    assert.equal(submitted.body.attempt, null);
+    const submittedDb = new DatabaseSync(path, { readOnly: true });
+    try {
+      const { entry } = submittedDb.prepare('SELECT entry FROM intake WHERE id = ?').get(scopeId);
+      assert.equal(JSON.parse(entry).commands[0].actorId, 'person-1');
+      assert.equal(entry.includes('fixture-proof'), false);
+    } finally { submittedDb.close(); }
+    assert.equal(queue.inspect().tasks.length, 0);
+    calls.length = 0;
+    // This is the resident's addendum; the original attestation does not prove it.
     const supplement = { source: { kind: 'human-clarification', reference: 'fixture reference', evidence: 'fixture evidence' },
       interpretation: 'fixture interpretation', unresolved: [] };
+    authorize = () => true;
+    const held = await call({ operation: 'supplement', body: { supplement: { ...supplement, unresolved: ['Needs clarification'] } } });
+    assert.equal(held.status, 200);
+    assert.equal(held.body.attempt, null);
+    assert.equal((await call()).status, 409);
+    assert.equal(queue.inspect().tasks.length, 0);
     const supplementDigest = createHash('sha256').update(JSON.stringify(supplement)).digest('hex');
     const approved = { operation: 'supplement', task: { id: taskId, project: task.project, owner: task.owner, sourceUrl: task.sourceUrl },
       baseSha: input.baseSha, headSha: input.headSha, scopeId, attemptId: undefined, supplementDigest };
@@ -258,7 +338,10 @@ async function exerciseTrustedReview(executable) {
     const outbox = { pending: () => saved ? [saved] : [], hasStart: () => false, reserveStart: () => true,
       save: envelope => { saved = envelope; }, ack: () => { saved = undefined; } };
     let nativeAttempt;
+    let lostEnvelope;
+    const actions = [];
     const request = async (action, body) => {
+      actions.push(action);
       if (action === 'claim') {
         assert.deepEqual(body, { correctionProfile: CORRECTION_PROFILE });
         const claimed = queue.claim(identity, undefined, undefined, CORRECTION_PROFILE);
@@ -269,21 +352,37 @@ async function exerciseTrustedReview(executable) {
       assert.equal(body.attemptId, nativeAttempt);
       if (action === 'start') return queue.start(identity, body.workId, body.attemptId, true);
       assert.equal(action, 'result');
-      return queue.result(identity, body.workId, body.attemptId, body.result, true);
+      const receipt = queue.result(identity, body.workId, body.attemptId, body.result, true);
+      if (loseResultAck && !lostEnvelope) {
+        lostEnvelope = structuredClone(body);
+        throw new Error('lost result acknowledgement');
+      }
+      if (loseResultAck) assert.deepEqual(body, lostEnvelope);
+      return receipt;
     };
     const run = () => runOnce(request, outbox, () => assert.fail('generic launch'), { heldCorrection, clock });
-    const outcome = await run();
-    assert.equal(outcome.state, 'returned');
-    assert.equal(outcome.workId, scopeId);
-    assert.equal(outcome.result.status, 'verified');
-    assert.equal(outcome.result.fileSha256, expectedSha256);
+    if (loseResultAck) {
+      await assert.rejects(run(), /lost result acknowledgement/u);
+      assert.deepEqual(outbox.pending(), [lostEnvelope]);
+      assert.equal(lostEnvelope.result.status, 'verified');
+      assert.equal(lostEnvelope.result.fileSha256, expectedSha256);
+    } else {
+      const outcome = await run();
+      assert.equal(outcome.state, 'returned');
+      assert.equal(outcome.workId, scopeId);
+      assert.equal(outcome.result.status, 'verified');
+      assert.equal(outcome.result.fileSha256, expectedSha256);
+    }
     assert.equal(executions, 1);
     const seen = await call({ operation: 'observe-correction', headers: { 'x-fixture-assertion': 'verified' } });
     assert.equal(seen.status, 200);
     assert.equal(seen.body.attempt.attemptId, attemptId);
     assert.equal(seen.body.runnerState, 'result-verified');
     assert.deepEqual(seen.body.attempt.dispatch, { status: 'accepted', outcome: 'verified' });
-    assert.deepEqual(await run(), { state: 'idle', replayed: 0 });
+    assert.deepEqual(await run(), { state: 'idle', replayed: loseResultAck ? 1 : 0 });
+    assert.deepEqual(outbox.pending(), []);
+    assert.deepEqual(actions, loseResultAck ? ['claim', 'start', 'result', 'result', 'claim'] :
+      ['claim', 'start', 'result', 'claim']);
     assert.equal(executions, 1);
     assert.deepEqual(await call({ operation: 'observe-correction', headers: { 'x-fixture-assertion': 'verified' } }), seen);
     queue.close();
@@ -302,3 +401,7 @@ test('actual local runtime requires external authorization and records the regis
 test('actual local runtime completes the registered correction with Git',
   { skip: !process.env.HUB_GIT_TEST_EXE && 'Set HUB_GIT_TEST_EXE to an absolute local Git executable' },
   () => exerciseTrustedReview(process.env.HUB_GIT_TEST_EXE));
+
+test('actual local runtime observes the durable result before a lost ACK is replayed',
+  { skip: !process.env.HUB_GIT_TEST_EXE && 'Set HUB_GIT_TEST_EXE to an absolute local Git executable' },
+  () => exerciseTrustedReview(process.env.HUB_GIT_TEST_EXE, true));
