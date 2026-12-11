@@ -1,0 +1,48 @@
+{
+  "name": "@xpotato/xdg-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Dependency-free evidence and assignment evaluators for AI development governance",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/index.mjs",
+    "src/delegated-execution-evidence.mjs",
+    "src/assignment-advisor.mjs",
+    "src/review-evidence.mjs",
+    "licenses",
+    "PROVENANCE.json",
+    "README.md",
+    "README.ja.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/delegated-execution-evidence.test.mjs test/assignment-advisor.test.mjs test/shadow-permit.test.mjs test/public-api.test.mjs",
+    "test:pack": "node --test test/pack-smoke.test.mjs"
+  },
+  "license": "Apache-2.0",
+  "author": "Xpotato1024",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Xpotato1024/xpotato-dev-governance.git",
+    "directory": "packages/xdg-core"
+  },
+  "homepage": "https://github.com/Xpotato1024/xpotato-dev-governance/tree/main/packages/xdg-core#readme",
+  "bugs": {
+    "url": "https://github.com/Xpotato1024/xpotato-dev-governance/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "development-governance",
+    "verification",
+    "evidence",
+    "assignment"
+  ]
+}

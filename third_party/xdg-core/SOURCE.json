@@ -1,0 +1,22 @@
+{
+  "repository": "https://github.com/Xpotato1024/xpotato-dev-governance",
+  "revision": "f76390cd24beb17fdaaec54d02da8b92dd114742",
+  "directory": "packages/xdg-core",
+  "name": "@xpotato/xdg-core",
+  "version": "0.1.0",
+  "packSha256": "7606ffef136225fc695b3d8202683b1dbb0e85457048ed6306a52e8a74c79f4c",
+  "files": {
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "NOTICE": "c4b882a5c531dfcd272ba16387428730c47595da082a08a5f015a604596e9e12",
+    "PROVENANCE.json": "500bdb80c3f961c230bc414cdbdcf3156910c40c7728b9d0b3ff0b830353beea",
+    "README.ja.md": "ef223aff8a7d0d3d4ad24299d561d861d677563b108be222eea520221d42f015",
+    "README.md": "bbe85f9a0ea183b7b234563fb9f842f8d3a8ac49038a35d5a0ad223d0d66ef02",
+    "licenses/hub/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "licenses/hub/NOTICE": "cd75a57da17126098be0c654cb921b95213a2765bfaa04a630812063c5509c8a",
+    "package.json": "aa561d38dd86913874dbed1df0dcf6ea2b5750697f7c2f85f99e86aa75d13f7f",
+    "src/assignment-advisor.mjs": "3b8d13d6b951663f2e63c07f41003e372f516dd6c58ad5073068dbd101116dd6",
+    "src/delegated-execution-evidence.mjs": "fd5740cae5a0dfc9f10b04f48fabeecf9ce31abdc5efacf0f084eefae0b588bf",
+    "src/index.mjs": "5afe0eb524b73d37b57d758c46364b9e695d7978be07127e0e9f777de16155f9",
+    "src/review-evidence.mjs": "c7f036a6ef6b2fc5e980f3cd58600a2d7bd87eb1a17496e59001616c49c1aab9"
+  }
+}
