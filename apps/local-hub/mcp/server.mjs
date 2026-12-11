@@ -1,4 +1,6 @@
 import http from 'node:http';
+import https from 'node:https';
+import { constants } from 'node:crypto';
 import { loadData, execute, mutate } from '../storage/store.mjs';
 import { executionState, authorize, fail, environments, kinds } from '../domain/workflow.mjs';
 import { eventCatalog } from './events.mjs';
@@ -108,10 +110,10 @@ export function createDispatcher({ dataPath, mockEvents = null, registeredDispat
 }
 // No CLI listener and no auth credentials are configured. This factory is exercised
 // on isolated localhost fixtures. Deployment/authentication need a separate approval.
-export function createMCPServer({ dataPath, authenticate, mockEvents = null, registeredDispatch = null, pendingBrief = null, exposedTools = null }) {
+export function createMCPServer({ dataPath, authenticate, mockEvents = null, registeredDispatch = null, pendingBrief = null, exposedTools = null, loopbackTls = null }) {
   if (typeof authenticate !== 'function') throw Error('認証adapter未設定。MCP endpointは起動できません');
   const dispatch = createDispatcher({ dataPath, mockEvents, registeredDispatch, pendingBrief, exposedTools });
-  return http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     const reply = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(value)); };
     const host = `127.0.0.1:${req.socket.localPort}`;
     if (req.headers.host !== host || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || req.headers.origin !== undefined) return reply(403, { error: 'fixture loopback only; browser origin denied' });
@@ -140,5 +142,10 @@ export function createMCPServer({ dataPath, authenticate, mockEvents = null, reg
       const output = await dispatch(message, actor);
       reply(output.error?.code === -32601 ? 404 : output.error && output.error.code < 0 ? 400 : 200, output);
     } catch { reply(400, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' } }); }
-  });
+  };
+  if (loopbackTls === null) return http.createServer(handle);
+  const { key, cert, ca } = loopbackTls;
+  return https.createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: true,
+    minVersion: 'TLSv1.3', secureOptions: constants.SSL_OP_NO_TICKET,
+    headersTimeout: 10000, requestTimeout: 15000, connectionsCheckingInterval: 1000 }, handle);
 }
