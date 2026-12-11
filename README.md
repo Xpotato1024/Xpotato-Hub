@@ -1,6 +1,6 @@
 # Xpotato-Hub
 
-個人のタスクと作業履歴を管理するローカルアプリです。
+窓口の常駐 AI に伝えた仕事について、複数の端末での実行・進捗・成果物と、本人の判断が必要な項目を一か所で追うための Hub です。人が通常のタスク設定を手入力する設計ではありません。[運用フローと責務](docs/architecture/overview.md#通常の運用と責務)
 
 - **ローカル Hub** と設定済みの **Tailscale IPv4 の閲覧入口**では、`/` から合成データの概要 `/project/` を開きます。端末・作業管理 `/management` と更新 API は localhost 限定です。[起動・停止と確認手順](docs/runbooks/local-operations.md)
 - **プロジェクト概要デモ**では、架空データで進捗、PR・CI 表示、模擬レビューを試せます。[デモの操作と検証](project-overview/README.md)
@@ -19,9 +19,9 @@ node server.mjs
 
 既定では [http://127.0.0.1:4173/](http://127.0.0.1:4173/) で開けます。終了は Ctrl+C です。ビルド済み CSS を同梱しているため、起動に `npm install` は不要です。CSS を再生成するときは、先に `npm ci` を実行します。[CSS の再生成と検証](project-overview/README.md#検証とスタイル)
 
-## タスクを管理する
+## 台帳の保守（現行実装）
 
-個人原本は Git 管理外の `runtime/data/tasks.json` です。更新時のバックアップは `runtime/data/backups` に保存されます。タスクは手入力で明示的に更新し、自動同期は行いません。[タスクの更新手順](docs/runbooks/task-updates.md)
+個人原本は Git 管理外の `runtime/data/tasks.json` です。更新時のバックアップは `runtime/data/backups` に保存されます。以下は従来の保守手順です。通常の委譲・実行経路とは区別します。[タスクの更新手順](docs/runbooks/task-updates.md)
 
 ローカル Hub の実装は `apps/local-hub/` にあり、リポジトリ直下の `server.mjs` と `tailnet-view.mjs` から起動できます。編集は localhost、既存の Tailscale IPv4 経由のアクセスは ACL に従う閲覧専用です。[責務別のリポジトリ構成](docs/architecture/repository-layout.md)
 
