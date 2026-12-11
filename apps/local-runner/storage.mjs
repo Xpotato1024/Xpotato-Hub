@@ -653,6 +653,33 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         return { workId, attemptId, completedAt: task.completed_at ?? now };
       });
     },
+    readCorrectionOutcome(workId, expectedRelease) {
+      if (!validId(workId)) fail(400, 'Invalid work ID');
+      const expected = correctionRelease(expectedRelease);
+      return tx((now) => {
+        const task = get('SELECT * FROM tasks WHERE work_id = ? AND brief = ?', workId, CORRECTION_PROFILE);
+        if (!task) return null;
+        const actual = correctionFor(task);
+        if (!isDeepStrictEqual(expected, actual)) fail(409, 'Correction release mismatch');
+        if (!runnerAvailable(task.runner, now) || !correctionApproved(byRunner(task.runner), actual)) {
+          fail(403, 'Correction is not approved');
+        }
+        if (task.reconciliation !== null) return { status: 'reconciled' };
+        if (task.started_at === null && (task.expired_at_ms !== null || now >= actual.expiresAt)) {
+          return { status: 'expired-unstarted' };
+        }
+        if (task.result === null && task.completed_at === null) {
+          return { status: task.started_at === null ? 'pending' : 'running' };
+        }
+        if (task.result === null || task.started_at === null || task.claim_receipt === null ||
+            task.completed_at === null || task.completed_at < task.started_at) {
+          fail(500, 'Inconsistent correction outcome');
+        }
+        const result = JSON.parse(encodeCorrectionResult(JSON.parse(task.result), actual));
+        return { status: result.status, workId, attemptId: task.attempt_id,
+          startedAt: task.started_at, completedAt: task.completed_at, result };
+      });
+    },
     inspect() {
       return {
         runners: all('SELECT runner, fingerprint, state FROM runners ORDER BY runner').map(view),
