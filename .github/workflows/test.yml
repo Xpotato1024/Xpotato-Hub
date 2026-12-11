@@ -42,3 +42,17 @@ jobs:
         run: node scripts/check-text.mjs
       - name: Node.js テスト全件
         run: npm test
+      - name: 登録済み Runner CLI の mTLS テスト
+        shell: bash
+        run: |
+          HUB_PILOT_TEST_ROOT="$(mktemp -d "${RUNNER_TEMP}/hub-pilot.XXXXXX")"
+          export HUB_PILOT_TEST_ROOT
+          trap 'rmdir -- "$HUB_PILOT_TEST_ROOT"' EXIT
+          export HUB_PILOT_OPENSSL=/usr/bin/openssl
+          test -x "$HUB_PILOT_OPENSSL"
+          status=0
+          output="$(node --test --test-reporter=tap apps/local-runner/cli-transport.test.mjs)" || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 0
+          grep -Eq '^ok [0-9]+ - registered Runner CLI replays a persisted result without another launch$' <<< "$output"
+          grep -Fx '# skipped 0' <<< "$output"

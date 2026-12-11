@@ -13,6 +13,8 @@ import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs
 import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
 
+const MAX_RESULT_RECEIPTS = 16;
+
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
   node cli.mjs <Runner 設定 JSON の絶対パス> <run-host-memory|watch-host-memory>
   node cli.mjs <absolute Runner config JSON> workspace-config
@@ -131,33 +133,38 @@ async function main([configPath, command, ...extra]) {
     try {
       const { signal } = controller;
       let capability;
-      const step = hostMemory
-        ? async () => {
-          if (!capability || capability.expiresAt <= Date.now() + 60_000) {
-            try {
-              const reply = await request('host-memory-opt-in', {
-                hostMemoryProfile: hostMemoryTask.wireProfile,
-              });
-              fields(reply, ['runner', 'profile', 'expiresAt']);
-              if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
-                  !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
-                throw new Error('メモリ採取の応答が不正です');
-              }
-              capability = reply;
-            } catch {
-              throw new Error('メモリ採取を有効にできませんでした');
+      const launch = hostMemory ? undefined : (task) => launchCodex(config, task, signal, allocation);
+      const step = async () => {
+        if (hostMemory && (!capability || capability.expiresAt <= Date.now() + 60_000)) {
+          try {
+            const reply = await request('host-memory-opt-in', {
+              hostMemoryProfile: hostMemoryTask.wireProfile,
+            });
+            fields(reply, ['runner', 'profile', 'expiresAt']);
+            if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
+                !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
+              throw new Error('メモリ採取の応答が不正です');
             }
+            capability = reply;
+          } catch {
+            throw new Error('メモリ採取を有効にできませんでした');
           }
-          return runOnce(request, outbox, undefined, { hostMemoryEnabled: true, signal });
         }
-        : async () => {
-          const resultReceipts = [];
-          const outcome = await runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
-            launchGit, signal, beforeCodexStart: allocation.checkAttempt,
-            onResultReceipt: (receipt) => resultReceipts.push(receipt),
-          });
-          return resultReceipts.length ? { ...outcome, runnerFingerprint: config.fingerprint, resultReceipts } : outcome;
-        };
+
+        // Best-effort diagnostics for this step. The Hub ledger is authoritative.
+        const resultReceipts = [];
+        let resultReceiptCount = 0;
+        const outcome = await runOnce(request, outbox, launch, {
+          launchGit, signal, beforeCodexStart: allocation?.checkAttempt, hostMemoryEnabled: hostMemory,
+          onResultReceipt(receipt) {
+            resultReceiptCount++;
+            if (resultReceipts.length < MAX_RESULT_RECEIPTS) resultReceipts.push(receipt);
+          },
+        });
+        return resultReceiptCount
+          ? { ...outcome, runnerFingerprint: config.fingerprint, resultReceiptCount, resultReceipts }
+          : outcome;
+      };
       const report = (outcome) => console.log(JSON.stringify(outcome));
       const outcome = watch ? await watchRunner(step, { signal, report }) : await step();
       report(outcome);

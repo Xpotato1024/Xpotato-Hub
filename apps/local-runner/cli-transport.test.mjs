@@ -110,11 +110,9 @@ test('registered Runner CLI replays a persisted result without another launch', 
     const claimsBeforeRejectedConfig = claims;
 
     const config = join(root, 'runner.json');
-    const settings = {
-      url, caFile: tls.certFile, certFile: worker.certFile, keyFile: worker.keyFile,
-      executable, workspaceRoot, stateDir, codexHome,
-    };
-    const run = () => exec(process.execPath, [cli, config, 'run'], {
+    const connection = { url, caFile: tls.certFile, certFile: worker.certFile, keyFile: worker.keyFile, stateDir };
+    const settings = { ...connection, executable, workspaceRoot, codexHome };
+    const run = (command = 'run') => exec(process.execPath, [cli, config, command], {
       ...child, env: { ...env, OPENAI_API_KEY: 'synthetic-sentinel' },
     });
     await writeFile(config, JSON.stringify({ ...settings, nativeExecution: true }));
@@ -151,7 +149,7 @@ test('registered Runner CLI replays a persisted result without another launch', 
 
     const { stdout } = await run();
     assert.deepEqual(JSON.parse(stdout), {
-      state: 'idle', replayed: 1, runnerFingerprint: fingerprint, resultReceipts: [receipt],
+      state: 'idle', replayed: 1, runnerFingerprint: fingerprint, resultReceiptCount: 1, resultReceipts: [receipt],
     });
     assert.deepEqual(accepted, [receipt, receipt]);
     assert.deepEqual(hub.inspect().tasks, [task]);
@@ -159,6 +157,41 @@ test('registered Runner CLI replays a persisted result without another launch', 
     assert.equal(starts, 1);
     assert.deepEqual(await readdir(workspaceRoot), [task.attemptId]);
     assert.equal(await readFile(join(workspaceRoot, task.attemptId, 'launches'), 'utf8'), 'launch\n');
+
+    const freshWorkId = 'cli-fresh-fixture';
+    hub.dispatch('runner-fixture', freshWorkId, brief);
+    assert.deepEqual(JSON.parse((await run()).stdout), {
+      state: 'returned', workId: freshWorkId, result: task.result, runnerFingerprint: fingerprint,
+      resultReceiptCount: 1, resultReceipts: [accepted[2]],
+    });
+    assert.deepEqual(pending(), []);
+    assert.equal(starts, 2);
+
+    // Replay synthetic arithmetic results through the host-memory CLI without collecting memory.
+    const receipts = [];
+    const outbox = openOutbox(outboxPath);
+    try {
+      for (let i = 0; i < 17; i++) {
+        const workId = 'cli-backlog-' + i;
+        hub.dispatch('runner-fixture', workId, brief);
+        const { attemptId } = await send('claim');
+        await send('start', { workId, attemptId });
+        const entry = { workId, attemptId, result: task.result };
+        receipts.push(await send('result', entry));
+        outbox.save(entry);
+      }
+    } finally {
+      outbox.close();
+    }
+    await writeFile(config, JSON.stringify(connection));
+    const startsBeforeReplay = starts;
+    assert.deepEqual(JSON.parse((await run('run-host-memory')).stdout), {
+      state: 'idle', replayed: 17, runnerFingerprint: fingerprint,
+      resultReceiptCount: 17, resultReceipts: receipts.slice(0, 16),
+    });
+    assert.equal(starts, startsBeforeReplay);
+    assert.deepEqual(pending(), []);
+    assert.deepEqual(JSON.parse((await run('run-host-memory')).stdout), { state: 'idle', replayed: 0 });
   } finally {
     try {
       if (server?.listening) await new Promise(resolve => server.close(resolve));
