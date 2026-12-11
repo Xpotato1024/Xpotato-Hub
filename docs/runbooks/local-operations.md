@@ -27,6 +27,10 @@ powershell -NoProfile -File scripts/run.ps1 start
 
 ### プロジェクト概要と閲覧入口
 
+運用に載せるプロジェクトを限定する場合は、承認したプロジェクト ID をカンマ区切りで起動時の `HUB_LOCAL_OVERVIEW_PROJECT_IDS` に指定します。ID は通常のプロジェクト概要が参照する `GET /project/ui-source.json` の `catalog.projects` で確認できます。指定すると、概要・進捗・プロジェクト絞り込みには対象だけが出ます。設定を外して再起動すれば全件表示に戻ります。台帳の削除・アーカイブや権限設定ではなく、ローカルの原本操作や既存の閲覧権限は変わりません。形式が不正なら起動を止め、台帳にない ID は表示しません。
+
+絞り込みでは項目名を押して開閉します。閉じても選択状態は変わりません。「適用」を押した時点で表示が切り替わります。
+
 ローカルと Tailnet 閲覧の `/` は、どちらも `/project/` にリダイレクトします。両方の入口で `GET /project/ui-source.json` からタスク名・ID・所属・保存済みの状態を読み取ります。Tailnet はこの完全一致パスと既存の `/api/tasks` を GET・HEAD で中継します。両パスでクエリ付き URL は 404 を返し、管理とローカルの GitHub レビュー API は localhost に限定します。単体デモは専用の架空データを使います。原本の編集は [既存の更新手順](task-updates.md)、端末・作業管理は localhost の `/management` を使います。運用担当者は iPhone でも既存の承認済み閲覧 URL から概要を開けます。
 
 - ルーティングはチェックアウトのルートで `node --test test/tailnet-view.test.mjs project-overview/server.test.mjs` を実行して確認します。

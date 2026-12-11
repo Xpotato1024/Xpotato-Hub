@@ -16,12 +16,28 @@ const defaultDataPath = fileURLToPath(new URL('runtime/data/tasks.json', reposit
 
 const reviewMount = '/local-review';
 
+function localProjectId(name) {
+  return 'hub-project-' + createHash('sha256').update(name).digest('hex');
+}
+
+function parseOverviewProjectScope(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value.length > 32 * 77) {
+    throw new Error('HUB_LOCAL_OVERVIEW_PROJECT_IDS の形式が不正です');
+  }
+  const ids = value.split(',');
+  if (!ids.every(id => /^hub-project-[a-f0-9]{64}$/.test(id)) || new Set(ids).size !== ids.length) {
+    throw new Error('HUB_LOCAL_OVERVIEW_PROJECT_IDS の形式が不正です');
+  }
+  return new Set(ids);
+}
+
 function localSourceCatalog(tasks) {
   const ids = new Map();
   const projects = [];
   for (const task of tasks) {
     if (ids.has(task.project)) continue;
-    const id = 'hub-project-' + createHash('sha256').update(task.project).digest('hex');
+    const id = localProjectId(task.project);
     ids.set(task.project, id);
     projects.push({ id, name: task.project, origin: { kind: 'hub' } });
   }
@@ -36,10 +52,11 @@ function localSourceCatalog(tasks) {
 
 export function createServer(dataPath = defaultDataPath, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake,
+  readOnlyData, reviewIntake, overviewProjectIds = process.env.HUB_LOCAL_OVERVIEW_PROJECT_IDS,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
+  const overviewScope = parseOverviewProjectScope(overviewProjectIds);
   let writing = false;
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
@@ -65,8 +82,9 @@ export function createServer(dataPath = defaultDataPath, {
         let source;
         try {
           const { tasks } = await loadData(dataPath);
-          source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
-          const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
+          const visibleTasks = overviewScope ? tasks.filter(task => overviewScope.has(localProjectId(task.project))) : tasks;
+          source = { version: 1, source: 'local', catalog: localSourceCatalog(visibleTasks) };
+          const reviewTask = reviewEnabled && reviewIntake && visibleTasks.find(task => task.id === reviewIntake.taskId);
           const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
           if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);
         } catch (error) {

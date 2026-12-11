@@ -182,16 +182,31 @@ html:has(.hub-dialog[open]) { overflow: hidden; }
 }
 #filter-apply:hover { filter: brightness(.9); }
 
+#filter-fields details {
+  min-inline-size: 0;
+  margin: .4rem 0;
+  border: 1px solid var(--hub-line);
+  border-radius: var(--hub-radius);
+}
+
+#filter-fields summary {
+  box-sizing: border-box;
+  min-block-size: var(--hub-target);
+  padding: .625rem .75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 #filter-fields fieldset {
   min-inline-size: 0;
-  margin: .6rem 0;
-  border: 1px solid var(--hub-line);
+  margin: 0;
+  padding: 0 .75rem .25rem;
   overflow-wrap: anywhere;
+  border: 0;
 }
 
 #filter-fields h3 { margin: .8rem 0 .2rem; }
 #filter-fields label { box-sizing: border-box; padding-block: 3px; }
-.filter-selection { margin: .25rem 0 0; color: var(--hub-muted); }
 .filter-results, #management-filter-limit { overflow-wrap: anywhere; }
 .filter-results p { margin: .25em 0; }
 .filter-results p:empty { display: none; }
