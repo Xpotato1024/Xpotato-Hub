@@ -51,7 +51,7 @@ async function preparePage() {
   page.setDefaultTimeout(8000);
   await context.addInitScript(() => {
     document.addEventListener("DOMContentLoaded", () => {
-      if (innerWidth <= 320) document.documentElement.style.fontSize = "200%";
+      if (innerWidth <= 360) document.documentElement.style.fontSize = "200%";
     }, {once:true});
   });
   page.on("pageerror", error => errors.push(error.message));
@@ -107,6 +107,33 @@ const open = path => page.goto(origin + path);
 const visible = async selector => page.locator(selector).first().waitFor({state:"visible"});
 const idText = async (selector, expected) => {
   assert.equal(await page.locator(selector).locator(".hub-task-id").first().textContent(), expected);
+};
+const assertCISpacing = async disclosure => {
+  const detail = disclosure.locator('.ci-detail');
+  const rows = detail.locator('li');
+  assert.ok(await rows.count() > 0);
+  for (const row of await rows.all()) {
+    const layout = await row.evaluate(node => {
+      const state = node.querySelector('.ci-job-state').getBoundingClientRect();
+      const time = node.querySelector('.ci-job-time').getBoundingClientRect();
+      return {horizontal:time.left - state.right, vertical:time.top - state.bottom,
+        rem:parseFloat(getComputedStyle(document.documentElement).fontSize)};
+    });
+    assert.ok(layout.horizontal >= layout.rem * .75 - .5 || layout.vertical >= layout.rem * .5 - .5,
+      JSON.stringify(layout));
+  }
+  const sha = detail.locator('code');
+  assert.match(await sha.textContent(), /^[a-f0-9]{40}$/);
+  assert.equal(await sha.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const selected = selection.toString();
+    selection.removeAllRanges();
+    return getComputedStyle(node).userSelect !== 'none' && selected === node.textContent;
+  }), true);
 };
 const fit = async () => {
   const layout = await page.evaluate(() => ({
@@ -201,7 +228,7 @@ try {
       assertCheckpointRail(rail, interval);
     }
   }
-  for (const width of [1280, 390, 320]) {
+  for (const width of [1280, 390, 360, 320]) {
     await page.setViewportSize({width, height:900});
     await open("/project/?project=hub&task=HUB-024");
     await visible('[data-branch-task="HUB-024"]');
@@ -325,16 +352,44 @@ try {
       const target = link.getBoundingClientRect(), heading = title.getBoundingClientRect();
       const badge = id.getBoundingClientRect(), disclosure = summary.getBoundingClientRect();
       const chevron = summary.firstElementChild.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(id);
       return {width:target.width, height:target.height, titleX:heading.x, titleOffset:heading.top - target.top,
         disclosureWidth:disclosure.width, disclosureHeight:disclosure.height,
-        separated:disclosure.right <= target.left && chevron.right <= heading.left && heading.right <= target.left,
+        separated:(disclosure.right <= target.left || disclosure.top >= target.bottom) && chevron.right <= heading.left,
+        headingSeparated:heading.right <= target.left || heading.top >= target.bottom,
+        stacked:disclosure.top >= target.bottom,
         atEdge:target.right === link.parentElement.getBoundingClientRect().right,
-        fits:badge.left >= heading.left && badge.right <= heading.right + 1 && id.scrollWidth <= id.clientWidth + 1};
+        fits:badge.left >= heading.left && badge.right <= heading.right + 1 && id.scrollWidth <= id.clientWidth + 1,
+        idLines:text.getClientRects().length};
     });
     const closedTitle = await titleLayout();
     assert.ok(closedTitle.width >= 44 && closedTitle.height >= 44 && closedTitle.disclosureWidth >= 44 &&
-      closedTitle.disclosureHeight >= 44 && closedTitle.separated && closedTitle.atEdge &&
-      closedTitle.titleOffset === 0 && closedTitle.fits, JSON.stringify(closedTitle));
+      closedTitle.disclosureHeight >= 44 && closedTitle.separated && closedTitle.headingSeparated && closedTitle.atEdge &&
+      (closedTitle.stacked ? closedTitle.titleOffset >= closedTitle.height : closedTitle.titleOffset === 0) &&
+      closedTitle.fits && closedTitle.idLines === 1, JSON.stringify(closedTitle));
+    if (closedTitle.stacked) {
+      await detailLink.focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(await detailLink.evaluate(node => node === document.activeElement), true);
+    }
+    const longId = "HUB-" + "0123456789".repeat(6);
+    const longLayout = await summary.locator(".hub-task-id").evaluate((id, value) => {
+      const previous = id.textContent;
+      id.textContent = value;
+      const box = id.getBoundingClientRect(), heading = id.parentElement.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(id);
+      const result = {text:id.textContent, fits:id.scrollWidth <= id.clientWidth + 1 &&
+        id.scrollHeight <= id.clientHeight + 1 && box.left >= heading.left && box.right <= heading.right + 1 &&
+        [...range.getClientRects()].every(rect => rect.left >= box.left - 1 && rect.right <= box.right + 1),
+        pageFits:document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1};
+      id.textContent = previous;
+      return result;
+    }, longId);
+    assert.deepEqual(longLayout, {text:longId, fits:true, pageFits:true});
     await summary.press("Enter");
     const openTitle = await titleLayout();
     assert.ok(openTitle.disclosureHeight >= 44 && openTitle.disclosureHeight <= closedTitle.disclosureHeight,
@@ -383,6 +438,7 @@ try {
     assert.equal(await ci.locator("li").count(), 5);
     assert.match(await ci.locator("code").textContent(), /^[a-f0-9]{40}$/);
     assert.match(await ci.locator("time").first().textContent(), /JST$/);
+    await assertCISpacing(ci);
     await fit();
     await page.goBack();
     await visible("#branch-view");
@@ -399,6 +455,15 @@ try {
     assert.match(await historySummary.getAttribute("aria-label"), /CI検証中.*CI の詳細/);
     await historySummary.press("Space");
     assert.equal(await historyCI.locator(".ci-detail").isVisible(), true);
+    await assertCISpacing(historyCI);
+    let checkedHistory = 0;
+    for (const entry of await page.locator('#review-list .history-current .ci-disclosure').all()) {
+      if (await entry.locator('.ci-detail li').count() === 0 || await entry.locator('.ci-detail code').count() === 0) continue;
+      if (!await entry.evaluate(node => node.open)) await entry.locator('summary').press('Enter');
+      await assertCISpacing(entry);
+      checkedHistory++;
+    }
+    assert.ok(checkedHistory > 1);
     await fit();
   }
   await page.setViewportSize({width:1280, height:1800});
@@ -566,7 +631,7 @@ try {
     await page.keyboard.press("Escape");
   }
   assert.deepEqual(errors, []);
-  console.log("Edge: 1280 and 390 CSS px / 100%, 320 CSS px / 200%; graph, progress, PR/CI, search, Attention, Projects, management and task details");
+  console.log("Edge: 1280 and 390 CSS px / 100%, 360 and 320 CSS px / 200%; graph, progress, PR/CI, search, Attention, Projects, management and task details");
 } catch (error) {
   console.error("Edge URL:", page.url(), "browser errors:", JSON.stringify(errors));
   throw error;

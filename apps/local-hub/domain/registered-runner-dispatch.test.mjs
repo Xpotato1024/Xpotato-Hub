@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openResidentBriefSource } from '../mcp/resident-brief-source.mjs';
@@ -14,6 +14,7 @@ import { sumBrief } from '../../local-runner/protocol.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
 import { readAssignmentReadiness } from '../mcp/assignment-readiness.mjs';
+import { createAssignmentSnapshotReader } from '../mcp/assignment-snapshot.mjs';
 import { createMCPServer, protocolVersion } from '../mcp/server.mjs';
 import { createServer as createViewer } from '../server.mjs';
 import { createTailnetTaskProxy } from '../tailnet-task-edit-proxy.mjs';
@@ -86,20 +87,48 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   await op('register', policy);
   const readinessName = 'hub_assignment_readiness';
   const repoId = 'fixture-repo';
-  const readAssignmentSnapshot = async ({projectId,revision}) => {
-    const planned = {projectId,repoId,revision:'fixture-input-v1',scope:policy.scope,intent:'preflight',role:'research'};
-    return {revision,validUntilMs:Date.now()+5000,coverage:'complete',
-      project:{projectId,actors:[{id:'scheduled-research',runnerId:'fixture-runner',roles:['research'],
-        capacity:1,estimatedMinutes:{research:1},scopes:[{repoId,scope:policy.scope,role:'research'}]}]},
-      observations:[{id:'scheduled-research',projectId,runnerId:'fixture-runner',status:'active',heartbeatMs:Date.now(),inUse:0}],
-      tasks:[{id:taskId,...planned,status:'planned',dependencyIds:[],
-        plan:{...planned,taskId,executionApproved:true,approvalRef:policy.approvalRef,intentRef:'fixture-brief'}}]};
+  const runnerId = 'fixture-runner';
+  const rosterActorId = 'scheduled-research';
+  const {projectId} = actor;
+  const planned = {projectId,repoId,revision:'fixture-input-v1',scope:policy.scope,intent:'preflight',role:'research'};
+  const plan = Object.freeze([Object.freeze({id:taskId,...planned,status:'planned',dependencyIds:Object.freeze([]),
+    plan:Object.freeze({...planned,taskId,executionApproved:true,approvalRef:policy.approvalRef,intentRef:'fixture-brief'})})]);
+  const observedAt = Date.now();
+  const validUntilMs = observedAt + 60_000;
+  const sources = new Map();
+  const publishSources = revision => sources.set(revision, Object.freeze({
+    roster:[{id:rosterActorId,runnerId,roles:['research'],capacity:1,estimatedMinutes:{research:1},
+      scopes:[{repoId,scope:policy.scope,role:'research'}]}],
+    plan,
+    observation:[{id:rosterActorId,projectId,runnerId,status:'active',heartbeatMs:observedAt,inUse:0}],
+  }));
+  let readinessNow = observedAt;
+  const readSource = key => ({projectId: selectedProject, revision, taskIds}) => {
+    const source = sources.get(revision);
+    if (!source || selectedProject !== projectId || taskIds.length !== 1 || taskIds[0] !== taskId) return null;
+    return Object.freeze({projectId,revision,validUntilMs,value:source[key],
+      current:async () => (await loadData(dataPath)).revision === revision && sources.get(revision) === source});
+  };
+  const readFreshSnapshot = createAssignmentSnapshotReader({projectId,clock:() => readinessNow,
+    readRoster:readSource('roster'),readPlan:readSource('plan'),readObservation:readSource('observation')});
+  let replacePlanAfterRead = false;
+  const readAssignmentSnapshot = async selector => {
+    const snapshot = await readFreshSnapshot(selector);
+    if (replacePlanAfterRead) {
+      const source = sources.get(selector.revision);
+      const [row] = source.plan;
+      const revision = 'fixture-input-v2';
+      sources.set(selector.revision, Object.freeze({...source,plan:Object.freeze([
+        Object.freeze({...row,revision,plan:Object.freeze({...row.plan,revision})}),
+      ])}));
+    }
+    return snapshot;
   };
   const orchestratorToken = randomBytes(24).toString('hex'), workerToken = randomBytes(24).toString('hex');
   const outsideToken = randomBytes(24).toString('hex');
   mcp = createMCPServer({ dataPath, registeredDispatch: { submit: (...args) => controller.submit(...args), readStatus: (...args) => controller.readStatus(...args) },
     assignmentReadiness:principal=>readAssignmentReadiness({dataPath, projectId:actor.projectId, principal,
-      readSnapshot:readAssignmentSnapshot,clock:Date.now}),
+      readSnapshot:readAssignmentSnapshot,clock:() => readinessNow}),
     async authenticate(req) {
       if (req.headers.authorization === `Bearer ${orchestratorToken}`) return actor;
       if (req.headers.authorization === `Bearer ${workerToken}`) return { ...actor, id: 'ordinary-worker', role: 'worker' };
@@ -121,21 +150,42 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     return response.json();
   }
   const beforeReadyRead = await loadData(dataPath);
+  assert.equal(beforeReadyRead.revision, 2);
+  publishSources(beforeReadyRead.revision);
+  const unavailable = {status:'unavailable',tasks:[],dispatchAuthorized:false};
+  readinessNow = validUntilMs;
+  assert.deepEqual((await invoke(readinessName, {})).result.structuredContent, unavailable);
+  readinessNow = observedAt;
+  replacePlanAfterRead = true;
+  assert.deepEqual((await invoke(readinessName, {})).result.structuredContent, unavailable);
+  assert.equal(sources.get(beforeReadyRead.revision).plan[0].revision, 'fixture-input-v2');
+  replacePlanAfterRead = false;
+  publishSources(beforeReadyRead.revision);
   const readiness = (await invoke(readinessName, {})).result.structuredContent;
   assert.deepEqual(readiness, {status:'observed',revision:beforeReadyRead.revision,dispatchAuthorized:false,
     tasks:[{taskId,state:'candidate'}]});
   assert.deepEqual(await loadData(dataPath),beforeReadyRead);
   assert.deepEqual(hub.inspect().tasks,[]);
+  const malformedPath = join(temp, 'malformed-readiness.json');
+  const malformed = structuredClone(beforeReadyRead);
+  for (const authorizedKinds of [undefined, null, 'agent', {}, ['agent', 'invalid']]) {
+    malformed.workflow.items[0].authorizedKinds = authorizedKinds;
+    await writeFile(malformedPath, JSON.stringify(malformed));
+    assert.deepEqual(await readAssignmentReadiness({dataPath:malformedPath,projectId,principal:actor,
+      readSnapshot:readAssignmentSnapshot,clock:() => readinessNow}), unavailable);
+  }
   const claimReply = await invoke('hub_execution_claim', { taskId:readiness.tasks[0].taskId, revision: readiness.revision,
     commandId: 'claim-live-mcp', reason: 'registered headless orchestrator' });
   const { result: { structuredContent: { receipt: { runId, fence } } } } = claimReply;
+  const claimedRevision = (await loadData(dataPath)).revision;
+  assert.equal(claimedRevision, beforeReadyRead.revision + 1);
+  publishSources(claimedRevision);
   assert.deepEqual((await detail()).body.latestRun, {state:'claimed'});
   assert.deepEqual(await detail(false), {status:403,body:null});
   assert.deepEqual(await detail(true, 'outside-task'), {status:404,body:null});
   const client = cert(), tls = cert();
   const x509 = new X509Certificate(client.cert);
   const identity = { fingerprint: x509.fingerprint256, validFrom: Date.parse(x509.validFrom), validTo: Date.parse(x509.validTo) };
-  const runnerId = 'fixture-runner';
   hub.join(identity, hub.invite(runnerId).token);
   hub.approve(runnerId, identity.fingerprint);
   hub.approveGit(runnerId, identity.fingerprint, repoId);
@@ -216,7 +266,8 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     { Origin: 'https://fixture.invalid' })).error, 'fixture loopback only; browser origin denied');
   assert.equal((await hostCall('hub_execution_claim', {})).error.code, -32602);
   const afterClaimReadiness = (await hostCall(readinessName, {})).result.structuredContent;
-  assert.deepEqual(afterClaimReadiness.tasks, [{taskId,state:'unknown',reason:'readiness-unconfirmed'}]);
+  assert.deepEqual(afterClaimReadiness, {status:'observed',revision:claimedRevision,dispatchAuthorized:false,
+    tasks:[{taskId,state:'unknown',reason:'readiness-unconfirmed'}]});
   assert.deepEqual((await hostCall(statusTool,{taskId})).result.structuredContent,
     executionReceipt('unrecorded','no-confirmed-dispatch'));
   assert.equal((await hostCall('hub_dispatch_registered_git', selection)).error.code, 1003);

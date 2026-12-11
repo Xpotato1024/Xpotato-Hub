@@ -48,7 +48,7 @@
   .ci-source { line-height: 1.5; }
   .ci-detail ul { display: grid; padding: .25rem 0 0; margin: 0; list-style: none; }
   .ci-detail li {
-    display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; min-inline-size: 0; padding-block: .5rem;
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem .75rem; min-inline-size: 0; padding-block: .5rem;
     border-block-start: 1px solid var(--color-rule);
   }
   .ci-detail li > strong { flex: 1 1 9em; min-inline-size: 0; }
@@ -301,7 +301,7 @@
   .agent-map, .agent-task-group, .detail-section, .run-detail {
     min-width: 0; overflow-wrap: anywhere;
   }
-  .task-progress { max-inline-size: 46rem; }
+  .task-progress { container: task-progress / inline-size; max-inline-size: 46rem; }
   .task-progress-item {
     --task-title-size: 1.2rem;
     --task-title-leading: 1.35;
@@ -585,7 +585,7 @@
     .focused-task-panel { grid-template-columns: minmax(0, 1fr); }
   }
   @container (max-width: 26rem) {
-    .history-current li { grid-template-columns: minmax(0, 1fr); gap: 0; padding-block: .25rem; }
+    .history-current li:not(.ci-detail li) { grid-template-columns: minmax(0, 1fr); gap: 0; padding-block: .25rem; }
     .focus-relations { grid-template-columns: minmax(0, 1fr); }
     .focus-history-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: "identity" "repo" "status" "time"; }
     .focus-history-status { justify-self: start; text-align: start; }
@@ -600,6 +600,12 @@
 }
 
 .task-progress-summary .hub-task-title .hub-task-id {
-  display: inline;
+  display: inline-block;
   overflow-wrap: anywhere;
+}
+
+@container task-progress (max-width: 16rem) {
+  .task-progress-item > .agent-task-focus { grid-area: 1 / 1; }
+  .task-progress-item > .agent-task-group { grid-area: 2 / 1; }
+  .task-progress-item:has(> .agent-task-focus) .task-progress-summary { margin-inline-end: 0; }
 }

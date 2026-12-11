@@ -618,6 +618,10 @@ async function readGitHubFailedJob(options, allowedJob) {
     const currentRun = await readRun();
     requireEvidence(currentRun.run_attempt === attempt, "stale-ci");
     requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
+    if (allowedJob) {
+      requireEvidence(id(latestRun.workflow_id) && currentRun.workflow_id === latestRun.workflow_id, "stale-ci");
+      await verifyUniqueWorkflowRun(get, repoPath, repositoryId, current, currentRun);
+    }
     const observedAt = verifyFreshness();
     const observation = normalizeCiJobObservation({...snapshot, latestRun: currentRun}, jobId, allowedJob);
     if (!allowedJob) return observation;

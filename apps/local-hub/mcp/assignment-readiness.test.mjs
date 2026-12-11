@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {readAssignmentReadiness} from './assignment-readiness.mjs';
 import {createHeadlessMcp} from './headless-launcher.mjs';
 import {protocolVersion} from './server.mjs';
 import {createServer} from '../server.mjs';
@@ -48,19 +49,23 @@ test('mounted orchestrator gets bounded scoped readiness without assigning work'
   };
   const bare=await start({});
   assert.equal((await call(bare)).body.error.code,-32602);
-  let coverage='complete', age=0,sourceReads=0;
+  let coverage='complete', age=0,sourceReads=0, trusted=true, expired=false, staleDependency=false;
   const policy=id=>{const base={projectId,repoId,revision:'source-v1',scope,intent:'fixture',role};
     return {id,...base,status:'planned',dependencyIds:id==='c-dependent'?['z-dependency']:[],
       plan:{...base,taskId:id,executionApproved:true,approvalRef,intentRef:'fixture'}};};
   const readAssignmentSnapshot=async selector=>{
     sourceReads++;assert.equal(selector.projectId,projectId);
     assert.deepEqual(selector.taskIds,['a-ready','b-capacity','c-dependent','z-dependency']);
-    return {revision:selector.revision,validUntilMs:Date.now()+15_000,coverage,
+    return {revision:selector.revision,validUntilMs:Date.now()+(expired ? -1 : 15_000),coverage, revalidate:async()=>trusted,
       project:{projectId,actors:[{id:'private-actor',runnerId:'private-endpoint',roles:[role],capacity:1,estimatedMinutes:{[role]:5},
         scopes:[{repoId,scope,role}]}]},
       observations:[{id:'private-actor',projectId,runnerId:'private-endpoint',status:'active',heartbeatMs:Date.now()-age,inUse:0}],
-      tasks:[...allowed,'same-project-hidden'].map(policy)};
+      tasks:[...allowed,'same-project-hidden'].map(id=>{ const row=policy(id); return staleDependency && id==='z-dependency' ? {...row,status:'completed',evaluation:{status:'completed',revision:row.revision,evidenceRef:'fixture'}} : row; })};
   };
+  for (const nowMs of [NaN, Infinity, -1, 1.5]) {
+    const result=await readAssignmentReadiness({dataPath,projectId,principal:actor,readSnapshot:readAssignmentSnapshot,clock:()=>nowMs});
+    assert.equal(result.status,'unavailable');
+  }
   const hidden=await start({readAssignmentSnapshot},[]);
   assert.equal((await call(hidden)).body.error.code,-32602);
   const mounted=await start({readAssignmentSnapshot},[projectId]);
@@ -68,20 +73,36 @@ test('mounted orchestrator gets bounded scoped readiness without assigning work'
   assert.equal((await call(mounted,{args:{taskId:'same-project-hidden'}})).body.error.code,-32602);
   const listed=await call(mounted,{method:'tools/list'});
   assert.equal(listed.body.result.tools.find(tool=>tool.name===name).annotations.readOnlyHint,true);
-  assert.equal(sourceReads,0);
+  assert.equal(sourceReads,4);
   const answer=(await call(mounted)).body.result.structuredContent;
   assert.deepEqual(answer,{status:'observed',revision:4,dispatchAuthorized:false,tasks:[
     {taskId:'a-ready',state:'candidate'},
-    {taskId:'b-capacity',state:'blocked',reason:'no-ready-resource'},
+    {taskId:'b-capacity',state:'unknown',reason:'readiness-unconfirmed'},
     {taskId:'c-dependent',state:'blocked',reason:'dependency'},
     {taskId:'z-dependency',state:'unknown',reason:'readiness-unconfirmed'},
   ]});
   assert.doesNotMatch(JSON.stringify(answer),/private-|foreign|same-project-hidden/);
-  coverage='partial';age=120_000;
+  staleDependency=true;
+  assert.equal((await call(mounted)).body.result.structuredContent.tasks[2].reason,'dependency');
+  staleDependency=false;trusted=false;
+  assert.equal((await call(mounted)).body.result.structuredContent.status,'unavailable');
+  trusted=true;expired=true;
+  assert.equal((await call(mounted)).body.result.structuredContent.status,'unavailable');
+  expired=false;coverage='partial';age=120_000;
   const partial=(await call(mounted)).body.result.structuredContent;
   assert.equal(partial.tasks[0].reason,'readiness-unconfirmed');
   assert.equal(partial.tasks[1].reason,'readiness-unconfirmed');
   assert.equal(partial.tasks[2].reason,'dependency');
   assert.equal(await (await fetch(mounted+'/api/tasks',{method:'PATCH'})).status,405);
   assert.deepEqual(await readFile(dataPath),canonical);
+  coverage='complete';age=0;
+  const ledger=JSON.parse(canonical);
+  ledger.workflow.items.find(item=>item.taskId==='a-ready').authorizedKinds=['human'];
+  await writeData(dataPath,ledger);
+  const nonagent=await readAssignmentReadiness({dataPath,projectId,principal:actor,readSnapshot:readAssignmentSnapshot,clock:Date.now});
+  assert.equal(nonagent.tasks[0].state,'unknown');
+  ledger.workflow.items.find(item=>item.taskId==='a-ready').authorizedKinds='agent';
+  await writeFile(dataPath,JSON.stringify(ledger));
+  const malformed=await readAssignmentReadiness({dataPath,projectId,principal:actor,readSnapshot:readAssignmentSnapshot,clock:Date.now});
+  assert.equal(malformed.status,'unavailable');
 });

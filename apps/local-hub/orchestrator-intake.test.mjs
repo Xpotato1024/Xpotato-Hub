@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { openOrchestratorBriefStore } from './orchestrator-intake.mjs';
+import { createOrchestratorIntake, openOrchestratorBriefStore } from './orchestrator-intake.mjs';
 
 const principal = { id: 'orch-1', kind: 'agent', role: 'orchestrator' };
 const brief = { projectId: 'project-one', commandId: 'cmd-1', title: '  要件を整理する ', objective: '重複  を整理する' };
@@ -99,6 +99,26 @@ test('recover lost response using only project and command; reject expired and c
       await assert.rejects(store.readBriefReceipt(requester, selector), { status });
     } finally { store.close(); }
   }
+});
+
+test('lost ACK recovery checks expiry after the standing lookup resumes', async () => {
+  const db = new DatabaseSync(':memory:');
+  let time = 40;
+  let expireAfterLookup = false;
+  try {
+    const acceptBrief = createOrchestratorIntake(db, {
+      resolveStanding: async () => standing,
+      now: () => {
+        if (expireAfterLookup) queueMicrotask(() => { time = standing.expiresAtMs; });
+        return time;
+      },
+    }, { create: true });
+    const accepted = await acceptBrief(principal, brief);
+    const selector = { projectId: brief.projectId, commandId: brief.commandId };
+    assert.deepEqual(await acceptBrief.readBriefReceipt(principal, selector), accepted);
+    expireAfterLookup = true;
+    await assert.rejects(acceptBrief.readBriefReceipt(principal, selector), { status: 403 });
+  } finally { db.close(); }
 });
 
 test('replacing the standing grant cannot read or replay a durable receipt with identical source and content', async t => {

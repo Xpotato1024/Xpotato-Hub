@@ -55,14 +55,18 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
     if (!Number.isSafeInteger(at) || at < 0) throw fail(503, 'orchestrator-intake-clock');
     return at;
   }
+  function checkGrantWindow(grant, at) {
+    if (!Number.isSafeInteger(grant.notBeforeMs) || !Number.isSafeInteger(grant.expiresAtMs) ||
+        at < grant.notBeforeMs || at >= grant.expiresAtMs)
+      throw fail(403, 'orchestrator-intake-denied');
+  }
   async function authority(actorId, projectId, commandId) {
     const grant = await resolveStanding({ actorId, projectId, commandId });
     const receivedAt = validAt();
     if (!grant || grant.actorId !== actorId || grant.projectId !== projectId ||
-        grant.action !== 'brief-intake' || !id(grant.sourceRef) || !id(grant.grantRef) ||
-        !Number.isSafeInteger(grant.notBeforeMs) || !Number.isSafeInteger(grant.expiresAtMs) ||
-        receivedAt < grant.notBeforeMs || receivedAt >= grant.expiresAtMs)
+        grant.action !== 'brief-intake' || !id(grant.sourceRef) || !id(grant.grantRef))
       throw fail(403, 'orchestrator-intake-denied');
+    checkGrantWindow(grant, receivedAt);
     // A launcher configured for resident handoffs is bound to host-verified
     // source data. Neither resident identity nor verification can be supplied
     // through MCP; the standing lookup is responsible for verification.
@@ -88,6 +92,7 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
       throw fail(400, 'invalid-orchestrator-receipt');
     const { projectId, commandId } = input;
     const { grant, contentHash } = await authority(actorId, projectId, commandId);
+    checkGrantWindow(grant, validAt());
     const row = read.get(actorId, projectId, commandId, grant.sourceRef, grant.grantRef);
     if (!row || (contentHash !== null && row.requestHash !== contentHash))
       throw fail(404, 'orchestrator-receipt-not-found');
@@ -105,8 +110,7 @@ export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }
     const receiptId = hash(['orchestrator-receipt-v1', actorId, projectId, commandId]);
     db.exec('BEGIN IMMEDIATE');
     try {
-      const commitAt = validAt();
-      if (commitAt < grant.notBeforeMs || commitAt >= grant.expiresAtMs) throw fail(403, 'orchestrator-intake-denied');
+      checkGrantWindow(grant, validAt());
       insert.run(actorId, projectId, commandId, receiptId, requestHash,
         grant.sourceRef, grant.grantRef, title, objective, receivedAt);
       const row = read.get(actorId, projectId, commandId, grant.sourceRef, grant.grantRef);

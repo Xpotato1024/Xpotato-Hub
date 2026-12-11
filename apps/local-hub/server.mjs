@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { loadData, localProjectId, createTaskHistoryReader } from './storage/store.mjs';
+import { loadData, localProjectId, createTaskHistoryReader, taskHistoryPage } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { executionState } from './domain/workflow.mjs';
 import { readRunnerSnapshot, runnerProjects, projectEndpointObservationCounts } from './runner-management.mjs';
@@ -46,7 +46,7 @@ function latestRunProjection(workflow, task) {
 
 // Only a host dependency can supply this receipt; the owner GET accepts no
 // worker or observation data from its URL, headers, or body.
-async function readFixedGitObservation(reader, readTasks, revision, workflow, task) {
+async function readFixedGitObservation(reader, workflow, task) {
   const run = workflow?.items.find(item => item.taskId === task.id)?.runs.at(-1);
   if (typeof reader !== 'function' || !run || run.reconciledAt || run.result) return undefined;
   try {
@@ -59,13 +59,12 @@ async function readFixedGitObservation(reader, readTasks, revision, workflow, ta
         typeof evidence.registeredMachine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(evidence.registeredMachine) ||
         !Number.isSafeInteger(evidence.serverObservedAtMs) || evidence.serverObservedAtMs < Date.UTC(2000, 0, 1) ||
         evidence.serverObservedAtMs > Date.now()) return undefined;
-    // An intervening ledger change makes the original owner projection stale.
-    if ((await readTasks()).revision !== revision) return undefined;
     return { registeredMachine:evidence.registeredMachine, serverObservedAtMs:evidence.serverObservedAtMs, status:evidence.status };
   } catch { return undefined; }
 }
 
 const projectIdPattern = /^hub-project-[a-f0-9]{64}$/;
+const taskIdPattern = /^[a-z0-9][a-z0-9-]{1,79}$/;
 function projectVisibility(visibleProjectIds) {
   if (visibleProjectIds === undefined) return () => true;
   if (!Array.isArray(visibleProjectIds) || visibleProjectIds.some(id => typeof id !== 'string' || !projectIdPattern.test(id)) ||
@@ -73,7 +72,33 @@ function projectVisibility(visibleProjectIds) {
     throw new Error('HUB_VISIBLE_PROJECT_IDS must contain unique canonical project IDs');
   }
   const visible = new Set(visibleProjectIds);
-  return task => visible.has(localProjectId(task.project));
+  return projectId => visible.has(projectId);
+}
+
+function taskVisibility(visibleProjectIds, visibleTaskIds) {
+  const visibleProject = projectVisibility(visibleProjectIds);
+  if (visibleProjectIds === undefined && visibleTaskIds === undefined) return () => true;
+  const visiblePairs = new Set();
+  if (visibleTaskIds !== undefined) {
+    const message = 'visibleTaskIds must contain unique canonical project and task ID pairs';
+    if (!Array.isArray(visibleTaskIds)) throw new Error(message);
+    for (const pair of visibleTaskIds) {
+      if (!pair || typeof pair !== 'object' || Array.isArray(pair) || Object.keys(pair).length !== 2 ||
+          !Object.hasOwn(pair, 'projectId') || !Object.hasOwn(pair, 'taskId')) throw new Error(message);
+      const { projectId, taskId } = pair;
+      if (typeof projectId !== 'string' || !projectIdPattern.test(projectId) ||
+          typeof taskId !== 'string' || !taskIdPattern.test(taskId)) throw new Error(message);
+      const key = `${projectId}:${taskId}`;
+      if (visiblePairs.has(key)) throw new Error(message);
+      visiblePairs.add(key);
+    }
+  }
+  // 許可範囲は生成時のIDの組で固定し、タスクの状態では広げない。
+  return task => {
+    const projectId = localProjectId(task.project);
+    return visibleProject(projectId) &&
+      (visibleTaskIds === undefined || visiblePairs.has(`${projectId}:${task.id}`));
+  };
 }
 
 export function loadProjectVisibilityOptions(env = process.env) {
@@ -105,15 +130,16 @@ export function createServer(dataPath = defaultDataPath, options, reviewIngress)
 
 function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, readEndpointObservationCounts,
+  readOnlyData, reviewIntake, visibleProjectIds, visibleTaskIds, readWorkerObservation, readEndpointObservationCounts,
   handleHostedMcp, readProgressCI,
 } = {}, reviewIngress) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
-  const visibleTask = projectVisibility(visibleProjectIds);
-  const readVisibleTasks = visibleProjectIds === undefined ? readTasks : async () => {
+  const visibleTask = taskVisibility(visibleProjectIds, visibleTaskIds);
+  const scoped = visibleProjectIds !== undefined || visibleTaskIds !== undefined;
+  const readVisibleTasks = !scoped ? readTasks : async () => {
     const data = await readTasks();
-    return { ...data, tasks: data.tasks.filter(visibleTask) };
+    return { revision: data.revision, tasks: data.tasks.filter(visibleTask) };
   };
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
@@ -191,7 +217,7 @@ function createServerWithHistory(dataPath, readHistory, {
           const pr = pathname === '/api/github-review' ? parseGitHubPullNumber(query)
             : parseGitHubReviewFilesQuery(query)?.number ?? null;
           if (pr === null) return reply(400, '{"status":"unavailable"}');
-          if (reviewIntake || visibleProjectIds !== undefined || readOnlyData !== undefined) {
+          if (reviewIntake || scoped || readOnlyData !== undefined) {
             const { tasks } = await readVisibleTasks();
             if (!tasks.some(task => (!reviewIntake || task.id === reviewIntake.taskId) &&
                 localReviewPullNumber(task.sourceUrl, reviewRepo) === pr)) {
@@ -204,13 +230,20 @@ function createServerWithHistory(dataPath, readHistory, {
           const params = new URLSearchParams(target.slice(queryAt + 1));
           if (params.has('task')) {
             const id = params.get('task');
-            if (params.size !== 3 || params.get('source') !== 'github' || !/^[a-z0-9][a-z0-9-]{1,79}$/.test(id)) {
+            if (params.size !== 3 || params.get('source') !== 'github' || !taskIdPattern.test(id)) {
               return reply(400, '{"error":"レビューURLが不正です"}');
             }
-            const { tasks } = await readTasks();
-            const task = tasks.find(task => task.id === id && visibleTask(task));
+            const { tasks } = await readVisibleTasks();
+            const task = tasks.find(task => task.id === id && (!reviewIntake || task.id === reviewIntake.taskId));
             const number = localReviewPullNumber(task?.sourceUrl, reviewRepo);
-            if (number === null || params.get('pr') !== String(number)) {
+            if (number === null || parseGitHubPullNumber(params.get('pr')) !== number) {
+              return reply(404, '{"error":"タスクと一致するレビューが見つかりません"}');
+            }
+          } else if (visibleTaskIds !== undefined) {
+            const pr = parseGitHubPullNumber(params.get('pr'));
+            const { tasks } = await readVisibleTasks();
+            if (pr === null || !tasks.some(task => (!reviewIntake || task.id === reviewIntake.taskId) &&
+                localReviewPullNumber(task.sourceUrl, reviewRepo) === pr)) {
               return reply(404, '{"error":"タスクと一致するレビューが見つかりません"}');
             }
           }
@@ -303,17 +336,20 @@ function createServerWithHistory(dataPath, readHistory, {
         const historyMatch = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})&historyProject=(hub-project-[a-f0-9]{64})(?:&before=([^&#]{1,512}))?$/.exec(req.url);
         if (historyMatch) {
           const [, taskId, projectId, encodedBefore] = historyMatch;
-          if (visibleProjectIds !== undefined && !(await readTasks()).tasks.some(task =>
+          // タスクの公開判定と履歴の抽出には同じ台帳を使う。
+          const taskScopedData = visibleTaskIds === undefined ? undefined : await readTasks();
+          if (scoped && !(taskScopedData ?? await readTasks()).tasks.some(task =>
             task.id === taskId && localProjectId(task.project) === projectId && visibleTask(task))) {
             return reply(404, '{"error":"見つかりません"}');
           }
           const request = taskHistoryRequest(projectId, taskId,
             encodedBefore === undefined ? undefined : url.searchParams.get('before'));
           if (!request) return reply(400, '{"error":"履歴のカーソルが不正です"}');
-          let pageForSnapshot;
-          try { pageForSnapshot = await readHistory(); }
+          let page;
+          try {
+            page = taskScopedData ? taskHistoryPage(taskScopedData, request) : (await readHistory())(request);
+          }
           catch { return reply(503, '{"error":"履歴を読み込めませんでした"}'); }
-          const page = pageForSnapshot(request);
           return page ? reply(200, JSON.stringify(page))
             : reply(404, '{"error":"見つかりません"}');
         }
@@ -324,7 +360,6 @@ function createServerWithHistory(dataPath, readHistory, {
         const { revision, tasks, workflow } = await readTasks();
         const task = tasks.find(task => task.id === id && visibleTask(task));
         if (!task) return reply(404, '{"error":"見つかりません"}');
-        res.setHeader('X-Hub-Local-Management', 'available');
         const latestRun = latestRunProjection(workflow, task);
         if (!latestRun) {
           const plan = workflow?.items.find(item => item.taskId === task.id);
@@ -332,17 +367,32 @@ function createServerWithHistory(dataPath, readHistory, {
             res.setHeader('X-Hub-Task-Planning', 'planned');
           }
         }
-        const fixedGitObservation = latestRun
-          ? await readFixedGitObservation(readWorkerObservation, readTasks, revision, workflow, task) : undefined;
+        let fixedGitObservation;
+        if (latestRun && typeof readWorkerObservation === 'function') {
+          fixedGitObservation = await readFixedGitObservation(readWorkerObservation, workflow, task);
+          if (visibleTaskIds !== undefined || fixedGitObservation) {
+            try {
+              const current = await readTasks();
+              if (visibleTaskIds !== undefined && !current.tasks.some(candidate =>
+                candidate.id === id && candidate.project === task.project && visibleTask(candidate))) {
+                return reply(404, '{"error":"見つかりません"}');
+              }
+              if (current.revision !== revision) fixedGitObservation = undefined;
+            } catch (error) {
+              if (visibleTaskIds !== undefined) throw error;
+              fixedGitObservation = undefined;
+            }
+          }
+        }
+        res.setHeader('X-Hub-Local-Management', 'available');
         return reply(200, JSON.stringify({ revision, task, ...(latestRun ? { latestRun } : {}),
           ...(fixedGitObservation ? { fixedGitObservation } : {}) }));
       }
       if (req.url === '/api/tasks' && req.method === 'GET') {
         if (readOnlyData === undefined) res.setHeader('X-Hub-Local-Management', 'available');
-        const data = await readTasks();
+        const data = await readVisibleTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
-        return reply(200, JSON.stringify(visibleProjectIds !== undefined
-          ? { revision: data.revision, tasks: data.tasks.filter(visibleTask) } : data));
+        return reply(200, JSON.stringify(data));
       }
       if (req.url === '/') {
         res.writeHead(302, { ...headers, Location: '/project/' });

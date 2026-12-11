@@ -41,7 +41,7 @@ export async function startLocalHubRuntime({ dataPath, port, viewerOptions, sign
   const viewer = createServer(dataPath, { ...viewerOptions,
     ...(authority ? { readWorkerObservation:authority.readWorkerObservation,
       readEndpointObservationCounts:authority.readEndpointObservationCounts } : {}),
-    ...(authority?.recordResidentBrief ? { handleHostedMcp:authority.handleRequest } : {}) }, reviewIngress);
+    handleHostedMcp:authority?.handleHostedMcp }, reviewIngress);
   try {
     if (runner) await open(runner, trustedObservation.port);
     if (signal?.aborted) { await close(runner); return null; }

@@ -7,6 +7,7 @@ import { constants } from 'node:crypto';
 import { createFixedGitHostAuthority } from './fixed-git-host-authority.mjs';
 import { openResidentBriefSource } from './resident-brief-source.mjs';
 import { readAssignmentReadiness } from './assignment-readiness.mjs';
+import { createAssignmentSnapshotReader } from './assignment-snapshot.mjs';
 import { createMCPRequestHandler } from './server.mjs';
 import { createRegisteredRunnerDispatch } from '../domain/registered-runner-dispatch.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
@@ -33,7 +34,8 @@ export function createHeadlessMcp({ dataPath, host, fixedTls, visibleProjectIds,
     host = { queue, ...createFixedGitHostAuthority({ scope, readOwnerApproval, clock,
       readGitEnrollment: (runner, repo) => queue.readGitEnrollment(runner, repo) }) };
   }
-  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake, workerObservation, readAssignmentSnapshot } = host ?? {};
+  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake, workerObservation,
+    readAssignmentSnapshot, assignmentSources } = host ?? {};
   if (typeof dataPath !== 'string' || !isAbsolute(dataPath) || !token(projectId) || action !== GIT_PROFILE ||
       [authenticate, readStandingTicket, readVerifiedRunner, queue?.status].some(fn => typeof fn !== 'function')) {
     throw new Error('An authenticated, project-scoped Hub host is required');
@@ -46,9 +48,16 @@ export function createHeadlessMcp({ dataPath, host, fixedTls, visibleProjectIds,
   if (readAssignmentSnapshot !== undefined && typeof readAssignmentSnapshot !== 'function') {
     throw new TypeError('Assignment readiness requires a trusted source reader');
   }
-  const assignmentReadiness = typeof readAssignmentSnapshot === 'function' &&
+  if (assignmentSources !== undefined && readAssignmentSnapshot !== undefined) {
+    throw new TypeError('Configure exactly one assignment readiness source');
+  }
+  const readSnapshot = assignmentSources === undefined ? readAssignmentSnapshot : createAssignmentSnapshotReader({
+    projectId, clock, readRoster:assignmentSources?.readRoster, readPlan:assignmentSources?.readPlan,
+    readObservation:assignmentSources?.readObservation,
+  });
+  const assignmentReadiness = typeof readSnapshot === 'function' &&
     (visibleProjectIds === undefined || visibleProjectIds.includes(projectId)) ?
-    principal => readAssignmentReadiness({dataPath, projectId, principal, readSnapshot:readAssignmentSnapshot, clock}) : null;
+    principal => readAssignmentReadiness({dataPath, projectId, principal, readSnapshot, clock}) : null;
   const controller = createRegisteredRunnerDispatch({
     dataPath, queue, clock,
     async readStandingTicket(selector) {
@@ -102,8 +111,8 @@ export function createHeadlessMcp({ dataPath, host, fixedTls, visibleProjectIds,
       return Object.freeze({ ...principal, taskIds: Object.freeze([...principal.taskIds]) });
     },
   });
-  // An ordinary Hub host mounts this existing pathname on its own listener.
-  // The fixture can still request an unbound standalone server explicitly.
+  // Hub のリスナーで公開するには、常駐 AI の引き継ぎ元か、閲覧範囲内の割り当て情報源が必要。
+  const handleHostedMcp = residentSourceConfigured || assignmentReadiness ? handleRequest : undefined;
   let fixtureServer;
   let runnerBuilt = false;
   const observations = workerObservation === undefined ? null :
@@ -125,7 +134,7 @@ export function createHeadlessMcp({ dataPath, host, fixedTls, visibleProjectIds,
     };
   }
   return {
-    handleRequest, controller,
+    handleRequest, handleHostedMcp, controller,
     ...(residentSourceConfigured ? { recordResidentBrief: (request, input) => useResidentSource('record', request, input) } : {}),
     ...(observations ? {
       readWorkerObservation: observations.readWorkerObservation,

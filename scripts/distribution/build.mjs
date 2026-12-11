@@ -65,6 +65,7 @@ const assets = [
   'apps/local-hub/mcp/headless-launcher.mjs',
   'apps/local-hub/mcp/fixed-git-host-authority.mjs',
   'apps/local-hub/mcp/assignment-readiness.mjs',
+  'apps/local-hub/mcp/assignment-snapshot.mjs',
   'apps/local-hub/mcp/resident-brief-source.mjs',
   'apps/local-hub/domain/registered-runner-dispatch.mjs',
   'apps/local-hub/domain/registered-runner-handoff.mjs',

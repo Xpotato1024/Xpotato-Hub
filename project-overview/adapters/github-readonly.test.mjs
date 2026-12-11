@@ -333,6 +333,7 @@ function failedJobTransport(override = () => undefined) {
     if (url.pathname === failedRunPath) return failedRun;
     if (url.pathname === attemptJobsPath) return {total_count: 2, jobs: [{...failedJob, id: 308}, failedJob]};
     if (url.pathname === checksPath) return {total_count: 2, check_runs: [failedCheck, check(402)]};
+    if (url.pathname === workflowRunsPath) return {total_count: 1, workflow_runs: [listedRun]};
   });
 }
 
@@ -506,6 +507,31 @@ test("records a verified current failed job once and fails closed without standi
     assert.equal((await run(noStanding, {})).reason, "repair-policy-required");
     assert.equal(noStanding.calls.length, 0);
     const noRecord = () => assert.equal(db.prepare("SELECT count(*) AS n FROM ci_repair_candidates").get().n, 0);
+    const twoRuns = {total_count: 2, workflow_runs: [
+      listedRun, {...listedRun, id: 302, event: "push", pull_requests: []},
+    ]};
+    const superseded = failedJobTransport(path => path === workflowRunsPath ? twoRuns : undefined);
+    assert.equal((await run(superseded)).reason, "ineligible-observation");
+    noRecord();
+    assert.equal(superseded.calls.at(-1)?.path, workflowRunsPath);
+    assert.equal((await observeJob(failedJobTransport(path => path === workflowRunsPath ? twoRuns : undefined)))
+      ?.classification, "unknown");
+    const invalidWorkflowEvidence = [
+      ["missing workflow ID", failedRunPath, 1, {...failedRun, workflow_id: undefined}],
+      ["malformed workflow ID", failedRunPath, 2, {...failedRun, workflow_id: "501"}],
+      ["changed workflow", failedRunPath, 1, {...failedRun, workflow_id: 502}],
+      ["missing run association", failedRunPath, 2, {...failedRun, pull_requests: []}],
+      ["missing listed association", workflowRunsPath, 1,
+        {total_count: 1, workflow_runs: [{...listedRun, pull_requests: []}]}],
+      ["different listed run", workflowRunsPath, 1, {total_count: 1, workflow_runs: [{...listedRun, id: 302}]}],
+      ["changed listed attempt", workflowRunsPath, 1,
+        {total_count: 1, workflow_runs: [{...listedRun, run_attempt: 3}]}],
+    ];
+    for (const [label, path, occurrence, body] of invalidWorkflowEvidence) {
+      const fake = failedJobTransport((p, n) => p === path && n === occurrence ? body : undefined);
+      assert.equal((await run(fake)).reason, "ineligible-observation", label);
+      noRecord();
+    }
     assert.equal((await run(failedJobTransport(), {...policy, allowedJob: {...policy.allowedJob, job_id:"308"}})).reason,
       "ineligible-observation");
     assert.equal((await run(failedJobTransport((p, n) => p === failedRunPath && n === 2
@@ -518,9 +544,14 @@ test("records a verified current failed job once and fails closed without standi
     noRecord();
     db.prepare("INSERT INTO ci_run_bindings VALUES (?, ?, ?, ?, ?, ?)").run("21", "41", "301",
       policy.targetVersion, 2, clock + 60_000);
-    const first = await run(failedJobTransport());
+    const unique = failedJobTransport();
+    const first = await run(unique);
     assert.equal(first.status, "created");
     assert.equal(first.candidate.observed_at, clock);
+    assert.deepEqual(unique.calls.slice(-5).map(call => call.path),
+      [failedPullPath, failedRunPath, installationPath, repoPath, workflowRunsPath]);
+    assert.deepEqual(Object.fromEntries(new URL(unique.calls.at(-1).url).searchParams),
+      {head_sha: head, per_page: "100", page: "1"});
     assert.deepEqual(await run(failedJobTransport()), {...first, status:"existing"});
     assert.equal(db.prepare("SELECT count(*) AS n FROM ci_repair_candidates").get().n, 1);
   } finally {db.close();}

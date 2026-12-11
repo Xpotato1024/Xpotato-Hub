@@ -11,21 +11,33 @@ const knownCapacityFailures = new Set(['offline', 'capacity']);
 export async function readAssignmentReadiness({ dataPath, projectId, principal, readSnapshot, clock }) {
   if (principal?.kind !== 'agent' || principal.role !== 'orchestrator' ||
       principal.projectId !== projectId || !bounded(principal.taskIds)) return unavailable;
-  const data = await loadData(dataPath);
+  let data;
+  try { data = await loadData(dataPath); }
+  catch { return unavailable; }
   const granted = new Set(principal.taskIds);
   const current = new Map(data.tasks
     .filter(task => granted.has(task.id) && localProjectId(task.project) === projectId)
     .map(task => [task.id, task]));
   const allowedIds = [...current.keys()].sort();
-  if (!allowedIds.length) return { status:'observed', revision:data.revision, tasks:[], dispatchAuthorized:false };
+  if (!allowedIds.length) {
+    let nowMs;
+    try { nowMs = clock(); } catch { return unavailable; }
+    return Number.isSafeInteger(nowMs) && nowMs >= 0 ?
+      { status:'observed', revision:data.revision, tasks:[], dispatchAuthorized:false } : unavailable;
+  }
   let source;
   try { source = await readSnapshot(Object.freeze({ projectId, revision:data.revision, taskIds:Object.freeze(allowedIds) })); }
   catch { return unavailable; }
-  const nowMs = clock();
   if (source?.project?.projectId !== projectId || source.revision !== data.revision ||
-      !Number.isSafeInteger(source.validUntilMs) || nowMs >= source.validUntilMs ||
-      !bounded(source.project.actors) || !bounded(source.observations) || !bounded(source.tasks) ||
-      (await loadData(dataPath)).revision !== data.revision) return unavailable;
+      !Number.isSafeInteger(source.validUntilMs) || typeof source.revalidate !== 'function' ||
+      !bounded(source.project.actors) || !bounded(source.observations) || !bounded(source.tasks)) return unavailable;
+  // The source supplies a live, code-only authority check for this snapshot.
+  let nowMs;
+  try {
+    if ((await loadData(dataPath)).revision !== data.revision || await source.revalidate() !== true) return unavailable;
+    nowMs = clock();
+  } catch { return unavailable; }
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs >= source.validUntilMs) return unavailable;
   const visible = source.tasks.filter(row => current.has(row?.id) && row.projectId === projectId);
   if (new Set(visible.map(row => row.id)).size !== visible.length ||
       visible.some(row => !bounded(row.dependencyIds))) return unavailable;
@@ -33,7 +45,8 @@ export async function readAssignmentReadiness({ dataPath, projectId, principal, 
   const isReady = row => {
     const item = execution.get(row.id);
     return executionState(item, nowMs) === 'ready' && item.executionApproved === true &&
-      item.approvalRef === row.plan?.approvalRef && item.scope === row.scope;
+      item.approvalRef === row.plan?.approvalRef && item.scope === row.scope &&
+      Array.isArray(item.authorizedKinds) && item.authorizedKinds.includes('agent');
   };
   const eligible = visible.filter(row => current.get(row.id).status !== '完了' &&
     isReady(row)).map(row => row.id);
@@ -53,7 +66,7 @@ export async function readAssignmentReadiness({ dataPath, projectId, principal, 
       if (reason === 'eligible') return {taskId,state:'candidate'};
       if (reason === 'dependency-incomplete') return {taskId,state:'blocked',reason:'dependency'};
       if (['dependency-unknown','dependency-cycle'].includes(reason)) return {taskId,state:'unknown',reason:'dependency-unverified'};
-      if (reason === 'no-candidate' && coverage) return {taskId,state:'blocked',reason:'no-ready-resource'};
+      if (reason === 'no-candidate' && coverage && !decision.candidates.some(candidate => candidate.reason === 'capacity')) return {taskId,state:'blocked',reason:'no-ready-resource'};
       return {taskId,state:'unknown',reason:'readiness-unconfirmed'};
     })};
 }
