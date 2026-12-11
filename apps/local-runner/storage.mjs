@@ -6,6 +6,7 @@ import { encodeReviewResult, REVIEW_PROFILE, REVIEW_SCOPE, validateSnapshot } fr
 import { parseScheduleTiming, planScheduleOccurrence, SCHEDULE_BATCH_SIZE, SCHEDULE_GRACE_MS } from './schedule.mjs';
 import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrectionResult, encodeGitResult,
   GIT_PROFILE, gitInput, gitScope } from './git-contract.mjs';
+import { RESEARCH_EVIDENCE_SUMMARY_PROFILE, matchResearchEvidenceScope, bindResearchAggregate } from '../../packages/hub-contracts/research-evidence-summary.mjs';
 import { hostMemoryTask, isHostMemoryResult } from './host-memory-task.mjs';
 
 const registeredGitWorkId = workId => typeof workId === 'string' && /^handoff-[a-f0-9]{56}$/u.test(workId);
@@ -25,6 +26,7 @@ const SCHEDULE_COLUMNS = `schedule_id AS scheduleId, runner, first_due_ms AS fir
 const {
   kind: HOST_MEMORY_KIND, planRevision: HOST_MEMORY_REVISION, wireProfile: HOST_MEMORY_PROFILE,
 } = hostMemoryTask;
+const isResearchAssignment = task => task?.brief === RESEARCH_EVIDENCE_SUMMARY_PROFILE;
 const isHostMemoryAssignment = (task) => task.brief === HOST_MEMORY_PROFILE;
 
 const hostMemoryPeerIsCurrent = (row, identity, now) =>
@@ -49,7 +51,7 @@ function encodeHostMemoryResult(value) {
   });
 }
 
-export function openHub(path, clock = Date.now, { existing = false, readOnly = false } = {}) {
+export function openHub(path, clock = Date.now, { existing = false, readOnly = false, resolveResearchScope } = {}) {
   const db = openDatabase(path, existing ? 'PRAGMA trusted_schema = OFF;' : `
     CREATE TABLE IF NOT EXISTS invitations (
       runner TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL
@@ -170,8 +172,8 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     UPDATE tasks SET expired_at_ms = ?
     WHERE ${OPEN_TASK} AND started_at IS NULL AND ${scope}
       AND ((SELECT latest_start_ms FROM runner_schedule_occurrences WHERE work_id = tasks.work_id) < ?
-        OR (SELECT expires_at_ms FROM correction_releases WHERE work_id = tasks.work_id) <= ?)
-  `, now, ...args, now, now).changes;
+        OR (SELECT expires_at_ms FROM correction_releases WHERE work_id = tasks.work_id) <= ? ${hasResearchTable ? 'OR (tasks.brief = ? AND (SELECT lease_until FROM research_evidence_assignments WHERE work_id = tasks.work_id) <= ?)' : ''})
+  `, now, ...args, now, now, ...(hasResearchTable ? [RESEARCH_EVIDENCE_SUMMARY_PROFILE, now] : [])).changes;
   const insertAssignment = (runner, workId, brief) => {
     run('INSERT INTO tasks (work_id, runner, brief, attempt_id) VALUES (?, ?, ?, ?)', workId, runner, brief, randomUUID());
   };
@@ -303,7 +305,159 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     });
   }
 
+  const researchEnabled = !readOnly && typeof resolveResearchScope === 'function';
+  if (researchEnabled && !existing) db.exec(`
+    CREATE TABLE IF NOT EXISTS research_evidence_assignments (
+      work_id TEXT PRIMARY KEY REFERENCES tasks(work_id),
+      project_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
+      fence INTEGER NOT NULL, selector TEXT NOT NULL, lease_until INTEGER NOT NULL,
+      UNIQUE(project_id,task_id,run_id,fence)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS research_evidence_aggregates (
+      work_id TEXT PRIMARY KEY REFERENCES research_evidence_assignments(work_id),
+      aggregate TEXT NOT NULL
+    ) STRICT;
+  `);
+  const hasResearchTable = Boolean(get(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'research_evidence_assignments'"));
+  const hasResearchAggregates = Boolean(get(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'research_evidence_aggregates'"));
+  const researchRow = workId => get('SELECT * FROM research_evidence_assignments WHERE work_id = ?',workId);
+  const researchStored = (identity,workId,attemptId,operation,now) => {
+    if (!validId(workId) || !validId(attemptId) || !hasResearchTable) fail(403,'Research scope unavailable');
+    const row = authorized(identity,now);
+    if (!hostMemoryPeerIsCurrent(row,identity,now)) fail(403,'Research scope unavailable');
+    const task = owned(workId,attemptId,row.runner);
+    if (!isResearchAssignment(task)) fail(403,'Research scope unavailable');
+    const stored = researchRow(workId);
+    if (!stored || now >= stored.lease_until || task.reconciliation !== null || task.expired_at_ms !== null) {
+      fail(403,'Research scope unavailable');
+    }
+    const selector = JSON.parse(stored.selector);
+    const proof = resolveResearchScope({operation,workId,runnerId:row.runner,
+      fingerprint:row.fingerprint,projectId:stored.project_id,selector:Object.freeze(selector),nowMs:now});
+    if (proof?.projectId !== stored.project_id ||
+        !matchResearchEvidenceScope(selector,proof.activeScope,now)) fail(403,'Research scope unavailable');
+    return {task,stored,selector,row,proof};
+  };
+  const researchTerminal = (task,selector) => Object.freeze({
+    profile:RESEARCH_EVIDENCE_SUMMARY_PROFILE,workId:task.work_id,attemptId:task.attempt_id,
+    taskId:selector.taskId,runId:selector.runId,fence:selector.fence,
+    startedAt:task.started_at,completedAt:task.completed_at,inputSha256:selector.inputSha256,
+    resultDigest:task.result,
+  });
+  const researchOperations = researchEnabled ? {
+    reserveResearch(identity,workId,projectId,request) {
+      if (!validId(workId) || (typeof projectId !== 'string' || !/^hub-project-[0-9a-f]{64}$/u.test(projectId)) || !hasResearchTable || !validId(request?.assignmentId)) {
+        fail(403,'Research scope unavailable');
+      }
+      return tx(now => {
+        const row = authorized(identity,now);
+        if (!hostMemoryPeerIsCurrent(row,identity,now)) fail(403,'Research scope unavailable');
+        const proof = resolveResearchScope({operation:'reserve',workId,runnerId:row.runner,
+          fingerprint:row.fingerprint,projectId,selector:request,nowMs:now});
+        const selector = matchResearchEvidenceScope(request,proof?.activeScope,now);
+        if (!selector || proof.projectId !== projectId) fail(403,'Research scope unavailable');
+        const prior = get('SELECT * FROM tasks WHERE work_id = ?',workId);
+        if (prior) {
+          const {task,stored} = researchStored(identity,workId,selector.assignmentId,'reserve',now);
+          if (stored.project_id !== projectId || stored.selector !== JSON.stringify(selector)) {
+            fail(409,'Research assignment mismatch');
+          }
+          return {workId,attemptId:task.attempt_id};
+        }
+        if (get('SELECT 1 FROM research_evidence_assignments WHERE project_id=? AND task_id=? AND run_id=? AND fence=?',
+            projectId,selector.taskId,selector.runId,selector.fence) ||
+            get('SELECT 1 FROM tasks WHERE attempt_id=?',selector.assignmentId)) fail(409,'Research assignment already used');
+        if (openTask(row.runner)) fail(409,'Runner already has an open assignment');
+        run('INSERT INTO tasks (work_id,runner,brief,attempt_id) VALUES (?,?,?,?)',
+          workId,row.runner,RESEARCH_EVIDENCE_SUMMARY_PROFILE,selector.assignmentId);
+        run('INSERT INTO research_evidence_assignments VALUES (?,?,?,?,?,?,?)',
+          workId,projectId,selector.taskId,selector.runId,selector.fence,JSON.stringify(selector),
+          Math.min(proof.activeScope.leaseExpiresAtMs,row.cert_until,identity.validTo));
+        return {workId,attemptId:selector.assignmentId};
+      });
+    },
+    claimResearch(identity,workId,attemptId) {
+      return tx(now => {
+        const {task,row,selector,stored} = researchStored(identity,workId,attemptId,'claim',now);
+        if (task.completed_at !== null || task.started_at !== null) fail(409,'Research start already recorded');
+        if (!task.claim_receipt) {
+          const scope = {workspaceId:selector.slot,projectId:stored.project_id,repoId:'no-repository'};
+          const decision = decideWorkClaim({runnerId:row.runner,request:{requestId:attemptId,workId,scope,
+            expectedRevision:0}},{nowMs:now,grant:{runnerId:row.runner,scope,expiresAtMs:row.cert_until},
+            work:{workId,scope,revision:0,claimedBy:null},prior:null});
+          if (decision.kind !== 'claim') fail(409,'Research claim rejected');
+          run('UPDATE tasks SET claim_receipt=? WHERE work_id=?',JSON.stringify(decision.record.receipt),workId);
+        }
+        return {workId,attemptId,state:'claimed'};
+      });
+    },
+    startResearch(identity,workId,attemptId) {
+      return tx(now => {
+        const {task} = researchStored(identity,workId,attemptId,'start',now);
+        if (!task.claim_receipt || task.completed_at !== null) fail(409,'Research start not available');
+        if (task.started_at !== null) return {state:'start-already-recorded',startedAt:task.started_at};
+        run('UPDATE tasks SET started_at=? WHERE work_id=?',now,workId);
+        return {state:'start-recorded',startedAt:now};
+      });
+    },
+    resultResearch(identity,workId,attemptId,terminal) {
+      return tx(now => {
+        const {task,selector,proof} = researchStored(identity,workId,attemptId,'result',now);
+        if (task.started_at === null || now < task.started_at) fail(409,'Research start not recorded');
+        const aggregatePresent = Boolean(terminal && Object.hasOwn(terminal,'record'));
+        const required = ['state','inputSha256','resultDigest',...(aggregatePresent ? ['record'] : [])];
+        const matching = terminal && Object.getPrototypeOf(terminal) === Object.prototype &&
+          Reflect.ownKeys(terminal).length === required.length && required.every(key =>
+            Object.hasOwn(Object.getOwnPropertyDescriptor(terminal,key) ?? {},'value')) &&
+          terminal.state === 'computed' && terminal.inputSha256 === selector.inputSha256 &&
+          typeof terminal.resultDigest === 'string' && /^[0-9a-f]{64}$/u.test(terminal.resultDigest);
+        if (!matching) fail(400,'Invalid research computation terminal');
+        if (task.result !== null && task.result !== terminal.resultDigest) fail(409,'Research terminal conflict');
+        if (proof.resultDigest !== terminal.resultDigest) fail(403,'Research computation proof unavailable');
+        let aggregate;
+        if (aggregatePresent) {
+          if (!hasResearchAggregates || proof.aggregateAllowed !== true) fail(403,'Research aggregate not authorized');
+          const validated = bindResearchAggregate(terminal.record,selector.unit,selector.inputSha256);
+          if (!validated || validated.resultDigest !== terminal.resultDigest) fail(400,'Invalid research aggregate');
+          aggregate = JSON.stringify(validated.aggregate);
+          if (task.result !== null && aggregate !== get(
+            'SELECT aggregate FROM research_evidence_aggregates WHERE work_id=?',workId)?.aggregate) {
+            fail(409,'Research aggregate already finalized');
+          }
+        }
+        if (task.result === null) {
+          run('UPDATE tasks SET result=?, completed_at=? WHERE work_id=?',terminal.resultDigest,now,workId);
+          if (aggregatePresent) run('INSERT INTO research_evidence_aggregates VALUES (?,?)',workId,aggregate);
+        }
+        return researchTerminal({...task,result:terminal.resultDigest,completed_at:task.completed_at ?? now},selector);
+      });
+    },
+    readResearchAggregate(identity,workId,attemptId) {
+      return tx(now => {
+        const {task,selector,proof} = researchStored(identity,workId,attemptId,'read-aggregate',now);
+        if (!hasResearchAggregates || proof.aggregateAllowed !== true) fail(403,'Research aggregate not authorized');
+        if (task.completed_at === null) return null;
+        const stored = get('SELECT aggregate FROM research_evidence_aggregates WHERE work_id=?',workId);
+        if (!stored) return null;
+        const validated = bindResearchAggregate(JSON.parse(stored.aggregate),selector.unit,selector.inputSha256);
+        if (!validated || validated.resultDigest !== task.result || proof.resultDigest !== task.result) {
+          fail(409,'Research aggregate proof mismatch');
+        }
+        return validated;
+      },true);
+    },
+    readResearchTerminal(identity,workId,attemptId) {
+      return tx(now => {
+        const {task,selector} = researchStored(identity,workId,attemptId,'read-terminal',now);
+        return task.completed_at === null ? null : researchTerminal(task,selector);
+      },true);
+    },
+  } : {};
+
   return {
+    ...researchOperations,
     close: () => db.close(),
     invite(runner) {
       if (!validId(runner)) fail(400, 'Invalid Runner name');
@@ -605,6 +759,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       }
       return tx((now) => {
         const task = owned(workId, attemptId, runner);
+        if (isResearchAssignment(task)) fail(403, 'Research scope unavailable');
         if (task.expired_at_ms !== null) fail(409, 'Assignment expired before start');
         if (task.result !== null) fail(409, 'Result already recorded');
         const prior = JSON.parse(task.reconciliation);
@@ -627,10 +782,14 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       return tx((now) => {
         const row = authorized(identity, now);
         const prior = openTask(row.runner);
+        if (isResearchAssignment(prior)) {
+          expireUnstarted(now,'work_id = ?',prior.work_id);
+          return null;
+        }
         if (prior && registeredOnly(prior)) return null;
         expireUnstarted(now, 'runner = ?', row.runner);
         const task = openTask(row.runner);
-        if (!task || registeredOnly(task)) return null;
+        if (!task || registeredOnly(task) || isResearchAssignment(task)) return null;
         const hostMemory = isHostMemoryAssignment(task);
         if (hostMemory !== (hostMemoryProfile === HOST_MEMORY_PROFILE) ||
             (hostMemory && !hostMemoryPeerAvailable(row, identity, now))) {
@@ -668,6 +827,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       const outcome = tx((now) => {
         const row = authorized(identity, now);
         const task = owned(workId, attemptId, row.runner);
+        if (isResearchAssignment(task)) fail(403, 'Research scope unavailable');
         const release = correctionFor(task);
         if (release && (!correctionEnabled || !correctionApproved(row, release))) fail(403, 'Correction is not approved');
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
@@ -697,6 +857,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       return tx((now) => {
         const row = authorized(identity, now);
         const task = owned(workId, attemptId, row.runner);
+        if (isResearchAssignment(task)) fail(403, 'Research scope unavailable');
         // A recorded start permits result delivery after the capability lease lapses.
         if (isHostMemoryAssignment(task) && (!hasHostMemorySchema || !hostMemoryPeerIsCurrent(row, identity, now))) {
           fail(403, 'Runner のメモリ採取結果を受領できません');
@@ -728,7 +889,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     inspect() {
       return {
         runners: all('SELECT runner, fingerprint, state FROM runners ORDER BY runner').map(view),
-        tasks: all('SELECT * FROM tasks ORDER BY work_id').map((task) => ({
+        tasks: all('SELECT * FROM tasks ORDER BY work_id').filter(task => !isResearchAssignment(task)).map((task) => ({
           ...assignment(task, snapshotFor(task), gitFor(task), correctionFor(task), false), runner: task.runner,
           result: JSON.parse(task.result), completedAt: task.completed_at,
           ...(task.expired_at_ms !== null ? { expiredAtMs: task.expired_at_ms } : {}),

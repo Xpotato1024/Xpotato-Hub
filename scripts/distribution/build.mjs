@@ -41,6 +41,7 @@ const assets = [
   'apps/local-runner/schedule.mjs',
   'apps/local-runner/sqlite.mjs',
   'apps/local-runner/storage.mjs',
+  'packages/hub-contracts/research-evidence-summary.mjs',
   'packages/hub-contracts/work-claim.ts',
   'apps/local-hub/storage/store.mjs',
   'apps/local-hub/domain/workflow.mjs',

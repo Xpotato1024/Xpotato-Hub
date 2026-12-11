@@ -1,11 +1,23 @@
 import { types } from 'node:util';
+import { normalizeResearchAggregate } from '../../packages/hub-contracts/research-evidence-summary.mjs';
 import { createOwnerSession } from './owner-session.mjs';
 import { createOwnerBootstrapClaimStore } from './owner-bootstrap-claim.mjs';
+
+const scopeId=value=>typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{1,99}$/u.test(value);
+function coarseAggregate(value,taskId,runId) {
+  if(value?.taskId!==taskId || value.runId!==runId || value.state!=='pending-verification' ||
+    value.kind!=='research-evidence-v1') return null;
+  const record=normalizeResearchAggregate(value.aggregate);
+  if(!record) return null;
+  // Never serialize the callback object or any receipt/provenance metadata.
+  const {unit,count,minimumMilliunits,maximumMilliunits,meanMilliunits}=record;
+  return {unit,count,minimumMilliunits,maximumMilliunits,meanMilliunits};
+}
 
 // Separable composition. The installer must supply a separately protected
 // ingress, pinned operator verifier and protected stores. Normal CLI/SEA
 // and the Tailnet viewer do not call this initializer or expose these methods.
-export function createProtectedOwnerServices({ sessionConfiguration, resolveOwnerRequest, bootstrap } = {}) {
+export function createProtectedOwnerServices({ sessionConfiguration, resolveOwnerRequest, bootstrap, researchPreview } = {}) {
   if (typeof resolveOwnerRequest !== 'function' || types.isAsyncFunction(resolveOwnerRequest)) {
     throw new TypeError('Verified owner request resolver required');
   }
@@ -13,6 +25,8 @@ export function createProtectedOwnerServices({ sessionConfiguration, resolveOwne
       types.isAsyncFunction(bootstrap.consumeVerifiedConsent))) {
     throw new TypeError('Independently verified bootstrap consent required');
   }
+  if (researchPreview!==undefined && (!researchPreview || typeof researchPreview.readTask!=='function' ||
+      typeof researchPreview.readAggregate!=='function')) throw new TypeError('Protected research preview callbacks required');
   const session = createOwnerSession(sessionConfiguration);
   const claims = bootstrap === undefined ? null : createOwnerBootstrapClaimStore(
     bootstrap.ownerStoreLock, bootstrap.deployment, undefined, bootstrap.monotonicNow,
@@ -22,29 +36,57 @@ export function createProtectedOwnerServices({ sessionConfiguration, resolveOwne
     'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer',
     'content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'" };
 
+  const reply=(res,status,body='',extra={})=>{res.writeHead(status,{...headers,...extra});res.end(body);};
+  const sameOrigin=req=>(req.headers.origin===undefined || req.headers.origin===expectedOrigin) &&
+    (!req.headers['sec-fetch-site'] || ['same-origin','none'].includes(req.headers['sec-fetch-site']));
+  function authenticate(req) {
+    const resolved=resolveOwnerRequest(req);
+    if(types.isPromise(resolved)){Promise.prototype.then.call(resolved,undefined,()=>{});return null;}
+    if(resolved?.origin!==expectedOrigin) return null;
+    const self=session.read(resolved.context,resolved.sessionId);
+    return self ? {context:resolved.context,sessionId:resolved.sessionId,self} : null;
+  }
   function ownerSelf(req,res) {
-    const reply=(status,body,extra={})=>{res.writeHead(status,{...headers,...extra});res.end(body);};
-    if (req.method!=='GET') return reply(405,'', {allow:'GET'});
+    if (req.method!=='GET') return reply(res,405,'', {allow:'GET'});
     // An absent Origin on a same-origin navigation is allowed only because
     // the transport resolver independently binds the effective HTTPS origin.
-    if ((req.headers.origin !== undefined && req.headers.origin !== expectedOrigin) ||
-        (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site']))) {
-      return reply(403,'');
-    }
+    if (!sameOrigin(req)) return reply(res,403);
     try {
-      const resolution=resolveOwnerRequest(req);
-      if(types.isPromise(resolution)) Promise.prototype.then.call(resolution,undefined,()=>{});
-      if (!resolution || resolution.origin!==expectedOrigin) return reply(403,'');
-      const self=session.read(resolution.context,resolution.sessionId);
-      if (!self) return reply(403,'');
-      return reply(200,JSON.stringify(self));
-    } catch {
-      return reply(403,'');
-    }
+      const owner=authenticate(req);
+      return owner ? reply(res,200,JSON.stringify(owner.self)) : reply(res,403);
+    } catch {return reply(res,403);}
+  }
+
+  // Optional protected host only. Selection/authorization and verified
+  // aggregate are provided by trusted host callbacks, never by HTTP input.
+  async function ownerResearchPreview(req,res) {
+    if (req.method!=='GET') return reply(res,405,'',{allow:'GET'});
+    if (!sameOrigin(req) || req.url?.includes('?')) return reply(res,403);
+    try {
+      const owner=authenticate(req);
+      if(!owner) return reply(res,403);
+      const context=Object.freeze({context:owner.context,self:owner.self});
+      const current=()=> {
+        const active=authenticate(req);
+        return active?.context===owner.context && active?.sessionId===owner.sessionId;
+      };
+      const selected=await researchPreview.readTask(context);
+      if(!current()) return reply(res,403);
+      const taskId=selected?.taskId,runId=selected?.runId;
+      if(!scopeId(taskId) || !scopeId(runId)) return reply(res,204);
+      const output=await researchPreview.readAggregate(taskId,context);
+      if(!current()) return reply(res,403);
+      const latest=await researchPreview.readTask(context);
+      if(!current()) return reply(res,403);
+      const aggregate=latest?.taskId===taskId && latest.runId===runId
+        ? coarseAggregate(output,taskId,runId) : null;
+      return aggregate ? reply(res,200,JSON.stringify({taskId,kind:'research-evidence-v1',
+        state:'pending-verification',aggregate})) : reply(res,204);
+    } catch {return reply(res,403);}
   }
 
   return Object.freeze({
-    ownerSelf, beginOwnerSession:session.begin, finishOwnerSession:session.finish,
+    ownerSelf,...(researchPreview!==undefined ? {ownerResearchPreview} : {}),beginOwnerSession:session.begin, finishOwnerSession:session.finish,
     logoutOwnerSession:session.logout, stopOwnerSessions:session.stop,
     issueBootstrap: receipt=>claims?.issue(receipt),
     consumeBootstrap: (claim,recipient,writeCredential)=>claims?.consume(claim,recipient,writeCredential) ?? false,
