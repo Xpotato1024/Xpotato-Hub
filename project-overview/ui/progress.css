@@ -1,5 +1,20 @@
 /* Screen-specific components share the compiled Tailwind theme and cascade layer. */
 @layer components {
+  .live-ci-row { grid-template-rows: var(--spacing-title) var(--spacing-target); height: auto; }
+  .live-ci-row small, .live-ci-time, .live-ci-count { color: var(--color-muted); font-variant-numeric: tabular-nums; }
+  .live-ci-row > .live-ci-footer { display: flex; align-items: center; gap: .5rem; overflow: visible; }
+  .live-ci-state { display: inline-flex; gap: .35rem; align-items: center; color: var(--color-muted); }
+  .live-ci-state[data-ci-state="passed"] { color: var(--color-settled); }
+  .live-ci-state[data-ci-state="failed"] { color: var(--color-critical); }
+  .live-ci-state:is([data-ci-state="pending"], [data-ci-state="required-pending"], [data-ci-state="refreshing"]) { color: var(--color-accent); }
+  .live-ci-time { white-space: nowrap; margin-inline-start: auto; }
+  .live-ci-refresh { display: inline-grid; place-items: center; width: var(--spacing-target); height: var(--spacing-target); margin-inline-start: auto; padding: 0; }
+  .live-ci-time + .live-ci-refresh { margin-inline-start: 0; }
+  .live-ci-state svg, .live-ci-refresh svg { width: 1rem; height: 1rem; flex: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .live-ci-state:is([data-ci-state="pending"], [data-ci-state="refreshing"]) svg { animation: live-ci-spin 1.3s linear infinite; }
+  }
+  @keyframes live-ci-spin { to { transform: rotate(360deg); } }
   .ci-evidence {
     grid-column: 1 / -1;
     min-width: 0;

@@ -85,11 +85,12 @@ test('packaged owner detail clears stale execution without abandoning its catalo
   };
   const tick=()=>value('document.dispatchEvent(new Event("visibilitychange")); true');
   const pending=(key,id)=>value('window.fixture.reads['+key+']?.id==='+JSON.stringify(id));
-  const respond=(key,id,machine,run={state:'running'})=>value(`(()=>{
+  const respond=(key,id,machine,run={state:'running'},status='fresh')=>value(`(()=>{
     const headers={"X-Hub-Local-Management":"available","Content-Type":"application/json"};
     const task={id:${JSON.stringify(id)},status:"未確認",owner:"Fixture",nextAction:"Read the plan"};
     window.fixture.reads[${key}].resolve(new Response(JSON.stringify({revision:1,task,
-      latestRun:${JSON.stringify(run)},fixedGitObservation:{registeredMachine:${JSON.stringify(machine)},serverObservedAtMs:Date.now()-25}}),{status:200,headers}));return true;
+      latestRun:${JSON.stringify(run)},...(${JSON.stringify(machine)} ? {
+      fixedGitObservation:{registeredMachine:${JSON.stringify(machine)},serverObservedAtMs:Date.now()-25,status:${JSON.stringify(status)}}} : {})}),{status:200,headers}));return true;
   })()`);
   const failure=(key,mode)=>value(`(()=>{const r=window.fixture.reads[${key}];
     if(${JSON.stringify(mode)}==="network")r.reject(new Error("fixture offline"));
@@ -100,7 +101,44 @@ test('packaged owner detail clears stale execution without abandoning its catalo
   const hidden=()=>wait('document.querySelector("#task-fixed-git-receipt")?.hidden===true && document.querySelector("#task-latest-run")?.hidden===true','Stale detail remains visible');
   let key=await nextRead(0);
   assert.equal(await pending(key,'fixture-a'),true);
+  await value(`(()=>{
+    const headers={"X-Hub-Local-Management":"available","X-Hub-Task-Planning":"planned","Content-Type":"application/json"};
+    const task={id:"fixture-a",status:"未確認",owner:"Fixture",nextAction:"Read the plan"};
+    window.fixture.reads[${key}].resolve(new Response(JSON.stringify({revision:1,task}),{status:200,headers}));
+    document.body.style.minHeight="1600px";window.scrollTo(0,300);return true;
+  })()`);
+  const stage=label=>wait('document.querySelector("#task-latest-run-state")?.textContent==='+JSON.stringify(label),
+    'Owner planning or assignment state not shown');
+  await stage('実行計画あり');const scroll=await value('window.scrollY');assert.ok(scroll>0);
+  await tick();key=await nextRead(key);
+  await respond(key,'fixture-a',null,{state:'claimed'});await stage('割り当て済み');
+  await tick();key=await nextRead(key);
+  await respond(key,'fixture-a',null,{state:'running'});await stage('進捗報告あり');
+  assert.equal(await value('document.querySelector("#task-fixed-git-receipt")?.hidden'),true);
+  assert.equal(await value('window.scrollY'),scroll);
+  assert.match(await value('document.querySelector("#page-name").textContent'),/fixture-a/);
+  await tick();key=await nextRead(key);
   await respond(key,'fixture-a','Initial');await shown('Initial');
+  await tick();key=await nextRead(key);
+  await respond(key,'fixture-a','Initial',{state:'running'},'stale');await shown('Initial');
+  await wait('document.querySelector("#task-fixed-git-receipt")?.dataset.observationStatus==="stale" && document.querySelector("#task-fixed-git-received").textContent.includes("更新なし")','Stale observation was rendered as current');
+  await tick();key=await nextRead(key);
+  await respond(key,'fixture-a','Unknown',{state:'running'},'active');
+  await wait('document.querySelector("#task-fixed-git-receipt")?.hidden===true','Unknown observation status was accepted');
+  for(const [status,kind,text] of [
+    ['success','matched','対象の版と一致'],
+    ['failed','mismatch','対象の版と不一致'],
+    ['failed','dirty','未確定の変更あり'],
+    ['failed','error','事前確認を実行できず'],
+    ['failed',null,'Runnerの事前確認に失敗'],
+  ]) {
+    await tick();key=await nextRead(key);
+    const run={state:status==='success'?'verification':'failed',registeredResult:status,
+      ...(kind ? {registeredResultKind:kind} : {})};
+    await respond(key,'fixture-a','Fixture',run);
+    await wait('document.querySelector("#task-latest-run-result")?.textContent==='+JSON.stringify(text),
+      'Typed terminal outcome was not rendered');
+  }
   for (const mode of ['unavailable','invalid','network']){
     await tick();key=await nextRead(key);
     await failure(key,mode);await hidden();
@@ -110,7 +148,7 @@ test('packaged owner detail clears stale execution without abandoning its catalo
     await respond(key,'fixture-a','Restored');await shown('Restored');
   }
   for (const run of [{state:'not-a-known-state'}, {state:['running']},
-    {state:'verification',registeredResult:['success']}]) {
+    {state:'verification',registeredResult:['success']}, {state:'failed',registeredResult:'failed',registeredResultKind:'matched'}, {state:'failed',registeredResult:'failed',registeredResultKind:['error']}]) {
     await tick();key=await nextRead(key);
     await respond(key,'fixture-a','Invalid-Run',run);await hidden();
     assert.match(await value('document.querySelector("#page-name").textContent'),/fixture-a/);

@@ -24,7 +24,7 @@ function main(args) {
     const entry = join(work, 'cli.mjs');
     // The CLI reads the original argv, stdin and environment. Its static imports
     // load synchronously, so the embedded sources can be removed after startup.
-    createRequire(entry)(entry);
+    createRequire(entry)(entry).runDefaultRunnerCli();
   } finally {
     try {
       rmSync(work, { recursive: true, force: true });

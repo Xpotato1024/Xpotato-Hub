@@ -17,7 +17,12 @@ test('user-local default is no Runner listener and opt-in rejects even a readabl
   const before=await readFile(dataPath);
   const args={dataPath,port:0};
   await assert.rejects(startLocalHubRuntime(args,{port:0,tls:{}}),/Invalid observation host adapter/u);
-  const defaultHub=await startLocalHubRuntime(args);
+  let ownerReads=0;
+  const suppliedViewerSettings = {
+    readVerifiedSetupConfiguration() { ownerReads++; return 'configured'; },
+    consumeVerifiedHostConsent() { ownerReads++; return true; },
+  };
+  const defaultHub=await startLocalHubRuntime({...args,viewerOptions:suppliedViewerSettings});
   try {
     assert.equal(defaultHub.viewer.address().address,'127.0.0.1');
     assert.equal(defaultHub.runner,null);
@@ -28,12 +33,17 @@ test('user-local default is no Runner listener and opt-in rejects even a readabl
     });
     assert.equal(mcp.status,405);
     assert.equal(defaultHub.readWorkerObservation,null);
+    // Generic viewer options cannot mount the protected owner/session API.
+    assert.equal(Object.hasOwn(defaultHub,'ownerSession'),false);
+    assert.equal(Object.hasOwn(defaultHub,'ownerBootstrap'),false);
+    assert.equal(ownerReads,0);
   } finally { await defaultHub.close(); }
   await defaultHub.closed;
   await assert.rejects(startLocalHubRuntime({...args,viewerOptions:{readWorkerObservation(){}}}),/current local Hub/u);
   // A correct launch object is deliberately not supplied: the resolver must
   // reject the alias before any host callback or listener gets invoked.
   await assert.rejects(startLocalHubRuntime({...args,viewerOptions:{handleHostedMcp(){}}}),/current local Hub/u);
+  await assert.rejects(startLocalHubRuntime({...args,viewerOptions:{readEndpointObservationCounts(){}}}),/current local Hub/u);
   const host={port:0,tls:{},host:{workerObservation:{}}};
   const nested=dir+sep+'child'+sep+'..'+sep+'ledger.json';
   await assert.rejects(startLocalHubRuntime({...args,dataPath:nested},host),/canonical local Hub ledger/u);

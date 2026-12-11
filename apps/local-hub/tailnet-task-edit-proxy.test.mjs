@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createServer, loadProjectVisibilityOptions } from './server.mjs';
-import { localProjectId, writeData } from './storage/store.mjs';
+import { execute, localProjectId, writeData } from './storage/store.mjs';
 import { createTailnetTaskProxy } from './tailnet-task-edit-proxy.mjs';
 
 const publicOrigin = 'https://hub.tailfixture.ts.net:48443';
@@ -157,4 +157,44 @@ test('operational project scope excludes retired tasks from normal catalog, deta
   assert.equal((await request(hub,{url:'/local-review/api/intake-operator',method:'POST',headers:browserHeaders})).status,200);
   assert.equal((await request(proxy,{url:'/local-review/api/intake'})).status,404);
   assert.deepEqual(await readFile(path),before);
+});
+
+test('owner planning is separate from an assigned run and an observed process', async t => {
+  const parent=await realpath(tmpdir());
+  const dir=await mkdtemp(join(parent,'hub-owner-planning-'));
+  const stop=[];
+  t.after(async()=>{
+    for(const close of stop.reverse()) await close();
+    assert.equal(dirname(await realpath(dir)),parent);
+    await rm(dir,{recursive:true,force:true});
+  });
+  const path=join(dir,'tasks.json'), at=new Date().toISOString();
+  await writeData(path,{schemaVersion:1,revision:1,seededAt:at,updatedAt:at,sourceNote:'synthetic',sourceThread:null,
+    tasks:[{id,project:'Fixture',title:'Task with plan',status:'未確認',owner:'Fixture',nextAction:'Verify',
+      deadline:null,updatedAt:at,verifiedAt:null,sourceUrl:null,progressThread:null,progressRef:null,notes:'',completionNote:''}],
+    history:[]});
+  const hub=createServer(path);await listen(hub,fn=>stop.push(fn));
+  const proxy=createTailnetTaskProxy({publicOrigin,ownerLogin,backendPort:hub.address().port});await listen(proxy,fn=>stop.push(fn));
+  const apply=(revision,operation,args,actor)=>execute(path,{taskId:id,revision,operation,commandId:'fixture-'+revision,
+    reason:'fixture',...args},actor);
+  assert.equal((await request(proxy)).headers['x-hub-task-planning'],undefined);
+  await apply(1,'register',{environment:'LLM-01',authorizedKinds:['agent'],scope:'fixture',
+    executionApproved:true,approvalRef:'fixture',nextAction:'Verify'});
+  const planned=await request(proxy);
+  assert.equal(planned.headers['x-hub-task-planning'],'planned');
+  assert.equal(JSON.parse(planned.body).latestRun,undefined);
+  assert.equal((await request(proxy,{url:'/project/ui-source.json',headers:{Host:host}})).headers['x-hub-task-planning'],undefined);
+  assert.equal((await request(proxy,{headers:{Host:host}})).headers['x-hub-task-planning'],undefined);
+  const actor={kind:'agent',role:'orchestrator',id:'fixture-actor',taskIds:[id],allowedEnvironments:['LLM-01']};
+  const {receipt:{runId,fence}}=await apply(2,'claim',{leaseMs:60_000},actor);
+  const assigned=await request(proxy);
+  assert.equal(assigned.headers['x-hub-task-planning'],undefined);
+  assert.deepEqual(JSON.parse(assigned.body).latestRun,{state:'claimed'});
+  await apply(3,'progress',{runId,fence,summary:'A workflow report, not a process attestation'},actor);
+  const old=await readFile(path);
+  const reported=await request(proxy);
+  assert.deepEqual(JSON.parse(reported.body).latestRun,{state:'running'});
+  assert.equal(JSON.parse(reported.body).fixedGitObservation,undefined);
+  assert.equal((await request(proxy,{method:'PATCH'})).status,405);
+  assert.deepEqual(await readFile(path),old);
 });

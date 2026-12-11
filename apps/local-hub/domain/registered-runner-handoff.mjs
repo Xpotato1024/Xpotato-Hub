@@ -1,5 +1,5 @@
 import { authorize, digest, executionState, fail } from './workflow.mjs';
-import { GIT_PROFILE, gitInput } from '../../local-runner/git-contract.mjs';
+import { GIT_PROFILE, gitInput, registeredGitWorkId } from '../../local-runner/git-contract.mjs';
 import { validId } from '../../local-runner/protocol.mjs';
 
 const bindingFields = ['ticketId', 'projectId', 'taskId', 'runId', 'fence', 'actorId',
@@ -32,7 +32,7 @@ function binding(value) {
 function orderedId(b) {
   // The source lease, not a retry command, determines the SQLite work identity.
   // Deliberately exclude mutable routing/grant fields from the uniqueness key.
-  return 'handoff-' + digest(['registered-runner-handoff-v1', b.projectId, b.taskId, b.runId, b.fence]).slice(0, 56);
+  return registeredGitWorkId(b.projectId, b.taskId, b.runId, b.fence);
 }
 
 function packet(input) {

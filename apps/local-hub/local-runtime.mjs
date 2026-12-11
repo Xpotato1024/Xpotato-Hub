@@ -15,7 +15,8 @@ const close = server => (server?.listening ? new Promise(resolve => server.close
 // existing Runner queue and TLS configuration, and one loopback Runner port.
 export async function startLocalHubRuntime({ dataPath, port, viewerOptions, signal }, trustedObservation) {
   if (typeof dataPath !== 'string' || !isAbsolute(dataPath) || !isPort(port)) throw new TypeError('Invalid Hub startup options');
-  if (viewerOptions?.readWorkerObservation !== undefined || viewerOptions?.readOnlyData !== undefined ||
+  if (viewerOptions?.readWorkerObservation !== undefined || viewerOptions?.readEndpointObservationCounts !== undefined ||
+      viewerOptions?.readOnlyData !== undefined ||
       viewerOptions?.handleHostedMcp !== undefined) {
     throw new TypeError('Only the current local Hub may provide its observation reader');
   }
@@ -32,10 +33,11 @@ export async function startLocalHubRuntime({ dataPath, port, viewerOptions, sign
   }
   await loadData(dataPath);
   if (signal?.aborted) return null;
-  const authority = trustedObservation === undefined ? null : createHeadlessMcp({ dataPath, host:trustedObservation.host });
+  const authority = trustedObservation === undefined ? null : createHeadlessMcp({ dataPath, host:trustedObservation.host, visibleProjectIds:viewerOptions?.visibleProjectIds });
   const runner = authority?.createRunnerTransport(trustedObservation.tls);
   const viewer = createServer(dataPath, { ...viewerOptions, mountedReadOnly: true,
-    ...(authority ? { readWorkerObservation:authority.readWorkerObservation } : {}),
+    ...(authority ? { readWorkerObservation:authority.readWorkerObservation,
+      readEndpointObservationCounts:authority.readEndpointObservationCounts } : {}),
     ...(authority?.recordResidentBrief ? { handleHostedMcp:authority.handleRequest } : {}) });
   try {
     if (runner) await open(runner, trustedObservation.port);

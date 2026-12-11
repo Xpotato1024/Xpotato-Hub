@@ -131,7 +131,7 @@ async function postResult(request, outbox, envelope) {
 
 export async function runOnce(request, outbox, launch, {
   reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, clock = Date.now,
-  hostMemoryEnabled = false,
+  hostMemoryEnabled = false, openGitObservation,
 } = {}) {
   const approved = correction && correctionRelease(correction.release);
   const hostMemory = hostMemoryEnabled === true && !correction && !reviewEnabled && !launchGit;
@@ -198,11 +198,13 @@ export async function runOnce(request, outbox, launch, {
     }
   }
   if (!outbox.reserveStart(attemptId)) return uncertain;
+  let acknowledgedStart;
   // An acknowledgement is a one-shot launch permit. Never retry this transition blindly.
   try {
     const start = await request('start', { workId, attemptId });
     fields(start, ['startedAt']);
-    if (!Number.isSafeInteger(start.startedAt)) fail(409, 'Start acknowledgement missing');
+    if (!Number.isSafeInteger(start.startedAt) || (git && start.startedAt <= 0)) fail(409, 'Start acknowledgement missing');
+    acknowledgedStart = start.startedAt;
     if (release && !correctionIsFresh(release, start.startedAt)) fail(409, 'Correction start was outside the release window');
   } catch (error) {
     const terminal = error.receipt;
@@ -225,11 +227,21 @@ export async function runOnce(request, outbox, launch, {
       }
     }
   } else if (git) {
+    let observation;
     try {
-      result = signal?.aborted ? { status: 'error', code: 'aborted' } : await launchGit(task, signal);
+      if (!signal?.aborted && typeof openGitObservation === 'function') {
+        try { observation = await openGitObservation({
+          acknowledged: Object.freeze({ workId, attemptId, startedAt: acknowledgedStart }),
+          assignment: Object.freeze({ profile: GIT_PROFILE, repoId: task.scope.repoId, expectedSha: task.expectedSha }),
+        }, signal); }
+        catch { /* An unavailable observer cannot change existing Git authority. */ }
+      }
+      result = signal?.aborted ? { status: 'error', code: 'aborted' } : await launchGit(task, signal, observation?.child);
       result = JSON.parse(encodeGitResult(result, task.expectedSha));
     } catch {
       result = { status: 'error', code: 'invalid-output' };
+    } finally {
+      try { await observation?.close(); } catch { /* Observation does not change existing work. */ }
     }
   } else if (hostMemory) {
     result = { status: 'worker-failed' };

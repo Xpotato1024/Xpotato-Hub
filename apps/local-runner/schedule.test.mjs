@@ -202,6 +202,7 @@ test('Hub restart applies the missed-run policy once per occurrence', async (t) 
 
   now = due + 3 * interval + 30_000;
   const latestDue = due + 3 * interval;
+  assert.deepEqual(withHub(hub => hub.scheduleHistory('late')), []);
   const decisions = withHub((hub) => hub.tickSchedules());
   assert.deepEqual(
     decisions.map(({ scheduleId, firstDueMs, dueMs, earlierSkipped, status }) =>
@@ -221,6 +222,12 @@ test('Hub restart applies the missed-run policy once per occurrence', async (t) 
       const { schedule, occurrences } = hub.listSchedules(occurrence.scheduleId);
       assert.equal(schedule.nextDueMs, occurrence.dueMs + interval);
       assert.deepEqual(occurrences, [occurrence]);
+      const evidence = [{ dueMs: occurrence.dueMs, status: occurrence.status, missed: {
+        firstDueMs: occurrence.firstDueMs, earlierSkipped: 3,
+        skippedLate: occurrence.status === 'skipped-late', decidedAtMs: now,
+      } }];
+      assert.deepEqual(hub.scheduleHistory(occurrence.scheduleId), evidence);
+      assert.deepEqual(hub.scheduleHistory(occurrence.scheduleId), evidence);
     }
     assert.deepEqual(hub.inspect().tasks.map(({ workId }) => workId), [assigned.workId]);
   });
@@ -386,4 +393,25 @@ test('CLI and independent concurrent SQLite connections commit one durable occur
     assert.equal(dirname(owned), root);
     await rm(owned, { recursive: true });
   }
+});
+
+test('read model separates the due cursor, pending dispatch and persisted claim without ticking', (t) => {
+  const { hub, at } = setup(t, due - 1);
+  const identity = enroll(hub, 'target', due - 1);
+  hub.createSchedule('test', 'target', first, '60');
+  const view = () => hub.scheduleOverview().schedules[0];
+  assert.equal(view().nextOccurrenceState, 'scheduled');
+  at(due);
+  assert.equal(view().nextOccurrenceState, 'due');
+  assert.equal(view().latestOccurrence, null);
+  assert.deepEqual(hub.inspect().tasks, []);
+  const [{ workId }] = hub.tickSchedules();
+  assert.equal(view().nextOccurrenceState, 'scheduled');
+  assert.deepEqual(view().latestOccurrence, { dueMs: due, workId, status: 'assigned', dispatchState: 'pending-dispatch' });
+  assert.equal(hub.claim(identity).workId, workId);
+  assert.deepEqual(view().latestOccurrence, { dueMs: due, workId, status: 'assigned', dispatchState: 'dispatched' });
+  assert.equal(hub.inspect().tasks[0].startedAt, null);
+  hub.disableSchedule('test');
+  assert.equal(view().nextOccurrenceState, 'disabled');
+  assert.equal(view().latestOccurrence.dispatchState, 'dispatched');
 });

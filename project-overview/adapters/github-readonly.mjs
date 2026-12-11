@@ -263,7 +263,7 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
   return {approved, token, startedAt, validUntil, get, repoPath, pullPath, verifyBinding, verifyPull, verifyFreshness};
 }
 
-// Only smoke runs request policy reads. Keep rule names and provider bodies inside the adapter.
+// Only explicitly scoped readers request policy reads. Keep rule names and provider bodies inside the adapter.
 const nonCIRules = new Set(["creation", "update", "deletion", "required_linear_history",
   "required_signatures", "pull_request", "non_fast_forward", "commit_message_pattern",
   "commit_author_email_pattern", "committer_email_pattern", "branch_name_pattern",
@@ -321,26 +321,35 @@ async function readRequiredPolicy(get, repositorySlug, pull) {
   }
 }
 
-function summarizeRequiredPolicy(policy, current, checks, statuses) {
+function summarizeRequiredPolicy(policy, current, checks, statuses, includeProgress) {
   if (policy.kind === "unknown") return policy;
   if (current.kind === "unknown") return current;
   if (JSON.stringify(policy) !== JSON.stringify(current)) {
     return {kind: "unknown", reason: "policy-changed"};
   }
   const {kind, entries} = policy;
+  const names = new Set();
+  let progressExact = true;
   const satisfied = entries.filter(entry => {
     const {name, appId} = JSON.parse(entry);
+    // Identical policy entries have already been deduplicated. Distinct
+    // source selectors for the same name are not one comparable display unit.
+    if (names.has(name)) progressExact = false;
+    names.add(name);
     const namedChecks = checks.filter(check => check.name === name && (appId === null || check.app?.id === appId));
     const namedStatuses = statuses.filter(status => status.context === name);
-    if (namedChecks.length + namedStatuses.length !== 1) return false;
+    const observations = namedChecks.length + namedStatuses.length;
+    if (observations > 1) progressExact = false;
+    if (observations !== 1) return false;
     return namedChecks.length === 1 ? namedChecks[0].conclusion === "success" :
       appId === null && namedStatuses[0].state === "success";
   }).length;
-  return {kind, count: entries.length, satisfied};
+  return {kind, count: entries.length, satisfied, ...(includeProgress && progressExact && kind === "verified-required" ?
+    {progress:{completed:satisfied, total:entries.length}} : {})};
 }
 
 export async function probeGitHubCI(options) {
-  const smoke = options.expectedVisibility !== undefined;
+  const readPolicy = options.expectedVisibility !== undefined || options.includeRequiredPolicy === true;
   const expected = options.expectedReview;
   const result = {source: "github-app", status: "uncertain", reason: null, repositoryId: null,
     pull: null, observedAt: null, expiresAt: null, checkRuns: [], commitStatuses: [],
@@ -356,7 +365,7 @@ export async function probeGitHubCI(options) {
     }
     const {approved: {repositoryId}, token, startedAt, validUntil, get, repoPath,
       verifyBinding, verifyPull, verifyFreshness} = await openGitHubRead(options,
-      {bounded: smoke});
+      {bounded: readPolicy});
     const readCurrentPull = async () => {
       const {pull} = await verifyPull();
       if (expected) requireEvidence(pull.title && pull.state === "open" && String(pull.pullId) === expected.prId &&
@@ -365,7 +374,7 @@ export async function probeGitHubCI(options) {
     };
     const repositorySlug = await verifyBinding();
     const pull = await readCurrentPull();
-    const policy = smoke ? await readRequiredPolicy(get, repositorySlug, pull) : null;
+    const policy = readPolicy ? await readRequiredPolicy(get, repositorySlug, pull) : null;
     const commitPath = repoPath + "/commits/" + pull.headSha;
     const checks = await readCommitCheckRuns(get, commitPath);
     const checkRuns = checks.map(row => {
@@ -392,7 +401,7 @@ export async function probeGitHubCI(options) {
       pull: {...pull, headRef: publicName(pull.headRef, token), baseRef: publicName(pull.baseRef, token),
         ...(pull.title === undefined ? {} : {title: publicName(pull.title, token)})}, checkRuns, commitStatuses,
       observedAt: startedAt, expiresAt: validUntil,
-      requiredChecks: policy ? summarizeRequiredPolicy(policy, currentPolicy, checks, statuses) : "unknown",
+      requiredChecks: policy ? summarizeRequiredPolicy(policy, currentPolicy, checks, statuses, options.includeRequiredPolicy === true) : "unknown",
       status: checkRuns.length || commitStatuses.length ? "observed" : "no-checks"};
   } catch (error) {
     const reason = error instanceof ProbeError ? error.message : "provider-error";
@@ -400,7 +409,7 @@ export async function probeGitHubCI(options) {
       ...(expected && (reason === "observation-stale" || reason === "provider-timeout" ||
         (error instanceof ProbeError && reason === "provider-error" && error.httpStatus === 503)) ?
         {retryable: true} : {}),
-      ...(smoke && error instanceof ProbeError && error.httpStatus ?
+      ...(options.expectedVisibility !== undefined && error instanceof ProbeError && error.httpStatus ?
         {httpStatus: error.httpStatus, operation: error.operation} : {})};
   }
 }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../apps/local-hub/server.mjs';
-import { projectRunnerSnapshot, readRunnerSnapshot, runnerProjects } from '../apps/local-hub/runner-management.mjs';
+import { projectEndpointObservationCounts, projectRunnerSnapshot, readRunnerSnapshot, runnerProjects } from '../apps/local-hub/runner-management.mjs';
 import { viewRejection } from '../apps/local-hub/tailnet-view.mjs';
 import { REVIEW_PROFILE } from '../apps/local-runner/document-review.mjs';
 import { GIT_PROFILE } from '../apps/local-runner/git-contract.mjs';
@@ -79,11 +79,18 @@ test('Runner snapshot marks only active registrations with a valid certificate d
     db.exec('PRAGMA query_only = ON;');
 
     const at = now => new Map(projectRunnerSnapshot(db, undefined, undefined, now).endpoints.map(row => [row.name, row]));
-    assert.equal(Object.hasOwn(at(start - 1).get('fixture-active'), 'certificateExpired'), false);
+    const {aiWorkerObservation,...eligible} = at(start - 1).get('fixture-active');
+    assert.equal(Object.hasOwn(eligible,'certificateExpired'),false);
+    assert.equal(aiWorkerObservation,'unconnected');
     const endpoints = at(start);
-    assert.deepEqual(endpoints.get('fixture-active'), { ...at(start - 1).get('fixture-active'), certificateExpired: true });
+    assert.deepEqual(endpoints.get('fixture-active'), { ...eligible, certificateExpired: true });
     assert.equal(endpoints.get('fixture-pending').registration, 'pending');
     assert.equal(endpoints.get('fixture-revoked').registration, 'revoked');
+    assert.equal(endpoints.get('fixture-future').aiWorkerObservation,'unconnected');
+    for (const [name,row] of endpoints) {
+      if (name !== 'fixture-future') assert.equal(Object.hasOwn(row,'aiWorkerObservation'),false,name);
+      assert.equal(Object.hasOwn(row,'activeObservedAIWorkers'),false,name);
+    }
     for (const [name, row] of endpoints) {
       if (name !== 'fixture-active') assert.equal(Object.hasOwn(row, 'certificateExpired'), false, name);
     }
@@ -359,4 +366,23 @@ test('disk snapshot serves projected data without modifying the database or crea
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('endpoint observation counts follow verified exact names and preserve unknown', async () => {
+  const endpoints=[
+    {name:'runner-a', registration:'active'},{name:'runner-b',registration:'active'},
+    {name:'runner-c',registration:'active'},{name:'runner-revoked',registration:'revoked'},
+    {name:'runner-expired',registration:'active',certificateExpired:true},
+  ];
+  const existing={status:'snapshot',endpoints};
+  const confirmed=await projectEndpointObservationCounts(existing,async names=>{
+    assert.deepEqual(names,['runner-a','runner-b','runner-c']);
+    return new Map([['runner-a',1],['runner-b',2],['runner-c','pending'],
+      ['runner-revoked',7],['runner-expired',7],['external-runner',5]]);
+  });
+  assert.deepEqual(confirmed.endpoints.map(row=>[row.name,row.activeObservedGitJobs]),[
+    ['runner-a',1],['runner-b',2],['runner-c',null],['runner-revoked',null],['runner-expired',null],
+  ]);
+  const offline=await projectEndpointObservationCounts(existing,async()=>{throw Error('private fixture');});
+  assert.ok(offline.endpoints.every(row=>row.activeObservedGitJobs===null));
 });

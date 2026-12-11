@@ -204,7 +204,14 @@ function updateCard(card, endpoint, names) {
   heading.after(resources(profile), source, taskState(work, hasLedger, endpoint.workTruncated));
 
   const agent = node('section', undefined, 'management-agent');
-  agent.append(node('h3', '割当作業'), node('p', '現在の稼働は未確認'));
+  const observed = endpoint.activeObservedGitJobs;
+  const observation = node('div', undefined, 'management-observation-summary');
+  observation.append(node('p', Number.isSafeInteger(observed) && observed >= 0
+    ? "稼働を観測した Git 事前確認: " + observed + " 件" : "現在の稼働は未確認"));
+  if (endpoint.aiWorkerObservation === 'unconnected' && state === 'active') {
+    observation.append(node('p', 'AIワーカー: 観測未接続'));
+  }
+  agent.append(node('h3', '割当作業'), observation);
   if (hasLedger) agent.append(node('p', `最終作業記録 · ${timestamp(endpoint.lastActivityAt)}`));
   if (work.length) {
     const list = node('ul', undefined, 'management-work');

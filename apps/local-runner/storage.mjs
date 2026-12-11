@@ -455,10 +455,17 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
       return tx(() => {
         if (!validId(scheduleId) || !findSchedule(scheduleId)) fail(404, 'Schedule not found');
         return all(`SELECT o.due_ms AS dueMs,
-          ${SCHEDULE_OCCURRENCE_STATUS} AS status
+          ${SCHEDULE_OCCURRENCE_STATUS} AS status,
+          o.first_due_ms AS firstDueMs, o.earlier_skipped AS earlierSkipped, o.decided_at_ms AS decidedAtMs
           FROM runner_schedule_occurrences o LEFT JOIN tasks t ON t.work_id = o.work_id
           WHERE o.schedule_id = ? ORDER BY o.due_ms DESC LIMIT ?`, scheduleId, SCHEDULE_HISTORY_LIMIT)
-          .map(({ dueMs, status }) => ({ dueMs, status }));
+          .map(({ dueMs, status, firstDueMs, earlierSkipped, decidedAtMs }) => ({
+            dueMs, status,
+            // Only persisted scheduler decisions count; reads and disabled intervals never invent events.
+            ...(earlierSkipped > 0 || status === 'skipped-late' ? {
+              missed: { firstDueMs, earlierSkipped, skippedLate: status === 'skipped-late', decidedAtMs },
+            } : {}),
+          }));
       }, true);
     },
     scheduleOverview() {
@@ -469,6 +476,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           SELECT s.schedule_id AS scheduleId, s.runner, s.interval_ms AS intervalMs,
             s.next_due_ms AS nextDueMs, s.enabled, o.due_ms AS latestDueMs, o.work_id AS latestWorkId,
             ${SCHEDULE_OCCURRENCE_STATUS} AS latestStatus,
+            t.claim_receipt IS NOT NULL AS latestHasClaim, o.latest_start_ms AS latestStartMs,
             finished.due_ms AS resultDueMs, finished.work_id AS resultWorkId,
             result.completed_at AS completedAt, result.result AS resultJson, result.brief AS resultBrief
           FROM runner_schedules s
@@ -482,12 +490,18 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
           )
           LEFT JOIN tasks result ON result.work_id = finished.work_id
           ORDER BY s.schedule_id
-        `).map(({ scheduleId, runner, intervalMs, nextDueMs, enabled, latestDueMs, latestWorkId, latestStatus,
+        `).map(({ scheduleId, runner, intervalMs, nextDueMs, enabled, latestDueMs, latestWorkId, latestStatus, latestHasClaim, latestStartMs,
           resultDueMs, resultWorkId, completedAt, resultJson, resultBrief }) => ({
           scheduleId, runner, intervalMs, enabled: Boolean(enabled), nextDueMs: enabled ? nextDueMs : null,
           ...(enabled && now > nextDueMs + SCHEDULE_GRACE_MS && { nextOccurrenceOverdue: true }),
           ...schedulePlanFields(scheduleId),
-          latestOccurrence: latestDueMs === null ? null : { dueMs: latestDueMs, workId: latestWorkId, status: latestStatus },
+          nextOccurrenceState: !enabled ? 'disabled' : nextDueMs <= now ? 'due' : 'scheduled',
+          latestOccurrence: latestDueMs === null ? null : {
+            dueMs: latestDueMs, workId: latestWorkId, status: latestStatus,
+            // A durable claim receipt shows Hub dispatch, not provider process start.
+            dispatchState: latestHasClaim ? 'dispatched' : latestStatus === 'assigned' && now <= latestStartMs
+              ? 'pending-dispatch' : 'not-dispatched',
+          },
           lastResult: completedAt === null ? null : { dueMs: resultDueMs, workId: resultWorkId, completedAt,
             result: JSON.parse(resultBrief === HOST_MEMORY_PROFILE
               ? encodeHostMemoryResult(JSON.parse(resultJson))

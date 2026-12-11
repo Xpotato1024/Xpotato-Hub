@@ -98,7 +98,7 @@ function checkoutIdentity({ checkout, commonGitDir }) {
     pointer, commonLink, backlink]), configVersion: fileVersion(identify(configPath, 'isFile').stat) };
 }
 
-function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline, signal) {
+function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline, signal, observeChild) {
   if (signal?.aborted) throw fault('aborted');
   const remaining = Math.ceil(deadline - performance.now());
   if (remaining <= 0) throw fault('timeout');
@@ -110,7 +110,7 @@ function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline,
     GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '', LC_ALL: 'C',
   };
   return new Promise((resolve, reject) => {
-    execFile(executable, [...GIT_OPTIONS, ...args], {
+    const child = execFile(executable, [...GIT_OPTIONS, ...args], {
       cwd: checkout, env, timeout: remaining, maxBuffer: MAX_OUTPUT, signal, shell: false, windowsHide: true,
     }, (error, stdout) => {
       if (!error) resolve(stdout);
@@ -119,6 +119,7 @@ function readGit(executable, { checkout, gitDir, commonGitDir }, args, deadline,
       else if (error.killed) reject(fault('timeout'));
       else reject(fault(typeof error.code === 'number' ? 'git-exit' : 'git-launch'));
     });
+    try { observeChild?.(child); } catch { /* Observe only. */ }
   });
 }
 
@@ -167,7 +168,7 @@ function createGitInspector(config, timeoutMs, correction) {
     }
   }));
 
-  return async ({ scope, expectedSha }, signal) => {
+  return async ({ scope, expectedSha }, signal, observeChild) => {
     const { repoId } = gitInput(scope?.repoId, expectedSha);
     const grant = approved.get(repoId);
     if (!grant) return errorResult('local-grant-missing');
@@ -192,7 +193,7 @@ function createGitInspector(config, timeoutMs, correction) {
       // Git's config builtin from setting up the checkout before checking the file.
       const configProbe = { checkout, gitDir: join(before.configPath, '.git') };
       validateConfig(await readGit(executable, configProbe,
-        ['config', '--file', before.configPath, '--no-includes', '--null', '--list'], deadline, signal));
+        ['config', '--file', before.configPath, '--no-includes', '--null', '--list'], deadline, signal, observeChild));
       const verifyIdentity = () => {
         const after = checkoutIdentity(grant);
         if (after.layout !== layout || after.configVersion !== before.configVersion

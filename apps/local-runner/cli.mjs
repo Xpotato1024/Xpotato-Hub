@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { X509Certificate } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { closeSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, parse } from 'node:path';
 import { launchCodex, runOnce } from './runner.mjs';
@@ -9,6 +10,7 @@ import { fields, validId } from './protocol.mjs';
 import { hostMemoryTask } from './host-memory-task.mjs';
 import { watchRunner } from './watch.mjs';
 import { createGitPreflight } from './git-preflight.mjs';
+import { fixedGitObserver } from './fixed-git-observer.mjs';
 import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs';
 import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
@@ -87,7 +89,7 @@ async function invitationFromStdin() {
   return token;
 }
 
-async function main([configPath, command, ...extra]) {
+export async function runRunnerCli([configPath, command, ...extra], { resolveTrustedObservationBinding } = {}) {
   if (configPath === '--help' || configPath === undefined) {
     console.log(usage);
     return;
@@ -122,6 +124,8 @@ async function main([configPath, command, ...extra]) {
     return;
   }
   if (running || hostMemory) {
+    const openGitObservation = typeof resolveTrustedObservationBinding === 'function'
+      ? fixedGitObserver(resolveTrustedObservationBinding) : null;
     const launchGit = config.gitPreflight === undefined ? undefined : createGitPreflight(config.gitPreflight);
     const outbox = prepareOutbox(config, hostMemory);
     const controller = new AbortController();
@@ -152,6 +156,9 @@ async function main([configPath, command, ...extra]) {
         }
         : () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
           launchGit, signal, beforeCodexStart: allocation.checkAttempt,
+          ...(typeof openGitObservation === 'function' && {
+            openGitObservation: (descriptor, launchSignal) => openGitObservation({ config, ...descriptor }, launchSignal),
+          }),
         });
       const report = (outcome) => console.log(JSON.stringify(outcome));
       const outcome = watch ? await watchRunner(step, { signal, report }) : await step();
@@ -167,7 +174,10 @@ async function main([configPath, command, ...extra]) {
   console.log(JSON.stringify(command === 'join' ? await request('join', { token: await invitationFromStdin() }) : await request('status')));
 }
 
-main(process.argv.slice(2)).catch((error) => {
+export function runDefaultRunnerCli() {
+  return runRunnerCli(process.argv.slice(2)).catch((error) => {
   console.error(error.startUncertain ? 'Start acknowledgement unavailable' : error.message);
-  process.exitCode = 1;
-});
+    process.exitCode = 1;
+  });
+}
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) runDefaultRunnerCli();

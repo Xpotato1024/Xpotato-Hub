@@ -1,3 +1,5 @@
+import { isRegisteredResultKind } from "./domain/registered-result.mjs";
+import {liveCIStates, liveProgressCIHTML} from "./ui/live-progress-ci.mjs";
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
@@ -29,9 +31,11 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   const latestRun = el("task-latest-run");
   const latestState = el("task-latest-run-state");
   const latestResult = el("task-latest-run-result");
-  const runLabels = {ready:"実行待ち", claimed:"割り当て済み", running:"実行中", waiting:"待機中",
+  const runLabels = {ready:"実行待ち", claimed:"割り当て済み", running:"進捗報告あり", waiting:"待機中",
     verification:"確認待ち", failed:"実行失敗", accepted:"確認済み", recovery:"実行の確認が必要"};
   const resultLabels = {success:"Runnerの事前確認に成功", failed:"Runnerの事前確認に失敗"};
+  const resultKindLabels = {matched:"対象の版と一致", mismatch:"対象の版と不一致",
+    dirty:"未確定の変更あり", error:"事前確認を実行できず"};
   const canEditLedger = ledgerEditor && ledgerRetry && uiSource === undefined && !initialSnapshot &&
     /^https?:$/.test(win.location.protocol);
   uiSource ??= createUiSource(win);
@@ -52,6 +56,49 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   let currentHistory = injectedHistory;
   let capabilities = {decisions:false, ci:false, history:false};
   let sourceStatus = "loading";
+  let liveCI, liveCIExpiry;
+  function clearLiveCI() {
+    win.clearTimeout(liveCIExpiry);
+    liveCI = undefined;
+  }
+  function canReadLiveCI(taskId, filters = filtersOf(route)) {
+    const task = catalog.byId.get(taskId);
+    return route.view === "history" && !capabilities.ci && sourceStatus === "ready" &&
+      lastLocal?.progressCITask === taskId && task && matchesScope(task, catalog, filters);
+  }
+  async function readProgressCI(taskId) {
+    if (liveCI?.loading || !canReadLiveCI(taskId)) return;
+    clearLiveCI();
+    const request = liveCI = {taskId, loading:true};
+    render(route, true);
+    let value;
+    try {
+      const response = await win.fetch("/api/local/progress-ci?" + new URLSearchParams({id:taskId}),
+        {...ledgerRequest, signal:AbortSignal.timeout(4000)});
+      if (response.ok) value = await response.json();
+    } catch { /* Cannot claim an observation if the read fails. */ }
+    if (liveCI !== request || !canReadLiveCI(taskId)) return;
+    const now = win.Date.now();
+    const valid = Number.isSafeInteger(value?.pr) && value.pr > 0 &&
+      typeof value?.state === "string" && Object.hasOwn(liveCIStates, value.state) &&
+      !["stale", "refreshing", "idle"].includes(value.state) &&
+      typeof value.headSha === "string" && /^[a-f0-9]{40}$/u.test(value.headSha) &&
+      Number.isSafeInteger(value.observedAt) && Number.isSafeInteger(value.expiresAt) &&
+      value.observedAt >= 0 && value.observedAt <= now && value.expiresAt > now;
+    liveCI = {taskId, value:valid ? value : {state:"unavailable"}};
+    if (valid) liveCIExpiry = win.setTimeout(() => {
+      liveCI = {taskId, value:{pr:value.pr, state:"stale", observedAt:value.observedAt}};
+      if (route.view === "history") render(route, true);
+    }, Math.min(value.expiresAt - win.Date.now(), 60_000));
+    render(route, true);
+  }
+  const reviewList = el("review-list");
+  const refreshProgressCI = event => {
+    const action = event.target?.closest?.("button[data-progress-ci]");
+    if (action && reviewList.contains(action)) void readProgressCI(action.dataset.progressCi);
+  };
+  reviewList.addEventListener("click", refreshProgressCI);
+
   let lastLocal;
   const repos = () => catalog.repos;
   const projectsById = () => catalog.projectsById;
@@ -112,10 +159,13 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     recordedNext.hidden = !text;
   }
 
-  function showLatestRun(value) {
+  function showLatestRun(value, planning) {
     if (!latestRun || !latestState || !latestResult) return;
-    const state = value && Object.hasOwn(runLabels, value.state) ? runLabels[value.state] : "";
-    const result = state && Object.hasOwn(resultLabels, value.registeredResult) ? resultLabels[value.registeredResult] : "";
+    const state = value && Object.hasOwn(runLabels, value.state) ? runLabels[value.state] :
+      planning === "planned" ? "実行計画あり" : "";
+    const generic = state && value && Object.hasOwn(resultLabels, value.registeredResult) ? resultLabels[value.registeredResult] : "";
+    const result = generic && isRegisteredResultKind(value.registeredResultKind,value.registeredResult)
+      ? resultKindLabels[value.registeredResultKind] : generic;
     if (latestState.textContent !== state) latestState.textContent = state;
     if (latestResult.textContent !== result) latestResult.textContent = result;
     latestRun.hidden = !state;
@@ -129,11 +179,15 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const received = el("task-fixed-git-received");
     if (!row || !machine || !received) return;
     const time = value?.serverObservedAtMs;
-    const valid = typeof value?.registeredMachine === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.registeredMachine) &&
+    const status = value?.status;
+    const valid = ["fresh", "stale"].includes(status) && typeof value?.registeredMachine === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.registeredMachine) &&
       Number.isSafeInteger(time) && time >= Date.UTC(2000, 0, 1) && time <= Date.now();
     row.hidden = !valid;
     const label = valid ? value.registeredMachine : "";
-    const stamp = valid ? "Hub 受信 " + fixedGitDate.format(time) + " JST" : "";
+    const stamp = valid ? (status === "stale" ? "最終受信 " : "Hub 受信 ") + fixedGitDate.format(time)
+      + " JST" + (status === "stale" ? "（更新なし）" : "") : "";
+    if (valid) row.dataset.observationStatus = status;
+    else delete row.dataset.observationStatus;
     if (machine.textContent !== label) machine.textContent = label;
     if (received.textContent !== stamp) received.textContent = stamp;
     if (valid) received.dateTime = new Date(time).toISOString();
@@ -195,11 +249,13 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       const run = data.latestRun;
       const validRun = run && typeof run === "object" && !Array.isArray(run) &&
         typeof run.state === "string" && Object.hasOwn(runLabels, run.state) &&
-        Object.keys(run).every(key => ["state", "registeredResult"].includes(key)) &&
+        Object.keys(run).every(key => ["state", "registeredResult", "registeredResultKind"].includes(key)) &&
+        (!Object.hasOwn(run, "registeredResultKind") || isRegisteredResultKind(run.registeredResultKind,run.registeredResult)) &&
         (!Object.hasOwn(run, "registeredResult") ||
           (typeof run.registeredResult === "string" && Object.hasOwn(resultLabels, run.registeredResult)));
-      showLatestRun(validRun ? run : undefined);
-      showFixedGitReceipt(validRun ? data.fixedGitObservation : undefined);
+      const planning = !Object.hasOwn(data, "latestRun") && response.headers.get("X-Hub-Task-Planning");
+      showLatestRun(validRun ? run : undefined, planning);
+      showFixedGitReceipt(validRun && ["claimed", "running"].includes(run.state) ? data.fixedGitObservation : undefined);
       if (!edit.maintenance) return;
       edit.task = task;
       edit.revision = data.revision;
@@ -365,6 +421,14 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       }) : "");
     } else if (route.view === "history") {
       if (!capabilities.ci) {
+        const configured = scoped.find(task => task.id === lastLocal?.progressCITask);
+        if (configured) {
+          const item = liveCI?.taskId === configured.id ? liveCI : null;
+          el("history-count").textContent = "";
+          if (count) count.textContent = "";
+          panel(reviewList, liveProgressCIHTML(configured, item));
+          return;
+        }
         el("history-count").textContent = "";
         if (count) count.textContent = "PR・CI の評価記録を確認できません";
         panel(el("review-list"), '<p class="empty">PR・CI の評価記録はこの接続では利用できません。</p>');
@@ -401,6 +465,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const {project, task, view} = route;
     const selected = catalog.byId.get(task);
     const filters = filtersOf(route);
+    if (liveCI && !canReadLiveCI(liveCI.taskId, filters)) clearLiveCI();
     const groups = filterGroups(catalog, frame, isDetail() ? "projects" : view);
     const empty = hasEmptySelection(groups, filters);
     if (project !== previous?.project) {
@@ -692,6 +757,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     el("source-status").textContent = message;
     el("source-status").hidden = status === "ready";
     if (status === "ready") return;
+    clearLiveCI();
     selectLedgerTask();
     const title = el("page-name");
     title.textContent = pageNames[route.view];
@@ -738,6 +804,10 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     if (stale) {
       cancelLedgerRead(ledgerEdit);
       clearLiveLedger();
+      if (liveCI) {
+        clearLiveCI();
+        render(route, true);
+      }
       return;
     }
     if (lastLocal && next === lastLocal) {
@@ -804,6 +874,8 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   if (initialSnapshot) acceptSnapshot(initialSnapshot);
   else stopWatch = watch(doc, win, uiSource, acceptSnapshot);
   return () => {
+    clearLiveCI();
+    reviewList.removeEventListener("click", refreshProgressCI);
     stopWatch?.();
     selectLedgerTask();
     if (canEditLedger) {

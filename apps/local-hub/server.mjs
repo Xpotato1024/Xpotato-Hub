@@ -5,11 +5,13 @@ import { resolve } from 'node:path';
 import { loadData, localProjectId, mutate, execute, patchTask, createTaskHistoryReader } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { executionState } from './domain/workflow.mjs';
-import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
+import { readRunnerSnapshot, runnerProjects, projectEndpointObservationCounts } from './runner-management.mjs';
 import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
 import { historyRequest } from "../../project-overview/domain/history.mjs";
+
+import { isRegisteredResultKind } from '../../project-overview/domain/registered-result.mjs';
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -33,7 +35,10 @@ function latestRunProjection(workflow, task) {
       command.fence === run.fence && command.actorId === run.actor.id &&
       command.commandId === 'runner-result-' + row.packet.workId && command.at === run.result?.at;
   });
-  return { state, ...(settled && ['success', 'failed'].includes(result) ? { registeredResult: result } : {}) };
+  if (!settled || !['success','failed'].includes(result)) return { state };
+  const kind = settled.resultReceipt.resultKind;
+  return { state, registeredResult:result,
+    ...(isRegisteredResultKind(kind,result) ? { registeredResultKind:kind } : {}) };
 }
 
 // Only a host dependency can supply this receipt; the owner GET accepts no
@@ -43,16 +48,17 @@ async function readFixedGitObservation(reader, readTasks, revision, workflow, ta
   if (typeof reader !== 'function' || !run || run.reconciledAt || run.result) return undefined;
   try {
     const evidence = await reader(task.id, run.id, run.fence);
-    const fields = ['registeredMachine', 'requestedModel', 'providerConfirmedModel', 'serverObservedAtMs'];
+    const fields = ['registeredMachine', 'requestedModel', 'providerConfirmedModel', 'serverObservedAtMs', 'status'];
     if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) ||
         Object.keys(evidence).length !== fields.length || !fields.every(key => Object.hasOwn(evidence, key)) ||
         evidence.requestedModel !== null || evidence.providerConfirmedModel !== null ||
+        !['fresh','stale'].includes(evidence.status) ||
         typeof evidence.registeredMachine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(evidence.registeredMachine) ||
         !Number.isSafeInteger(evidence.serverObservedAtMs) || evidence.serverObservedAtMs < Date.UTC(2000, 0, 1) ||
         evidence.serverObservedAtMs > Date.now()) return undefined;
     // An intervening ledger change makes the original owner projection stale.
     if ((await readTasks()).revision !== revision) return undefined;
-    return { registeredMachine:evidence.registeredMachine, serverObservedAtMs:evidence.serverObservedAtMs };
+    return { registeredMachine:evidence.registeredMachine, serverObservedAtMs:evidence.serverObservedAtMs, status:evidence.status };
   } catch { return undefined; }
 }
 
@@ -96,7 +102,8 @@ export function createServer(dataPath = defaultDataPath, options) {
 
 function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
-  readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, handleHostedMcp, mountedReadOnly = false,
+  readOnlyData, reviewIntake, visibleProjectIds, readWorkerObservation, readEndpointObservationCounts,
+  handleHostedMcp, readProgressCI, mountedReadOnly = false,
 } = {}) {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
@@ -145,6 +152,7 @@ function createServerWithHistory(dataPath, readHistory, {
           const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
           const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
           if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);
+          if (reviewLink && typeof readProgressCI === 'function') res.setHeader('X-Hub-Progress-CI-Task', reviewTask.id);
         } catch (error) {
           if (error.code !== 'ENOENT') return reply(503, '{"version":1,"source":"unavailable"}');
           source = { version: 1, source: 'unavailable' };
@@ -195,6 +203,36 @@ function createServerWithHistory(dataPath, readHistory, {
         return await reviewHandler(req, res, target);
       }
       const url = new URL(req.url, `http://${host}`);
+      if (url.pathname === '/api/local/progress-ci') {
+        if (!reviewEnabled || !reviewIntake) return reply(404, '{"error":"見つかりません"}');
+        if (req.method !== 'GET') return reply(405, '{"error":"不正なmethod"}');
+        if ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`) ||
+            (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))) {
+          return reply(403, '{"error":"別originからのアクセスはできません"}');
+        }
+        const id = url.searchParams.get('id');
+        if (url.searchParams.size !== 1 || id !== reviewIntake.taskId) return reply(404, '{"error":"見つかりません"}');
+        const readTarget = async () => (await readVisibleTasks()).tasks.find(task => task.id === id);
+        const task = await readTarget();
+        const pr = localReviewPullNumber(task?.sourceUrl, reviewRepo);
+        if (pr === null) return reply(404, '{"error":"見つかりません"}');
+        if (typeof readProgressCI !== 'function') return reply(503, '{"state":"unavailable","code":"ci-setup-required"}');
+        const evidence = await readProgressCI(pr);
+        const current = await readTarget();
+        if (current?.sourceUrl !== task.sourceUrl || current.project !== task.project) {
+          return reply(409, '{"state":"unavailable"}');
+        }
+        // The provider observation may expire while re-reading the canonical task.
+        // A conditional request carries no proof of current head or policy; keep
+        // this manual read uncacheable and withhold any expired result.
+        const now = Date.now();
+        if (evidence?.pr !== pr || !Number.isSafeInteger(evidence.observedAt) ||
+            !Number.isSafeInteger(evidence.expiresAt) || evidence.observedAt < 0 ||
+            evidence.observedAt > now || evidence.expiresAt <= now) {
+          return reply(200, JSON.stringify({pr, state:'unavailable'}));
+        }
+        return reply(200, JSON.stringify(evidence));
+      }
       if (url.pathname === '/api/local/schedules') {
         const scheduleId = req.method === 'GET' ? url.searchParams.get('scheduleId') : null;
         if (req.url !== url.pathname && (!scheduleId
@@ -233,8 +271,9 @@ function createServerWithHistory(dataPath, readHistory, {
           return reply(403, '{"error":"別originからのアクセスはできません"}');
         }
         if (snapshotRequest) {
-          return reply(200, req.method === 'HEAD' ? '' :
-            JSON.stringify(await readRunnerSnapshot(runnerSnapshotPath, selected, deviceProfilesPath)));
+          if (req.method === 'HEAD') return reply(200, '');
+          const snapshot = await readRunnerSnapshot(runnerSnapshotPath, selected, deviceProfilesPath);
+          return reply(200, JSON.stringify(await projectEndpointObservationCounts(snapshot,readEndpointObservationCounts)));
         }
         const [filename, type] = url.pathname === '/management'
           ? ['management.html', 'text/html'] : ['management.mjs', 'text/javascript'];
@@ -274,6 +313,12 @@ function createServerWithHistory(dataPath, readHistory, {
         if (!task) return reply(404, '{"error":"見つかりません"}');
         res.setHeader('X-Hub-Local-Management', 'available');
         const latestRun = latestRunProjection(workflow, task);
+        if (!latestRun) {
+          const plan = workflow?.items.find(item => item.taskId === task.id);
+          if (task.status !== '完了' && plan?.executionApproved === true && executionState(plan) === 'ready') {
+            res.setHeader('X-Hub-Task-Planning', 'planned');
+          }
+        }
         const fixedGitObservation = latestRun
           ? await readFixedGitObservation(readWorkerObservation, readTasks, revision, workflow, task) : undefined;
         return reply(200, JSON.stringify({ revision, task, ...(latestRun ? { latestRun } : {}),
@@ -339,7 +384,7 @@ export async function loadLocalReviewOptions() {
   const reviewRepo = process.env.HUB_LOCAL_REVIEW_REPOSITORY;
   if (reviewRepo === undefined) return {};
   if (!isLocalReviewRepo(reviewRepo)) throw new Error('HUB_LOCAL_REVIEW_REPOSITORY は owner/repo 形式で指定してください');
-  const { createOverviewRequestHandler, createGitHubReviewReader } =
+  const { createOverviewRequestHandler, createGitHubReviewReader, createGitHubProgressReader } =
     await import(new URL('project-overview/server.mjs', repositoryRoot).href);
   const path = process.env.HUB_REVIEW_INTAKE_DB;
   const operatorKey = process.env.HUB_REVIEW_INTAKE_OPERATOR_KEY;
@@ -364,6 +409,7 @@ export async function loadLocalReviewOptions() {
       repositoryId: process.env.HUB_GITHUB_REPOSITORY_ID });
   }
   return { reviewHandler, reviewRepo,
+    readProgressCI: createGitHubProgressReader(process.env, undefined, Date.now, reviewRepo),
     reviewIntake: createReviewIntake({ path, operatorKey, taskId, readReview, reviewRepo, correction }) };
 }
 

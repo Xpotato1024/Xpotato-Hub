@@ -411,3 +411,37 @@ test("records a verified current failed job once and fails closed without standi
     assert.equal(db.prepare("SELECT count(*) AS n FROM ci_repair_candidates").get().n, 1);
   } finally {db.close();}
 });
+
+test("current-head required progress dedupes exact rules and never grants skipped or cancelled checks credit", async () => {
+  const slug = "fixture/hub";
+  const paths = {branch:"/repos/" + slug + "/branches/main", rules:"/repos/" + slug + "/rules/branches/main"};
+  const contexts = ["ci", "skipped", "cancelled", "missing"];
+  const checks = [
+    check(71),
+    {...check(72, 51, "skipped"),name:"skipped"},
+    {...check(73, 51, "cancelled"),name:"cancelled"},
+  ];
+  function fixture({overlap = false, duplicateInventory = false, configured = true} = {}) {
+    return transport(url => {
+      if (url.pathname === repoPath) return {...repo, owner:{...repo.owner, login:"fixture"},name:"hub"};
+      if (url.pathname === paths.branch) return {name:"main",commit:{sha:base},protected:configured};
+      if (url.pathname === paths.branch + "/protection/required_status_checks") {
+        return {contexts, checks:contexts.map(context => ({context,app_id:51}))};
+      }
+      if (url.pathname === paths.rules) return !configured ? [] : [{type:"required_status_checks",
+        parameters:{required_status_checks:[{context:"ci",integration_id:overlap ? null : 51}]}}];
+      if (url.pathname === checksPath) {
+        const rows = [...checks,...(duplicateInventory ? [check(74)] : [])];
+        return {total_count:rows.length,check_runs:rows};
+      }
+    });
+  }
+  const observe = context => run(fixture(context), {includeRequiredPolicy:true});
+  assert.deepEqual((await observe()).requiredChecks,
+    {kind:"verified-required",count:4,satisfied:1,progress:{completed:1,total:4}});
+  assert.deepEqual((await observe({overlap:true})).requiredChecks,
+    {kind:"verified-required",count:5,satisfied:2});
+  assert.deepEqual((await observe({duplicateInventory:true})).requiredChecks,
+    {kind:"verified-required",count:4,satisfied:0});
+  assert.deepEqual((await observe({configured:false})).requiredChecks,{kind:"verified-none",count:0,satisfied:0});
+});

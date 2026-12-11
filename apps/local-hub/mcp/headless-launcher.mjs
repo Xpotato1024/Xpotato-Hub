@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 import { openOrchestratorBriefStore } from '../orchestrator-intake.mjs';
 import http from 'node:http';
 import { openResidentBriefSource } from './resident-brief-source.mjs';
+import { readAssignmentReadiness } from './assignment-readiness.mjs';
 import { createMCPRequestHandler } from './server.mjs';
 import { createRegisteredRunnerDispatch } from '../domain/registered-runner-dispatch.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
@@ -10,13 +11,15 @@ import { createRegisteredRunnerObservation } from '../domain/registered-runner-o
 
 const briefName = 'hub_intake_orchestrator_brief';
 const receiptName = 'hub_get_orchestrator_brief_receipt';
+const assignmentReadinessName = 'hub_assignment_readiness';
+const dispatchStatusName = 'hub_registered_dispatch_status';
 const dispatchName = 'hub_dispatch_registered_git';
 const token = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/u.test(value);
 
 // The embedding Hub host owns its configuration and authority adapters.
 // None can be supplied by command-line arguments, environment, or MCP frames.
-export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
-  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake, workerObservation } = host ?? {};
+export function createHeadlessMcp({ dataPath, host, visibleProjectIds, clock = Date.now } = {}) {
+  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake, workerObservation, readAssignmentSnapshot } = host ?? {};
   if (typeof dataPath !== 'string' || !isAbsolute(dataPath) || !token(projectId) || action !== GIT_PROFILE ||
       [authenticate, readStandingTicket, readVerifiedRunner, queue?.status].some(fn => typeof fn !== 'function')) {
     throw new Error('An authenticated, project-scoped Hub host is required');
@@ -26,6 +29,12 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
       (intake.resolveResidentPolicy !== undefined && intake.resolveStanding !== undefined))) {
     throw new Error('An existing private intake store and standing lookup are required');
   }
+  if (readAssignmentSnapshot !== undefined && typeof readAssignmentSnapshot !== 'function') {
+    throw new TypeError('Assignment readiness requires a trusted source reader');
+  }
+  const assignmentReadiness = typeof readAssignmentSnapshot === 'function' &&
+    (visibleProjectIds === undefined || visibleProjectIds.includes(projectId)) ?
+    principal => readAssignmentReadiness({dataPath, projectId, principal, readSnapshot:readAssignmentSnapshot, clock}) : null;
   const controller = createRegisteredRunnerDispatch({
     dataPath, queue, clock,
     async readStandingTicket(selector) {
@@ -66,7 +75,9 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
     finally { store.close(); }
   };
   const handleRequest = createMCPRequestHandler({
-    dataPath, registeredDispatch: controller, exposedTools: [dispatchName, ...(intake ? [briefName, receiptName] : [])],
+    dataPath, registeredDispatch: controller, assignmentReadiness,
+    exposedTools: [dispatchName, dispatchStatusName, ...(intake ? [briefName, receiptName] : []),
+      ...(assignmentReadiness ? [assignmentReadinessName] : [])],
     pendingBrief: intake ? accessBrief('acceptBrief') : null,
     briefReceipt: intake ? accessBrief('readBriefReceipt') : null,
     async authenticate(req) {
@@ -88,6 +99,7 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
     ...(residentSourceConfigured ? { recordResidentBrief: (request, input) => useResidentSource('record', request, input) } : {}),
     ...(observations ? {
       readWorkerObservation: observations.readWorkerObservation,
+      readEndpointObservationCounts: observations.readEndpointObservationCounts,
       createRunnerTransport(tls) {
         if (runnerBuilt) throw new Error('Runner transport already configured');
         const transport = createRunnerServer({

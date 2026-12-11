@@ -34,18 +34,34 @@ export function createRegisteredRunnerObservation(controller, { staleAfterMs, ch
       finally { inCanonicalGuard = false; }
     });
   }
-  async function readWorkerObservation(taskId, runId, fence) {
-    const entry = [...attempts.values()].find(({ binding }) =>
-      binding.taskId === taskId && binding.runId === runId && binding.fence === fence);
+  async function readObservedEntry(entry) {
     if (!entry || entry.observedUtc === null) return null;
     try {
       return await controller.withRunningObservation(entry.peer, entry.binding, () => {
-        const { status } = entry.receiver.read();
-        if (!['spawned', 'heartbeat'].includes(status)) return null;
-        return Object.freeze({ registeredMachine: entry.runnerId,
+        const { status, receipt } = entry.receiver.read();
+        if (!['spawned', 'heartbeat'].includes(receipt?.kind) ||
+            !['spawned', 'heartbeat', 'stale'].includes(status)) return null;
+        return Object.freeze({ registeredMachine: entry.runnerId, status: status === 'stale' ? 'stale' : 'fresh',
           requestedModel: null, providerConfirmedModel: null, serverObservedAtMs: entry.observedUtc });
       });
     } catch { return null; }
   }
-  return Object.freeze({ withReceiver, readWorkerObservation });
+  function readWorkerObservation(taskId, runId, fence) {
+    return readObservedEntry([...attempts.values()].find(({binding}) =>
+      binding.taskId === taskId && binding.runId === runId && binding.fence === fence));
+  }
+  async function readEndpointObservationCounts(endpoints) {
+    const eligible = new Set(endpoints);
+    const counts = new Map();
+    // Sequential reads avoid flooding the existing serialized canonical guard.
+    for (const entry of [...attempts.values()]) {
+      if (!eligible.has(entry.runnerId) || entry.expiresAtMs <= clock() ||
+          entry.receiver.read().status === 'finished') continue;
+      const observation = await readObservedEntry(entry);
+      if (!observation) continue;
+      counts.set(entry.runnerId,(counts.get(entry.runnerId) ?? 0) + Number(observation.status === 'fresh'));
+    }
+    return counts;
+  }
+  return Object.freeze({ withReceiver, readWorkerObservation, readEndpointObservationCounts });
 }

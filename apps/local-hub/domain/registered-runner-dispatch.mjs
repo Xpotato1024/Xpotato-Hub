@@ -1,6 +1,22 @@
 import { loadData, localProjectId, transaction } from '../storage/store.mjs';
-import { applyCommand, authorize, digest, fail, registeredRunnerResultAuthority } from './workflow.mjs';
+import { applyCommand, authorize, digest, executionState, fail, registeredRunnerResultAuthority } from './workflow.mjs';
 import { prepareRegisteredRunnerHandoff, verifyRegisteredRunnerHandoff } from './registered-runner-handoff.mjs';
+import { encodeGitResult } from '../../local-runner/git-contract.mjs';
+
+const terminalResultText = Object.freeze({
+  matched: '登録Runnerで固定した版を確認済み',
+  mismatch: '登録Runnerが対象の版との不一致を確認',
+  dirty: '登録Runnerが作業領域の未確定変更を確認',
+  error: '登録Runnerが事前確認を実行できなかった',
+});
+
+function verifiedTerminalResult(queued, expectedSha) {
+  if (!Number.isSafeInteger(queued.startedAt) || queued.startedAt <= 0 ||
+      !Number.isSafeInteger(queued.completedAt) || queued.completedAt < queued.startedAt ||
+      queued.result === null || queued.result === undefined) fail('registered-runner-terminal-result-missing', 409);
+  try { return JSON.parse(encodeGitResult(queued.result, expectedSha)); }
+  catch { fail('registered-runner-terminal-result-invalid', 409); }
+}
 
 // The owner-controlled host supplies the authority lookup and Runner store.
 // This module does not construct an identity, grant, endpoint, or worker command.
@@ -153,8 +169,11 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     }
     authorize(principal, b.taskId);
     const queued = matchQueue(row.packet, queue.readRegisteredGit(row.packet.workId));
+    const terminal = verifiedTerminalResult(queued, b.expectedSha);
     if (row.attemptId !== queued.attemptId || row.resultReceipt.completedAt !== queued.completedAt ||
-        !queued.result || row.resultReceipt.resultDigest !== digest(queued.result)) {
+        row.resultReceipt.resultDigest !== digest(terminal) ||
+        (Object.hasOwn(row.resultReceipt,'resultKind') && row.resultReceipt.resultKind !== terminal.status) ||
+        run.result.outcome !== (terminal.status === 'matched' ? 'success' : 'failed')) {
       fail('registered-completed-receipt-mismatch', 409);
     }
     return queued;
@@ -235,27 +254,80 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
         return { replay: true, receipt: row.resultReceipt };
       }
       verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
+      const attempted = digest(JSON.parse(encodeGitResult(value, b.expectedSha)));
       saved = queue.result(identity, workId, attemptId, value, correctionEnabled);
       const queued = matchQueue(row.packet, queue.readRegisteredGit(workId));
-      if (queued.attemptId !== attemptId || queued.completedAt !== saved.completedAt || !queued.result) {
+      const terminal = verifiedTerminalResult(queued, b.expectedSha);
+      const resultDigest = digest(terminal);
+      if (queued.attemptId !== attemptId || queued.completedAt !== saved?.completedAt ||
+          saved?.attemptId !== attemptId || saved?.workId !== workId || resultDigest !== attempted) {
         fail('registered-runner-result-mismatch', 409);
       }
-      const resultDigest = digest(queued.result);
-      const matched = queued.result.status === 'matched';
+      const matched = terminal.status === 'matched';
       const request = {
         taskId: b.taskId, operation: 'result', revision: data.revision, commandId: 'runner-result-' + workId,
         reason: 'Runner事前確認の結果を受領', runId: b.runId, fence: b.fence,
         outcome: matched ? 'success' : 'failed',
-        summary: matched ? '登録Runnerで固定した版を確認済み' : '登録Runnerの事前確認は不一致または失敗',
+        summary: terminalResultText[terminal.status],
         evidenceUrls: [], nextAction: '記録された確認結果をレビューする',
       };
       const command = applyCommand(data, request, ctx.live.principal, new Date(ctx.nowMs), registeredRunnerResultAuthority);
       if (command.replay) fail('registered-runner-result-already-bound', 409);
-      row.resultReceipt = { command: command.receipt, completedAt: queued.completedAt, resultDigest };
+      row.resultReceipt = { command: command.receipt, completedAt: queued.completedAt, resultDigest, resultKind: terminal.status };
       return { ...history(ctx.live.task, b.actorId, request.reason, ctx.nowMs, row.resultReceipt),
         executionBefore: command.before, executionAfter: command.after };
     });
     return saved;
+  }
+
+  async function readStatus({taskId}, principal) {
+    authorize(principal, taskId);
+    if (principal.kind !== 'agent' || principal.role !== 'orchestrator') {
+      fail('registered-orchestrator-required', 403);
+    }
+    const result = await transaction(dataPath, async data => {
+      const task = data.tasks.find(row => row.id === taskId);
+      if (!task || localProjectId(task.project) !== principal.projectId) fail('registered-task-not-in-project', 403);
+      const item = data.workflow?.items.find(row => row.taskId === taskId);
+      const run = item?.runs.at(-1);
+      const project = (state, reason) => ({ replay:true,
+        receipt:{ taskId, kind:'fixed-git-preflight', state, ...(reason ? {reason} : {}) } });
+      if (!run || run.reconciledAt || run.actor?.id !== principal.id) return project('unrecorded','no-current-run');
+      const row = rows(data).findLast(entry => entry.packet.binding.taskId === taskId &&
+        entry.packet.binding.runId === run.id && entry.packet.binding.fence === run.fence &&
+        entry.packet.binding.actorId === principal.id);
+      if (!row) return project('unrecorded','no-confirmed-dispatch');
+      if (executionState(item, clock()) === 'recovery') return project('blocked','reconciliation-required');
+      let ctx;
+      try {
+        ctx = await context(data, row.packet.binding, principal.id, priorFor(row));
+        if (row.resultReceipt) {
+          verifyCompletedReceipt(row, ctx);
+          return project('result-recorded');
+        }
+        const check = prepareRegisteredRunnerHandoff(ctx);
+        if (check.kind !== 'replay' || digest(check.packet) !== digest(row.packet)) {
+          return project('blocked','authorization-unconfirmed');
+        }
+      } catch (error) {
+        if (error?.status === 403) return project('blocked','authorization-unconfirmed');
+        if (error?.status === 409) return project('blocked','records-unconfirmed');
+        throw error;
+      }
+      if (row.state === 'pending') return project('pending','acceptance-unconfirmed');
+      try {
+        const acknowledged = matchQueue(row.packet, queue.readRegisteredGit(row.packet.workId));
+        if (acknowledged.attemptId !== row.attemptId) return project('blocked','records-unconfirmed');
+        if (acknowledged.completedAt !== null) return acknowledged.result ?
+          project('result-pending','canonical-confirmation-pending') : project('blocked','records-unconfirmed');
+        if (acknowledged.startedAt !== null) return Number.isSafeInteger(acknowledged.startedAt) && acknowledged.startedAt > 0 ?
+          project('start-recorded') : project('blocked','records-unconfirmed');
+        return project('accepted');
+      } catch {
+        return project('blocked','records-unconfirmed');
+      }
+    });
+    return result.receipt;
   }
 
   async function withRunningObservation(identity, binding, accept) {
@@ -296,5 +368,5 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       return run;
     };
   }
-  return { prepare: serial(prepare), confirm: serial(confirm), start: serial(start), submit: serial(submit), result: serial(result), withRunningObservation: serial(withRunningObservation) };
+  return { prepare: serial(prepare), confirm: serial(confirm), start: serial(start), submit: serial(submit), result: serial(result), readStatus: serial(readStatus), withRunningObservation: serial(withRunningObservation) };
 }

@@ -115,12 +115,14 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.deepEqual(hub.listSchedules(), [schedule]);
     assert.deepEqual((await overview()).schedules, [{
       scheduleId: args.scheduleId, runner: args.runner, intervalMs: 60_000, enabled: true, nextDueMs: due,
-      latestOccurrence: null, lastResult: null,
+      nextOccurrenceState: 'due', latestOccurrence: null, lastResult: null,
     }]);
     assert.deepEqual(await history(), { status: 'ready', occurrences: [] });
 
     const [first] = hub.tickSchedules();
     assert.equal((await overview()).schedules[0].latestOccurrence.status, 'assigned');
+    assert.equal((await overview()).schedules[0].latestOccurrence.dispatchState, 'pending-dispatch');
+    assert.equal((await overview()).schedules[0].nextOccurrenceState, 'scheduled');
     assert.deepEqual((await history()).occurrences, [{ dueMs: due, status: 'assigned' }]);
     const send = async (action, body) => {
       if (action === 'claim') return hub.claim(identity);
@@ -323,7 +325,8 @@ test('host-memory scheduling requires a current opt-in and preserves typed resul
   assert.equal(skipped.status, 'skipped-runner-unavailable');
   assert.deepEqual(hub.scheduleOverview().schedules[0].lastResult.result, sample);
   assert.deepEqual(hub.scheduleHistory(args[0]), [
-    { dueMs: skipped.dueMs, status: 'skipped-runner-unavailable' },
+    { dueMs: skipped.dueMs, status: 'skipped-runner-unavailable',
+      missed: { firstDueMs: firstDue + 60_000, earlierSkipped: 4, skippedLate: false, decidedAtMs: now } },
     { dueMs: firstDue, status: 'result-recorded' },
   ]);
   const previousHistory = hub.scheduleHistory(args[0]);

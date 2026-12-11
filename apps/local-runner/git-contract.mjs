@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { fail, fields, validId } from './protocol.mjs';
 
 export const GIT_PROFILE = 'local-git-preflight-v1';
@@ -75,4 +76,11 @@ export function encodeCorrectionResult(result, release) {
     fail(409, 'Correction result does not match release');
   }
   return JSON.stringify(Object.fromEntries(keys.map((key) => [key, result[key]])));
+}
+
+// Source lease identity, independent of retry command or mutable routing grant.
+export function registeredGitWorkId(projectId, taskId, runId, fence) {
+  return 'handoff-' + createHash('sha256')
+    .update(JSON.stringify(['registered-runner-handoff-v1', projectId, taskId, runId, fence]))
+    .digest('hex').slice(0, 56);
 }

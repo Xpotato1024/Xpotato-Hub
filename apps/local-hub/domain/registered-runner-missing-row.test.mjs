@@ -88,4 +88,34 @@ test('an expired and reconciled pending handoff with no SQLite insert does not s
   assert.equal(queue.readRegisteredGit(old.packet.workId), null);
   assert.equal(queue.inspect().tasks.length, 1);
   assert.equal((await loadData(dataPath)).workflow.registeredGitHandoffs.length, 2);
+
+  const assigned=queue.claim(identity,undefined,GIT_PROFILE);
+  assert.equal(assigned.attemptId,accepted.attemptId);
+  await controller.start(identity,accepted.workId,accepted.attemptId);
+  const reporting={status:'error',code:'git-exit'};
+  const beforeResult=await loadData(dataPath);
+  await assert.rejects(controller.result(identity,accepted.workId,accepted.attemptId,{}),{status:400});
+  assert.equal(queue.readRegisteredGit(accepted.workId).completedAt,null);
+  assert.deepEqual(await loadData(dataPath),beforeResult);
+  ms+=100;
+  const damagedRead=createRegisteredRunnerDispatch({ dataPath, clock, readStandingTicket: lookup,
+    queue:{...queue,readRegisteredGit(id) {
+      const current=queue.readRegisteredGit(id);
+      return current?.result ? {...current,result:{}} : current;
+    }} });
+  await assert.rejects(damagedRead.result(identity,accepted.workId,accepted.attemptId,reporting),
+    /registered-runner-terminal-result-invalid/);
+  assert.deepEqual(await loadData(dataPath),beforeResult);
+  assert.deepEqual(queue.readRegisteredGit(accepted.workId).result,reporting);
+  const receipt=await controller.result(identity,accepted.workId,accepted.attemptId,reporting);
+  const failed=await loadData(dataPath);
+  assert.equal(failed.revision,beforeResult.revision+1);
+  assert.equal(failed.workflow.items[0].state,'failed');
+  assert.equal(failed.workflow.items[0].runs.at(-1).result.outcome,'failed');
+  const committed=failed.workflow.registeredGitHandoffs.at(-1).resultReceipt;
+  assert.equal(committed.resultKind,'error');
+  assert.equal(committed.command.fence,currentRun.fence);
+  assert.equal(committed.command.runId,currentRun.runId);
+  assert.deepEqual(await controller.result(identity,accepted.workId,accepted.attemptId,reporting),receipt);
+  assert.deepEqual(await loadData(dataPath),failed);
 });

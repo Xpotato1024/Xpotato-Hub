@@ -2,6 +2,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isRegisteredResultKind } from '../../project-overview/domain/registered-result.mjs';
 
 const taskRoute = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})$/;
 const readRoute = /^(\/project\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]*)(\?[^\r\n]*)?$/;
@@ -16,16 +17,20 @@ const text = v => typeof v === 'string' && v.trim().length > 0 && v.length <= 20
 const runStates = new Set(['ready', 'claimed', 'running', 'waiting', 'verification', 'failed', 'accepted', 'recovery']);
 function projectedRun(run) {
   const hasResult = !!run && Object.hasOwn(run, 'registeredResult');
-  if (!exactKeys(run, hasResult ? ['state', 'registeredResult'] : ['state']) ||
-      !runStates.has(run.state) || (hasResult && !['success', 'failed'].includes(run.registeredResult))) return undefined;
-  return { state:run.state, ...(hasResult ? { registeredResult:run.registeredResult } : {}) };
+  const hasKind = !!run && Object.hasOwn(run, 'registeredResultKind');
+  const fields = ['state', ...(hasResult ? ['registeredResult'] : []), ...(hasKind ? ['registeredResultKind'] : [])];
+  if (!exactKeys(run, fields) || !runStates.has(run.state) ||
+      (hasResult && !['success','failed'].includes(run.registeredResult)) ||
+      (hasKind && (!hasResult || !isRegisteredResultKind(run.registeredResultKind,run.registeredResult)))) return undefined;
+  return { state:run.state, ...(hasResult ? { registeredResult:run.registeredResult } : {}),
+    ...(hasKind ? { registeredResultKind:run.registeredResultKind } : {}) };
 }
 function projectedFixedGitObservation(value) {
-  if (!exactKeys(value, ['registeredMachine', 'serverObservedAtMs']) ||
+  if (!exactKeys(value, ['registeredMachine', 'serverObservedAtMs', 'status']) || !['fresh','stale'].includes(value.status) ||
       typeof value.registeredMachine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.registeredMachine) ||
       !Number.isSafeInteger(value.serverObservedAtMs) || value.serverObservedAtMs < Date.UTC(2000, 0, 1) ||
       value.serverObservedAtMs > Date.now()) return undefined;
-  return { registeredMachine:value.registeredMachine, serverObservedAtMs:value.serverObservedAtMs };
+  return { registeredMachine:value.registeredMachine, serverObservedAtMs:value.serverObservedAtMs, status:value.status };
 }
 const port = n => Number.isInteger(n) && n >= 1 && n <= 65535;
 
@@ -108,6 +113,9 @@ export function createTailnetTaskProxy({ publicOrigin, backendPort, ownerLogin }
             output.latestRun = latestRun;
             const fixedGitObservation = projectedFixedGitObservation(body.fixedGitObservation);
             if (fixedGitObservation) output.fixedGitObservation = fixedGitObservation;
+          }
+          if (!Object.hasOwn(body, 'latestRun') && source.headers['x-hub-task-planning'] === 'planned') {
+            headers['x-hub-task-planning'] = 'planned';
           }
           headers['x-hub-local-management'] = 'available';
           res.writeHead(200, { ...headers, 'content-type':'application/json; charset=utf-8' });

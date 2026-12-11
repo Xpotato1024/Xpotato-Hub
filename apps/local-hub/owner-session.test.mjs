@@ -195,3 +195,68 @@ for (const [failure, fail] of [
     assert.equal(calls, 1);
   });
 }
+
+test('trusted configuration status is coarse and only read after verified owner authentication', async () => {
+  let reads=0, state='independent-pin-absent';
+  const {api,revoke}=fixture({readVerifiedSetupConfiguration(){reads++;if(state instanceof Error)throw state;return state;}});
+  assert.equal(api.read(context,'x'.repeat(43)),undefined);
+  const session=await api.finish(context,signedAssertion(api.begin(context)));
+  assert.equal(api.read(otherContext,session),undefined);
+  assert.equal(reads,0);
+  assert.deepEqual(api.read(context,session).ownerBootstrapSetup,{state:'independent-pin-absent',canAuthorizeWrite:false});
+  state='configured';
+  assert.deepEqual(api.read(context,session).ownerBootstrapSetup,{state:'configured',canAuthorizeWrite:false});
+  for(const invalid of [{credentialId:'internal'},new Error('internal'),Promise.reject(Error('internal'))]){
+    state=invalid;
+    assert.deepEqual(api.read(context,session).ownerBootstrapSetup,{state:'adapter-unavailable',canAuthorizeWrite:false});
+  }
+  revoke();
+  assert.equal(api.read(context,session),undefined);
+  assert.equal(reads,5);
+});
+
+test('setup callback cannot expose a result after crossing owner session expiry', async () => {
+  let advance;
+  const f=fixture({readVerifiedSetupConfiguration(){advance(600_000);return 'configured';}});
+  advance=f.advance;
+  const session=await f.api.finish(context,signedAssertion(f.api.begin(context)));
+  assert.equal(f.api.read(context,session),undefined);
+});
+
+test('explicit protected host composition exposes only signed owner self read over its fixture HTTP handler', async t=>{
+  const {createProtectedOwnerServices}=await import('./protected-owner-services.mjs');
+  const {createServer}=await import('node:http');
+  const {once}=await import('node:events');
+  assert.throws(()=>createProtectedOwnerServices(), /Verified owner request resolver required/u);
+  let verifiedSession, matches=true;
+  const services=createProtectedOwnerServices({
+    sessionConfiguration:{...scope,wallClock:()=>1000,monotonicClock:()=>1000,
+      verifyIngress: value=>value===context?{origin,browser}:undefined,
+      readOwnerCredential:()=>({id:credentialId,version:'v1',publicKey:coseKey,counter:1}),
+      readVerifiedSetupConfiguration:()=> 'configured',updateOwnerCounter:()=>true},
+    resolveOwnerRequest: req=>matches&&req.headers['x-fixture-owner'] === 'verified'
+      ? {origin,context,sessionId:verifiedSession}:undefined,
+  });
+  t.after(()=>services.stopOwnerSessions());
+  const server=createServer((req,res)=>{
+    if(req.url==='/fixture-only/owner-self')return services.ownerSelf(req,res);
+    res.writeHead(404).end();
+  });
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  await once(server.listen(0,'127.0.0.1'),'listening');
+  const base='http://127.0.0.1:'+server.address().port+'/fixture-only/owner-self';
+  assert.equal((await fetch(base,{headers:{'x-fixture-owner':'verified'}})).status,403);
+  verifiedSession=await services.finishOwnerSession(context,signedAssertion(services.beginOwnerSession(context)));
+  assert.equal((await fetch(base)).status,403);
+  assert.equal((await fetch(base,{method:'POST',headers:{'x-fixture-owner':'verified'}})).status,405);
+  assert.equal((await fetch(base,{headers:{'x-fixture-owner':'verified',origin:'https://other.example.test'}})).status,403);
+  const ok=await fetch(base,{headers:{'x-fixture-owner':'verified'}});
+  assert.equal(ok.status,200);
+  assert.equal(ok.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await ok.json(),{scope:'owner.self.read',expiresAt:601000,
+    ownerBootstrapSetup:{state:'configured',canAuthorizeWrite:false}});
+  matches=false;
+  assert.equal((await fetch(base,{headers:{'x-fixture-owner':'verified'}})).status,403);
+  assert.equal(services.issueBootstrap({}),undefined);
+  assert.equal(services.consumeBootstrap({},scope,()=>true),false);
+});

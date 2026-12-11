@@ -477,6 +477,12 @@ h3 { font-size: 1rem; margin-bottom: 8px; }
   margin: 4px 0 8px;
   color: var(--hub-muted);
 }
+.management-observation-summary {
+  display: grid;
+  grid-template-rows: repeat(2, minmax(1lh, auto));
+  margin-block: 4px 8px;
+}
+.management-agent .management-observation-summary p { margin: 0; }
 .management-work { list-style: none; padding: 0; margin: 4px 0 0; }
 .management-work > li { display: grid; gap: 2px 8px; padding-block: 8px; }
 .management-work > li + li { border-block-start: 1px solid var(--hub-line); }

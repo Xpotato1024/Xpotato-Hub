@@ -519,3 +519,35 @@ test('holds the credential database write lock across persistence', t => {
     other.close();
   }
 });
+
+test('explicit trusted host port feeds only the existing one-use enrollment without fallback', t => {
+  const {db,ownerStoreLock}=fixture(t);
+  const received=new WeakSet();
+  const approved=Object.freeze({});
+  received.add(approved);
+  let checks=0;
+  assert.throws(()=>createOwnerBootstrapClaimStore(ownerStoreLock,scope,consent,()=>100,()=>true),TypeError);
+  const bootstrap=createOwnerBootstrapClaimStore(ownerStoreLock,scope,undefined,()=>100,(opaque,expected)=>{
+    assert.ok(Object.isFrozen(expected));
+    assert.deepEqual(expected,scope);
+    checks++;
+    if(!received.has(opaque)) return false;
+    received.delete(opaque);
+    return true;
+  });
+  const count=()=>db.prepare('SELECT count(*) AS n FROM main.owner_bootstrap_claims').get().n;
+  assert.equal(bootstrap.issue(),undefined);
+  assert.equal(checks,0);
+  assert.equal(bootstrap.issue(Object.freeze({})),undefined);
+  assert.equal(checks,1);
+  assert.equal(count(),0);
+  const secret=bootstrap.issue(approved);
+  assert.match(secret,/^[A-Za-z0-9_-]{43}$/u);
+  assert.equal(count(),1);
+  assert.equal(bootstrap.issue(approved),undefined);
+  assert.equal(checks,2);
+  assert.equal(bootstrap.consume(secret,scope,persist),true);
+  assert.equal(bootstrap.consume(secret,scope,persist),false);
+  assert.equal(bootstrap.issue(approved),undefined);
+  assert.equal(count(),0);
+});

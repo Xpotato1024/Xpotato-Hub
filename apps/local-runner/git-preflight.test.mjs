@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { ChildProcess, execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
@@ -116,14 +116,31 @@ test('disposable checkout uses real Git for match, dirty, scope denial, exit and
   fixture.hub.approveGit('runner-a', fixture.a.fingerprint, 'intended');
   fixture.hub.approveGit('runner-a', fixture.a.fingerprint, 'hub-only');
   fixture.reopen();
-  const run = async (workId, repoId, sha) => {
+  const run = async (workId, repoId, sha, observe = undefined) => {
     fixture.hub.dispatchGit('runner-a', workId, repoId, sha);
     fixture.reopen();
-    return (await runOnce(fixture.request, fixture.outbox, noCodex, { launchGit })).result;
+    return (await runOnce(fixture.request, fixture.outbox, noCodex, { launchGit, openGitObservation: observe })).result;
   };
   const index = join(intended, '.git', 'index');
   const before = await readFile(index);
-  assert.deepEqual(await run('clean', 'intended', headSha), { status: 'matched', headSha, dirty: false });
+  let cleanObservations=0, observedPid;
+  const seen=await run('clean','intended',headSha, ({acknowledged,assignment}) => {
+    const live=fixture.hub.inspect().tasks.find(task=>task.workId==='clean');
+    assert.equal(acknowledged.attemptId,live.attemptId);
+    assert.equal(acknowledged.startedAt,live.startedAt);
+    assert.deepEqual(assignment,{profile:GIT_PROFILE,repoId:'intended',expectedSha:headSha});
+    return {
+      child(child) {
+        assert.ok(child instanceof ChildProcess);
+        assert.equal(child.spawnfile,executable);
+        child.once('spawn',()=>{cleanObservations++;observedPid=child.pid;});
+      },
+      close() {},
+    };
+  });
+  assert.deepEqual(seen,{status:'matched',headSha,dirty:false});
+  assert.equal(cleanObservations,1);
+  assert.ok(Number.isSafeInteger(observedPid) && observedPid>0);
   assert.deepEqual(await run('wrong-head', 'intended', OTHER), { status: 'mismatch', headSha, dirty: false });
   assert.throws(() => fixture.hub.dispatchGit('runner-a', 'foreign', 'foreign', headSha), { status: 403 });
   assert.deepEqual(await run('missing', 'hub-only', headSha), { status: 'error', code: 'local-grant-missing' });

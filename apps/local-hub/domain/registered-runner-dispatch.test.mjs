@@ -13,6 +13,7 @@ import { createRunnerServer, runnerRequest } from '../../local-runner/transport.
 import { sumBrief } from '../../local-runner/protocol.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
+import { readAssignmentReadiness } from '../mcp/assignment-readiness.mjs';
 import { createMCPServer, protocolVersion } from '../mcp/server.mjs';
 import { createServer as createViewer } from '../server.mjs';
 import { createTailnetTaskProxy } from '../tailnet-task-edit-proxy.mjs';
@@ -73,7 +74,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     req.end();
   });
   assert.equal((await detail()).body.latestRun, undefined);
-  const actor = { id: 'registered-orch', role: 'orchestrator', kind: 'agent', taskIds: [taskId], allowedEnvironments: ['LLM-01'] };
+  const actor = { id: 'registered-orch', role: 'orchestrator', kind: 'agent', projectId: localProjectId(project), taskIds: [taskId], allowedEnvironments: ['LLM-01'] };
   const op = async (operation, fields, principal) => {
     const { revision } = await loadData(dataPath);
     return execute(dataPath, { taskId, revision, commandId: `command-${revision}`, reason: 'fixture', operation, ...fields }, principal);
@@ -83,9 +84,22 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   // Existing initial project setup only; orchestrator cannot issue its own grant.
   await assert.rejects(op('register', policy, actor), { status: 403 });
   await op('register', policy);
+  const readinessName = 'hub_assignment_readiness';
+  const repoId = 'fixture-repo';
+  const readAssignmentSnapshot = async ({projectId,revision}) => {
+    const planned = {projectId,repoId,revision:'fixture-input-v1',scope:policy.scope,intent:'preflight',role:'research'};
+    return {revision,validUntilMs:Date.now()+5000,coverage:'complete',
+      project:{projectId,actors:[{id:'scheduled-research',runnerId:'fixture-runner',roles:['research'],
+        capacity:1,estimatedMinutes:{research:1},scopes:[{repoId,scope:policy.scope,role:'research'}]}]},
+      observations:[{id:'scheduled-research',projectId,runnerId:'fixture-runner',status:'active',heartbeatMs:Date.now(),inUse:0}],
+      tasks:[{id:taskId,...planned,status:'planned',dependencyIds:[],
+        plan:{...planned,taskId,executionApproved:true,approvalRef:policy.approvalRef,intentRef:'fixture-brief'}}]};
+  };
   const orchestratorToken = randomBytes(24).toString('hex'), workerToken = randomBytes(24).toString('hex');
   const outsideToken = randomBytes(24).toString('hex');
-  mcp = createMCPServer({ dataPath, registeredDispatch: { submit: (...args) => controller.submit(...args) },
+  mcp = createMCPServer({ dataPath, registeredDispatch: { submit: (...args) => controller.submit(...args), readStatus: (...args) => controller.readStatus(...args) },
+    assignmentReadiness:principal=>readAssignmentReadiness({dataPath, projectId:actor.projectId, principal,
+      readSnapshot:readAssignmentSnapshot,clock:Date.now}),
     async authenticate(req) {
       if (req.headers.authorization === `Bearer ${orchestratorToken}`) return actor;
       if (req.headers.authorization === `Bearer ${workerToken}`) return { ...actor, id: 'ordinary-worker', role: 'worker' };
@@ -106,7 +120,13 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     });
     return response.json();
   }
-  const claimReply = await invoke('hub_execution_claim', { taskId, revision: (await loadData(dataPath)).revision,
+  const beforeReadyRead = await loadData(dataPath);
+  const readiness = (await invoke(readinessName, {})).result.structuredContent;
+  assert.deepEqual(readiness, {status:'observed',revision:beforeReadyRead.revision,dispatchAuthorized:false,
+    tasks:[{taskId,state:'candidate'}]});
+  assert.deepEqual(await loadData(dataPath),beforeReadyRead);
+  assert.deepEqual(hub.inspect().tasks,[]);
+  const claimReply = await invoke('hub_execution_claim', { taskId:readiness.tasks[0].taskId, revision: readiness.revision,
     commandId: 'claim-live-mcp', reason: 'registered headless orchestrator' });
   const { result: { structuredContent: { receipt: { runId, fence } } } } = claimReply;
   assert.deepEqual((await detail()).body.latestRun, {state:'claimed'});
@@ -115,7 +135,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const client = cert(), tls = cert();
   const x509 = new X509Certificate(client.cert);
   const identity = { fingerprint: x509.fingerprint256, validFrom: Date.parse(x509.validFrom), validTo: Date.parse(x509.validTo) };
-  const runnerId = 'fixture-runner', repoId = 'fixture-repo';
+  const runnerId = 'fixture-runner';
   hub.join(identity, hub.invite(runnerId).token);
   hub.approve(runnerId, identity.fingerprint);
   hub.approveGit(runnerId, identity.fingerprint, repoId);
@@ -141,6 +161,13 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   controller = createRegisteredRunnerDispatch({ dataPath, queue: lostQueue, readStandingTicket });
   const selection = { taskId, ticketId: candidate.ticketId };
   const submit = (args = selection, token = orchestratorToken) => invoke('hub_dispatch_registered_git', args, token);
+  const statusTool = 'hub_registered_dispatch_status';
+  const status = () => invoke(statusTool, {taskId});
+  const executionReceipt = (state, reason) => ({taskId, kind:'fixed-git-preflight', state, ...(reason ? {reason} : {})});
+  assert.deepEqual((await status()).result.structuredContent,executionReceipt('unrecorded','no-confirmed-dispatch'));
+  assert.equal((await invoke(statusTool, {taskId}, outsideToken)).error.code,1003);
+  assert.equal((await invoke(statusTool, {taskId}, workerToken)).error.code,-32602);
+  assert.equal((await invoke(statusTool, {taskId,runnerId:'no'})).error.code,-32602);
   const beforeRejectedDispatches = await loadData(dataPath);
   const selfIssued = await submit({ ...selection, ticketId: 'self-issued' });
   assert.equal(selfIssued.error.code, 1003);
@@ -172,7 +199,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   }, options);
   residentSource = openResidentSource({ create: true });
   const scopedHost = {
-    projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket, authenticate,
+    projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket, authenticate, readAssignmentSnapshot,
     intake: { path: intakePath, resolveStanding: selector => residentSource.resolveStanding(selector) },
     readVerifiedRunner: runner => runner === runnerId ? wirePeer : null,
   };
@@ -188,6 +215,10 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal((await hostCall('hub_dispatch_registered_git', selection, undefined,
     { Origin: 'https://fixture.invalid' })).error, 'fixture loopback only; browser origin denied');
   assert.equal((await hostCall('hub_execution_claim', {})).error.code, -32602);
+  const afterClaimReadiness = (await hostCall(readinessName, {})).result.structuredContent;
+  assert.deepEqual(afterClaimReadiness.tasks, [{taskId,state:'unknown',reason:'readiness-unconfirmed'}]);
+  assert.deepEqual((await hostCall(statusTool,{taskId})).result.structuredContent,
+    executionReceipt('unrecorded','no-confirmed-dispatch'));
   assert.equal((await hostCall('hub_dispatch_registered_git', selection)).error.code, 1003);
   assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
   assert.deepEqual(hub.inspect().tasks, []);
@@ -257,6 +288,9 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   const ledger = await loadData(dataPath);
   const [prepared] = ledger.workflow.registeredGitHandoffs;
   assert.equal(prepared.state, 'pending');
+  assert.deepEqual((await hostCall(statusTool,{taskId})).result.structuredContent,
+    executionReceipt('pending','acceptance-unconfirmed'));
+  assert.deepEqual(await loadData(dataPath),ledger);
   const workId = prepared.packet.workId;
   const queued = hub.readRegisteredGit(workId);
   assert.throws(() => hub.dispatchGit(runnerId, workId, repoId, candidate.expectedSha), { status: 400 });
@@ -275,6 +309,8 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.deepEqual((await submit()).result.structuredContent, confirmed);
   assert.equal(hub.inspect().tasks.length, 1);
   const readyData = await loadData(dataPath);
+  assert.deepEqual((await status()).result.structuredContent,executionReceipt('accepted'));
+  assert.deepEqual(await loadData(dataPath),readyData);
   assert.equal(readyData.workflow.registeredGitHandoffs.length, 1);
   const fabricated = await invoke('hub_execution_result', { taskId, revision: readyData.revision,
     commandId: 'fake-result', reason: 'does not prove Runner execution', runId, fence, outcome: 'success',
@@ -304,6 +340,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(refusedStarts.length, 2);
   assert.deepEqual(refusedStarts.map(({ reason }) => reason.status), [409, 409]);
   await assert.rejects(send('start', { workId, attemptId: claim.attemptId }), { status: 409 });
+  assert.deepEqual((await status()).result.structuredContent,executionReceipt('start-recorded'));
   // Bounded synthetic result delivery, not an actual provider/checkout launch.
   const payload = { workId, attemptId: claim.attemptId,
     result: { status: 'matched', headSha: candidate.expectedSha, dirty: false } };
@@ -313,8 +350,13 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(hub.readRegisteredGit(workId).completedAt, null);
   assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
   standing = true;
+  await assert.rejects(send('result', { ...payload, result:{} }), { status: 400 });
+  await assert.rejects(send('result', { ...payload, attemptId:'different-attempt' }), { status: 403 });
+  assert.equal(hub.readRegisteredGit(workId).completedAt, null);
+  assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
   await assert.rejects(send('result', payload), { status: 500 });
   assert.ok(Number.isSafeInteger(hub.readRegisteredGit(workId).completedAt));
+  assert.deepEqual((await status()).result.structuredContent,executionReceipt('result-pending','canonical-confirmation-pending'));
   assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
   hub.close();
   hub = openHub(dbPath);
@@ -327,6 +369,13 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.deepEqual(await loadData(dataPath), beforeRevokedResult);
   const result = await send('result', payload);
   assert.equal(result.attemptId, queued.attemptId);
+  const committed = await loadData(dataPath);
+  const recorded = (await status()).result.structuredContent;
+  assert.deepEqual(recorded,executionReceipt('result-recorded'));
+  for(const forbidden of [workId,queued.attemptId,candidate.expectedSha,runnerId,actor.id]){
+    assert.ok(!JSON.stringify(recorded).includes(forbidden));
+  }
+  assert.deepEqual(await loadData(dataPath),committed);
   assert.equal((await invoke('hub_task_get', { taskId }, outsideToken)).error.code, 1003);
   const observed = (await invoke('hub_task_get', { taskId })).result.structuredContent;
   assert.equal(observed.task.status, '準備済');
@@ -336,7 +385,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(run.fence, fence);
   assert.equal(run.result.outcome, 'success');
   const shown = (await detail()).body;
-  assert.deepEqual(shown.latestRun, {state:'verification',registeredResult:'success'});
+  assert.deepEqual(shown.latestRun, {state:'verification',registeredResult:'success',registeredResultKind:'matched'});
   assert.deepEqual(Object.keys(shown),['revision','task','latestRun']);
   assert.deepEqual(Object.keys(shown.task),['id','status','owner','nextAction']);
   for (const secret of [runId, confirmed.workId, confirmed.attemptId, candidate.expectedSha, grant.sourceRef]) {
@@ -348,6 +397,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.equal(hub.inspect().tasks.length, 1);
   standing = false;
   await assert.rejects(send('result', payload), { status: 403 });
+  assert.deepEqual((await status()).result.structuredContent,executionReceipt('blocked','authorization-unconfirmed'));
   assert.equal((await submit()).error.code, 1003);
   standing = true;
   controller = createRegisteredRunnerDispatch({ dataPath, queue: hub, readStandingTicket,
