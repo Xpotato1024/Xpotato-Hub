@@ -208,7 +208,10 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
         : response?.status === 400 ? "選択した状態を確認し、担当者、次のアクション、変更理由を各1〜2000文字で入力してください。"
         : "保存を確認できませんでした。";
     }
-    if (response?.ok) stopWatch.refresh();
+    if (response?.ok) {
+      stopWatch.refresh();
+      void taskEvents.refreshAfterTaskWrite(edit.id);
+    }
   }
   if (canEditLedger) {
     ledgerEditor.addEventListener("toggle", reopenLedgerEditor);

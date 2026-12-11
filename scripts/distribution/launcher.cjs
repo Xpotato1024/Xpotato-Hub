@@ -9,7 +9,7 @@ const usage = [
   'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
   '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
-  '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+  '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
 ].join('\n');
 
 function parse(args) {
@@ -142,6 +142,14 @@ async function main(args) {
       'apps/local-hub/intake-cli.mjs',
       'apps/local-hub/intake-core.mjs',
       'apps/local-hub/intake-store.mjs',
+      ...(args[1] === 'formalize' ? [
+        'apps/local-hub/intake-owner.mjs',
+        'apps/local-hub/domain/intake-formalize-plan.mjs',
+        'apps/local-hub/domain/workflow.mjs',
+        'apps/local-hub/storage/store.mjs',
+        'project-overview/domain/history.mjs',
+        'public/model.mjs',
+      ] : []),
     ] : getAssetKeys();
     for (const name of names) {
       const path = join(work, name);

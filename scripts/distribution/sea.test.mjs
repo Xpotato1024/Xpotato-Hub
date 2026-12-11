@@ -43,7 +43,7 @@ test('SEA executable requires an explicit existing data file and redacts errors'
     'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
-    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
     '',
   ].join('\n'));
   assertSeaStderr(help.stderr);
@@ -67,7 +67,7 @@ test('SEA executable captures and reads a local intake note', { skip: !exe }, ()
   const invalid = run('prepare', ['a'.repeat(64)]);
   assert.equal(invalid.status, 2, invalid.stderr);
   assert.equal(invalid.stdout, '');
-  assert.match(invalid.stderr, / capture PRIVATE_DIR COMMAND_ID \| get PRIVATE_DIR CANDIDATE_ID \| list PRIVATE_DIR \[AFTER_ID\] \| prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\r?$/m);
+  assert.match(invalid.stderr, / capture PRIVATE_DIR COMMAND_ID \| get PRIVATE_DIR CANDIDATE_ID \| list PRIVATE_DIR \[AFTER_ID\] \| prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION \| formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\r?$/m);
 
   const note = 'Revise the sample guide';
   const captured = run('capture', ['sea-test-note'], note + '\n');
@@ -95,6 +95,11 @@ test('SEA executable captures and reads a local intake note', { skip: !exe }, ()
     missingFields: ['project', 'owner', 'nextAction'],
     version: 1,
   });
+
+  const refused = run('formalize', [candidate.candidateId, '1']);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /^intake-continuity-not-configured\r?$/m);
 
   const stale = prepare({});
   assert.equal(stale.status, 1, stale.stderr);

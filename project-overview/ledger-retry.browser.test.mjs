@@ -37,6 +37,8 @@ try {
  const page=await context.newPage();page.setDefaultTimeout(6500);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(origin+'/project/index.html?f=1&view=overview&mode=task&task=fixture-work');
+ await page.locator('#task-events-toggle').click();
+ await page.getByText('この範囲に履歴はありません。').waitFor();
  await page.locator('#task-ledger-editor > summary').click();
  const retry=page.getByRole('button',{name:'再試行',exact:true});
  await retry.waitFor();
@@ -59,6 +61,7 @@ try {
  await page.getByRole('button',{name:'保存',exact:true}).click();
  assert.equal((await response).status(),200);
  await page.getByText('保存しました。',{exact:false}).first().waitFor();
+ await page.locator('#task-events-rows').getByText('Assign the next action').waitFor();
  const data=await loadData(path);
  assert.equal(data.tasks[0].owner,'Research operator');assert.equal(data.tasks[0].status,'作業中');assert.equal(data.tasks[0].nextAction,'Record outcomes');assert.equal(data.history.length,1);
  await page.reload();await page.locator('#task-ledger-editor > summary').click();assert.equal(await page.locator('#task-ledger-next').inputValue(),'Record outcomes');

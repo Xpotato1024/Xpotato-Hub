@@ -13,6 +13,7 @@ export function historyPanel(doc, hostId, options) {
   const listeners = new AbortController();
   const listenerOptions = {signal:listeners.signal};
   let active;
+  let activeTaskId;
   let shownPage;
 
   function item(event) {
@@ -91,9 +92,13 @@ export function historyPanel(doc, hostId, options) {
       const next = sessions.get(key);
       if (active === next && key) return;
       active = next;
+      activeTaskId = next ? taskId : undefined;
       rows.replaceChildren();
       shownPage = undefined;
       paint();
+    },
+    refreshAfterTaskWrite(taskId) {
+      if (activeTaskId === taskId) return active?.refreshAfterTaskWrite();
     },
     dispose() {
       active = undefined;
