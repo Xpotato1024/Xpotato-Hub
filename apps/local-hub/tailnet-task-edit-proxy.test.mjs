@@ -129,7 +129,13 @@ test('operational project scope excludes retired tasks from normal catalog, deta
   const before = await readFile(path);
   const ids = [...new Set(scoped.map(([,project]) => localProjectId(project)))];
   const options = loadProjectVisibilityOptions({HUB_VISIBLE_PROJECT_IDS:ids.join(',')});
-  const hub = createServer(path,options);
+  const hub = createServer(path,{
+    ...options, reviewRepo:'fixture/repo', reviewHandler() {},
+    reviewIntake:{async handle(req,{readTasks,reply}) {
+      const {tasks} = await readTasks();
+      return reply(tasks.some(task => task.id === 'legacy-0') ? 200 : 404,'{}');
+    }},
+  });
   assert.throws(() => createServer(path,loadProjectVisibilityOptions({HUB_VISIBLE_PROJECT_IDS:'not-an-id'})));
   assert.throws(() => createServer(path,{visibleProjectIds:[ids[0],ids[0]]}));
   await listen(hub, fn => stop.push(fn));
@@ -147,5 +153,8 @@ test('operational project scope excludes retired tasks from normal catalog, deta
   const activeHistory = '/api/tasks?id=active-0&historyProject=' + ids[0];
   assert.equal((await request(hub,{url:activeHistory,headers:browserHeaders})).status,200);
   assert.equal(JSON.parse((await request(hub,{url:'/api/tasks',headers:browserHeaders})).body).tasks.length,62);
+  assert.equal((await request(hub,{url:'/local-review/api/intake',method:'POST',headers:browserHeaders})).status,404);
+  assert.equal((await request(hub,{url:'/local-review/api/intake-operator',method:'POST',headers:browserHeaders})).status,200);
+  assert.equal((await request(proxy,{url:'/local-review/api/intake'})).status,404);
   assert.deepEqual(await readFile(path),before);
 });

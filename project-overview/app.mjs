@@ -9,7 +9,7 @@ import {createUiSource, watchUiSource} from "./application/ui-source.mjs";
 import {legacyProject, mapLink, readMapRoute, pageNames} from "./application/map-route.mjs";
 import {commonFilters, filteredTasks, filterGroups, filterSummary, hasEmptySelection, legacyFilters, matchingCI, matchingRuns} from "./application/filters.mjs";
 import {matchesScope, repositoryName, taskIdentity} from "./application/task-scope.mjs";
-import {taskLabelHTML, taskScopeHTML, taskTitleHTML} from "./ui/task-label.mjs";
+import {taskLabelHTML, taskTitleHTML} from "./ui/task-label.mjs";
 import {taskProgressHTML} from "./ui/task-progress.mjs";
 import {workLocation, workReturn} from "./application/work.mjs";
 import {icon, taskDetailHTML, focusedTaskHTML, historyHTML} from "./views.mjs";
@@ -401,11 +401,6 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     const heading = detail && selected ? selected.title : pageNames[view];
     if (detail) htmlIfChanged(el("page-name"), taskTitleHTML(selected, catalog, "task-code"));
     else el("page-name").textContent = heading;
-    const taskScope = el("task-scope");
-    if (taskScope) {
-      taskScope.hidden = !detail;
-      htmlIfChanged(taskScope, detail ? taskScopeHTML(selected, catalog) : "");
-    }
     doc.title = heading + (detail ? " · 概要" : "") + " · Xpotato Hub";
     if (detail) {
       el("task-overview").href = href(destination("overview"));
@@ -648,7 +643,6 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
     title.lastMarkup = undefined;
     doc.title = title.textContent + " · Xpotato Hub";
     el("task-breadcrumb").hidden = true;
-    el("task-scope").hidden = true;
     el("result-count").textContent = "";
     el("filter-summary").textContent = "";
     el("branch-view").hidden = true;

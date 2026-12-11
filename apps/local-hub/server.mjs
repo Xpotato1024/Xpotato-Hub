@@ -81,6 +81,10 @@ function createServerWithHistory(dataPath, readHistory, {
   const reviewEnabled = typeof reviewHandler === 'function' && isLocalReviewRepo(reviewRepo);
   const readTasks = readOnlyData === undefined ? () => loadData(dataPath) : () => readOnlyData;
   const visibleTask = projectVisibility(visibleProjectIds);
+  const readVisibleTasks = visibleProjectIds === undefined ? readTasks : async () => {
+    const data = await readTasks();
+    return { ...data, tasks: data.tasks.filter(visibleTask) };
+  };
   let writing = false;
   return http.createServer(async (req, res) => {
     const expected = new Set([`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`]);
@@ -132,7 +136,8 @@ function createServerWithHistory(dataPath, readHistory, {
       if (req.url.startsWith(`${reviewMount}/`)) {
         if (reviewEnabled && reviewIntake &&
             ['/local-review/api/intake', '/local-review/api/intake-operator'].includes(req.url)) {
-          return await reviewIntake.handle(req, { readTasks, reply, host, elevated: req.url.endsWith('-operator') });
+          const elevated = req.url.endsWith('-operator');
+          return await reviewIntake.handle(req, { readTasks: elevated ? readTasks : readVisibleTasks, reply, host, elevated });
         }
         if (!['GET', 'HEAD'].includes(req.method)) {
           res.setHeader('Allow', 'GET, HEAD');
@@ -218,7 +223,7 @@ function createServerWithHistory(dataPath, readHistory, {
           const [, taskId, projectId, encodedBefore] = historyMatch;
           if (visibleProjectIds !== undefined && !(await readTasks()).tasks.some(task =>
             task.id === taskId && localProjectId(task.project) === projectId && visibleTask(task))) {
-            return reply(404, '{"error":"Not found"}');
+            return reply(404, '{"error":"見つかりません"}');
           }
           let request;
           try {

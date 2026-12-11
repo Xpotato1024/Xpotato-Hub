@@ -119,7 +119,7 @@ export function detailPathHTML(selected, frame, catalog, renderSelected, renderF
     renderFacts(selected, frame);
   const rank = (direction, label) => stage(direction, label,
     neighborStage(direction, graph[direction], graph.counts[direction], graph.selected, catalog, true));
-  const anchor = '<div class="dependency-anchor">' + taskLabelHTML(graph.selected, catalog) + "</div>";
+  const anchor = '<div class="dependency-anchor">このタスク</div>';
   return current + '<section class="detail-section relationship-section" aria-label="依存関係"><h2>依存関係</h2>' +
     '<ol class="path dependency-path">' + rank("before", "先行タスク") + stage("current", "選択中", anchor) +
     rank("after", "後続タスク") + '</ol></section>' + renderFacts(selected, frame);
