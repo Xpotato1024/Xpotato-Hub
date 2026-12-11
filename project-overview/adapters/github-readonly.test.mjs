@@ -1,3 +1,5 @@
+import {DatabaseSync} from "node:sqlite";
+import {initializeCiRepairRecorder, observeAndRecordCiRepairCandidate} from "../../apps/local-hub/ci-repair-candidates.mjs";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import test from "node:test";
@@ -367,4 +369,45 @@ test("discards missing, truncated, or stale job evidence", async () => {
     assert.equal(fake.calls.at(-1)?.path, path, label);
     assert.equal(fake.calls.filter(call => call.path === path).length, occurrence, label);
   }
+});
+
+test("records a verified current failed job once and fails closed without standing or after a rerun", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    initializeCiRepairRecorder(db);
+    const clock = Date.now();
+    const policy = {targetVersion: "fixture-v1", allowedJob: {
+      repo_id: "21", pr_id: "41", pr_number: 1, head_sha: head, workflow_id: "501",
+      run_id: "301", run_attempt: 2, job_id: "307", check_run_id: "401",
+    }};
+    db.prepare("INSERT INTO ci_targets VALUES (?, ?, ?, ?, ?, ?)").run("21", "41", 1, head,
+      policy.targetVersion, clock + 60_000);
+    db.prepare("INSERT INTO ci_run_bindings VALUES (?, ?, ?, ?, ?, ?)").run("21", "41", "301",
+      policy.targetVersion, 2, clock + 60_000);
+    const run = (fake, standing = policy) => observeAndRecordCiRepairCandidate(db, {
+      binding, pr: 1, runId: 301, jobId: 307, headSha: head, fetchImpl: fake.fetchImpl,
+      now: () => clock, getInstallationToken: async () => ({...credential, expiresAt: clock + 60_000}),
+    }, standing);
+    const noStanding = failedJobTransport();
+    assert.equal((await run(noStanding, {})).reason, "repair-policy-required");
+    assert.equal(noStanding.calls.length, 0);
+    const noRecord = () => assert.equal(db.prepare("SELECT count(*) AS n FROM ci_repair_candidates").get().n, 0);
+    assert.equal((await run(failedJobTransport(), {...policy, allowedJob: {...policy.allowedJob, job_id:"308"}})).reason,
+      "ineligible-observation");
+    assert.equal((await run(failedJobTransport((p, n) => p === failedRunPath && n === 2
+      ? {...failedRun, run_attempt: 3} : undefined))).reason, "ineligible-observation");
+    noRecord();
+    const revoked = failedJobTransport((p, n) => {
+      if (p === failedRunPath && n === 2) db.exec("DELETE FROM ci_run_bindings");
+    });
+    assert.equal((await run(revoked)).reason, "noncurrent-binding");
+    noRecord();
+    db.prepare("INSERT INTO ci_run_bindings VALUES (?, ?, ?, ?, ?, ?)").run("21", "41", "301",
+      policy.targetVersion, 2, clock + 60_000);
+    const first = await run(failedJobTransport());
+    assert.equal(first.status, "created");
+    assert.equal(first.candidate.observed_at, clock);
+    assert.deepEqual(await run(failedJobTransport()), {...first, status:"existing"});
+    assert.equal(db.prepare("SELECT count(*) AS n FROM ci_repair_candidates").get().n, 1);
+  } finally {db.close();}
 });

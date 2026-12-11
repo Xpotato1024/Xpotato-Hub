@@ -258,6 +258,7 @@ async function openGitHubRead({binding, pr, getInstallationToken, fetchImpl = fe
     const finishedAt = now();
     requireEvidence(finishedAt >= startedAt, "invalid-observation-time");
     requireEvidence(finishedAt < validUntil, "observation-stale");
+    return finishedAt;
   };
   return {approved, token, startedAt, validUntil, get, repoPath, pullPath, verifyBinding, verifyPull, verifyFreshness};
 }
@@ -465,16 +466,27 @@ export async function probeGitHubReviewFiles(options, expected) {
   }
 }
 
-export async function observeGitHubFailedJob(options) {
+export function observeGitHubFailedJob(options) {
+  return readGitHubFailedJob(options);
+}
+
+// Trusted repair policy only. Do not derive allowedJob from a provider response.
+export function observeGitHubRepairableJob(options, allowedJob) {
+  if (!allowedJob || typeof allowedJob !== "object") return Promise.resolve(null);
+  return readGitHubFailedJob(options, allowedJob);
+}
+
+async function readGitHubFailedJob(options, allowedJob) {
   const {runId, jobId, headSha} = options ?? {};
   try {
     requireEvidence(id(runId) && id(jobId) && sha(headSha), "invalid-job-selection");
-    const {approved: {repositoryId}, get, repoPath, verifyBinding, verifyPull, verifyFreshness} =
+    const {approved: {repositoryId}, get, repoPath, verifyBinding, verifyPull, verifyFreshness, validUntil} =
       await openGitHubRead(options, {bounded: true});
     const repositorySlug = await verifyBinding();
     requireEvidence(repositorySlug !== null, "invalid-repository-slug");
     const {pull} = await verifyPull();
     requireEvidence(pull.headSha === headSha, "stale-revision");
+    if (allowedJob) requireEvidence(pull.state === "open", "pull-not-open");
 
     const runPath = repoPath + "/actions/runs/" + runId;
     const readRun = async () => {
@@ -508,8 +520,11 @@ export async function observeGitHubFailedJob(options) {
     const currentRun = await readRun();
     requireEvidence(currentRun.run_attempt === attempt, "stale-ci");
     requireEvidence(await verifyBinding() === repositorySlug, "repository-changed");
-    verifyFreshness();
-    return normalizeCiJobObservation({...snapshot, latestRun: currentRun}, jobId);
+    const observedAt = verifyFreshness();
+    const observation = normalizeCiJobObservation({...snapshot, latestRun: currentRun}, jobId, allowedJob);
+    if (!allowedJob) return observation;
+    if (observation?.classification !== "repairable") return null;
+    return {...observation, verified: true, observed_at: observedAt, expires_at: validUntil};
   } catch {
     return null;
   }

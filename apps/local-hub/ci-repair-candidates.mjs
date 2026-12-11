@@ -1,3 +1,5 @@
+import { observeGitHubRepairableJob } from "../../project-overview/adapters/github-readonly.mjs";
+
 const CI_REPAIR_APPLICATION_ID = 0x43495250; // CIRP
 const MAX_IDENTIFIER_DIGITS = 20;
 const MAX_TARGET_VERSION_LENGTH = 128;
@@ -137,4 +139,18 @@ function compareAndRecord(db, o, now) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
   `).get(...key, o.check_run_id, o.job_id, o.pr_number, o.observed_at, now, o.classification);
   return { status: 'created', candidate };
+}
+
+// Use an already initialized, dedicated recorder. The host supplies a trusted
+// exact job policy and its matching target version. This only records evidence;
+// it does not publish a target, start a task, or send a GitHub write.
+export async function observeAndRecordCiRepairCandidate(db, options, policy) {
+  const targetVersion = policy?.targetVersion;
+  if (!validTargetVersion(targetVersion) || !policy?.allowedJob) {
+    return { status: 'rejected', reason: 'repair-policy-required' };
+  }
+  const allowedJob = Object.freeze({ ...policy.allowedJob });
+  const observation = await observeGitHubRepairableJob(options, allowedJob);
+  if (!observation) return { status: 'rejected', reason: 'ineligible-observation' };
+  return recordCiRepairCandidate(db, { ...observation, target_version: targetVersion });
 }
