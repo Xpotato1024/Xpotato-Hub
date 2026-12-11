@@ -4,7 +4,7 @@ import vm from 'node:vm';
 
 // Keep this allowlist explicit. The launcher extracts each asset by its flat filename.
 export const runnerAssets = [
-  'cli.mjs', 'runner.mjs', 'transport.mjs', 'sqlite.mjs', 'protocol.mjs',
+  'cli.mjs', 'runner.mjs', 'transport.mjs', 'observation-transport.mjs', 'sqlite.mjs', 'protocol.mjs',
   'host-memory-task.mjs',
   'watch.mjs', 'document-review.mjs', 'git-preflight.mjs', 'git-contract.mjs',
   'workspace-inventory.mjs', 'workspace-paths.mjs', 'workspace-allocation.mjs',
