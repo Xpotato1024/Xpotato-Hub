@@ -63,6 +63,10 @@ const operatorOperations = {
   'observe-correction': ['scopeId', 'attemptId'], 'abandon-correction': ['scopeId', 'attemptId'],
 };
 const storedOperations = new Set(['finish-correction', 'observe-correction', 'abandon-correction']);
+const runnerStates = new Map([
+  ['pending', 'pending'], ['running', 'running'], ['expired-unstarted', 'expired-unstarted'],
+  ['verification-failed', 'verification-failed'], ['verified', 'result-verified'], ['reconciled', 'reconciled'],
+]);
 const canFinish = status => status === 'running' || status === 'pending-verification';
 
 function correctionEpoch(db) {
@@ -338,14 +342,34 @@ export function createReviewIntake({ path, operatorKey, taskId, readReview, revi
         return { scope, fresh, expiresAt };
       };
       if (storedOperations.has(body.operation)) {
+        let runnerRelease;
         const stored = withLedger(path, db => {
-          const row = db.prepare('SELECT scope FROM intake WHERE id = ?').get(body.scopeId);
+          const row = db.prepare('SELECT scope, attempt FROM intake WHERE id = ?').get(body.scopeId);
           const scope = row && JSON.parse(row.scope);
           if (!scope || scope.taskId !== taskId || scope.baseSha !== body.baseSha || scope.headSha !== body.headSha) {
             throw fail(409, 'stale-attempt');
           }
-          return transact(db, scope, { ...body, operation: 'observe-correction' }, undefined, true, correction, clock());
+          const view = transact(db, scope, { ...body, operation: 'observe-correction' }, undefined, true, correction, clock());
+          if (body.operation === 'observe-correction' && typeof registered?.readCorrectionOutcome === 'function' &&
+              view.attempt?.status === 'dispatched') {
+            const { release, receipt } = JSON.parse(row.attempt).dispatch ?? {};
+            if (release && receipt?.workId === scope.scopeId && receipt.runner === release.runner &&
+                Object.keys(target).every(key => target[key] === release[key])) runnerRelease = release;
+          }
+          return view;
         });
+        // Never hold the intake lock while consulting the separate Runner ledger.
+        // A verified Runner result is not a decision to acknowledge the correction.
+        if (runnerRelease) {
+          let runnerState = 'unavailable';
+          try {
+            const result = registered.readCorrectionOutcome(body.scopeId, runnerRelease);
+            runnerState = runnerStates.get(result?.status) ?? runnerState;
+          } catch {
+            // Missing, mismatched, revoked, and unavailable are not completion evidence.
+          }
+          return reply(200, JSON.stringify({ ...stored, runnerState }));
+        }
         if (stored.attempt?.dispatch && body.operation !== 'observe-correction') {
           throw fail(409, 'runner-evidence-required');
         }

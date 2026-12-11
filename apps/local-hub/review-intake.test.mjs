@@ -10,6 +10,7 @@ import test from 'node:test';
 import { createGitHubReviewReader, createOverviewRequestHandler } from '../../project-overview/server.mjs';
 import { launchBrowser } from '../../scripts/readability-browser.mjs';
 import { openHub } from '../local-runner/storage.mjs';
+import { CORRECTION_PROFILE } from '../local-runner/git-contract.mjs';
 import { initReviewIntake, createReviewIntake } from './review-intake.mjs';
 import { createServer } from './server.mjs';
 import { viewRejection } from './tailnet-view.mjs';
@@ -122,17 +123,26 @@ test('registered intake recovers a lost queue acknowledgement without claiming e
   const fingerprint = Array(32).fill('AB').join(':');
   const runner = 'sample-runner';
   const repoId = 'sample-repo';
-  queue.join({ fingerprint, validFrom: 0, validTo: Date.now() + 60_000 }, queue.invite(runner).token);
+  const identity = { fingerprint, validFrom: 0, validTo: Date.now() + 60_000 };
+  queue.join(identity, queue.invite(runner).token);
   queue.approve(runner, fingerprint);
   queue.approveGit(runner, fingerprint, repoId);
   let calls = 0;
+  let released;
+  let reads = 0;
   const correction = { repositoryId: '20', prepare: async () => ({ file: 'fixture.txt' }),
     verify: async () => assert.fail('an unbound local result must never acknowledge this dispatch') };
   const registered = { runner, fingerprint, repoId, expectedBytes: 1, expectedSha256: 'c'.repeat(64),
     releaseCorrection(workId, release) {
+      released = structuredClone(release);
       const receipt = queue.releaseCorrection(workId, release);
       if (++calls === 1) throw new Error('fixture lost the receipt');
       return receipt;
+    },
+    readCorrectionOutcome(workId, release) {
+      ++reads;
+      assert.deepEqual(release, released);
+      return queue.readCorrectionOutcome(workId, release);
     } };
   let server = await start({ correction, registered });
   const { scopeId } = (await server.call('browser', { ...scope, operation: 'inspect' })).body.scope;
@@ -147,6 +157,8 @@ test('registered intake recovers a lost queue acknowledgement without claiming e
   const observe = { ...dispatch, operation: 'observe-correction' };
   const pending = await server.call('operator', observe);
   assert.equal(pending.body.attempt.status, 'dispatch-pending');
+  assert.equal(pending.body.runnerState, undefined);
+  assert.equal(reads, 0);
   assert.equal(pending.body.attempt.startedAt, undefined);
   assert.equal(queue.inspect().tasks.length, 1);
   assert.equal((await server.call('operator', { ...dispatch, operation: 'finish-correction' })).status, 409);
@@ -164,6 +176,25 @@ test('registered intake recovers a lost queue acknowledgement without claiming e
   assert.deepEqual(await server.call('operator', dispatch), accepted);
   assert.equal(calls, 2);
   assert.equal(queue.inspect().tasks.length, 1);
+  assert.equal((await server.call('browser', observe)).status, 400);
+  assert.equal((await server.call('operator', { ...observe, attemptId: 'wrong-attempt' })).status, 409);
+  assert.equal(reads, 0);
+  assert.equal((await server.call('operator', observe)).body.runnerState, 'pending');
+  const claimed = queue.claim(identity, undefined, undefined, CORRECTION_PROFILE);
+  queue.start(identity, scopeId, claimed.attemptId, true);
+  assert.equal((await server.call('operator', observe)).body.runnerState, 'running');
+  const diffSha256 = 'f'.repeat(64);
+  queue.result(identity, scopeId, claimed.attemptId, { status: 'verified', headSha,
+    changedPaths: [released.file], fileBytes: released.expectedBytes,
+    fileSha256: released.expectedSha256, diffSha256 }, true);
+  const seen = (await server.call('operator', observe)).body;
+  assert.equal(seen.runnerState, 'result-verified');
+  assert.equal(seen.state, 'released');
+  assert.deepEqual(seen.attempt, accepted.body.attempt);
+  assert.ok(!JSON.stringify(seen).includes(diffSha256));
+  queue.revoke(runner);
+  assert.equal((await server.call('operator', observe)).body.runnerState, 'unavailable');
+  assert.equal(reads, 4);
   assert.equal((await server.call('operator', { ...dispatch, operation: 'finish-correction' })).status, 409);
 });
 
