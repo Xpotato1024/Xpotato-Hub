@@ -1,7 +1,7 @@
 import { types } from 'node:util';
 import { normalizeResearchAggregate } from '../../packages/hub-contracts/research-evidence-summary.mjs';
 import { createOwnerSession } from './owner-session.mjs';
-import { createOwnerBootstrapClaimStore } from './owner-bootstrap-claim.mjs';
+import { canonicalOwnerBootstrapScope, createOwnerBootstrapClaimStore } from './owner-bootstrap-claim.mjs';
 
 const scopeId=value=>typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{1,99}$/u.test(value);
 function coarseAggregate(value,taskId,runId) {
@@ -21,17 +21,43 @@ export function createProtectedOwnerServices({ sessionConfiguration, resolveOwne
   if (typeof resolveOwnerRequest !== 'function' || types.isAsyncFunction(resolveOwnerRequest)) {
     throw new TypeError('Verified owner request resolver required');
   }
-  if (bootstrap !== undefined && (typeof bootstrap.consumeVerifiedConsent !== 'function' ||
-      types.isAsyncFunction(bootstrap.consumeVerifiedConsent))) {
-    throw new TypeError('Independently verified bootstrap consent required');
+  if (bootstrap === undefined && researchPreview!==undefined && (!researchPreview ||
+      typeof researchPreview.readTask!=='function' || typeof researchPreview.readAggregate!=='function')) {
+    throw new TypeError('Protected research preview callbacks required');
   }
-  if (researchPreview!==undefined && (!researchPreview || typeof researchPreview.readTask!=='function' ||
+  let verifiedScope, session, expectedOrigin;
+  if (bootstrap !== undefined) {
+    if (!bootstrap || typeof bootstrap !== 'object' || types.isProxy(bootstrap)) {
+      throw new TypeError('Independently verified bootstrap consent required');
+    }
+    const deployment = Object.getOwnPropertyDescriptor(bootstrap, 'deployment');
+    verifiedScope = deployment && Object.hasOwn(deployment, 'value') &&
+      canonicalOwnerBootstrapScope(deployment.value);
+    if (!verifiedScope || !sessionConfiguration || typeof sessionConfiguration !== 'object' ||
+        types.isProxy(sessionConfiguration) ||
+        ![Object.prototype, null].includes(Object.getPrototypeOf(sessionConfiguration))) {
+      throw new TypeError('Owner session and bootstrap scope mismatch');
+    }
+    const fields = Object.getOwnPropertyDescriptors(sessionConfiguration);
+    if (!Reflect.ownKeys(fields).every(key => Object.hasOwn(fields[key], 'value')) ||
+        !['issuer', 'origin', 'rpID'].every(key => Object.hasOwn(fields, key) &&
+          fields[key].value === verifiedScope[key])) throw new TypeError('Owner session and bootstrap scope mismatch');
+    const snapshot = Object.freeze(Object.fromEntries(Reflect.ownKeys(fields).map(key => [key, fields[key].value])));
+    session = createOwnerSession(snapshot);
+    expectedOrigin = snapshot.origin;
+    if (typeof bootstrap.consumeVerifiedConsent !== 'function' ||
+        types.isAsyncFunction(bootstrap.consumeVerifiedConsent)) {
+      throw new TypeError('Independently verified bootstrap consent required');
+    }
+  } else {
+    session = createOwnerSession(sessionConfiguration);
+    expectedOrigin = sessionConfiguration.origin;
+  }
+  if (bootstrap !== undefined && researchPreview!==undefined && (!researchPreview || typeof researchPreview.readTask!=='function' ||
       typeof researchPreview.readAggregate!=='function')) throw new TypeError('Protected research preview callbacks required');
-  const session = createOwnerSession(sessionConfiguration);
   const claims = bootstrap === undefined ? null : createOwnerBootstrapClaimStore(
-    bootstrap.ownerStoreLock, bootstrap.deployment, undefined, bootstrap.monotonicNow,
+    bootstrap.ownerStoreLock, verifiedScope, undefined, bootstrap.monotonicNow,
     bootstrap.consumeVerifiedConsent);
-  const expectedOrigin = sessionConfiguration.origin;
   const headers = { 'cache-control':'no-store', 'content-type':'application/json; charset=utf-8',
     'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer',
     'content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'" };

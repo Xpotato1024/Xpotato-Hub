@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createOwnerBootstrapClaimStore, ownerBootstrapClaimSchema } from './owner-bootstrap-claim.mjs';
 import { acquireOwnerStoreLock } from './owner-store-lock.mjs';
+import { createProtectedOwnerServices } from './protected-owner-services.mjs';
 
 const scope = Object.freeze({
   issuer: 'hub-owner',
@@ -18,6 +19,35 @@ const credential = { id: 'b3duZXI', version: 'v1', publicKey: Uint8Array.of(1, 2
 const consent = () => true;
 const persist = insert => insert(credential);
 const fakeClaim = Buffer.alloc(32).toString('base64url');
+
+test('protected composition rejects mismatched session scope without reserving the lock', async t => {
+  for (const mismatch of [
+    { origin: 'https://other.example.test' },
+    { rpID: 'hub.example.test' },
+    { issuer: 'other-issuer' },
+  ]) {
+    await t.test(Object.keys(mismatch)[0], t => {
+      const { db, ownerStoreLock } = fixture(t);
+      let consentChecks = 0;
+      const sessionConfiguration = {
+        ...scope, credentialId: credential.id, verifyIngress: () => undefined,
+        readOwnerCredential: () => undefined, updateOwnerCounter: () => true,
+      };
+      const bootstrap = { ownerStoreLock, deployment: scope, monotonicNow: () => 100,
+        consumeVerifiedConsent: () => { consentChecks++; return true; } };
+      const mount = configuration => createProtectedOwnerServices({
+        sessionConfiguration: configuration, resolveOwnerRequest: () => undefined, bootstrap,
+      });
+      assert.throws(() => mount({ ...sessionConfiguration, ...mismatch }), TypeError);
+      assert.equal(consentChecks, 0);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM main.owner_bootstrap_claims').get().n, 0);
+      const services = mount(sessionConfiguration);
+      t.after(() => services.stopOwnerSessions());
+      assert.match(services.issueBootstrap({}), /^[A-Za-z0-9_-]{43}$/u);
+      assert.equal(consentChecks, 1);
+    });
+  }
+});
 
 function fixture(t, { provision = true } = {}) {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'owner-bootstrap-claim-'));

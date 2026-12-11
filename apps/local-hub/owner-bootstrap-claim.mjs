@@ -32,7 +32,7 @@ function ownValues(input, keys) {
   return descriptors.map(property => property.value);
 }
 
-function canonicalScope(input) {
+export function canonicalOwnerBootstrapScope(input) {
   const values = ownValues(input, ['issuer', 'origin', 'rpID']);
   if (!values) return undefined;
   const [issuer, origin, rpID] = values;
@@ -83,7 +83,7 @@ export function createOwnerBootstrapClaimStore(
   ownerStoreLock, deployment, verifyLocalConsent, monotonicNow = () => Math.floor(performance.now()),
   consumeVerifiedHostConsent,
 ) {
-  const scope = canonicalScope(deployment);
+  const scope = canonicalOwnerBootstrapScope(deployment);
   const hostConsent = consumeVerifiedHostConsent !== undefined;
   if (!scope || typeof monotonicNow !== 'function' ||
       (hostConsent ? verifyLocalConsent !== undefined || typeof consumeVerifiedHostConsent !== 'function' ||

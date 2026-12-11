@@ -50,9 +50,17 @@ jobs:
           trap 'rmdir -- "$HUB_PILOT_TEST_ROOT"' EXIT
           export HUB_PILOT_OPENSSL=/usr/bin/openssl
           test -x "$HUB_PILOT_OPENSSL"
+          export HUB_GIT_TEST_EXE="$(realpath "$(command -v git)")"
+          test -x "$HUB_GIT_TEST_EXE"
           status=0
-          output="$(node --test --test-reporter=tap apps/local-runner/cli-transport.test.mjs)" || status=$?
+          output="$(node --test --test-reporter=tap apps/local-runner/cli-transport.test.mjs scripts/xdg-proof-tools.mjs apps/local-hub/trusted-review-ingress.test.mjs)" || status=$?
           printf '%s\n' "$output"
           test "$status" -eq 0
           grep -Eq '^ok [0-9]+ - registered Runner CLI replays a persisted result without another launch$' <<< "$output"
+          grep -Eq '^ok [0-9]+ - actual local runtime observes the durable result before a lost ACK is replayed$' <<< "$output"
+          grep -Eq '^ok [0-9]+ - actual local runtime completes the registered correction with Git$' <<< "$output"
+          grep -Eq '^ok [0-9]+ - pinned proof tools are executable and identify themselves$' <<< "$output"
           grep -Fx '# skipped 0' <<< "$output"
+          grep -Fx '# todo 0' <<< "$output"
+          grep -Fx '# fail 0' <<< "$output"
+          grep -Fx '# cancelled 0' <<< "$output"
