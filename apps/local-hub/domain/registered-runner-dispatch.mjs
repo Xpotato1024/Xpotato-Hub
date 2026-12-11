@@ -131,6 +131,26 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     if (!binding || binding.projectId !== projectId || binding.taskId !== taskId || binding.ticketId !== ticketId) {
       fail('registered-standing-ticket-required', 403);
     }
+    // Post-result replay is receipt retrieval, never another dispatch. Keep
+    // the same live ticket bounds and do not expose an earlier fence.
+    const prior = rows(data).findLast(row => row.packet.binding.taskId === taskId);
+    if (prior?.resultReceipt && prior.packet.binding.ticketId === ticketId) {
+      const ctx = await context(data, binding, principal.id);
+      const run = ctx.live.item?.runs?.at(-1);
+      const ref = prior.packet.binding;
+      if (prior.state !== 'accepted' || digest(binding) !== digest(ref) ||
+          digest(ctx.ticket) !== prior.packet.ticketDigest || ctx.nowMs >= prior.packet.expiresAtMs ||
+          run?.id !== ref.runId || run.fence !== ref.fence || !run.result || run.reconciledAt) {
+        fail('registered-completed-receipt-no-longer-authorized', 403);
+      }
+      const queued = matchQueue(prior.packet, queue.readRegisteredGit(prior.packet.workId));
+      if (prior.attemptId !== queued.attemptId || prior.resultReceipt.completedAt !== queued.completedAt ||
+          !queued.result || prior.resultReceipt.resultDigest !== digest(queued.result)) {
+        fail('registered-completed-receipt-mismatch', 409);
+      }
+      return { taskId, runId: ref.runId, fence: ref.fence, workId: prior.packet.workId,
+        attemptId: prior.attemptId, state: prior.state };
+    }
     // Prepare and confirm both re-resolve scope and the live lease under the
     // ledger write lock. Only these two opaque IDs are supplied by the caller.
     const planned = await prepare(binding, principal.id);
@@ -148,9 +168,11 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
       const b = row.packet.binding;
       // Never complete the Runner journal after a known revocation, expiry
       // or fence change. Exact replay of a committed receipt cannot advance Hub.
-      let ctx;
+      const ctx = await context(data, b, undefined, priorFor(row));
+      if (digest(ctx.ticket) !== row.packet.ticketDigest || ctx.nowMs >= row.packet.expiresAtMs) {
+        fail('registered-result-ticket-no-longer-authorized', 403);
+      }
       if (!row.resultReceipt) {
-        ctx = await context(data, b, undefined, priorFor(row));
         const peer = { runnerId: queue.status(identity).runner, fingerprint: identity.fingerprint,
           validFromMs: identity.validFrom, validToMs: identity.validTo };
         verifyRegisteredRunnerHandoff(row.packet, { ...ctx, peer });
