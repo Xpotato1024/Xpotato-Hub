@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openHub } from '../../local-runner/storage.mjs';
 import { createRunnerServer, runnerRequest } from '../../local-runner/transport.mjs';
+import { sumBrief } from '../../local-runner/protocol.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
 import { createMCPServer, protocolVersion } from '../mcp/server.mjs';
@@ -259,6 +260,7 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.throws(() => hub.dispatchGit(runnerId, workId, repoId, candidate.expectedSha), { status: 400 });
   assert.equal(hub.inspect().tasks.length, 1);
   assert.equal(hub.claim(identity, undefined, GIT_PROFILE).attemptId, queued.attemptId);
+  assert.equal(hub.isLegacyNonGitWork(workId), false);
   assert.throws(() => hub.start(identity, workId, queued.attemptId), { status: 403 });
 
   hub.close();
@@ -351,4 +353,33 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   await assert.rejects(send('result', payload), { status: 403 });
   assert.equal((await submit()).error.code, 1003);
   assert.equal((await loadData(dataPath)).revision, observed.revision);
+
+  // Before registration shipped, this syntactically valid ID could identify
+  // ordinary arithmetic. Recreate that persisted row before any claim.
+  function seedOrdinaryWithReservedId(digit) {
+    const id = 'handoff-' + digit.repeat(56);
+    hub.dispatch(runnerId, 'legacy-before-upgrade-' + digit, sumBrief('17, 25'));
+    const historical = new DatabaseSync(dbPath);
+    try {
+      historical.prepare('UPDATE tasks SET work_id = ? WHERE work_id = ?').run(id, 'legacy-before-upgrade-' + digit);
+    } finally { historical.close(); }
+    return id;
+  }
+  const rawLegacy = seedOrdinaryWithReservedId('8');
+  const rawClaim = hub.claim(identity);
+  assert.equal(rawClaim.workId, rawLegacy);
+  assert.equal(hub.isLegacyNonGitWork(rawLegacy), true);
+  assert.ok(Number.isSafeInteger(hub.start(identity, rawLegacy, rawClaim.attemptId).startedAt));
+  assert.equal(hub.result(identity, rawLegacy, rawClaim.attemptId, { status: 'completed', answer: 42 }).workId, rawLegacy);
+
+  const legacy = seedOrdinaryWithReservedId('9');
+  const oldClaim = await send('claim', {});
+  assert.equal(oldClaim.workId, legacy);
+  assert.deepEqual(await send('start', { workId: legacy, attemptId: oldClaim.attemptId }),
+    { startedAt: hub.inspect().tasks.find(task => task.workId === legacy).startedAt });
+  const oldResult = await send('result', { workId: legacy, attemptId: oldClaim.attemptId,
+    result: { status: 'completed', answer: 42 } });
+  assert.equal(oldResult.workId, legacy);
+  assert.equal((await loadData(dataPath)).revision, observed.revision);
+
 });

@@ -91,8 +91,10 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
     });
   }
 
+  const needsRegisteredRoute = workId => /^handoff-[a-f0-9]{56}$/u.test(workId) &&
+    queue.isLegacyNonGitWork?.(workId) !== true;
   function start(identity, workId, attemptId, correctionEnabled) {
-    if (!/^handoff-[a-f0-9]{56}$/u.test(workId)) return queue.start(identity, workId, attemptId, correctionEnabled);
+    if (!needsRegisteredRoute(workId)) return queue.start(identity, workId, attemptId, correctionEnabled);
     // The JSON lock surrounds the latest source verification and the SQLite
     // start permit. No JSON business update is needed to issue this permit.
     return transaction(dataPath, async data => {
@@ -160,7 +162,7 @@ export function createRegisteredRunnerDispatch({ dataPath, queue, readStandingTi
   }
 
   async function result(identity, workId, attemptId, value, correctionEnabled) {
-    if (!/^handoff-[a-f0-9]{56}$/u.test(workId)) return queue.result(identity, workId, attemptId, value, correctionEnabled);
+    if (!needsRegisteredRoute(workId)) return queue.result(identity, workId, attemptId, value, correctionEnabled);
     let saved;
     await transaction(dataPath, async data => {
       const row = rows(data).find(entry => entry.packet.workId === workId);

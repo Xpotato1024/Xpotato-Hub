@@ -226,6 +226,11 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
     if (!row) fail(500, 'Git preflight input missing');
     return gitInput(row.repo_id, row.expected_sha);
   };
+  // A pre-registration ledger can contain an ordinary row under a now-
+  // reserved ID. Existing Git-shaped rows remain ambiguous and fail closed.
+  const legacyNonGit = task => Boolean(task && registeredGitWorkId(task.work_id) &&
+    task.brief !== GIT_PROFILE &&
+    !get('SELECT 1 FROM git_preflight_inputs WHERE work_id = ?', task.work_id));
   const correctionFor = (task) => {
     if (task.brief !== CORRECTION_PROFILE) return null;
     const row = get('SELECT release FROM correction_releases WHERE work_id = ?', task.work_id);
@@ -369,6 +374,9 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         fail(400, 'Registered Runner fingerprint required');
       }
       return dispatch(runner, workId, GIT_PROFILE, { git: gitInput(repoId, expectedSha), registeredFingerprint: fingerprint });
+    },
+    isLegacyNonGitWork(workId) {
+      return registeredGitWorkId(workId) && legacyNonGit(get('SELECT * FROM tasks WHERE work_id = ?', workId));
     },
     readRegisteredGit(workId) {
       if (!registeredGitWorkId(workId)) fail(400, 'Registered Git work ID required');
@@ -617,7 +625,7 @@ export function openHub(path, clock = Date.now, { existing = false, readOnly = f
         if (task.brief === REVIEW_PROFILE && !reviewApproved(task.runner)) fail(403, 'Document review is not approved');
         const git = gitFor(task);
         if (git && !gitApproved(task.runner, git.repoId)) fail(403, 'Git preflight is not approved');
-        if (registeredGitWorkId(workId)) {
+        if (registeredGitWorkId(workId) && !legacyNonGit(task)) {
           if (!registered || !git || registered.runnerId !== row.runner || registered.fingerprint !== row.fingerprint ||
               registered.repoId !== git.repoId || registered.expectedSha !== git.expectedSha ||
               !Number.isSafeInteger(registered.expiresAtMs) || now >= registered.expiresAtMs) {
