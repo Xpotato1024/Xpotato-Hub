@@ -21,8 +21,8 @@ function detailPath(id, source = catalog) {
 
 test("task detail puts direct dependencies around one compact selected task", () => {
   const middle = detailPath("HUB-024");
-  assert.match(middle, /class="stage before"[\s\S]*data-focus-task="HUB-021"[\s\S]*class="stage current"[\s\S]*HUB-024[\s\S]*class="stage after"[\s\S]*data-focus-task="HUB-025"/);
-  assert.doesNotMatch(middle, /HUB-026|実行状況|<time\b/);
+  assert.match(middle, /class="stage before"[\s\S]*data-focus-task="HUB-021"[\s\S]*class="stage current"[\s\S]*このタスク[\s\S]*class="stage after"[\s\S]*data-focus-task="HUB-025"/);
+  assert.doesNotMatch(middle, /HUB-024|HUB-026|実行状況|<time\b/);
 
   for (const [id, count] of [["HUB-021", "2件に分岐 · 2/2充足"], ["HUB-025", "2件が合流 · 1/2充足"]]) {
     const path = detailPath(id);
