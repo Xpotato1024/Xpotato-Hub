@@ -109,7 +109,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
   async function loadLedgerTask(edit) {
     edit.loading = true;
     ledgerFields.disabled = true;
-    ledgerRetry.disabled = true;
+    ledgerRetry.setAttribute("aria-disabled", "true");
     try {
       const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, ledgerRequest);
       const available = response.ok && response.headers.get("X-Hub-Local-Management") === "available";
@@ -147,7 +147,7 @@ export function mount(doc, win, {uiSource, watch = watchUiSource,
       if (edit === ledgerEdit) showLedgerReadError();
     } finally {
       edit.loading = false;
-      if (edit === ledgerEdit) ledgerRetry.disabled = false;
+      if (edit === ledgerEdit) ledgerRetry.removeAttribute("aria-disabled");
     }
   }
 
