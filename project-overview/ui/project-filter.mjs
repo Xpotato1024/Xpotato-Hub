@@ -1,7 +1,8 @@
-import {filterSummary} from "../application/filters.mjs";
 import {workViews} from "../application/work.mjs";
 import {observeNavigation} from "./navigation.mjs";
 import {esc, projectNameHTML} from "./project-label.mjs";
+
+const maxInitiallyVisibleFilterChoices = 8;
 
 export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPage = false}) {
   const get = id => doc.getElementById(id);
@@ -67,9 +68,6 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
   function buildFields() {
     fields.replaceChildren();
     fields.scrollTop = 0;
-    const summary = doc.createElement("p");
-    summary.textContent = "適用中の条件　" + filterSummary(config.groups, config.filters);
-    fields.append(summary);
     for (const [title, group] of [["対象範囲", config.groups.scope], ["この画面の条件", config.groups.local]]) {
       if (!group.length) continue;
       const heading = doc.createElement("h3");
@@ -78,22 +76,15 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
       for (const {id, label, options} of group) {
         const section = doc.createElement("fieldset");
         if (id === "project") section.id = "filter-projects";
-        const legend = doc.createElement("legend");
-        const toggle = doc.createElement("button");
-        toggle.type = "button";
-        toggle.className = "hub-control";
-        toggle.textContent = label;
-        const choices = doc.createElement("div");
-        choices.id = "filter-options-" + id;
-        toggle.setAttribute("aria-controls", choices.id);
-        toggle.setAttribute("aria-expanded", "true");
-        toggle.addEventListener("click", () => {
-          choices.hidden = !choices.hidden;
-          toggle.setAttribute("aria-expanded", String(!choices.hidden));
-        });
-        legend.append(toggle);
-        section.append(legend, choices);
-        fields.append(section);
+        const disclosure = doc.createElement("details");
+        disclosure.className = "hub-filter-group";
+        const title = doc.createElement("summary");
+        title.id = "hub-filter-label-" + id;
+        title.textContent = label;
+        section.setAttribute("aria-labelledby", title.id);
+        disclosure.open = options.length <= maxInitiallyVisibleFilterChoices || config.filters[id] !== undefined;
+        disclosure.append(title, section);
+        fields.append(disclosure);
         const listed = [...options];
         for (const value of draft[id] ?? []) {
           if (!listed.some(option => option.id === value)) listed.push({id:value, name:"利用できない選択 (" + value + ")"});
@@ -109,20 +100,18 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
           input.checked = checked;
           const row = doc.createElement("label");
           row.append(input, caption);
-          choices.append(row);
+          section.append(row);
           return input;
         }
         const unrestricted = checkbox("すべて（制限なし）", "", draft[id] === undefined);
         if (id === "project") unrestricted.id = "filter-all";
         const inputs = listed.map(({id:value, name, project, prefix}) =>
           checkbox(name, value, draft[id]?.includes(value) ?? false, project, prefix));
-        const description = doc.createElement("p");
-        description.className = "filter-selection";
+
         const sync = () => {
           const selected = inputs.filter(input => input.checked).map(input => input.value);
           if (unrestricted.checked) delete draft[id];
           else draft[id] = selected;
-          description.textContent = unrestricted.checked ? "すべて" : selected.length ? "選択 " + selected.length + " 件" : "選択なし";
         };
         unrestricted.addEventListener("change", () => {
           inputs.forEach(input => { input.checked = false; });
@@ -133,7 +122,6 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
           sync();
         });
         sync();
-        section.append(description);
       }
     }
     if (config.groups.note) {
@@ -186,7 +174,11 @@ export function mountHubHeader(doc, {apply, win = doc.defaultView, managementPag
         get("filter-apply").click();
       }
       if (event.key !== "Tab") return;
-      const items = [...filter.querySelectorAll("button, input")].filter(item => !item.disabled && item.getClientRects().length);
+      const items = [...filter.querySelectorAll("button, summary, input")].filter(item => {
+        const collapsed = item.closest("details:not([open])");
+        return !item.disabled && item.getClientRects().length &&
+          (!collapsed || item.matches("summary") && item.parentElement === collapsed);
+      });
       const end = event.shiftKey ? items[0] : items.at(-1);
       if (doc.activeElement !== end) return;
       event.preventDefault();
