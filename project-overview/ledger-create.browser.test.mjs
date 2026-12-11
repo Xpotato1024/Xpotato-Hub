@@ -147,6 +147,33 @@ test('通常画面の起票は応答消失と再読込の後も元の一件を�
     const final = await loadData(path);
     assert.equal(final.tasks.length, 3);
     assert.equal(final.history.filter(h => h.operation === 'task.create').length, 3);
+    // 別タブで版競合を解決し、新しい操作IDで同じタスクを登録した場合。
+    await page.goto(origin + '/project/');
+    await page.locator('#task-create-panel > summary').click();
+    await page.locator('#task-create-project').fill('架空の研究');
+    await page.locator('#task-create-title').fill('版競合後の起票');
+    await page.locator('#task-create-owner').fill('研究担当');
+    await page.locator('#task-create-next').fill('試験条件を確認する');
+    dropBeforeWrite = true;
+    const staleUnsent = page.waitForEvent('requestfailed', req => req.method() === 'PUT');
+    await page.locator('#task-create-submit').click();
+    await staleUnsent;
+    const advance = await fetch(origin + '/api/tasks', {method:'PUT',
+      headers:{Origin:origin,'Content-Type':'application/json'},
+      body:JSON.stringify({revision:final.revision, task:{...final.tasks[0], nextAction:'測定表を更新する'},
+        reason:'版の競合を再現', commandId:'fixture-last-intervening-edit'})});
+    assert.equal(advance.status, 200); await advance.arrayBuffer();
+    await other.goto(origin + '/project/');
+    await otherRecover.click(); await otherRecover.waitFor({state:'hidden'});
+    await other.locator('#task-create-submit').click();
+    await other.waitForURL(url => url.searchParams.has('task'));
+    const beforeLastRecovery = sent.length;
+    await page.locator('#task-create-recover').click();
+    await page.waitForURL(url => url.searchParams.get('task') === new URL(other.url()).searchParams.get('task'));
+    assert.equal(sent.length, beforeLastRecovery);
+    const lastState = await loadData(path);
+    assert.equal(lastState.tasks.length, 4);
+    assert.equal(lastState.history.filter(h => h.operation === 'task.create').length, 4);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

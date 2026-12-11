@@ -80,16 +80,13 @@ function readLedger(value) {
   return value;
 }
 
-function includesCommand(ledger, row) {
-  return (ledger.workflow?.commands ?? []).some((command) => {
-    if (!command) return false;
-
-    return command.commandId === row.commandId &&
-      command.actorId === "local-owner" &&
-      command.taskId === row.body.task.id &&
-      command.operation === "task.create" &&
-      ledger.tasks.some(task => task.id === row.body.task.id);
-  });
+function creationReceipt(ledger, row) {
+  const taskId = row.body.task.id;
+  if (!ledger.tasks.some(task => task.id === taskId)) return undefined;
+  return (ledger.workflow?.commands ?? []).find(command =>
+    command?.actorId === "local-owner" &&
+    command.taskId === taskId &&
+    command.operation === "task.create");
 }
 
 export function mountTaskCreate(doc, win, { onCreated }) {
@@ -188,7 +185,8 @@ export function mountTaskCreate(doc, win, { onCreated }) {
   }
 
   async function finishCreated(record, confirmedLedger) {
-    if (!includesCommand(confirmedLedger, record)) {
+    const receipt = creationReceipt(confirmedLedger, record);
+    if (!receipt) {
       throw new TaskCreateError("起票の記録を確認できません。同じ内容で登録を再試行できます。");
     }
 
@@ -198,7 +196,8 @@ export function mountTaskCreate(doc, win, { onCreated }) {
     form.reset();
     setLedger(confirmedLedger);
     showRow(null);
-    setMessage("タスクを起票しました。");
+    setMessage(receipt.commandId === record.commandId
+      ? "タスクを起票しました。" : "別の画面で登録されたタスクを開きます。");
     try {
       await onCreated(record.body.task.id);
     } catch {
@@ -216,7 +215,11 @@ export function mountTaskCreate(doc, win, { onCreated }) {
     });
 
     if (response.status === 200) {
-      await finishCreated(record, readLedger(await response.json()));
+      const confirmedLedger = readLedger(await response.json());
+      if (creationReceipt(confirmedLedger, record)?.commandId !== record.commandId) {
+        throw new TaskCreateError("元の登録操作を確認できません。同じ内容で登録を再試行できます。");
+      }
+      await finishCreated(record, confirmedLedger);
       return;
     }
 
@@ -308,7 +311,7 @@ export function mountTaskCreate(doc, win, { onCreated }) {
       const currentLedger = await loadLedger();
       if (disposed) return;
 
-      if (previous && includesCommand(currentLedger, previous)) {
+      if (previous && creationReceipt(currentLedger, previous)?.commandId === previous.commandId) {
         await finishCreated(previous, currentLedger);
         return;
       }
@@ -363,7 +366,7 @@ export function mountTaskCreate(doc, win, { onCreated }) {
       if (disposed) return;
       setLedger(currentLedger);
 
-      if (includesCommand(currentLedger, pending)) {
+      if (creationReceipt(currentLedger, pending)) {
         await finishCreated(pending, currentLedger);
         return;
       }
