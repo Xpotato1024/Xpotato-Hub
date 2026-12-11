@@ -1,14 +1,14 @@
 import http from 'node:http';
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { loadData, mutate, execute, patchTask } from './storage/store.mjs';
+import { loadData, localProjectId, mutate, execute, patchTask, createTaskHistoryReader } from './storage/store.mjs';
 import { isLocalReviewRepo, localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { readRunnerSnapshot, runnerProjects } from './runner-management.mjs';
 import { manageSchedules } from './schedule-management.mjs';
 import { projectAsset } from '../../project-overview/browser-assets.mjs';
 import { projectIds } from '../../project-overview/application/project-selection.mjs';
+import { historyRequest } from "../../project-overview/domain/history.mjs";
 
 const repositoryRoot = new URL('../../', import.meta.url);
 const publicPath = fileURLToPath(new URL('public/', repositoryRoot));
@@ -21,7 +21,7 @@ function localSourceCatalog(tasks) {
   const projects = [];
   for (const task of tasks) {
     if (ids.has(task.project)) continue;
-    const id = 'hub-project-' + createHash('sha256').update(task.project).digest('hex');
+    const id = localProjectId(task.project);
     ids.set(task.project, id);
     projects.push({ id, name: task.project, origin: { kind: 'hub' } });
   }
@@ -34,7 +34,11 @@ function localSourceCatalog(tasks) {
   };
 }
 
-export function createServer(dataPath = defaultDataPath, {
+export function createServer(dataPath = defaultDataPath, options) {
+  return createServerWithHistory(dataPath, createTaskHistoryReader(dataPath), options);
+}
+
+function createServerWithHistory(dataPath, readHistory, {
   reviewHandler, reviewRepo, runnerSnapshotPath, deviceProfilesPath, runnerScheduleDbPath,
   readOnlyData, reviewIntake,
 } = {}) {
@@ -66,6 +70,7 @@ export function createServer(dataPath = defaultDataPath, {
         try {
           const { tasks } = await loadData(dataPath);
           source = { version: 1, source: 'local', catalog: localSourceCatalog(tasks) };
+          res.setHeader('X-Hub-Local-Task-History', 'available');
           const reviewTask = reviewEnabled && reviewIntake && tasks.find(task => task.id === reviewIntake.taskId);
           const reviewLink = reviewTask && localReviewHref(reviewTask, reviewRepo);
           if (reviewLink) res.setHeader('X-Hub-Local-Review-Link', reviewLink);
@@ -169,6 +174,21 @@ export function createServer(dataPath = defaultDataPath, {
           || (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']))) {
           return reply(403, '{"error":"別originからのアクセスはできません"}');
         }
+        const historyMatch = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})&historyProject=(hub-project-[a-f0-9]{64})(?:&before=([^&#]{1,512}))?$/.exec(req.url);
+        if (historyMatch) {
+          const [, taskId, projectId, encodedBefore] = historyMatch;
+          let request;
+          try {
+            const before = encodedBefore === undefined ? null : JSON.parse(url.searchParams.get('before'));
+            request = historyRequest({ projectId, taskId, before });
+          } catch { return reply(400, '{"error":"履歴のカーソルが不正です"}'); }
+          let pageForSnapshot;
+          try { pageForSnapshot = await readHistory(); }
+          catch { return reply(503, '{"error":"履歴を読み込めませんでした"}'); }
+          const page = pageForSnapshot(request);
+          return page ? reply(200, JSON.stringify(page))
+            : reply(404, '{"error":"見つかりません"}');
+        }
         const id = /^\/api\/tasks\?id=([a-z0-9][a-z0-9-]{1,79})$/.exec(req.url)?.[1];
         if (!id) {
           return reply(400, '{"error":"タスクIDが不正です"}');
@@ -269,8 +289,9 @@ export async function loadLocalReviewOptions() {
 export async function startServer(deviceProfilesPath) {
   const port = Number(process.env.PORT || 4317);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('PORTは1024〜65535');
-  await loadData(defaultDataPath);
-  const server = createServer(defaultDataPath, {
+  const readHistory = createTaskHistoryReader(defaultDataPath);
+  await readHistory();
+  const server = createServerWithHistory(defaultDataPath, readHistory, {
     ...await loadLocalReviewOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT, deviceProfilesPath,
     runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
   });
