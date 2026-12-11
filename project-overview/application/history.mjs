@@ -9,6 +9,9 @@ export function createHistorySession(scope, {read, now, storage, changed}) {
   let window;
   let newest = null;
   let retry;
+  let pageIsNewest = true;
+  let loadingNewest = false;
+  let refreshPending = false;
   const state = {open:false, loading:false, page:null, error:false, notice:""};
 
   function readAcknowledgment() {
@@ -29,6 +32,7 @@ export function createHistorySession(scope, {read, now, storage, changed}) {
   async function load(request) {
     if (state.loading) return;
     state.loading = true;
+    loadingNewest = !request.before;
     state.error = false;
     state.notice = "";
     changed();
@@ -53,6 +57,7 @@ export function createHistorySession(scope, {read, now, storage, changed}) {
         window = request;
         newest = events.length ? historyCursor(scope, events[0]) : null;
       }
+      pageIsNewest = !request.before;
       state.page = {events, hasMore:page.hasMore, next:page.next};
       retry = null;
     } catch {
@@ -60,7 +65,12 @@ export function createHistorySession(scope, {read, now, storage, changed}) {
       retry = request;
     } finally {
       state.loading = false;
+      loadingNewest = false;
       changed();
+    }
+    if (refreshPending) {
+      refreshPending = false;
+      if (state.open) return load(firstRequest());
     }
   }
 
@@ -80,6 +90,15 @@ export function createHistorySession(scope, {read, now, storage, changed}) {
     },
     reload() {
       if (state.open) return load(retry ?? firstRequest());
+    },
+    refreshAfterTaskWrite() {
+      // Keep an older page in place while it is being read.
+      if (project || !state.open) return;
+      if (state.loading) {
+        refreshPending ||= loadingNewest;
+        return;
+      }
+      if (pageIsNewest) return load(firstRequest());
     },
     acknowledge() {
       if (!state.open || !canAcknowledge()) return;

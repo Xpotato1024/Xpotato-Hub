@@ -41,3 +41,51 @@ test("a cursor copied from another project is ignored; a newer saved acknowledgm
   session.acknowledge();
   assert.deepEqual(JSON.parse(saved), key(4));
 });
+
+test("a saved task refreshes an open newest page without moving an older page", async () => {
+  const taskScope = {...scope, taskId:"HUB-024"};
+  const events = Array.from({length:21}, (_,i) => ({...event, seq:21-i}));
+  const requests = [];
+  const session = createHistorySession(taskScope, {
+    now:() => now, changed() {},
+    read:request => {
+      requests.push(request);
+      const eligible = request.before ? events.filter(item => item.seq < request.before.seq) : events;
+      return historyPage(request, eligible.slice(0, 21));
+    },
+  });
+  await session.refreshAfterTaskWrite();
+  assert.equal(requests.length, 0);
+  await session.toggle();
+  assert.equal(session.state.page.events[0].seq, 21);
+  events.unshift({...event, seq:22});
+  await session.refreshAfterTaskWrite();
+  assert.equal(session.state.page.events[0].seq, 22);
+  await session.more();
+  const olderPage = session.state.page;
+  await session.refreshAfterTaskWrite();
+  assert.equal(requests.length, 3);
+  assert.equal(session.state.page, olderPage);
+});
+
+test("a save during the newest task history load requests one fresh read", async () => {
+  const taskScope = {...scope, taskId:"HUB-024"};
+  let calls = 0;
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const session = createHistorySession(taskScope, {
+    now:() => now, changed() {},
+    async read(request) {
+      calls++;
+      if (calls === 1) { await wait; return historyPage(request, []); }
+      return historyPage(request, [event]);
+    },
+  });
+  const loaded = session.toggle();
+  session.refreshAfterTaskWrite();
+  session.refreshAfterTaskWrite();
+  release();
+  await loaded;
+  assert.equal(calls, 2);
+  assert.equal(session.state.page.events[0].seq, 3);
+});
