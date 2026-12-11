@@ -12,6 +12,7 @@ import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 import { execute, loadData, localProjectId, writeData } from '../storage/store.mjs';
 import { createMCPServer, protocolVersion } from '../mcp/server.mjs';
 import { createRegisteredRunnerDispatch } from './registered-runner-dispatch.mjs';
+import { openOrchestratorBriefStore } from '../orchestrator-intake.mjs';
 import { launchHeadlessMcp } from '../mcp/stdio-readonly.mjs';
 
 const openssl = process.env.HUB_PILOT_OPENSSL ?? 'openssl';
@@ -117,8 +118,15 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
   assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
 
   let wirePeer;
+  const intakePath = join(temp, 'intake.sqlite');
+  const brief = { projectId: candidate.projectId, commandId: 'intake-one', title: '  Verify pinned checkout ',
+    objective: 'Check  revision' };
+  const grant = { actorId: actor.id, projectId: brief.projectId, action: 'brief-intake', sourceRef: 'fixture-origin',
+    grantRef: 'fixture-grant', notBeforeMs: Date.now() - 500, expiresAtMs: Date.now() + 60_000 };
+  openOrchestratorBriefStore(intakePath, { resolveStanding: async () => null }, { create: true }).close();
   const scopedHost = {
     projectId: candidate.projectId, action: GIT_PROFILE, queue: lostQueue, readStandingTicket,
+    intake: { path: intakePath, resolveStanding: async selector => selector.commandId === brief.commandId ? grant : null },
     readVerifiedRunner: runner => runner === runnerId ? wirePeer : null,
     authenticate(req) {
       if (req.headers.authorization === 'Bearer ' + orchestratorToken) return { ...actor, projectId: candidate.projectId };
@@ -139,6 +147,17 @@ test('headless standing ticket persists one Runner assignment across a lost ackn
     { Origin: 'https://fixture.invalid' })).error, 'fixture loopback only; browser origin denied');
   assert.equal((await hostCall('hub_execution_claim', {})).error.code, -32602);
   assert.equal((await hostCall('hub_dispatch_registered_git', selection)).error.code, 1003);
+  assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
+  assert.deepEqual(hub.inspect().tasks, []);
+  const briefTool = 'hub_intake_orchestrator_brief';
+  assert.equal((await hostCall(briefTool, { ...brief, projectId: 'other-project' })).error.code, 1003);
+  assert.equal((await hostCall(briefTool, { ...brief, commandId: 'without-grant' })).error.code, 1003);
+  assert.equal((await hostCall(briefTool, { ...brief, runnerId: 'no' })).error.code, -32602);
+  const receipt = (await hostCall(briefTool, brief)).result.structuredContent;
+  assert.deepEqual(receipt, { receiptId: receipt.receiptId, projectId: brief.projectId, state: 'pending',
+    dispatchAuthorized: false });
+  assert.deepEqual((await hostCall(briefTool, { ...brief, title: 'Verify pinned checkout' })).result.structuredContent,
+    receipt);
   assert.deepEqual(await loadData(dataPath), beforeRejectedDispatches);
   assert.deepEqual(hub.inspect().tasks, []);
 

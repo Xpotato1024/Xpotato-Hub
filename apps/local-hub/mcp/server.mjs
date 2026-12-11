@@ -34,6 +34,13 @@ const registeredDispatchTool = Object.freeze({
   description: '既定の委任契約にある読み取り専用Git事前確認を登録済みRunnerへ配信。承認や完了判定は変更しない。',
   inputSchema: object({ taskId: { ...str, maxLength: 80 }, ticketId: { ...str, maxLength: 200 } }, ['taskId', 'ticketId']),
 });
+const pendingBriefTool = Object.freeze({
+  name: 'hub_intake_orchestrator_brief',
+  description: '依頼を保留で受領。タスク登録やRunner配信の権限は付与しない。',
+  inputSchema: object({ projectId: { ...str, maxLength: 128 }, commandId: { ...str, maxLength: 128 },
+    title: { ...str, maxLength: 240 }, objective: { ...str, maxLength: 1200 } },
+  ['projectId', 'commandId', 'title', 'objective']),
+});
 const complete = result => ({ resultType: 'complete', ...result, _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'Xpotato-Hub-local-contract', version: '1.1.0' } } });
 function parameters(args, schema) {
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(k => !(k in schema.properties)) || schema.required.some(k => !(k in args))) fail('tool argumentsの項目が不正です');
@@ -42,7 +49,7 @@ function parameters(args, schema) {
     if (rule.type === 'string' && (typeof value !== 'string' || value.length > (rule.maxLength ?? 2000) || value.length < (rule.minLength ?? 0)) || rule.type === 'integer' && (!Number.isSafeInteger(value) || value < (rule.minimum ?? 0)) || rule.type === 'boolean' && typeof value !== 'boolean') fail('tool argumentsの値が不正です');
   }
 }
-export function createDispatcher({ dataPath, mockEvents = null, registeredDispatch = null, exposedTools = null }) {
+export function createDispatcher({ dataPath, mockEvents = null, registeredDispatch = null, pendingBrief = null, exposedTools = null }) {
   if (!dataPath) throw Error('dataPathが必要です');
   return async function dispatch(message, actor) {
     const response = { jsonrpc: '2.0', ...(message?.id !== undefined ? { id: message.id } : {}) };
@@ -55,7 +62,11 @@ export function createDispatcher({ dataPath, mockEvents = null, registeredDispat
       const params = message.params ?? {}, method = message.method;
       const canDispatch = typeof registeredDispatch?.submit === 'function' &&
         actor.kind === 'agent' && actor.role === 'orchestrator';
-      const available = canDispatch ? [...toolCatalog, registeredDispatchTool] : toolCatalog;
+      const available = [...toolCatalog];
+      if (canDispatch) available.push(registeredDispatchTool);
+      if (typeof pendingBrief === 'function' && actor.kind === 'agent' && actor.role === 'orchestrator') {
+        available.push(pendingBriefTool);
+      }
       const catalog = exposedTools ? available.filter(tool => exposedTools.includes(tool.name)) : available;
       if (method === 'server/discover') return { ...response, result: complete({ serverInfo: { name: 'Xpotato-Hub', version: '1.1.0' }, supportedVersions: [protocolVersion], capabilities: { tools: {}, events: {} } }) };
       if (method === 'tools/list') return { ...response, result: complete({ tools: catalog.filter(t => !t.humanOnly || actor.kind === 'human').map(({ operation, readOnly, humanOnly, ...t }) => ({ ...t, annotations: { readOnlyHint: !!readOnly, idempotentHint: true, openWorldHint: false } })) }) };
@@ -74,6 +85,8 @@ export function createDispatcher({ dataPath, mockEvents = null, registeredDispat
       if (tool === registeredDispatchTool) {
         authorize(actor, args.taskId);
         value = await registeredDispatch.submit(args, actor);
+      } else if (tool === pendingBriefTool) {
+        value = await pendingBrief(args, actor);
       } else if (tool.operation) { const result = await execute(dataPath, { ...args, operation: tool.operation }, actor); value = { revision: result.data.revision, receipt: result.receipt, replay: result.replay }; }
       else if (tool.name === 'hub_task_update') { const data = await mutate(dataPath, args, actor); value = { revision: data.revision, task: data.tasks.find(t => t.id === args.task.id) }; }
       else {
@@ -95,9 +108,9 @@ export function createDispatcher({ dataPath, mockEvents = null, registeredDispat
 }
 // No CLI listener and no auth credentials are configured. This factory is exercised
 // on isolated localhost fixtures. Deployment/authentication need a separate approval.
-export function createMCPServer({ dataPath, authenticate, mockEvents = null, registeredDispatch = null, exposedTools = null }) {
+export function createMCPServer({ dataPath, authenticate, mockEvents = null, registeredDispatch = null, pendingBrief = null, exposedTools = null }) {
   if (typeof authenticate !== 'function') throw Error('認証adapter未設定。MCP endpointは起動できません');
-  const dispatch = createDispatcher({ dataPath, mockEvents, registeredDispatch, exposedTools });
+  const dispatch = createDispatcher({ dataPath, mockEvents, registeredDispatch, pendingBrief, exposedTools });
   return http.createServer(async (req, res) => {
     const reply = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(value)); };
     const host = `127.0.0.1:${req.socket.localPort}`;

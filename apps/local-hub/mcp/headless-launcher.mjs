@@ -1,18 +1,24 @@
 import { isAbsolute } from 'node:path';
+import { openOrchestratorBriefStore } from '../orchestrator-intake.mjs';
 import { createMCPServer } from './server.mjs';
 import { createRegisteredRunnerDispatch } from '../domain/registered-runner-dispatch.mjs';
 import { GIT_PROFILE } from '../../local-runner/git-contract.mjs';
 
+const briefName = 'hub_intake_orchestrator_brief';
 const dispatchName = 'hub_dispatch_registered_git';
 const token = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/u.test(value);
 
 // The embedding Hub host owns its configuration and authority adapters.
 // None can be supplied by command-line arguments, environment, or MCP frames.
 export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
-  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner } = host ?? {};
+  const { projectId, action, authenticate, queue, readStandingTicket, readVerifiedRunner, intake } = host ?? {};
   if (typeof dataPath !== 'string' || !isAbsolute(dataPath) || !token(projectId) || action !== GIT_PROFILE ||
       [authenticate, readStandingTicket, readVerifiedRunner, queue?.status].some(fn => typeof fn !== 'function')) {
     throw new Error('An authenticated, project-scoped Hub host is required');
+  }
+  if (intake !== undefined && (typeof intake?.path !== 'string' ||
+      !isAbsolute(intake.path) || typeof intake.resolveStanding !== 'function')) {
+    throw new Error('An existing private intake store and standing lookup are required');
   }
   const controller = createRegisteredRunnerDispatch({
     dataPath, queue, clock,
@@ -34,7 +40,15 @@ export function createHeadlessMcp({ dataPath, host, clock = Date.now } = {}) {
     },
   });
   const server = createMCPServer({
-    dataPath, registeredDispatch: controller, exposedTools: [dispatchName],
+    dataPath, registeredDispatch: controller, exposedTools: [dispatchName, ...(intake ? [briefName] : [])],
+    pendingBrief: intake ? async (args, principal) => {
+      const deny = () => Object.assign(new Error('orchestrator-intake-denied'), { status: 403 });
+      if (args.projectId !== projectId) throw deny();
+      const store = openOrchestratorBriefStore(intake.path, { resolveStanding: intake.resolveStanding, now: clock });
+      if (!store) throw deny();
+      try { return await store.acceptBrief(principal, args); }
+      finally { store.close(); }
+    } : null,
     async authenticate(req) {
       const principal = await authenticate(req);
       if (principal?.projectId !== projectId || principal.kind !== 'agent' ||

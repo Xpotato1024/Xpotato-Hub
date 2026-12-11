@@ -3,7 +3,7 @@ import { openPrivateIntakeExtension } from './intake-store.mjs';
 
 export function openOrchestratorBriefStore(path, dependencies, options) {
   return openPrivateIntakeExtension(path, db => ({
-    acceptBrief: createOrchestratorIntake(db, dependencies),
+    acceptBrief: createOrchestratorIntake(db, dependencies, options),
   }), options);
 }
 
@@ -24,9 +24,9 @@ function briefText(value, cap) {
 // Private intake store, not the canonical workflow or Runner queue. The
 // launcher authenticates principal; resolveStanding is a trusted host lookup,
 // never request data. This receipt never conveys task or dispatch authority.
-export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }) {
+export function createOrchestratorIntake(db, { resolveStanding, now = Date.now }, { create = false } = {}) {
   if (typeof resolveStanding !== 'function') throw new TypeError('standing intake authority required');
-  db.exec(`
+  if (create) db.exec(`
     CREATE TABLE IF NOT EXISTS intake_orchestrator_brief (
       actorId TEXT NOT NULL,
       projectId TEXT NOT NULL,
