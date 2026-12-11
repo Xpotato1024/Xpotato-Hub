@@ -317,7 +317,7 @@ function createServerWithHistory(dataPath, readHistory, {
           ...(fixedGitObservation ? { fixedGitObservation } : {}) }));
       }
       if (req.url === '/api/tasks' && req.method === 'GET') {
-        res.setHeader('X-Hub-Local-Management', 'available');
+        if (readOnlyData === undefined) res.setHeader('X-Hub-Local-Management', 'available');
         const data = await readTasks();
         if (reviewEnabled) res.setHeader('X-Hub-Local-Review-Repo', reviewRepo);
         return reply(200, JSON.stringify(visibleProjectIds !== undefined

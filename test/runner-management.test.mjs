@@ -323,6 +323,20 @@ test('localhost management serves the real UI and a truthful unconfigured API', 
   }
 });
 
+test('read-only task snapshots omit the local management header', async () => {
+  const readOnlyData = { revision: 2, tasks: [{ id: 'fixture-task' }] };
+  const reviewRepo = 'fixture/hub';
+  const request = localHandler({ readOnlyData, reviewRepo, reviewHandler() {} });
+  const tasks = await request('/api/tasks');
+  assert.equal(tasks.status, 200);
+  assert.equal(tasks.headers.get('X-Hub-Local-Management'), null);
+  assert.equal(tasks.headers.get('X-Hub-Local-Review-Repo'), reviewRepo);
+  assert.deepEqual(await tasks.json(), readOnlyData);
+
+  const write = await request('/api/tasks', { method: 'PUT' });
+  assert.equal(write.status, 404);
+});
+
 test('snapshot rejects a missing or non-SQLite file without disclosing the path', async () => {
   assert.deepEqual(await readRunnerSnapshot('relative.sqlite'), { status: 'unavailable' });
   assert.deepEqual(await readRunnerSnapshot(join(tmpdir(), 'absent-' + crypto.randomUUID() + '.sqlite')), { status: 'unavailable' });
