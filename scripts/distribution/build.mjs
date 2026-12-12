@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { constants, copyFileSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { browserAssets } from '../../project-overview/browser-assets.mjs';
 
 import { checkedXdgCoreAssets } from './xdg-core-assets.mjs';
+import { buildHubService } from './windows/build-service.mjs';
 
 const assets = [
   'apps/local-hub/domain/assignment-advisor.mjs',
@@ -101,22 +102,41 @@ function build() {
   }
   if (!statSync(outputDir).isDirectory()) throw new Error('The output directory must already exist.');
 
+  const hubExecutable = join(outputDir, 'xpotato-hub.exe');
+  if (lstatSync(hubExecutable, { throwIfNoEntry: false })) throw new Error('xpotato-hub.exe already exists.');
+  const serviceDirectory = join(outputDir, 'hub-service-build');
   const work = mkdtempSync(join(tmpdir(), 'hub-sea-build-'));
+  let serviceDirectoryCreated = false;
+  let published = false;
   try {
+    mkdirSync(serviceDirectory);
+    serviceDirectoryCreated = true;
+    const { verifyHubServiceSha256 } = buildHubService({ outputDirectory: serviceDirectory });
+    const digestFile = join(work, 'VerifyHubService.sha256');
+    writeFileSync(digestFile, verifyHubServiceSha256, { encoding: 'ascii', flag: 'wx' });
     const output = join(work, 'xpotato-hub.exe');
     const config = join(work, 'sea-config.json');
     writeFileSync(config, JSON.stringify({
       main: fileURLToPath(new URL('./launcher.cjs', import.meta.url)),
       output,
       execArgvExtension: 'none',
-      assets: Object.fromEntries(assets.map(path => [path, join(repo, path)])),
+      assets: {
+        ...Object.fromEntries(assets.map(path => [path, join(repo, path)])),
+        'windows/VerifyHubService.sha256': digestFile,
+        'windows/hub-service-proof.cjs': fileURLToPath(new URL('./windows/hub-service-proof.cjs', import.meta.url)),
+      },
     }), { flag: 'wx' });
     const result = spawnSync(process.execPath, ['--build-sea', config], { cwd: work, stdio: 'ignore' });
     if (result.status !== 0) throw new Error('SEA build failed. Check Node.js compatibility and source files.');
-    copyFileSync(output, join(outputDir, 'xpotato-hub.exe'), constants.COPYFILE_EXCL);
+    copyFileSync(output, hubExecutable, constants.COPYFILE_EXCL);
+    published = true;
     console.log('Created xpotato-hub.exe.');
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    try {
+      if (serviceDirectoryCreated && !published) rmSync(serviceDirectory, { recursive: true, force: true });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   }
 }
 

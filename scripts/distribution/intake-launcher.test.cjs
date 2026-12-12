@@ -27,16 +27,19 @@ for (const { command, handler, args, assets } of [
 ]) test(`SEA ${command} loads only its fixed CLI and forwards its exit status`, async () => {
   const work = path.join(os.tmpdir(), 'synthetic-sea');
   const entry = path.join(work, assets[0]);
-  const fakeProcess = { argv: ['xpotato-hub.exe', 'launcher.cjs', command, ...args] };
+  const fakeProcess = { platform: 'win32', argv: ['xpotato-hub.exe', 'launcher.cjs', command, ...args] };
   const extracted = [];
   const removed = [];
   const errors = [];
+  const assetRequests = [];
+  const unexpectedCalls = [];
   const modules = {
     'node:fs': {
       mkdtempSync: () => work,
       mkdirSync() {},
       writeFileSync: filename => extracted.push(filename),
       rmSync: filename => removed.push(filename),
+      openSync: filename => { unexpectedCalls.push(['openSync', filename]); throw new Error('unexpected open'); },
     },
     'node:module': {
       createRequire(filename) {
@@ -55,7 +58,14 @@ for (const { command, handler, args, assets } of [
     },
     'node:os': os,
     'node:path': path,
-    'node:sea': { isSea: () => true, getAsset: name => Buffer.from(name) },
+    'node:sea': {
+      isSea: () => true,
+      getAsset: name => { assetRequests.push(name); return Buffer.from(name); },
+      getAssetKeys: () => { unexpectedCalls.push(['getAssetKeys']); throw new Error('unexpected asset enumeration'); },
+    },
+    'node:vm': {
+      compileFunction: () => { unexpectedCalls.push(['compileFunction']); throw new Error('unexpected verifier'); },
+    },
   };
 
   await runInNewContext(readFileSync(path.join(__dirname, 'launcher.cjs'), 'utf8'), {
@@ -71,6 +81,8 @@ for (const { command, handler, args, assets } of [
 
   assert.deepEqual(errors, []);
   assert.equal(fakeProcess.exitCode, 7);
+  assert.deepEqual(assetRequests, assets);
+  assert.deepEqual(unexpectedCalls, []);
   assert.deepEqual(extracted, assets.map(name => path.join(work, name)));
   assert.deepEqual(removed, [work]);
 });

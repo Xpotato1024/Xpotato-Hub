@@ -4,6 +4,10 @@ const { getAsset, getAssetKeys, isSea } = require('node:sea');
 const { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join, normalize, parse: parsePath } = require('node:path');
+const { compileFunction } = require('node:vm');
+
+const serviceProofAsset = 'windows/hub-service-proof.cjs';
+const serviceDigestAsset = 'windows/VerifyHubService.sha256';
 
 const usage = [
   'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
@@ -16,14 +20,21 @@ const usage = [
 
 function parse(args) {
   const options = new Map();
-  for (let index = 0; index < args.length; index += 2) {
-    const [flag, value] = [args[index], args[index + 1]];
+  for (let index = 0; index < args.length;) {
+    const flag = args[index++];
+    if (flag === '--stop-on-stdin-close') {
+      if (options.has(flag)) return;
+      options.set(flag, true);
+      continue;
+    }
+    const value = args[index++];
     if (!['--data', '--port', '--device-profiles'].includes(flag) || options.has(flag) || !value || value.startsWith('--')) return;
     options.set(flag, value);
   }
   const port = options.get('--port') ?? '4317';
   if (options.has('--data') && /^\d{1,5}$/.test(port) && (+port === 0 || (+port >= 1024 && +port <= 65535))) {
-    return { data: options.get('--data'), port: Number(port), deviceProfilesPath: options.get('--device-profiles') };
+    return { data: options.get('--data'), port: Number(port), deviceProfilesPath: options.get('--device-profiles'),
+      stopOnStdinClose: options.has('--stop-on-stdin-close') };
   }
 }
 
@@ -119,6 +130,28 @@ function recoverSnapshot(args) {
   process.stdout.write(output);
 }
 
+function loadServiceProof() {
+  if (process.platform !== 'win32') return undefined;
+  try {
+    // 証明コードは展開先を経由せず、SEA の組み込み require で評価する。
+    const embedded = { exports: {} };
+    const evaluate = compileFunction(getAsset(serviceProofAsset, 'utf8'), ['require', 'module'],
+      { filename: serviceProofAsset });
+    evaluate(require, embedded);
+    return embedded.exports.createHubServiceProof();
+  } catch {
+    return undefined;
+  }
+}
+
+function serviceProofIsCurrent(proof) {
+  try {
+    return proof?.current() === true;
+  } catch {
+    return false;
+  }
+}
+
 async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return console.log(usage);
   const mcp = args[0] === 'mcp';
@@ -138,6 +171,12 @@ async function main(args) {
   const stop = () => shutdown.abort();
   const signals = subcommand ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
+  if (options?.stopOnStdinClose) {
+    process.stdin.once('end', stop);
+    process.stdin.once('close', stop);
+    process.stdin.once('error', stop);
+    process.stdin.resume();
+  }
   let work;
   let error = 'Could not unpack or load the embedded application.';
   try {
@@ -163,6 +202,7 @@ async function main(args) {
       'apps/local-hub/ci-repair-candidates-db.mjs',
     ] : getAssetKeys();
     for (const name of names) {
+      if (name === serviceProofAsset || name === serviceDigestAsset) continue;
       const path = join(work, name);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, Buffer.from(getAsset(name)), { flag: 'wx' });
@@ -213,6 +253,9 @@ async function main(args) {
       viewerOptions: { ...reviewOptions, ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
         runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB, deviceProfilesPath: options.deviceProfilesPath } });
     if (runtime) {
+      if (options.stopOnStdinClose && serviceProofIsCurrent(loadServiceProof())) {
+        console.log('Xpotato Hub service: verified');
+      }
       console.log(`Xpotato Hub: http://127.0.0.1:${runtime.viewer.address().port}/project/`);
       await runtime.closed;
     }
@@ -225,6 +268,12 @@ async function main(args) {
       fail('Could not remove the temporary application files.');
     } finally {
       for (const signal of signals) process.off(signal, stop);
+      if (options?.stopOnStdinClose) {
+        process.stdin.off('end', stop);
+        process.stdin.off('close', stop);
+        process.stdin.off('error', stop);
+        process.stdin.pause();
+      }
     }
   }
 }
