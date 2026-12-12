@@ -40,16 +40,10 @@ jobs:
         timeout-minutes: 15
         env:
           HUB_GUI_CONSENT_RUNNER: ${{ runner.environment }}
-          HUB_SERVICE_REHEARSAL_ONCE: ${{ runner.environment == 'github-hosted' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == '1' && github.event.number == 172 && github.event.before == '811c0bfa392cde889ed4ed7ef746e66212f30aa1' && github.event.after == github.event.pull_request.head.sha && github.event.pull_request.base.sha == '2cc9b038146d00d3dd12aa77c4febd8fce468a23' && github.event.pull_request.head.ref == 'codex/hub-research-intake-vertical' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == 'Xpotato1024/Xpotato-Hub' }}
         shell: pwsh
         run: |
           $archivePath = Join-Path $env:RUNNER_TEMP 'xpotato-hub-windows-x64-qa.zip'
-          $rehearsalArgs = @{}
-          if ($env:HUB_SERVICE_REHEARSAL_ONCE -ceq 'true') {
-            $rehearsalArgs.HostedServiceRehearsal = $true
-            $rehearsalArgs.HostedRunnerLabel = 'windows-2025'
-          }
-          ./scripts/distribution/windows/installer-smoke.ps1 -ArchivePath $archivePath @rehearsalArgs
+          ./scripts/distribution/windows/installer-smoke.ps1 -ArchivePath $archivePath
       - name: Upload private Windows QA archive
         if: ${{ github.event.repository.private == true }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
