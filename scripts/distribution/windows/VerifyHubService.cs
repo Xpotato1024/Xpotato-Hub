@@ -13,7 +13,6 @@ internal static class VerifyHubService
     private const string ServiceName = "XpotatoHub";
     private const string ServiceAccount = @"NT SERVICE\XpotatoHub";
     private const uint ServiceOwnProcess = 0x10;
-    private const uint StartPending = 2;
     private const uint Running = 4;
     private const uint QueryConfig = 1;
     private const uint QueryStatus = 4;
@@ -78,14 +77,22 @@ internal static class VerifyHubService
                         {
                             ProcessInformation ancestor;
                             ServiceStatus after;
-                            // ハンドルを保持したまま SCM を再照会し、PID と生存を照合する。
-                            return ReadProcess(host, before.ProcessId, out ancestor) &&
-                                ancestor.CreateTime < parent.CreateTime &&
-                                HasProtectedDeployment(host, hub, self) &&
-                                HasServiceIdentity(service) &&
-                                ReadStatus(service, out after) && after.ProcessId == before.ProcessId &&
-                                (before.CurrentState == StartPending || after.CurrentState == Running) &&
-                                IsAlive(host) && IsAlive(hub) && IsAlive(self);
+                            var files = new Dictionary<string, SafeFileHandle>(StringComparer.Ordinal);
+                            try
+                            {
+                                // ファイルとプロセスを保持したまま、稼働中の同じ SCM PID を再確認する。
+                                return ReadProcess(host, before.ProcessId, out ancestor) &&
+                                    ancestor.CreateTime < parent.CreateTime &&
+                                    HasProtectedDeployment(host, hub, self, files) &&
+                                    HasServiceIdentity(service) &&
+                                    ReadStatus(service, out after) && after.ProcessId == before.ProcessId &&
+                                    IsAlive(host) && IsAlive(hub) && IsAlive(self);
+                            }
+                            finally
+                            {
+                                foreach (SafeFileHandle file in files.Values)
+                                    file.Dispose();
+                            }
                         }
                     }
                 }
@@ -98,8 +105,12 @@ internal static class VerifyHubService
         uint size = (uint)Marshal.SizeOf(typeof(ServiceStatus));
         uint needed;
         return QueryServiceStatusEx(service, 0, out status, size, out needed) &&
-            status.ServiceType == ServiceOwnProcess && status.ProcessId != 0 &&
-            (status.CurrentState == StartPending || status.CurrentState == Running);
+            IsRunningOwnProcess(status.ServiceType, status.CurrentState, status.ProcessId);
+    }
+
+    internal static bool IsRunningOwnProcess(uint type, uint state, uint pid)
+    {
+        return type == ServiceOwnProcess && state == Running && pid != 0;
     }
 
     private static bool HasServiceIdentity(ServiceHandle service)
@@ -144,7 +155,8 @@ internal static class VerifyHubService
         }
     }
 
-    private static bool HasProtectedDeployment(SafeProcessHandle host, SafeProcessHandle hub, SafeProcessHandle self)
+    private static bool HasProtectedDeployment(SafeProcessHandle host, SafeProcessHandle hub, SafeProcessHandle self,
+        Dictionary<string, SafeFileHandle> handles)
     {
         string programFiles = KnownFolder("905e63b6-c1bf-494e-b29c-65b732d3d21a");
         string programData = KnownFolder("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97");
@@ -155,20 +167,11 @@ internal static class VerifyHubService
         if (!HasImage(host, hostImage) || !HasImage(hub, hubImage) || !HasImage(self, verifierImage))
             return false;
 
-        var handles = new Dictionary<string, SafeFileHandle>(StringComparer.Ordinal);
-        try
-        {
-            return CheckTree(handles, programFiles, ServiceLayout.DirectoryRole.Release) &&
-                CheckTree(handles, programData, ServiceLayout.DirectoryRole.State) &&
-                CheckPath(handles, hostImage, false, null) &&
-                CheckPath(handles, hubImage, false, null) &&
-                CheckPath(handles, verifierImage, false, null);
-        }
-        finally
-        {
-            foreach (SafeFileHandle handle in handles.Values)
-                handle.Dispose();
-        }
+        return CheckTree(handles, programFiles, ServiceLayout.DirectoryRole.Release) &&
+            CheckTree(handles, programData, ServiceLayout.DirectoryRole.State) &&
+            CheckPath(handles, hostImage, false, null) &&
+            CheckPath(handles, hubImage, false, null) &&
+            CheckPath(handles, verifierImage, false, null);
     }
 
     private static string KnownFolder(string id)

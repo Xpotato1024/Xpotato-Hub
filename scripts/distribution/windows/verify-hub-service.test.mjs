@@ -45,7 +45,7 @@ test('x64 verifier compiles and rejects every tested argument without probing SC
   });
 });
 
-test('deployment ACL checks reject replacement and executable writes using synthetic descriptors', { skip: process.platform !== 'win32' }, () => {
+test('verifier requires a running own-process PID and rejects unsafe synthetic ACLs', { skip: process.platform !== 'win32' }, () => {
   withScratch(scratch => {
     const executable = join(scratch, 'DescriptorTest.exe');
     const fixture = join(scratch, 'DescriptorTest.cs');
@@ -64,6 +64,14 @@ internal static class DescriptorTest
 
     private static void Main()
     {
+        if (!VerifyHubService.IsRunningOwnProcess(0x10, 4, 123) ||
+            VerifyHubService.IsRunningOwnProcess(0x10, 4, 0) ||
+            VerifyHubService.IsRunningOwnProcess(0x20, 4, 123))
+            throw new InvalidOperationException("Unexpected service identity result.");
+        foreach (uint state in new uint[] { 0, 1, 2, 3, 5, 6, 7, 8 })
+            if (VerifyHubService.IsRunningOwnProcess(0x10, state, 123))
+                throw new InvalidOperationException("Accepted a service outside RUNNING.");
+
         const string image = "O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)";
         const string anchor = "O:SYG:SYD:(A;;FA;;;SY)(A;;0x1200ad;;;BU)(A;OICIIO;FA;;;CO)";
         Check(true, anchor, true);
