@@ -2,10 +2,11 @@ import {githubReviewFilesQuery, isGitHubRepositorySlug, parseGitHubPullNumber} f
 
 const activeReviews = new WeakMap();
 
-function fetchReview(fetchImpl, url) {
+function fetchReview(fetchImpl, url, detail) {
   return fetchImpl(url, {
     method: "GET", mode: "same-origin", credentials: "omit", cache: "no-store", redirect: "error",
-    headers: {"X-Hub-Review": "1"}, signal: AbortSignal.timeout(35_000),
+    headers: {"X-Hub-Review": "1", ...(detail ? {"X-Hub-Review-Detail": detail} : {})},
+    signal: AbortSignal.timeout(35_000),
   });
 }
 
@@ -14,6 +15,9 @@ const labels = {
   neutral: "中立", cancelled: "キャンセル", timed_out: "タイムアウト", error: "エラー",
   action_required: "対応が必要", stale: "期限切れ", startup_failure: "起動失敗",
 };
+
+const isDisplayId = value => typeof value === "string" && value.length <= 20 &&
+  /^[1-9]/.test(value) && !/[^0-9]/.test(value);
 
 function isObservation(data, number) {
   if (!data || data.number !== number || typeof data.title !== "string" || !data.title.trim() ||
@@ -103,6 +107,16 @@ function enableFilePreviews(doc, element, query, isCurrent, fetchImpl) {
   };
 }
 
+function clearIntakeView(element) {
+  const original = element("intake-original");
+  original.hidden = true;
+  original.textContent = "";
+  element("intake-form").hidden = true;
+  const fallback = element("intake-fallback");
+  fallback.hidden = true;
+  fallback.open = false;
+}
+
 async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
   const section = element("intake");
   if (!section || !taskId || data.pullState !== "open") return;
@@ -117,8 +131,10 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
   const original = suffix("original");
   const {baseSha, headSha} = data;
   let scopeId;
+  const staleReview = "対象版が変わりました。レビューを開き直してください。";
 
   async function request(operation, fields = {}) {
+    if (!isCurrent()) return;
     save.disabled = direct.disabled = refresh.disabled = true;
     try {
       const response = await fetchImpl("./api/intake", {
@@ -129,17 +145,17 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
       if (!isCurrent() || (response.status === 404 && section.hidden)) return;
       if (!response.ok) {
         if (response.status === 409 && operation !== "inspect") return await request("inspect");
-        throw new Error(response.status === 409 ? "対象版が変わりました。レビューを開き直してください。" :
+        throw new Error(response.status === 409 ? staleReview :
           "受付の状態を取得できませんでした。もう一度お試しください。");
       }
       const result = await response.json();
       if (!isCurrent()) return;
       const scope = result.scope;
-      if (scope.taskId !== taskId || scope.repository !== data.repository || scope.number !== data.number ||
+      if (scope?.taskId !== taskId || scope.repository !== data.repository || scope.number !== data.number ||
           scope.prId !== String(data.pullId) || scope.repositoryId !== String(data.repositoryId) ||
           scope.ownerId !== String(data.ownerId) || scope.installationId !== String(data.installationId) ||
           scope.baseSha !== baseSha || scope.headSha !== headSha) {
-        throw new Error("対象版が変わりました。レビューを開き直してください。");
+        throw new Error(staleReview);
       }
       scopeId = scope.scopeId;
       const correctionStatus = {
@@ -151,15 +167,28 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
         "pending-verification": "ローカル修正済み · 運用者による完了の再確認待ち",
         "needs-reconciliation": "ローカル修正の状態を運用者が確認する必要があります",
       };
+      const dispatchOutcomes = {
+        verified: "試行終了 · 検証済み",
+        "verification-failed": "試行終了 · 検証に失敗",
+        "expired-unstarted": "試行終了 · 未開始で期限切れ",
+        "expired-unissued": "試行終了 · 未送出で期限切れ",
+        reconciled: "試行終了 · 状態を照合済み",
+      };
+      const attempt = result.attempt;
+      const dispatchStatus = attempt?.profile === "operator-text-correction-v1" ? {
+        "dispatch-pending": "Runner の受付確認待ち",
+        dispatched: "Runner 受付済み · 結果待ち",
+        "dispatch-terminal": Object.hasOwn(dispatchOutcomes, attempt.dispatch?.outcome)
+          ? dispatchOutcomes[attempt.dispatch.outcome] : "試行終了 · 記録を確認",
+      }[attempt.status] : undefined;
       const hasCorrectionStatus = ["local-verification-text-v1", "operator-text-correction-v1"]
-        .includes(result.attempt?.profile) &&
-        Object.hasOwn(correctionStatus, result.attempt.status);
-      status.textContent = hasCorrectionStatus ? correctionStatus[result.attempt.status] : {
+        .includes(attempt?.profile) && Object.hasOwn(correctionStatus, attempt.status);
+      status.textContent = dispatchStatus ?? (hasCorrectionStatus ? correctionStatus[attempt.status] : {
         empty: "この版にメモを保存します。",
         awaiting_intake: "保存済み · 文脈確認待ち",
         released: "送出済み · 試行の実行待ち",
         acknowledged: "送出済み · 試験実行完了",
-      }[result.state];
+      }[result.state]);
       form.hidden = result.state !== "empty";
       original.hidden = result.original === null;
       original.textContent = result.original ?? "";
@@ -169,13 +198,17 @@ async function enableReviewIntake(element, taskId, data, isCurrent, fetchImpl) {
       section.hidden = false;
     } catch (error) {
       if (!isCurrent()) return;
-      status.textContent = error.message === "対象版が変わりました。レビューを開き直してください。"
-        ? error.message : "受付の状態を確認できませんでした。再試行してください。";
+      if (error.message === staleReview) {
+        scopeId = undefined;
+        clearIntakeView(element);
+      }
+      status.textContent = error.message === staleReview
+        ? staleReview : "受付の状態を確認できませんでした。再試行してください。";
       if (!scopeId) form.hidden = true;
       refresh.hidden = false;
       section.hidden = false;
     } finally {
-      save.disabled = direct.disabled = refresh.disabled = false;
+      if (isCurrent()) save.disabled = direct.disabled = refresh.disabled = false;
     }
   }
 
@@ -195,7 +228,6 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   const review = doc.getElementById("github-review");
   const isCurrent = () => activeReviews.get(doc) === selection && !review.hidden;
   doc.title = "GitHub レビュー · Xpotato Hub";
-  doc.getElementById("review-lab").hidden = true;
   review.hidden = false;
   element("title").textContent = "GitHub レビュー";
   element("repository").textContent = "";
@@ -210,6 +242,7 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   const intake = element("intake");
   if (intake) {
     intake.hidden = true;
+    clearIntakeView(element);
     element("intake-text").value = "";
   }
   const status = element("status");
@@ -222,7 +255,8 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   status.textContent = "GitHub から取得中…";
   let data;
   try {
-    const response = await fetchReview(fetchImpl, `./api/github-review?pr=${number}`);
+    const response = await fetchReview(fetchImpl, `./api/github-review?pr=${number}`,
+      localTaskId ? undefined : "failed-job");
     if (response.ok) data = await response.json();
   } catch {
     // A failed request and an unavailable observation share the same user-facing state.
@@ -259,6 +293,17 @@ export async function showGitHubReview(doc, params, fetchImpl = fetch, localTask
   const now = Date.now();
   const confirmedHead = data.ciTarget === "pr-head" && Number.isSafeInteger(data.expiresAt) &&
     data.observedAt <= now && now < data.expiresAt;
+  const job = data.failedJob;
+  if (confirmedHead && !localTaskId && data.checks.some(check => check.status === "failure") &&
+      isGitHubRepositorySlug(data.repository) && isDisplayId(job?.runId) && isDisplayId(job?.jobId)) {
+    const row = doc.createElement("li");
+    const link = doc.createElement("a");
+    link.href = `https://github.com/${data.repository}/actions/runs/${job.runId}/job/${job.jobId}`;
+    link.rel = "noreferrer";
+    link.textContent = "GitHub で失敗したジョブを開く";
+    row.replaceChildren(link);
+    element("checks").append(row);
+  }
   const checkName = check => check.name.trim().normalize("NFC").toLowerCase();
   const nameCounts = new Map();
   for (const check of data.checks) {

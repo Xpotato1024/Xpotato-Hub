@@ -1,8 +1,17 @@
 # GUI 全体の情報設計と絞り込み
 
-2026-12-07。#82 の情報設計に、#83 のプロジェクト出典と最新の二行表示を反映した合成デモの契約。利用者はどの画面からでも同じタスク詳細を開き、元の条件へ戻れる。
+この文書は GUI の共通設計原則を記す。以下の「過去の合成デモ」は設計経緯であり、現在の実データや実装済み機能の証拠ではない。未接続・未確認の項目は推測で補わない。
 
-## 変更前の挙動と今回の実装
+## 現行の共通原則
+
+- タスク名と Hub 表示 ID を主役にし、所有者とプロジェクト、またはリポジトリを判明時に補足する。不存在と不明は区別する。[表示](../../project-overview/ui/views.mjs)
+- 水平タブは3つ。ドロワーは現在の画面を含む同じ5項目とする。絞り込みは項目ごとにネイティブに開閉し、チェック状態と重複する「すべて」の説明を置かない。更新時もキーボードフォーカスとスクロール位置を保つ。[ヘッダーとフィルター](../../project-overview/ui/project-filter.mjs)
+- 分岐図のノードを操作部で隠さない。進捗は点と線で表し、途中の破線は根拠がある場合だけ表示する。状態は色だけでなく形と読み上げラベルでも区別し、根拠のない割合は作らない。[分岐図](../../project-overview/ui/branch-diagram.mjs)・[進捗](../../project-overview/ui/agent-checkpoints.mjs)
+- PR/CI の完了数は成功数を意味しない。失敗ジョブへのリンクは同じ試行に結び付くと確認できる場合だけ示す。不明と CI が存在しない状態は別にする。[履歴](../../project-overview/ui/history.mjs)
+- 端末の期限切れは表示を残し、非表示は別の能動操作とする。未計測を 0 にせず、古い計測を現在の稼働率と見せない。[端末管理](../../public/management.mjs)
+- 1280px、390px、320px・文字200%とキーボード操作で折返し・操作性を確認する。これらは設計要件であり、実装や検査完了の主張ではない。実際の検査範囲は[レビュー前の機械検証](../runbooks/review-checks.md)を参照する。製品画面には合成デモデータやデモ時計を組み込まない。
+
+## 過去の合成デモ：変更前の挙動と設計意図
 
 | 変更前の挙動 | 今回揃える点 |
 | --- | --- |
@@ -11,7 +20,9 @@
 | 共通の漏斗で選べる軸はプロジェクトだけで、複数選択できる。対応は明示された判断事項を持つタスク、検索は合成カタログの登録項目を対象にする。[選択処理](../../project-overview/application/project-selection.mjs)・[対応・プロジェクト・検索](../../project-overview/application/work.mjs) | 所有者・リポジトリでも対象を選べるようにし、画面固有の条件と語句検索の適用先を明示する。 |
 | 概要は合成時計の観測。管理は localhost で指定した停止済み Runner 実証台帳のコピーを読む。両者のプロジェクトの目録と ID は別である。[構成](overview.md)・[管理の射影](../../apps/local-hub/runner-management.mjs) | 表記と操作を共通化する。同じ名前を手掛かりに別の出典のレコードを結び付けない。 |
 
-判断の経緯は [ADR 一覧](../decisions/README.md)に置く。この実装は [ADR-0102 の判断・次の行動への導線](../decisions/ADR-0102-task-navigation.md)、[ADR-0104 の概要配下の詳細](../decisions/ADR-0104-project-overview.md)、[ADR-0108 の固定ナビ](../decisions/ADR-0108-sticky-navigation.md)、[ADR-0109 の版別 CI](../decisions/ADR-0109-ci-evidence.md) を前提とする。[ADR-0112 の管理画面](../decisions/ADR-0112-local-runner-management.md)は提案段階。採用済み判断の置換が必要になった場合は、採用時に対象を示して ADR の手順を踏む。
+判断の経緯は [ADR 一覧](../decisions/README.md)に置く。過去の設計は [ADR-0102 の判断・次の行動への導線](../decisions/ADR-0102-task-navigation.md)、[ADR-0104 の概要配下の詳細](../decisions/ADR-0104-project-overview.md)、[ADR-0108 の固定ナビ](../decisions/ADR-0108-sticky-navigation.md)、[ADR-0109 の版別 CI](../decisions/ADR-0109-ci-evidence.md) を前提とする。[ADR-0112 の管理画面](../decisions/ADR-0112-local-runner-management.md)は提案段階。採用済み判断の置換が必要になった場合は、採用時に対象を示して ADR の手順を踏む。
+
+以下の識別・画面ごとの記述には過去の提案や合成デモ固有の前提を含む。実装状況・接続状況は現在のコードと検証結果で個別に確認する。
 
 ## 何を一件と数えるか
 

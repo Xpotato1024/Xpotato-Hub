@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {mount} from "./app.mjs";
+import {historyPage} from "./domain/history.mjs";
 import {demoCatalog} from "./application/demo-catalog.mjs";
 import {tasks, edges, projects, repositories, demoFrame} from "./demo.mjs";
 import {pathHTML, historyHTML, agentTrialCardHTML} from "./views.mjs";
@@ -11,8 +12,8 @@ import {agentProviderLabel, esc, evidenceHTML} from "./ui/views.mjs";
 import {taskLabelHTML} from "./ui/task-label.mjs";
 import {taskCatalog} from "./application/task-scope.mjs";
 import {mapLocation, reviewEntry, reviewLocation, reviewRoute} from "./application/review-route.mjs";
-import {showReviewContext} from "./ui/review-context.mjs";
-import {openReviewPage} from "./review.mjs";
+import {reviewTaskTitle, showReviewContext} from "./ui/review-context.mjs";
+import {mountReviewLab} from "./simulation/ui/lab.mjs";
 import {createHost, findAction, findAnyAction, findAncestorTag, findField} from "./simulation/ui/fake-dom.mjs";
 
 const shell = readFileSync(new URL("./index.html", import.meta.url), "utf8");
@@ -111,7 +112,7 @@ class Element extends EventTarget {
         (selector === "a[data-focus-task]" && this.tagName === "A"))) return this;
     return this.parentNode?.closest(selector) ?? null;
   }
-  focus() { this.doc.activeElement = this; }
+  focus(options) { this.doc.activeElement = this; this.focusOptions = options; }
   scrollIntoView(options) { this.scrollOptions = options; }
   fire(type) {
     const event = new Event(type, {bubbles:true, cancelable:true});
@@ -659,7 +660,11 @@ test("the selected map PR completes a revision through the mounted review page a
     .map(id => [id, doc.createElement("div")]));
   controls.set("review-lab", host);
   doc.getElementById = id => controls.get(id);
-  const lab = openReviewPage(doc, new URL(href, "http://localhost/").search);
+  const target = showReviewContext(doc, new URL(href, "http://localhost/").search);
+  assert.ok(target);
+  const lab = mountReviewLab(host, {
+    taskId: target.taskId, fixedTask: true, taskTitle: reviewTaskTitle(target),
+  });
   const click = key => {
     const action = findAction(host, key);
     assert.ok(action && !action.disabled, "expected enabled " + key);
@@ -732,7 +737,8 @@ test("the document opens on the graph and exposes three peer destinations", () =
   const links = get("nav").children;
   assert.deepEqual(links.map(link => link.dataset.page), ["overview", "progress", "history"]);
   assert.equal(links[0].getAttribute("aria-current"), "page");
-  assert.match(links[0].innerHTML, /概要<wbr>（分岐図）/);
+  assert.equal(links[0].getAttribute("aria-label"), "概要（分岐図）");
+  assert.match(links[0].innerHTML, /class="nav-label-compact" aria-hidden="true">概要</);
   assert.equal(get("progress").hidden, true);
   assert.equal(get("branch-view").hidden, false);
   links[1].fire("click");
@@ -1057,14 +1063,20 @@ test("compact CI keeps the completion evidence and puts all job details behind a
   const summary = html.match(/<summary[^>]*>.*?<\/summary>/)[0];
   const body = html.split("</summary>")[1];
   assert.match(summary, /PR #24.*data-ci="failure".*CI失敗 · 対応中/);
-  assert.match(summary, /class="ci-track" aria-hidden="true".*<span>2\/6<\/span>/);
+  assert.match(summary, /class="ci-track" aria-hidden="true".*<span>完了 2\/6<\/span>/);
+  assert.match(summary, /class="ci-status" data-ci="failure"><svg/);
+  assert.equal((summary.match(/<span>完了 2\/6<\/span>/g) ?? []).length, 1);
   assert.match(summary, /aria-label="PR #24 CI失敗 · 対応中 ジョブ完了 2\/6 CI の詳細"/);
   assert.doesNotMatch(summary, /合成データ|試行|追加の検証|datetime|ci-estimate/);
   assert.match(body, new RegExp("<code>" + failed.sha + "</code>"));
-  assert.match(body, /<li><strong>追加の検証<\/strong><span data-ci="failure">失敗<\/span>/);
+  assert.match(body, /<li><strong>追加の検証<\/strong><span class="ci-job-state" data-ci="failure">失敗<\/span><span class="ci-job-time">/);
   assert.equal((body.match(/<li>/g) ?? []).length, 6);
   assert.match(body, /<time datetime=.*JST/);
   assert.match(body, /成功 1 件/);
+  const allFailed = evidenceHTML({...failed, jobs:[extraJob], progress:{done:1, total:1, passed:0}}, frame.now, "HUB-024");
+  assert.match(allFailed, /class="ci-completion" data-ci="failure"/);
+  assert.match(allFailed, /<span>完了 1\/1<\/span>/);
+  assert.match(allFailed, /成功 0 件/);
   const key = markup => markup.match(/data-detail-key="([^"]+)"/)[1];
   assert.equal(key(html), key(evidenceHTML({...current, attempt:2}, frame.now, "HUB-024")));
   const unknown = evidenceHTML({...current, status:"unknown", progress:null, etaMinutes:null}, frame.now, "HUB-024");
@@ -1309,12 +1321,12 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   assert.equal(get("progress").hidden, false);
   const initial = group("HUB-024");
   assert.equal((initial.match(/class="agent-entry agent-row"/g) || []).length, 2);
-  assert.match(initial, /OpenAI \/ GPT-6\.2 sol @LLM-01/);
-  assert.match(initial, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
+  assert.match(initial, /OpenAI\/GPT-6\.2 sol @ LLM-01/);
+  assert.match(initial, /Anthropic\/Claude Sonnet 4\.6 @ WS-01/);
   assert.match(initial, /<dt>実行状態<\/dt><dd>承認待ち<\/dd>/);
   assert.match(initial, /<dt>役割<\/dt><dd>テスト<\/dd>/);
   assert.match(group("HUB-026"), /同期確認[\s\S]*HUB-026[\s\S]*Xpotato Hub<svg[^>]+aria-hidden="true".*GitHub Projects<\/span>/);
-  assert.match(group("HUB-027"), /ベンダー未記録 \/ モデル未記録 @WS-01/);
+  assert.match(group("HUB-027"), /ベンダー未記録\/モデル未記録 @ WS-01/);
   assert.match(group("HUB-027"), /<dt>役割<\/dt><dd>未記録<\/dd>/);
   assert.match(group("HUB-027"), /<div class="agent-progress"><p>進捗未記録<\/p>/);
   assert.doesNotMatch(group("HUB-027"), /agent-checkpoints/);
@@ -1334,6 +1346,18 @@ test("the mounted progress tab renders distinct runs and keeps progress tied to 
   at(60);
   assert.equal((group("HUB-024").match(/class="agent-entry agent-row"/g) || []).length, 3);
   assert.equal(progress(), before);
+});
+
+test("local identity survives missing vendor and expired observations without implying availability", () => {
+  const [run] = readTask(frame, task("VIEW-012")).activity.runs;
+  const {model} = frame.agentCardEvidence.get(run.runKey);
+  const html = agentTrialCardHTML({...run, freshness:"expired", alias:"Other", runner:"Other"},
+    "VIEW-012", frame.now, {model});
+  const identity = "ローカル/Qwen4-35b-a3b @ LLM-01";
+  assert.ok(html.includes('<strong class="agent-identity">' + identity + '</strong>'));
+  assert.ok(html.includes('aria-label="実行の詳細: ' + identity + '"'));
+  assert.match(html, /最終観測は実行中.*更新途絶/);
+  assert.doesNotMatch(html, /Other|>実行中<|接続中/);
 });
 
 test("raw IDs are visible only in initially collapsed disclosures, and CI and PR use their own timestamps", () => {
@@ -1411,4 +1435,96 @@ test("project changes paginate explicitly, acknowledge the first-page cursor, an
   } finally {
     view.stop();
   }
+});
+
+test("task history expands on demand, retaining rows and the exclusive cursor on retry", async () => {
+  const taskId = "HUB-024";
+  const events = historyEvents("hub", taskId, 22, 22, 60000);
+  events[20].at = events[19].at;
+  events[21].seq = events[0].seq;
+  const calls = [];
+  const readHistory = async request => {
+    calls.push(request);
+    if (calls.length === 2) throw new Error("offline");
+    return historyPage(request, request.before ? events.slice(20) : events.slice(0, 21));
+  };
+  const view = openView(false, "?project=hub&view=overview&mode=task&task=" + taskId, {readHistory});
+  const get = name => view.get("task-events-" + name);
+  const rows = () => historyRows(get("rows"));
+  try {
+    assert.equal(calls.length, 0);
+    get("toggle").fire("click");
+    await flushPromises();
+    assert.deepEqual(calls, [{projectId:"hub", taskId, from:0, since:null, before:null}]);
+    assert.equal(rows().length, 20);
+    const first = rows()[0];
+    get("more").focus();
+    get("more").fire("click");
+    assert.equal(get("status").focusOptions.preventScroll, true);
+    get("more").fire("click");
+    await flushPromises();
+    assert.equal(calls.length, 2);
+    assert.equal(rows()[0], first);
+    assert.equal(get("reload").textContent, "再試行");
+    get("reload").fire("click");
+    await flushPromises();
+    assert.deepEqual(calls[1].before, {projectId:"hub", taskId, at:41000, seq:3});
+    assert.deepEqual(calls[2], calls[1]);
+    assert.equal(rows()[0], first);
+    assert.deepEqual(rows().map(row => row.dataset.eventSeq), events.slice(0, 21).map(e => String(e.seq)));
+    assert.equal(get("more").hidden, true);
+    get("toggle").fire("click");
+    get("toggle").fire("click");
+    assert.equal(calls.length, 3);
+    get("reload").fire("click");
+    await flushPromises();
+    assert.equal(calls[3].before, null);
+    assert.equal(rows().length, 20);
+  } finally {
+    view.stop();
+  }
+});
+
+test("switching projects clears task history and isolates a late reload failure", async t => {
+  const calls = [];
+  const pending = Promise.withResolvers();
+  const readHistory = async ({projectId, taskId, before}) => {
+    calls.push([projectId, taskId, before]);
+    if (calls.length === 2) return pending.promise;
+    const events = [{projectId, taskIds:[taskId], seq:calls.length, at:frame.now, kind:"change", title:projectId + " event"}];
+    return {events, hasMore:false, next:null};
+  };
+  const {get, win, stop} = openView(false, "?project=hub&view=overview&mode=task&task=HUB-024", {readHistory});
+  t.after(stop);
+  const rows = get("task-events-rows"), status = get("task-events-status");
+  get("task-events-toggle").fire("click");
+  await flushPromises();
+  assert.match(elementText(rows), /hub event/);
+  get("task-events-reload").fire("click");
+
+  get("filter-toggle").fire("click");
+  const inputs = descendants(get("filter-fields")).filter(node => node.dataset.filterField === "project");
+  for (const input of inputs.filter(node => node.checked || node.value === "hub:viewer")) {
+    input.checked = input.value === "hub:viewer";
+    input.fire("change");
+  }
+  get("filter-apply").fire("click");
+  const id = new URLSearchParams(win.location.search).get("task");
+  assert.equal(task(id)?.projectId, "viewer");
+  assert.equal(rows.children.length, 0);
+  assert.equal(status.textContent, "");
+  get("open-task").fire("click");
+  assert.equal(get("task-events").hidden, false);
+  assert.equal(get("task-events-body").hidden, true);
+  const hub = ["hub", "HUB-024", null];
+  assert.deepEqual(calls, [hub, hub]);
+  get("task-events-toggle").fire("click");
+  await flushPromises();
+  assert.match(elementText(rows), /viewer event/);
+  pending.reject(new Error("old scope"));
+  await flushPromises();
+  assert.deepEqual(calls, [hub, hub, ["viewer", id, null]]);
+  assert.equal(status.textContent, "履歴 · 1 件");
+  assert.match(elementText(rows), /viewer event/);
+  assert.doesNotMatch(elementText(rows), /hub event/);
 });

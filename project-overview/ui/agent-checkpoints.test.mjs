@@ -57,3 +57,13 @@ test("missing or unusable checkpoint plans are visibly unrecorded", () => {
     assert.equal(agentCheckpointsHTML(plan, fresh), '<div class="agent-progress"><p>進捗未記録</p></div>');
   }
 });
+
+test("compact checkpoints reuse interval semantics but expose no duplicate labels", () => {
+  const points = [done, {...current, progressPercent:28.5}, pending];
+  const html = agentCheckpointsHTML(points, fresh, {compact:true});
+  assert.deepEqual(intervals(html), intervals(agentCheckpointsHTML(points, fresh)));
+  assert.match(html, /aria-hidden="true"/);
+  assert.match(html, /--checkpoint-fill:28\.5%/);
+  assert.doesNotMatch(html, /<(?:div|ol|li)\b|aria-current|sr-only|変更点を整理|差分を作成/);
+  assert.equal(agentCheckpointsHTML([], fresh, {compact:true}), "");
+});

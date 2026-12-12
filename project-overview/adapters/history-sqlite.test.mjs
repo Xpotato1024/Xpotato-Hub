@@ -201,6 +201,38 @@ test("keyset paging preserves every equal-time event and scopes task association
   }
 });
 
+test("task history keeps its bounded project-scoped pages when an event arrives", () => {
+  const { database, repository } = memoryRepository();
+  try {
+    const scope = { projectId: "project-a", taskId: "task-shared" };
+    insertUniformTimeline(database, scope.projectId, 40, scope.taskId);
+    insertUniformTimeline(database, "project-b", 42, scope.taskId);
+    repository.record(event(41, { at: 42 }));
+
+    const first = repository.list(scope);
+    assert.deepEqual(first.events.map(row => row.seq), Array.from({ length: 20 }, (_, i) => 40 - i));
+    assert.equal(first.hasMore, true);
+    assert.deepEqual(first.next, { ...scope, at: 42, seq: 21 });
+
+    repository.record(event(42, { projectId: scope.projectId, at: 42, taskIds: [scope.taskId] }));
+
+    const second = repository.list({ ...scope, before: first.next });
+    assert.deepEqual(second.events.map(row => row.seq), Array.from({ length: 20 }, (_, i) => 20 - i));
+    assert.equal(second.hasMore, false);
+    assert.equal(second.next, null);
+
+    const refreshed = repository.list(scope);
+    assert.deepEqual(refreshed.events.map(row => row.seq),
+      [42, ...Array.from({ length: 19 }, (_, i) => 40 - i)]);
+    for (const row of [...first.events, ...second.events, ...refreshed.events]) {
+      assert.equal(row.projectId, scope.projectId);
+      assert.ok(row.taskIds.includes(scope.taskId));
+    }
+  } finally {
+    database.close();
+  }
+});
+
 test("deep equal-time seeks and task hydration use bounded indexed queries", () => {
   const { database, repository } = memoryRepository();
   try {

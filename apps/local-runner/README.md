@@ -1,8 +1,22 @@
 # Xpotato-Hub ローカル Runner パイロット
 
+## 既存の Codex ログインを確認する（任意）
+
+Runner を実行する端末で、Runner と同じ OS ユーザーで手動確認します。そのユーザーの既定の Codex ホーム（`CODEX_HOME` 未設定時の `~/.codex`）が参照されることを確認し、リポジトリ外の信頼できる作業ディレクトリで実行します。`$Codex` には、インストール済みの公式 Codex CLI 実行ファイルの確認済み絶対パスを指定します。
+
+```powershell
+& $Codex login status
+```
+
+実行するのは固定の `login status` だけです。終了コードが 0 でも API キー認証の場合があるため、表示が ChatGPT でのログインを示す場合だけ確認済みとします。表示は端末上で確認し、生の出力を Hub に送信せず、認証コードやログを収集・共有しません。
+
+この確認は Codex CLI のインストール手順でも iPhone 上での実行手順でもなく、Runner の登録・承認やジョブ実行を許可するものでもありません。[Codex CLI の公式コマンドリファレンス](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-login)
+
+## 別手順：隔離環境での Runner パイロット
+
 LLM-01 上の試験用 Hub に、LLM-01 と WS-01 の Runner を別々の端末証明書で登録します。基本プロファイル `pilot-codex-sum-v1` では、各 Runner が隔離した空の作業ディレクトリで Codex CLI の GPT-6.2 Sol を一度起動し、架空の整数の合計を同じ Hub に返します。開発支援用の `local-git-preflight-v1` を使う場合は、[Runner の Git 事前確認](../../docs/runbooks/local-runner-git-preflight.md) に従って Hub と Runner の両方で対象を設定します。
 
-試験用 Hub は専用 SQLite と `/runner/v1/` の HTTPS ポートを使います。管理 CLI は LLM-01 上で SQLite に直接アクセスするため、保存先は信頼済み OS ユーザーだけが読み書きできる場所に作ります。既存 Hub の localhost 編集、Tailscale 閲覧、MCP、業務台帳とは独立して起動します。
+試験用 Hub は専用 SQLite と `/runner/v1/` の HTTPS ポートを使います。管理 CLI は LLM-01 上で SQLite に直接アクセスするため、保存先は信頼済み OS ユーザーだけが読み書きできる場所に作ります。既存 Hub の localhost 閲覧、Tailscale 閲覧、MCP、業務台帳とは独立して起動します。
 
 ## 1. 各端末に試験用の保存先を作る
 
@@ -232,7 +246,15 @@ $Sample = Join-Path $Repo 'apps/local-runner/review-fixture.md'
 
 登録済みの試験用一時ルートを `HUB_PILOT_TEST_ROOT` に、ネイティブ Git の絶対パスを `HUB_GIT_TEST_EXE` に指定し、`node --test --test-name-pattern 'registered correction' apps/local-runner/pilot.test.mjs` を実行します。架空の専用 checkout を試験コードで編集し、[#98 の独立測定](../../project-overview/github-live-review.md#運用者が立ち会うローカル修正)を使って、対象 HEAD、変更パス、完成ファイルと差分の SHA-256 を確認します。mTLS の結果受理と、再起動後の受領確認の再送も検証します。
 
-現段階で試せるのはこの契約までです。レビュー受付台帳からのリリース、開始直前の PR 再照合、既存 Codex ランチャーへの接続と MXC 上の実編集は後続の統合に含みます。
+上記は旧来の試験用フィクスチャです。これとは別に、信頼できるホストが明示的に有効化した運用者 POST による登録済み Runner への引き渡しと、保持されたワーカーを使う MXC サンドボックス内の限定試験があります。通常の Runner CLI ではこの経路を利用できず、実運用の所有者設定が存在することを示すものではありません。
+
+### 保持された MXC 実行の契約
+
+保持者は、既に承認されたネイティブ実行ファイルと作業領域を独立に検証します。
+Windows では必要な `SYSTEMROOT` と `LOCALAPPDATA` を明示し、保持者専用の `CODEX_HOME` と `TEMP` のみを使います。
+報告は検証済みの上限付き完了ファイル変更カウンターに限り、標準出力全体は含めません。
+実ファイルのダイジェストと Git の実行前基準を独立に照合します。
+この経路は任意で、保持者や必要な証明がない既定状態では利用できません。設定済みや実運用での検証済みを意味しません。
 
 ## 自動試験と配布候補
 

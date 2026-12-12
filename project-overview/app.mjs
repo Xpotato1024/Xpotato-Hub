@@ -1,3 +1,5 @@
+import { isRegisteredResultKind } from "./domain/registered-result.mjs";
+import {liveCIStates, liveProgressCIHTML} from "./ui/live-progress-ci.mjs";
 import {htmlIfChanged, updatePanel} from "./ui/panel.mjs";
 import {createBranchDiagram} from "./ui/branch-diagram.mjs";
 import {historyPanel} from "./ui/history.mjs";
@@ -9,16 +11,42 @@ import {createUiSource, watchUiSource} from "./application/ui-source.mjs";
 import {legacyProject, mapLink, readMapRoute, pageNames} from "./application/map-route.mjs";
 import {commonFilters, filteredTasks, filterGroups, filterSummary, hasEmptySelection, legacyFilters, matchingCI, matchingRuns} from "./application/filters.mjs";
 import {matchesScope, repositoryName, taskIdentity} from "./application/task-scope.mjs";
-import {taskLabelHTML, taskScopeHTML, taskTitleHTML} from "./ui/task-label.mjs";
+import {taskLabelHTML, taskTitleHTML} from "./ui/task-label.mjs";
 import {taskProgressHTML} from "./ui/task-progress.mjs";
 import {workLocation, workReturn} from "./application/work.mjs";
 import {icon, taskDetailHTML, focusedTaskHTML, historyHTML} from "./views.mjs";
 
 const rank = {active:0, approval:1, waiting:1, stale:2, unknown:3};
-export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUiSource,
+const ledgerStatuses = ["作業中", "本人待ち", "判断待ち", "準備済", "未確認", "保留", "稼働中"];
+const ledgerRequest = {mode:"same-origin", redirect:"error", cache:"no-store"};
+
+export function mount(doc, win, {uiSource, watch = watchUiSource,
   snapshot: initialSnapshot, readHistory: injectedHistory} = {}) {
   const el = id => doc.getElementById(id);
   const openTask = el("open-task");
+  const ledgerEditor = el("task-ledger-editor");
+  const ledgerRetry = el("task-ledger-retry");
+  const recordedNext = el("task-recorded-next");
+  const recordedNextValue = el("task-recorded-next-value");
+  const latestRun = el("task-latest-run");
+  const latestState = el("task-latest-run-state");
+  const latestResult = el("task-latest-run-result");
+  const runLabels = {ready:"実行待ち", claimed:"割り当て済み", running:"進捗報告あり", waiting:"待機中",
+    verification:"確認待ち", failed:"実行失敗", accepted:"確認済み", recovery:"実行の確認が必要"};
+  const resultLabels = {success:"Runnerの事前確認に成功", failed:"Runnerの事前確認に失敗"};
+  const resultKindLabels = {matched:"対象の版と一致", mismatch:"対象の版と不一致",
+    dirty:"未確定の変更あり", error:"事前確認を実行できず"};
+  const canEditLedger = ledgerEditor && ledgerRetry && uiSource === undefined && !initialSnapshot &&
+    /^https?:$/.test(win.location.protocol);
+  uiSource ??= createUiSource(win);
+  const ledgerForm = el("task-ledger-form");
+  const ledgerFields = el("task-ledger-fields");
+  const ledgerMessage = el("task-ledger-message");
+  const ledgerStatus = el("task-ledger-status");
+  const ledgerNext = el("task-ledger-next");
+  const ledgerOwner = el("task-ledger-owner");
+  const ledgerReason = el("task-ledger-reason");
+  let ledgerEdit;
   let catalog = taskCatalog({});
   let reviewLink;
   let projects = [];
@@ -28,6 +56,55 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
   let currentHistory = injectedHistory;
   let capabilities = {decisions:false, ci:false, history:false};
   let sourceStatus = "loading";
+  let liveCI, liveCIExpiry;
+  function clearLiveCI() {
+    win.clearTimeout(liveCIExpiry);
+    liveCI = undefined;
+  }
+  function liveCITarget(taskId, filters = filtersOf(route)) {
+    const task = catalog.byId.get(taskId);
+    const href = lastLocal?.reviewLink?.href;
+    const pr = lastLocal?.progressCIPr;
+    if (route.view !== "history" || capabilities.ci || sourceStatus !== "ready" ||
+        lastLocal?.progressCITask !== taskId || lastLocal?.reviewLink?.taskId !== taskId ||
+        !task || !matchesScope(task, catalog, filters) || !href || !Number.isSafeInteger(pr)) return null;
+    return {taskId, pr, key:JSON.stringify([task.projectId, taskId, href])};
+  }
+  async function readProgressCI(taskId) {
+    const target = liveCITarget(taskId);
+    if (!target || (liveCI?.loading && liveCI.key === target.key)) return;
+    clearLiveCI();
+    const request = liveCI = {...target, loading:true};
+    render(route, true);
+    let value;
+    try {
+      const response = await win.fetch("/api/local/progress-ci?" + new URLSearchParams({id:taskId}),
+        {...ledgerRequest, signal:AbortSignal.timeout(4000)});
+      if (response.ok) value = await response.json();
+    } catch { /* Cannot claim an observation if the read fails. */ }
+    if (liveCI !== request || liveCITarget(taskId)?.key !== request.key) return;
+    const now = win.Date.now();
+    const valid = value?.pr === request.pr &&
+      typeof value?.state === "string" && Object.hasOwn(liveCIStates, value.state) &&
+      !["stale", "refreshing", "idle"].includes(value.state) &&
+      typeof value.headSha === "string" && /^[a-f0-9]{40}$/u.test(value.headSha) &&
+      Number.isSafeInteger(value.observedAt) && Number.isSafeInteger(value.expiresAt) &&
+      value.observedAt >= 0 && value.observedAt <= now && value.expiresAt > now;
+    const result = liveCI = {...target, value:valid ? value : {state:"unavailable"}};
+    if (valid) liveCIExpiry = win.setTimeout(() => {
+      if (liveCI !== result || liveCITarget(taskId)?.key !== result.key) return;
+      liveCI = {...target, value:{pr:value.pr, state:"stale", observedAt:value.observedAt}};
+      render(route, true);
+    }, Math.min(value.expiresAt - win.Date.now(), 60_000));
+    render(route, true);
+  }
+  const reviewList = el("review-list");
+  const refreshProgressCI = event => {
+    const action = event.target?.closest?.("button[data-progress-ci]");
+    if (action && reviewList.contains(action)) void readProgressCI(action.dataset.progressCi);
+  };
+  reviewList.addEventListener("click", refreshProgressCI);
+
   let lastLocal;
   const repos = () => catalog.repos;
   const projectsById = () => catalog.projectsById;
@@ -81,6 +158,219 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     }));
   }
 
+  function showRecordedNext(value) {
+    if (!recordedNext || !recordedNextValue) return;
+    const text = typeof value === "string" ? value.trim() : "";
+    recordedNextValue.textContent = text;
+    recordedNext.hidden = !text;
+  }
+
+  function showLatestRun(value, planning) {
+    if (!latestRun || !latestState || !latestResult) return;
+    const state = value && Object.hasOwn(runLabels, value.state) ? runLabels[value.state] :
+      planning === "planned" ? "実行計画あり" : "";
+    const generic = state && value && Object.hasOwn(resultLabels, value.registeredResult) ? resultLabels[value.registeredResult] : "";
+    const result = generic && isRegisteredResultKind(value.registeredResultKind,value.registeredResult)
+      ? resultKindLabels[value.registeredResultKind] : generic;
+    if (latestState.textContent !== state) latestState.textContent = state;
+    if (latestResult.textContent !== result) latestResult.textContent = result;
+    latestRun.hidden = !state;
+  }
+
+  const fixedGitDate = new Intl.DateTimeFormat("ja-JP", {month:"numeric", day:"numeric", hour:"2-digit",
+    minute:"2-digit", timeZone:"Asia/Tokyo"});
+  function showFixedGitReceipt(value) {
+    const row = el("task-fixed-git-receipt");
+    const machine = el("task-fixed-git-machine");
+    const received = el("task-fixed-git-received");
+    if (!row || !machine || !received) return;
+    const time = value?.serverObservedAtMs;
+    const status = value?.status;
+    const valid = ["fresh", "stale"].includes(status) && typeof value?.registeredMachine === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.registeredMachine) &&
+      Number.isSafeInteger(time) && time >= Date.UTC(2000, 0, 1) && time <= Date.now();
+    row.hidden = !valid;
+    const label = valid ? value.registeredMachine + " · AIワーカー未観測" : "";
+    const stamp = valid ? (status === "stale" ? "最終受信 " : "Hub 受信 ") + fixedGitDate.format(time)
+      + " JST" + (status === "stale" ? "（更新なし）" : "") : "";
+    if (valid) row.dataset.observationStatus = status;
+    else delete row.dataset.observationStatus;
+    if (machine.textContent !== label) machine.textContent = label;
+    if (received.textContent !== stamp) received.textContent = stamp;
+    if (valid) received.dateTime = new Date(time).toISOString();
+    else received.removeAttribute("datetime");
+  }
+
+  function clearLiveLedger() {
+    showLatestRun();
+    showFixedGitReceipt();
+  }
+
+  function cancelLedgerRead(edit) {
+    const controller = edit?.readController;
+    if (!controller) return;
+    edit.readController = undefined;
+    edit.loading = false;
+    controller.abort();
+  }
+
+  function showLedgerReadError(edit) {
+    if (!edit.maintenance) return;
+    ledgerFields.disabled = true;
+    ledgerEditor.hidden = false;
+    ledgerRetry.hidden = false;
+    ledgerMessage.textContent = "原本を読み込めませんでした。";
+  }
+
+  async function loadLedgerTask(edit) {
+    if (edit.loading) return;
+    edit.loading = true;
+    const controller = new AbortController();
+    edit.readController = controller;
+    const active = () => edit === ledgerEdit && edit.readController === controller;
+    const timeout = win.setTimeout(() => controller.abort(), 4000);
+    ledgerFields.disabled = true;
+    ledgerRetry.setAttribute("aria-disabled", "true");
+    try {
+      const response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, {...ledgerRequest, signal:controller.signal});
+      const available = response.ok && response.headers.get("X-Hub-Local-Management") === "available";
+      const data = available ? await response.json() : null;
+      if (!active()) return;
+      if (controller.signal.aborted || response.status >= 500 || response.status === 408 || response.status === 429) {
+        clearLiveLedger();
+        showLedgerReadError(edit);
+        return;
+      }
+      const task = data?.task;
+      if (task?.id !== edit.id || !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+          typeof task.nextAction !== "string" || typeof task.owner !== "string" ||
+          !(ledgerStatuses.includes(task.status) || task.status === "完了")) {
+        clearLiveLedger();
+        showRecordedNext();
+        ledgerRetry.hidden = true;
+        ledgerEditor.hidden = true;
+        ledgerEditor.open = false;
+        return;
+      }
+      showRecordedNext(task.nextAction);
+      const run = data.latestRun;
+      const validRun = run && typeof run === "object" && !Array.isArray(run) &&
+        typeof run.state === "string" && Object.hasOwn(runLabels, run.state) &&
+        Object.keys(run).every(key => ["state", "registeredResult", "registeredResultKind"].includes(key)) &&
+        (!Object.hasOwn(run, "registeredResultKind") || isRegisteredResultKind(run.registeredResultKind,run.registeredResult)) &&
+        (!Object.hasOwn(run, "registeredResult") ||
+          (typeof run.registeredResult === "string" && Object.hasOwn(resultLabels, run.registeredResult)));
+      const planning = !Object.hasOwn(data, "latestRun") && response.headers.get("X-Hub-Task-Planning");
+      showLatestRun(validRun ? run : undefined, planning);
+      showFixedGitReceipt(validRun && ["claimed", "running"].includes(run.state) ? data.fixedGitObservation : undefined);
+      if (!edit.maintenance) return;
+      edit.task = task;
+      edit.revision = data.revision;
+      const choices = task.status === "完了" ? [...ledgerStatuses, task.status] : ledgerStatuses;
+      setOptions(ledgerStatus, choices.map(status => [status, status]));
+      ledgerStatus.value = task.status;
+      ledgerNext.value = task.nextAction;
+      ledgerOwner.value = task.owner;
+      edit.nextValue = ledgerNext.value;
+      edit.ownerValue = ledgerOwner.value;
+      ledgerReason.value = "";
+      ledgerMessage.textContent = "";
+      ledgerFields.disabled = false;
+      ledgerEditor.hidden = false;
+      if (doc.activeElement === ledgerRetry) ledgerStatus.focus();
+      ledgerRetry.hidden = true;
+    } catch {
+      if (active()) {
+        clearLiveLedger();
+        showLedgerReadError(edit);
+      }
+    } finally {
+      win.clearTimeout(timeout);
+      if (active()) {
+        edit.loading = false;
+        edit.readController = undefined;
+        ledgerRetry.removeAttribute("aria-disabled");
+      }
+    }
+  }
+
+  function selectLedgerTask(selected) {
+    const id = canEditLedger && lastLocal?.capabilities?.taskDetail ? selected?.id : undefined;
+    const query = new URLSearchParams(win.location.search);
+    const localMaintenance = win.location.protocol === "http:" && ["localhost", "127.0.0.1"].includes(win.location.hostname);
+    const maintenance = localMaintenance && !!id && lastLocal?.capabilities?.taskEdit === true &&
+      query.getAll("maintenance").length === 1 && query.get("maintenance") === "1" &&
+      query.getAll("task").length === 1 && query.get("task") === id && query.get("mode") === "task";
+    if (id === ledgerEdit?.id && maintenance === (ledgerEdit?.maintenance ?? false)) return;
+    cancelLedgerRead(ledgerEdit);
+    showRecordedNext();
+    clearLiveLedger();
+    ledgerRetry.removeAttribute("aria-disabled");
+    ledgerEditor.hidden = true;
+    ledgerEditor.open = false;
+    ledgerForm.reset();
+    ledgerRetry.hidden = true;
+    ledgerMessage.textContent = "";
+    ledgerEdit = id ? {id, maintenance} : undefined;
+    if (ledgerEdit) void loadLedgerTask(ledgerEdit);
+  }
+
+  function retryLedgerTask() {
+    const edit = ledgerEdit;
+    if (ledgerEditor.open && edit?.maintenance && !edit.task && !edit.loading && !edit.saving) {
+      void loadLedgerTask(edit);
+    }
+  }
+
+  function reopenLedgerEditor() {
+    if (ledgerRetry.hidden) retryLedgerTask();
+  }
+
+  async function saveLedgerTask(event) {
+    event.preventDefault();
+    const edit = ledgerEdit;
+    if (!edit?.maintenance || !edit.task || edit.saving || ledgerEditor.hidden || !ledgerEditor.open ||
+        !isDetail() || route.task !== edit.id || !lastLocal?.capabilities?.taskEdit) return;
+    const status = ledgerStatus.value;
+    const nextAction = ledgerNext.value === edit.nextValue ? edit.task.nextAction : ledgerNext.value;
+    const owner = ledgerOwner.value === edit.ownerValue ? edit.task.owner : ledgerOwner.value;
+    const reason = ledgerReason.value.trim();
+    if (!(ledgerStatuses.includes(status) || status === "完了" && edit.task.status === status) ||
+        !nextAction.trim() || !owner.trim() || !reason) {
+      ledgerMessage.textContent = "状態、次のアクション、担当者、変更理由を確認してください。";
+      return;
+    }
+    edit.saving = true;
+    ledgerFields.disabled = true;
+    ledgerMessage.textContent = "保存しています…";
+    const {revision} = edit;
+    let response;
+    try {
+      response = await win.fetch(`/api/tasks?id=${encodeURIComponent(edit.id)}`, {
+        ...ledgerRequest, method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({revision, changes:{status, owner, nextAction}, reason}),
+      });
+    } catch { /* A connection failure uses the same feedback as a failed save. */ }
+    edit.saving = false;
+    if (edit === ledgerEdit) {
+      if (response?.ok || response?.status === 409) edit.task = undefined;
+      else ledgerFields.disabled = false;
+      if (response?.ok) showRecordedNext(nextAction);
+      else if (response?.status === 409) showRecordedNext();
+      ledgerMessage.textContent = response?.ok ? "保存しました。続けて編集するには編集欄を開き直してください。"
+        : response?.status === 409 ? "原本が更新されました。入力内容を確認し、編集欄を開き直してから保存してください。"
+        : response?.status === 400 ? "選択した状態を確認し、担当者、次のアクション、変更理由を各1〜2000文字で入力してください。"
+        : "保存を確認できませんでした。";
+    }
+    if (response?.ok) {
+      stopWatch.refresh();
+    }
+  }
+  if (canEditLedger) {
+    ledgerEditor.addEventListener("toggle", reopenLedgerEditor);
+    ledgerRetry.addEventListener("click", retryLedgerTask);
+    ledgerForm.addEventListener("submit", saveLedgerTask);
+  }
+
   function refreshScope() {
     const candidates = filteredTasks(displayOrder, catalog, frame, isDetail() ? "projects" : route.view, filtersOf(route));
     if (candidates.length !== scoped.length || candidates.some((task, index) => scoped[index] !== task)) scoped = candidates;
@@ -98,6 +388,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     if (el("filter-summary")) el("filter-summary").textContent = filterSummary(groups, filters);
     refreshScope();
     const selected = scoped.find(task => task.id === route.task);
+    selectLedgerTask(isDetail() ? selected : undefined);
     const count = el("result-count");
     if (count && !isDetail() && route.view !== "history") count.textContent = "タスク " + scoped.length + " 件";
     const empty = el("no-filter-results");
@@ -116,8 +407,10 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     } else if (isDetail()) {
       if (!selected) return;
       const identity = taskIdentity(selected, catalog);
-      htmlIfChanged(el("task-context"), "リポジトリ　" + esc(identity.repoName) +
-        " · プロジェクト　" + esc(identity.projectName) + " · 内部タスク ID　" + esc(identity.id));
+      const knownRepo = identity.repository && catalog.owners?.has(identity.repository.ownerId)
+        ? identity.repoName : identity.repository?.name;
+      htmlIfChanged(el("task-context"), (knownRepo
+        ? [knownRepo, identity.project?.name] : [identity.project && identity.scope]).filter(Boolean).map(esc).join(" · "));
       panel(el("full-path"), taskDetailHTML(selected, frame,
         {...catalog, capabilities, visibleIds:new Set(scoped.map(task => task.id))}));
     } else if (route.view === "progress") {
@@ -133,6 +426,14 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
       }) : "");
     } else if (route.view === "history") {
       if (!capabilities.ci) {
+        const configured = scoped.find(task => task.id === lastLocal?.progressCITask);
+        if (configured) {
+          const item = liveCI?.key === liveCITarget(configured.id, filters)?.key ? liveCI : null;
+          el("history-count").textContent = "";
+          if (count) count.textContent = "";
+          panel(reviewList, liveProgressCIHTML(configured, item));
+          return;
+        }
         el("history-count").textContent = "";
         if (count) count.textContent = "PR・CI の評価記録を確認できません";
         panel(el("review-list"), '<p class="empty">PR・CI の評価記録はこの接続では利用できません。</p>');
@@ -169,6 +470,7 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     const {project, task, view} = route;
     const selected = catalog.byId.get(task);
     const filters = filtersOf(route);
+    if (liveCI && liveCITarget(liveCI.taskId, filters)?.key !== liveCI.key) clearLiveCI();
     const groups = filterGroups(catalog, frame, isDetail() ? "projects" : view);
     const empty = hasEmptySelection(groups, filters);
     if (project !== previous?.project) {
@@ -186,18 +488,20 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
       el("task-route-notice").hidden = !route.unavailableTask;
     }
     const common = commonFilters(filters);
+    const overviewCurrent = view === "overview" && !isDetail() ? "page" : "location";
     header.setDestinations("overview", key => key === "overview"
       ? mapLink({view:"overview", mode:"branch", filters:common})
-      : workLocation({view:key, filters:common}), view === "overview" ? "page" : "location");
+      : workLocation({view:key, filters:common}), overviewCurrent);
 
     const graph = isGraph();
     const detail = isDetail();
     changes.select(capabilities.history && currentHistory && graph && projectsById().has(project) ? project : null);
-    taskEvents.select(capabilities.history && currentHistory && detail && selected ? selected.projectId : null,
-      capabilities.history && currentHistory && detail ? selected?.id : null);
+    const canReadTaskHistory = detail && selected && !empty && currentHistory &&
+      (capabilities.history || capabilities.taskHistory) && matchesScope(selected, catalog, filters);
+    taskEvents.select(canReadTaskHistory ? selected.projectId : null, canReadTaskHistory ? selected.id : null);
     el("project-changes-hint").textContent = capabilities.history ?
       "変更履歴はプロジェクトを選ぶと表示できます。" : "変更履歴はこの接続では利用できません。";
-    el("task-events").hidden = !capabilities.history || !detail;
+    el("task-events").hidden = !canReadTaskHistory;
     el("no-project-selection").hidden = !empty;
     el("progress").hidden = empty || view !== "progress";
     el("branch-view").hidden = !graph;
@@ -223,11 +527,6 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     const heading = detail && selected ? selected.title : pageNames[view];
     if (detail) htmlIfChanged(el("page-name"), taskTitleHTML(selected, catalog, "task-code"));
     else el("page-name").textContent = heading;
-    const taskScope = el("task-scope");
-    if (taskScope) {
-      taskScope.hidden = !detail;
-      htmlIfChanged(taskScope, detail ? taskScopeHTML(selected, catalog) : "");
-    }
     doc.title = heading + (detail ? " · 概要" : "") + " · Xpotato Hub";
     if (detail) {
       el("task-overview").href = href(destination("overview"));
@@ -365,8 +664,9 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     const link = doc.createElement("a");
     link.dataset.page = page;
     link.dataset.focusKey = "nav:" + page;
-    const navLabel = page === "overview" ? label.replace("（", "<wbr>（") : label;
-    link.innerHTML = icon(page === "overview" ? "relations" : page) + "<span>" + navLabel + "</span>";
+    const navLabel = page === "overview" ? '<span class="nav-label-full">概要（分岐図）</span><span class="nav-label-compact" aria-hidden="true">概要</span>' : "<span>" + label + "</span>";
+    if (page === "overview") link.setAttribute("aria-label", label);
+    link.innerHTML = icon(page === "overview" ? "relations" : page) + navLabel;
     link.href = page === "overview" ? "./index.html" : "./index.html?view=" + page;
     connect(link, () => go(destination(page), page === "overview" ? "overview" : "heading", link));
     el("nav").append(link);
@@ -464,12 +764,13 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     el("source-status").textContent = message;
     el("source-status").hidden = status === "ready";
     if (status === "ready") return;
+    clearLiveCI();
+    selectLedgerTask();
     const title = el("page-name");
     title.textContent = pageNames[route.view];
     title.lastMarkup = undefined;
     doc.title = title.textContent + " · Xpotato Hub";
     el("task-breadcrumb").hidden = true;
-    el("task-scope").hidden = true;
     el("result-count").textContent = "";
     el("filter-summary").textContent = "";
     el("branch-view").hidden = true;
@@ -500,18 +801,36 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
     const address = returning ? href() : legacy ? href() + win.location.hash : undefined;
     win.history.replaceState({hubEntry:entryId, position:snapshot, source, workBack}, "", address);
     const initialIntent = isDetail() || query.has("task") ? "deep" : "initial";
-    if (!focusFragment()) place(snapshot ? "history" : initialIntent, snapshot);
+    if (focusFragment()) return;
+    // 読み込み中に利用者が移したフォーカスを初回の見出しで奪わない。
+    const active = doc.activeElement;
+    const hasFocus = active && active !== doc.body && active !== doc.documentElement;
+    if (isDetail() && !snapshot && !returning && hasFocus) return;
+    place(snapshot ? "history" : initialIntent, snapshot);
   }
   function acceptSnapshot(next) {
     const stale = next?.status === "transient" && lastLocal;
     const notice = el("source-stale");
     const message = stale ? "更新できません。前回のデータを表示中。" : "";
     if (notice.textContent !== message) notice.textContent = message;
-    if (stale || (lastLocal && next === lastLocal)) return;
+    if (stale) {
+      cancelLedgerRead(ledgerEdit);
+      clearLiveLedger();
+      if (liveCI) {
+        clearLiveCI();
+        render(route, true);
+      }
+      return;
+    }
+    if (lastLocal && next === lastLocal) {
+      if (ledgerEdit && !ledgerEdit.maintenance) void loadLedgerTask(ledgerEdit);
+      return;
+    }
     const status = ["ready", "unavailable", "unauthorized"].includes(next?.status) ? next.status : "error";
     lastLocal = status === "ready" && next.source === "local" ? next : undefined;
     setSourceStatus(status);
     if (status !== "ready") {
+      selectLedgerTask();
       catalog = taskCatalog({});
       projects = [];
       tasks = [];
@@ -567,7 +886,15 @@ export function mount(doc, win, {uiSource = createUiSource(win), watch = watchUi
   if (initialSnapshot) acceptSnapshot(initialSnapshot);
   else stopWatch = watch(doc, win, uiSource, acceptSnapshot);
   return () => {
+    clearLiveCI();
+    reviewList.removeEventListener("click", refreshProgressCI);
     stopWatch?.();
+    selectLedgerTask();
+    if (canEditLedger) {
+      ledgerEditor.removeEventListener("toggle", reopenLedgerEditor);
+      ledgerRetry.removeEventListener("click", retryLedgerTask);
+      ledgerForm.removeEventListener("submit", saveLedgerTask);
+    }
     header.dispose();
     win.removeEventListener("pagehide", pageHide);
     win.removeEventListener("popstate", restoreHistory);

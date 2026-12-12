@@ -113,6 +113,11 @@ export function createBranchDiagram(plot, onSelect) {
   let routeLeftPadding = 0;
   let scheduledFrame = null;
   let disposed = false;
+  let restoringFocus = false;
+  function focusWithoutRevealing(element) {
+    restoringFocus = true;
+    try { element.focus({preventScroll:true}); } finally { restoringFocus = false; }
+  }
   const nodes = new Map();
   const edgePaths = new Map();
   const resizeObserver = win?.ResizeObserver ? new win.ResizeObserver(() => scheduleRoutes()) : null;
@@ -350,7 +355,7 @@ export function createBranchDiagram(plot, onSelect) {
     plot.scrollLeft = priorScrollLeft;
     plot.scrollTop = priorScrollTop;
     if (focusedId && nodes.has(focusedId)) {
-      nodes.get(focusedId).button.focus({preventScroll:true});
+      focusWithoutRevealing(nodes.get(focusedId).button);
     }
     if (currentFrame) update(currentFrame, selectedId);
     scheduleRoutes();
@@ -361,6 +366,13 @@ export function createBranchDiagram(plot, onSelect) {
     selectedId = id ?? null;
     for (const record of nodes.values()) updateNode(record, frame, selectedId);
   }
+
+  // Native focus order handles disabled/hidden nodes and leaving the diagram.
+  // Reveal only inside the plot; the browser remains responsible for page scroll.
+  function revealFocusedNode(event) {
+    if (!restoringFocus && event.target.matches('button[data-branch-task]')) zoom.revealNode(event.target);
+  }
+  plot.addEventListener('focusin', revealFocusedNode);
 
   function reveal(id, focus = false) {
     const record = nodes.get(id);
@@ -387,7 +399,7 @@ export function createBranchDiagram(plot, onSelect) {
     const bounds = plot.getBoundingClientRect();
     const visible = box && box.width > 0 && box.height > 0 &&
       box.right > bounds.left && box.left < bounds.right && box.bottom > bounds.top && box.top < bounds.bottom;
-    (visible ? button : plot).focus({preventScroll:true});
+    focusWithoutRevealing(visible ? button : plot);
   }
 
   function dispose() {
@@ -399,6 +411,7 @@ export function createBranchDiagram(plot, onSelect) {
       else win?.clearTimeout(scheduledFrame);
       scheduledFrame = null;
     }
+    plot.removeEventListener('focusin', revealFocusedNode);
     zoom.dispose();
     if (addedPlotClass) plot.classList.remove("branch-plot");
     nodes.clear();

@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory)]
-    [string]$ArchivePath
+    [string]$ArchivePath,
+    [switch]$HostedServiceRehearsal,
+    [string]$HostedRunnerLabel
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,6 +70,24 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or
     -not [IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP)) {
     throw 'Run this smoke test on the Windows GitHub Actions runner with an absolute RUNNER_TEMP.'
+}
+
+if ($HostedServiceRehearsal) {
+    if ($HostedRunnerLabel -cne 'windows-2025' -or
+        $env:HUB_GUI_CONSENT_RUNNER -cne 'github-hosted' -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        -not ($env:GITHUB_WORKFLOW_REF -and $env:GITHUB_WORKFLOW_REF.StartsWith('Xpotato1024/Xpotato-Hub/.github/workflows/windows-installer.yml@', [StringComparison]::Ordinal)) -or
+        $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+        $env:GITHUB_REPOSITORY -cne 'Xpotato1024/Xpotato-Hub' -or
+        $env:GITHUB_REPOSITORY_OWNER -cne 'Xpotato1024' -or
+        $env:RUNNER_ARCH -cne 'X64' -or
+        -not [Environment]::Is64BitOperatingSystem) {
+        throw 'Service rehearsal requires the explicitly selected GitHub-hosted windows-2025 pull request runner for Xpotato1024/Xpotato-Hub.'
+    }
+    $runnerOs = Get-CimInstance -ClassName Win32_OperatingSystem
+    if ($runnerOs.ProductType -ne 3 -or $runnerOs.BuildNumber -ne '26100') {
+        throw 'Service rehearsal requires Windows Server 2025 x64.'
+    }
 }
 
 $expectedArchivePath = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'xpotato-hub-windows-x64-qa.zip'))
@@ -226,6 +246,21 @@ try {
         history = @()
     }
     [IO.File]::WriteAllText($fixturePath, (ConvertTo-Json -InputObject $fixture -Depth 5), $utf8)
+
+    if ($HostedServiceRehearsal) {
+        # The parent build.mjs supplies these exact build assets in $output/hub-service-build; do not recompile them.
+        $serviceExe = Join-Path $output 'hub-service-build/HubService.exe'
+        $verifierExe = Join-Path $output 'hub-service-build/VerifyHubService.exe'
+        $rehearsalScript = Join-Path $PSScriptRoot 'service-rehearsal.ps1'
+        foreach ($requiredFile in @($hubExe, $serviceExe, $verifierExe, $fixturePath, $rehearsalScript)) {
+            if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+                throw 'Service rehearsal requires all built and generated files.'
+            }
+        }
+        & $rehearsalScript -WorkRoot $work -HubExe $hubExe -ServiceExe $serviceExe `
+            -VerifierExe $verifierExe -FixturePath $fixturePath -HostedRunnerLabel $HostedRunnerLabel `
+            -HostedServiceRehearsal
+    }
 
     # Give the SEA suite a child-only environment without runner credentials or PATH entries.
     $seaTest = [Diagnostics.ProcessStartInfo]::new((Join-Path $nodeDir 'node.exe'))

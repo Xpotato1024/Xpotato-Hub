@@ -27,13 +27,16 @@ test("progress links from the title row independently of native task and agent d
   assert.equal(summary.split(task.title).length - 1, 1);
   assert.match(summary, /role="img" aria-label="実行 2件。試行順に 実行中、承認待ち"/);
   assert.match(summary, /data-trial-shape="play"[^]*data-trial-shape="pause"/);
+  assert.match(summary, /class="task-compact-checkpoints"[^]*class="agent-checkpoints"/);
+  assert.match(summary, /class="agent-progress" aria-hidden="true"/);
+  assert.doesNotMatch(summary, /<(?:div|ol|li)\b|class="sr-only"|aria-current/);
   assert.doesNotMatch(summary, />実行 2件/);
   assert.doesNotMatch(summary, /<(a|button|input|details)\b/);
   assert.doesNotMatch(html, /\b(onkeydown|tabindex|aria-expanded|role="button")\b/);
   assert.doesNotMatch(body, /agent-task-focus/);
   assert.equal((body.match(/class="agent-entry agent-row"/g) ?? []).length, 2);
-  assert.match(body, /OpenAI \/ GPT-6\.2 sol @LLM-01/);
-  assert.match(body, /Anthropic \/ Claude Sonnet 4\.6 @WS-01/);
+  assert.match(body, /OpenAI\/GPT-6\.2 sol @ LLM-01/);
+  assert.match(body, /Anthropic\/Claude Sonnet 4\.6 @ WS-01/);
   assert.match(body, /<dt>役割<\/dt><dd>テスト<\/dd>/);
   assert.match(body, /class="agent-checkpoint-line"[^>]+data-interval="underway"/);
   const disclosures = [...body.matchAll(/<details data-detail-key="([^"]+)"><summary class="agent-disclosure" data-focus-key="\1:summary" aria-label="実行の詳細: [^"]+"><strong class="agent-identity">[^<]+<\/strong><svg[^]*?<\/svg><\/summary><dl class="agent-expanded">[^]*?<\/dl><\/details>\s*<dl class="agent-facts">[^]*?<\/dl>(?=\s*<div class="agent-progress")/g)];
@@ -64,6 +67,7 @@ test("the canonical task identity groups repeat inputs and keeps separate no-run
   assert.match(html, /data-detail-key="task-progress:repo\/a:&quot;123&quot;"/);
   assert.match(html, /data-detail-key="task-progress:repo\/b:123"/);
   assert.doesNotMatch(html, /agent-row|agent-task-focus/);
+  assert.doesNotMatch(html, /task-compact-checkpoints/);
 });
 
 test("an empty task scope has its own empty state", () => {

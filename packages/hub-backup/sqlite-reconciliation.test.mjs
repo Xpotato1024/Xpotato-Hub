@@ -72,6 +72,91 @@ test('restores an on-disk backup and verifies reconciliation after reopening SQL
   );
 });
 
+test('canonical export preserves own schema fields and agrees with SQLite serialization', async (t) => {
+  const db = fixture(t).open();
+  db.exec(RECONCILIATION_SCHEMA);
+  const alternate = {
+    ...snapshot,
+    claimIds: ['claim-2', ...snapshot.claimIds],
+    approvals: snapshot.approvals.map(({ claimId, approvalId }) =>
+      Object.defineProperty({ claimId }, 'approvalId', { value: approvalId })),
+    journal: [
+      { receiptId: 'receipt-2', recordedAt: '2026-01-02T00:00:00.000Z', outcome: 'failed' },
+      ...snapshot.journal,
+    ],
+  };
+  Object.defineProperty(alternate, 'workspaceId', { enumerable: false });
+  const expected = {
+    ...alternate,
+    workspaceId: snapshot.workspaceId,
+    approvals: snapshot.approvals,
+  };
+  const text = exportBackup(alternate);
+  assert.equal(text, exportBackup(expected));
+  const envelope = JSON.parse(text);
+  assert.equal(envelope.format, 'hub-workspace-logical');
+  assert.equal(envelope.version, 1);
+
+  // Asynchronous store-port reference. The D1 work-claim proof has no backup entry point.
+  let replacement;
+  const asyncStore = {
+    async readTarget() {
+      return { empty: replacement === undefined, generation: Number(replacement !== undefined) };
+    },
+    async replaceIfEmpty({ expectedGeneration, replacement: next }) {
+      if (expectedGeneration !== 0 || replacement !== undefined) return false;
+      replacement = next;
+      return true;
+    },
+  };
+  const store = openReconciliationStore(db);
+  const localPlan = await planImport(text, store);
+  const asyncPlan = await planImport(text, asyncStore);
+  await applyImport(localPlan);
+  await applyImport(asyncPlan);
+
+  const readRow = () => db.prepare(`
+    SELECT generation, workspace_id, reconciliation
+    FROM main.hub_backup_reconciliation_v1 WHERE singleton = 1
+  `).get();
+  const row = readRow();
+  assert.equal(row.generation, 1);
+  assert.equal(row.workspace_id, replacement.workspaceId);
+  assert.deepEqual(JSON.parse(row.reconciliation), replacement.reconciliation);
+  assert.deepEqual(JSON.parse(row.reconciliation).journal,
+    expected.journal.map((receipt) => ({ ...receipt, kind: 'historical-receipt' })));
+
+  for (const [targetStore, plan] of [[store, localPlan], [asyncStore, asyncPlan]]) {
+    await assert.rejects(applyImport(plan), /consumed import plan/);
+    await assert.rejects(planImport(text, targetStore), /target is not empty/);
+    await assert.rejects(planImport(exportBackup({ ...expected, workspaceId: 'workspace-2' }),
+      targetStore), /target is not empty/);
+    assert.deepEqual(await targetStore.readTarget(), { empty: false, generation: 1 });
+  }
+  assert.deepEqual(readRow(), row);
+});
+
+test('restore keeps the exported revision when the source advances before offline cutover', async (t) => {
+  const db = fixture(t).open();
+  db.exec(RECONCILIATION_SCHEMA);
+  const source = { ...snapshot, journal: [...snapshot.journal] };
+  const text = exportBackup(source);
+  const lateReceipt = {
+    receiptId: 'receipt-late', recordedAt: '2026-01-03T00:00:00.000Z', outcome: 'failed',
+  };
+  source.journal.push(lateReceipt);
+
+  const store = openReconciliationStore(db);
+  await applyImport(await planImport(text, store));
+  const row = db.prepare('SELECT reconciliation FROM main.hub_backup_reconciliation_v1').get();
+  assert.deepEqual(JSON.parse(row.reconciliation).journal,
+    snapshot.journal.map((receipt) => ({ ...receipt, kind: 'historical-receipt' })));
+  assert.deepEqual(JSON.parse(exportBackup(source)).payload.journal, [...snapshot.journal, lateReceipt]);
+  await assert.rejects(planImport(exportBackup(source), store), /target is not empty/);
+  assert.equal(db.prepare('SELECT reconciliation FROM main.hub_backup_reconciliation_v1')
+    .get().reconciliation, row.reconciliation);
+});
+
 test('a competing SQLite connection consumes the target and invalidates the stale plan', async (t) => {
   const target = fixture(t);
   const first = target.open();

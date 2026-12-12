@@ -158,7 +158,8 @@ test('Local Hub schedules host-memory work completed by the Runner CLI over loop
       body: JSON.stringify({ scheduleId: id, runner, firstUtc, intervalSeconds: '60', taskKind: plan.kind, planRevision: plan.planRevision }),
     });
     const denied = await postSchedule(new Date(Date.now() + 60_000).toISOString());
-    assert.equal(denied.status, 403);
+    assert.equal(denied.status, 405);
+    assert.throws(()=>hub.createSchedule(id,runner,new Date(Date.now()+60_000).toISOString(),'60',plan),{status:403});
 
     const certPath = join(root, 'runner.pem');
     const keyPath = join(root, 'runner-key.pem');
@@ -176,10 +177,10 @@ test('Local Hub schedules host-memory work completed by the Runner CLI over loop
 
     await run();
     const firstUtc = new Date(Date.now() + 1_000).toISOString();
-    const created = await postSchedule(firstUtc);
-    assert.equal(created.status, 200);
-    assert.equal(created.body.runner, runner);
-    assert.deepEqual(created.body.plan, plan);
+    assert.equal((await postSchedule(firstUtc)).status,405);
+    const created=hub.createSchedule(id,runner,firstUtc,'60',plan);
+    assert.equal(created.runner,runner);
+    assert.deepEqual(created.plan,plan);
     const schedule = () => hub.scheduleOverview().schedules.find(entry => entry.scheduleId === id);
     const assigned = await waitFor(() => {
       const occurrence = schedule()?.latestOccurrence;
@@ -337,8 +338,17 @@ test('registered correction release and receipt survive restart over loopback mT
   assert.equal(await inspection.prepare({ headSha: '0'.repeat(40) }), null);
   let result;
   let completions = 0;
+  const approval = Object.freeze({ taskId: release.taskId, attemptId: release.attemptId,
+    repositoryId: release.repositoryId, prId: release.prId, number: release.number, headSha: release.headSha,
+    repository: 'fixture-owner/fixture-repo', ownerId: '101', installationId: '102',
+    baseSha: headSha === 'd'.repeat(40) ? 'e'.repeat(40) : 'd'.repeat(40) });
   const correction = {
-    workId: pair.workId, release, prepare: inspection.prepare,
+    route: 'registered', workId: pair.workId, release, approval,
+    observe: async () => ({ status: 'observed', pullState: 'open', repository: approval.repository,
+      number: approval.number, repositoryId: approval.repositoryId, pullId: approval.prId, ownerId: approval.ownerId,
+      installationId: approval.installationId, baseSha: approval.baseSha, headSha: approval.headSha,
+      observedAt: now, expiresAt: now + 1 }),
+    prepare: inspection.prepare,
     async complete(binding, preEdit) {
       completions++;
       assert.equal(preEdit.preEditHeadSha, headSha);

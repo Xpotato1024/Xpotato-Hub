@@ -69,6 +69,12 @@ Source: "{#HubExePath}"; DestDir: "{app}"; DestName: "xpotato-hub.exe"; Flags: i
 Source: "{#HubLicensePath}"; DestDir: "{app}"; DestName: "LICENSE"; Flags: ignoreversion
 Source: "..\..\..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\..\third_party\xdg-core\LICENSE"; DestDir: "{app}\licenses\xdg-core"; Flags: ignoreversion
+Source: "..\..\..\third_party\xdg-core\NOTICE"; DestDir: "{app}\licenses\xdg-core"; Flags: ignoreversion
+Source: "..\..\..\third_party\xdg-core\PROVENANCE.json"; DestDir: "{app}\licenses\xdg-core"; Flags: ignoreversion
+Source: "..\..\..\third_party\xdg-core\SOURCE.json"; DestDir: "{app}\licenses\xdg-core"; Flags: ignoreversion
+Source: "..\..\..\third_party\xdg-core\licenses\hub\LICENSE"; DestDir: "{app}\licenses\xdg-core\licenses\hub"; Flags: ignoreversion
+Source: "..\..\..\third_party\xdg-core\licenses\hub\NOTICE"; DestDir: "{app}\licenses\xdg-core\licenses\hub"; Flags: ignoreversion
 Source: "{#NodeLicensePath}"; DestDir: "{app}\licenses"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\..\third_party\dads\LICENSE"; DestDir: "{app}\licenses"; DestName: "DADS-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\..\third_party\dads\SOURCE.json"; DestDir: "{app}\licenses"; DestName: "DADS-SOURCE.json"; Flags: ignoreversion

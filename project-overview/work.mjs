@@ -77,7 +77,7 @@ function taskRow(task) {
   return row;
 }
 
-function render() {
+function render({refresh = false} = {}) {
   const {view, filters} = route;
   const title = workViews[view];
   const rows = readWorkRows(route, catalog, tasks, frame, projects);
@@ -88,7 +88,7 @@ function render() {
   doc.title = `${title} · Xpotato Hub`;
   heading.textContent = title;
   search.hidden = view !== "search";
-  if (doc.activeElement !== query) query.value = route.query;
+  if (!refresh || doc.activeElement !== query) query.value = route.query;
   header.setFilters(groups, filters);
   const common = commonFilters(filters);
   const map = mapLink({view:"overview", mode:"branch", filters:common});
@@ -243,7 +243,7 @@ function acceptSnapshot(next) {
   capabilities = next.capabilities ?? capabilities;
   route = readLocation();
   restoreWorkOrigin();
-  render();
+  render({refresh:!initialRender});
   if (initialRender) restore();
   else if (focusKey) {
     const target = [...doc.querySelectorAll("[data-focus-key]")].find(item => item.dataset.focusKey === focusKey);

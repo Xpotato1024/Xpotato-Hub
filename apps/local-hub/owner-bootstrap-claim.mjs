@@ -32,7 +32,7 @@ function ownValues(input, keys) {
   return descriptors.map(property => property.value);
 }
 
-function canonicalScope(input) {
+export function canonicalOwnerBootstrapScope(input) {
   const values = ownValues(input, ['issuer', 'origin', 'rpID']);
   if (!values) return undefined;
   const [issuer, origin, rpID] = values;
@@ -81,9 +81,13 @@ function explicitlyAccepted(result) {
  */
 export function createOwnerBootstrapClaimStore(
   ownerStoreLock, deployment, verifyLocalConsent, monotonicNow = () => Math.floor(performance.now()),
+  consumeVerifiedHostConsent,
 ) {
-  const scope = canonicalScope(deployment);
-  if (!scope || typeof verifyLocalConsent !== 'function' || typeof monotonicNow !== 'function' ||
+  const scope = canonicalOwnerBootstrapScope(deployment);
+  const hostConsent = consumeVerifiedHostConsent !== undefined;
+  if (!scope || typeof monotonicNow !== 'function' ||
+      (hostConsent ? verifyLocalConsent !== undefined || typeof consumeVerifiedHostConsent !== 'function' ||
+        types.isAsyncFunction(consumeVerifiedHostConsent) : typeof verifyLocalConsent !== 'function') ||
       !reserveOwnerBootstrapClaimStore(ownerStoreLock)) {
     throw new TypeError('Invalid owner bootstrap configuration');
   }
@@ -147,10 +151,15 @@ export function createOwnerBootstrapClaimStore(
     `).get(...bindings) !== undefined;
   }
 
-  function issue() {
+  // Optional trusted embedding only. The port independently proves the
+  // pinned operator, this exact scope and current operation, and atomically
+  // spends its own opaque receipt. No ambient mode or local-session fallback.
+  // If the canonical claim transaction fails afterward, require fresh consent.
+  function issue(receipt) {
+    if (hostConsent ? arguments.length !== 1 || receipt == null : arguments.length !== 0) return undefined;
     return exclusively(() => {
       ownerStoreLock.requireDatabase();
-      if (!explicitlyAccepted(verifyLocalConsent(scope))) return undefined;
+      if (!hostConsent && !explicitlyAccepted(verifyLocalConsent(scope))) return undefined;
       return transaction(db => {
         if (ownerExists(db)) return undefined;
         const now = readClock();
@@ -164,7 +173,9 @@ export function createOwnerBootstrapClaimStore(
           WHERE generation <> excluded.generation
              OR (typeof(expires_at) = 'integer' AND expires_at BETWEEN 1 AND ?)
         `).run(...bindings, digest(secret), expiresAt, generation, now);
-        return result.changes === 1 ? { value: secret, expiresAt } : undefined;
+        if (result.changes !== 1) return undefined;
+        if (hostConsent && !explicitlyAccepted(consumeVerifiedHostConsent(receipt, scope))) return undefined;
+        return { value: secret, expiresAt };
       });
     });
   }

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { X509Certificate } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { closeSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, parse } from 'node:path';
 import { launchCodex, runOnce } from './runner.mjs';
@@ -9,9 +10,12 @@ import { fields, validId } from './protocol.mjs';
 import { hostMemoryTask } from './host-memory-task.mjs';
 import { watchRunner } from './watch.mjs';
 import { createGitPreflight } from './git-preflight.mjs';
+import { fixedGitObserver } from './fixed-git-observer.mjs';
 import { inventoryFromConfig, runnerOutboxName } from './workspace-inventory.mjs';
 import { workspaceAllocation } from './workspace-allocation.mjs';
 import { inspect, localPath } from './workspace-paths.mjs';
+
+const MAX_RESULT_RECEIPTS = 16;
 
 const usage = `Pilot only: node cli.mjs <absolute Runner config JSON> <fingerprint|join|status|run|watch>
   node cli.mjs <Runner 設定 JSON の絶対パス> <run-host-memory|watch-host-memory>
@@ -87,7 +91,7 @@ async function invitationFromStdin() {
   return token;
 }
 
-async function main([configPath, command, ...extra]) {
+export async function runRunnerCli([configPath, command, ...extra], { resolveTrustedObservationBinding } = {}) {
   if (configPath === '--help' || configPath === undefined) {
     console.log(usage);
     return;
@@ -122,6 +126,8 @@ async function main([configPath, command, ...extra]) {
     return;
   }
   if (running || hostMemory) {
+    const openGitObservation = typeof resolveTrustedObservationBinding === 'function'
+      ? fixedGitObserver(resolveTrustedObservationBinding) : null;
     const launchGit = config.gitPreflight === undefined ? undefined : createGitPreflight(config.gitPreflight);
     const outbox = prepareOutbox(config, hostMemory);
     const controller = new AbortController();
@@ -131,28 +137,54 @@ async function main([configPath, command, ...extra]) {
     try {
       const { signal } = controller;
       let capability;
-      const step = hostMemory
-        ? async () => {
-          if (!capability || capability.expiresAt <= Date.now() + 60_000) {
-            try {
-              const reply = await request('host-memory-opt-in', {
-                hostMemoryProfile: hostMemoryTask.wireProfile,
-              });
-              fields(reply, ['runner', 'profile', 'expiresAt']);
-              if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
-                  !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
-                throw new Error('メモリ採取の応答が不正です');
-              }
-              capability = reply;
-            } catch {
-              throw new Error('メモリ採取を有効にできませんでした');
+      const launch = hostMemory ? undefined : (task) => launchCodex(config, task, signal, allocation);
+      const step = async () => {
+        if (hostMemory && (!capability || capability.expiresAt <= Date.now() + 60_000)) {
+          try {
+            const reply = await request('host-memory-opt-in', {
+              hostMemoryProfile: hostMemoryTask.wireProfile,
+            });
+            fields(reply, ['runner', 'profile', 'expiresAt']);
+            if (!validId(reply.runner) || reply.profile !== hostMemoryTask.wireProfile ||
+                !Number.isSafeInteger(reply.expiresAt) || reply.expiresAt <= Date.now()) {
+              throw new Error('メモリ採取の応答が不正です');
             }
+            capability = reply;
+          } catch {
+            throw new Error('メモリ採取を有効にできませんでした');
           }
-          return runOnce(request, outbox, undefined, { hostMemoryEnabled: true, signal });
         }
-        : () => runOnce(request, outbox, (task) => launchCodex(config, task, signal, allocation), {
-          launchGit, signal, beforeCodexStart: allocation.checkAttempt,
-        });
+        // Receipt diagnostics are bounded; the Hub ledger remains authoritative.
+        const resultReceipts = [];
+        let resultReceiptCount = 0;
+        let outcome;
+        try {
+          outcome = await runOnce(request, outbox, launch, {
+            signal,
+            ...(hostMemory ? {hostMemoryEnabled:true} : {
+              launchGit, beforeCodexStart:allocation.checkAttempt,
+              ...(typeof openGitObservation === 'function' && {
+                openGitObservation:(descriptor, launchSignal) => openGitObservation({config, ...descriptor}, launchSignal),
+              }),
+            }),
+            onResultReceipt(receipt) {
+              resultReceiptCount++;
+              if (resultReceipts.length < MAX_RESULT_RECEIPTS) resultReceipts.push(receipt);
+            },
+          });
+        } catch (error) {
+          if (!resultReceiptCount) throw error;
+          console.log(JSON.stringify({state:'step-failed', runnerFingerprint:config.fingerprint,
+            resultReceiptCount, resultReceipts}));
+          // Preserve watch retry decisions without exposing an underlying error body.
+          throw Object.assign(new Error('Runner step failed'), {
+            status:error?.status, startUncertain:error?.startUncertain,
+          });
+        }
+        return resultReceiptCount
+          ? { ...outcome, runnerFingerprint: config.fingerprint, resultReceiptCount, resultReceipts }
+          : outcome;
+      };
       const report = (outcome) => console.log(JSON.stringify(outcome));
       const outcome = watch ? await watchRunner(step, { signal, report }) : await step();
       report(outcome);
@@ -167,7 +199,10 @@ async function main([configPath, command, ...extra]) {
   console.log(JSON.stringify(command === 'join' ? await request('join', { token: await invitationFromStdin() }) : await request('status')));
 }
 
-main(process.argv.slice(2)).catch((error) => {
+export function runDefaultRunnerCli() {
+  return runRunnerCli(process.argv.slice(2)).catch((error) => {
   console.error(error.startUncertain ? 'Start acknowledgement unavailable' : error.message);
-  process.exitCode = 1;
-});
+    process.exitCode = 1;
+  });
+}
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) runDefaultRunnerCli();

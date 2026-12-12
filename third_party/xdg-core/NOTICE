@@ -1,0 +1,13 @@
+Xpotato Development Governance (XDG) — Node reference package
+Copyright 2026 Xpotato1024 and XDG contributors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This package contains material derived from Xpotato Hub, pinned to revision
+380d6ed20829d59663241494a3b514b315d38ba9:
+
+Xpotato Hub
+Copyright (c) 2026 The Xpotato-Hub Authors
+
+The original license and notice are retained in licenses/hub/. Source mappings
+and modifications are recorded in PROVENANCE.json.

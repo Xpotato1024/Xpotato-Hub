@@ -41,12 +41,23 @@ async function readText(input, maxBytes) {
   }
 }
 
-async function dispatch([action, directory, id, version, ...extra], { command, stdin, stdout, stderr }) {
-  if (!directory || extra.length || !['capture', 'get', 'list', 'prepare'].includes(action) ||
-      (action === 'prepare' ? version === undefined : version !== undefined) ||
+async function dispatch([action, directory, id, version, ...extra], { command, stdin, stdout, stderr, anchorPath }) {
+  if (!directory || extra.length || !['capture', 'get', 'list', 'prepare', 'formalize'].includes(action) ||
+      (['prepare','formalize'].includes(action) ? version === undefined : version !== undefined) ||
       (action === 'list' ? id !== undefined && !/^[a-f0-9]{64}$/.test(id) : !id)) {
-    stderr.write(`${command} capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\n`);
+    stderr.write(`${command} capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\n`);
     return 2;
+  }
+  if (action === 'formalize') {
+    const expectedVersion = Number(version);
+    if (!/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(expectedVersion) ||
+        expectedVersion < 1 || String(expectedVersion) !== version) {
+      stderr.write('invalid-intake-formalize\n');
+      return 2;
+    }
+    const {formalizeOwnerIntake} = await import("./intake-owner.mjs");
+    return formalizeOwnerIntake(databasePath(directory), {...actor,candidateId:id,expectedVersion},
+      {anchorPath,stdin,stdout});
   }
   if (action === 'list') {
     const page = listIntakeSelfNotes(databasePath(directory), actor, id);
@@ -106,9 +117,10 @@ async function dispatch([action, directory, id, version, ...extra], { command, s
 // decides how to apply the returned exit code.
 export async function runTaskIntake(args, {
   command, stdin = process.stdin, stdout = process.stdout, stderr = process.stderr,
+  anchorPath = process.env.XPOTATO_HUB_INTAKE_ANCHOR,
 }) {
   try {
-    return await dispatch(args, { command, stdin, stdout, stderr });
+    return await dispatch(args, { command, stdin, stdout, stderr, anchorPath });
   } catch (error) {
     const message = error.status === 400 || error.status === 409 ? error.message : 'intake-store-unavailable';
     stderr.write(message + '\n');

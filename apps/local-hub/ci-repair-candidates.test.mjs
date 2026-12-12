@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { initializeCiRepairRecorder, recordCiRepairCandidate } from './ci-repair-candidates.mjs';
+import { listCiRepairCandidates } from './ci-repair-candidates-db.mjs';
 
 if (!isMainThread) {
   const db = new DatabaseSync(workerData.path);
@@ -50,6 +53,69 @@ function fixture(t) {
 }
 
 if (isMainThread) {
+  test('read-only candidate query checks the application ID and projects ordered records', (t) => {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    assert.throws(() => listCiRepairCandidates(db), /does not belong/);
+    initializeCiRepairRecorder(db);
+    const head = 'a'.repeat(40);
+    const insert = db.prepare('INSERT INTO ci_repair_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    insert.run('10', '20', 104, head, '30', 1, '51', '41', 100, 101, 'repairable');
+    insert.run('10', '20', 104, head, '30', 1, '50', '40', 100, 101, 'repairable');
+    db.exec('PRAGMA query_only = ON');
+    assert.deepEqual(listCiRepairCandidates(db).map(row => row.check_run_id), ['50', '51']);
+    assert.deepEqual(listCiRepairCandidates(db, 1).map(row => ({ ...row })), [{
+      repo_id: '10', pr_id: '20', pr_number: 104, head_sha: head, run_id: '30', run_attempt: 1,
+      check_run_id: '50', job_id: '40', observed_at: 100, recorded_at: 101, classification: 'repairable',
+    }]);
+    for (const limit of [0, 1.5, 101, '1']) assert.throws(() => listCiRepairCandidates(db, limit), RangeError);
+  });
+
+  test('source candidate CLI reads an existing export without writable work files', (t) => {
+    const directory = mkdtempSync(join(tmpdir(), 'hub-ci-list-'));
+    t.after(() => rmSync(directory, { recursive: true }));
+    const path = join(directory, 'fixture #1.sqlite');
+    const db = new DatabaseSync(path);
+    try {
+      initializeCiRepairRecorder(db);
+      db.prepare('INSERT INTO ci_repair_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('10', '20', 104, 'a'.repeat(40), '30', 1, '50', '40', 100, 101, 'repairable');
+    } finally {
+      db.close();
+    }
+    const original = readFileSync(path);
+    const cli = fileURLToPath(new URL('./list-ci-repair-candidates.mjs', import.meta.url));
+    const invoke = (...args) => {
+      const result = spawnSync(process.execPath, ['--permission', '--allow-fs-read=*', cli, ...args], {
+        encoding: 'utf8', env: { ...process.env, TMP: path, TEMP: path, TMPDIR: path },
+      });
+      assert.ifError(result.error);
+      return result;
+    };
+
+    const success = invoke(path, '1');
+    assert.equal(success.status, 0, success.stderr);
+    assert.deepEqual(JSON.parse(success.stdout).map(row => row.check_run_id), ['50']);
+    const invalid = invoke(path, '1\n');
+    assert.equal(invalid.status, 2, invalid.stderr);
+    assert.equal(invalid.stdout, '');
+    const missing = invoke(join(directory, 'missing.sqlite'));
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.equal(missing.stdout, '');
+    assert.match(missing.stderr, /Could not list CI repair candidates from the existing database\./);
+    assert.doesNotMatch(missing.stderr, /missing\.sqlite/);
+    assert.deepEqual(readdirSync(directory), ['fixture #1.sqlite']);
+    assert.deepEqual(readFileSync(path), original);
+
+    const sidecar = `${path}-journal`;
+    writeFileSync(sidecar, 'fixture journal');
+    const busy = invoke(path);
+    assert.equal(busy.status, 1, busy.stderr);
+    assert.equal(busy.stdout, '');
+    assert.deepEqual(readFileSync(sidecar, 'utf8'), 'fixture journal');
+    assert.deepEqual(readFileSync(path), original);
+  });
+
   test('initialization preserves unmarked databases with schema and empty databases with a foreign ID', (t) => {
     const db = new DatabaseSync(':memory:');
     const foreign = new DatabaseSync(':memory:');

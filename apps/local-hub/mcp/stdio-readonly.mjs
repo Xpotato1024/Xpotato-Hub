@@ -115,6 +115,15 @@ export async function runReadOnlyStdio(argv) {
   }
 }
 
+// This is a host API, not a public CLI authentication or listen flag. The
+// embedding host owns lifetime and binds the returned factory only on loopback.
+export async function launchHeadlessMcp(argv, hostOptions) {
+  if (hostOptions === undefined) return runReadOnlyStdio(argv);
+  if (argv.length !== 0) throw new Error('Authenticated MCP cannot be enabled with CLI options');
+  const { createHeadlessMcp } = await import('./headless-launcher.mjs');
+  return createHeadlessMcp(hostOptions);
+}
+
 function isDirectInvocation() {
   if (!process.argv[1]) return false;
   try {

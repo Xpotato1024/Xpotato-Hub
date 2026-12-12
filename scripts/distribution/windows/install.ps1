@@ -43,7 +43,12 @@ try {
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
     $licenseText = $utf8.GetString([IO.File]::ReadAllBytes($license.FullName))
     $licenseText = $licenseText.Replace("`r`n", "`n").Replace("`r", "`n")
-    $licenseHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($licenseText)))
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $licenseHash = [BitConverter]::ToString($sha256.ComputeHash($utf8.GetBytes($licenseText))).Replace('-', '')
+    } finally {
+        $sha256.Dispose()
+    }
     if ($licenseHash -cne 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30') {
         throw 'The LICENSE file does not match the official Apache License 2.0 text.'
     }

@@ -47,8 +47,8 @@ export function taskIdentity(task, catalog) {
     : repository.value === NONE ? "リポジトリなし" : "リポジトリ不明";
   const scope = project.value === NONE
     ? (repository.record ? repoName : (repository.value === NONE ? "所有者対象外" : ownerName(owner.record)) + " / " + repoName)
-    : ownerName(displayOwner) + " / " + projectName;
-  return {scope, project:project.record, projectName, repoName, title:task.title || "タイトル不明",
+    : (displayOwner?.name ? ownerName(displayOwner) + " / " : "") + projectName;
+  return {scope, project:project.record, projectName, repoName, repository:repository.record, title:task.title || "タイトル不明",
     hubId:typeof task.hubTaskId === "string" && task.hubTaskId.trim() ? task.hubTaskId.trim() : null, id:task.id};
 }
 

@@ -66,8 +66,15 @@ function scheduleHistory(scheduleId) {
     try {
       const { occurrences } = await request('GET', undefined, scheduleId);
       if (!occurrences) throw new Error();
-      entries.replaceChildren(...occurrences.map(({ dueMs, status }) =>
-        element('li', `${utc(dueMs)} · ${labels[status]}`)));
+      entries.replaceChildren(...occurrences.map(({ dueMs, status, missed }) => {
+        const entry = element('li', `${utc(dueMs)} ・ ${labels[status] ?? '不明'}`);
+        if (Number.isSafeInteger(missed?.earlierSkipped) && missed.earlierSkipped >= 0) {
+          const label = [missed.earlierSkipped > 0 ? `以前の ${missed.earlierSkipped} 回を見送り` : '',
+            missed.skippedLate === true ? 'この回は猶予切れで見送り' : ''].filter(Boolean).join('、');
+          if (label) entry.append(' ', milestone('missed', label, true));
+        }
+        return entry;
+      }));
       entries.hidden = occurrences.length === 0;
       message.textContent = occurrences.length ? '' : '履歴はありません。';
     } catch {
@@ -100,13 +107,63 @@ function resultCaption(plan, lastResult) {
   return `${utc(collectedAtMs)} · ${label}（空き ${free} / 合計 ${total} GiB）`;
 }
 
+
+const milestoneIcons = {
+  due: 'M8 2v6l4 2 M8 1a7 7 0 1 0 0 14 7 7 0 0 0 0-14',
+  pending: 'M2 3h12M2 8h12M2 13h6',
+  claimed: 'M2 8 6 12 14 4',
+  started: 'M5 2l9 6-9 6z',
+  missed: 'M8 3v6m0 3h.01 M8 1a7 7 0 1 0 0 14 7 7 0 0 0 0-14',
+};
+
+function milestone(kind, label, iconOnly = false) {
+  const chip = element('span', '');
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg');
+  const path = document.createElementNS(ns, 'path');
+  for (const [name, value] of Object.entries({
+    viewBox: '0 0 16 16', width: '14', height: '14', fill: 'none', stroke: 'currentColor', 'aria-hidden': 'true',
+  })) icon.setAttribute(name, value);
+  path.setAttribute('d', milestoneIcons[kind]);
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  icon.append(path);
+  chip.setAttribute('data-schedule-milestone', kind);
+  if (iconOnly) {
+    chip.setAttribute('role', 'img');
+    chip.setAttribute('aria-label', label);
+    chip.setAttribute('title', label);
+    chip.append(icon);
+  } else {
+    chip.append(icon, ' ', label);
+  }
+  return chip;
+}
+
 function scheduleCard(schedule) {
   const { scheduleId, runner, intervalMs, enabled, nextDueMs, latestOccurrence, lastResult, plan } = schedule;
   const overdue = schedule.nextOccurrenceOverdue === true ? ' · 予定時刻を過ぎても判定記録なし' : '';
   const item = document.createElement('li');
-  item.append(element('h3', scheduleId), element('p', `${runner} · ${intervalMs / 1000} 秒間隔 · ${enabled ? '有効' : '停止済み'}`),
-    element('p', `次回予定　${nextDueMs === null ? 'なし' : utc(nextDueMs)}${overdue}`),
-    element('p', `直近の予定回　${latestOccurrence ? `${utc(latestOccurrence.dueMs)} · ${labels[latestOccurrence.status]}` : '記録なし'}`));
+  const next = element('p', `次回予定　${nextDueMs === null ? 'なし' : utc(nextDueMs)}`);
+  if (schedule.nextOccurrenceState === 'due') next.append(' ・ ', milestone('due', '予定時刻に到達'));
+  if (overdue) next.append(overdue);
+  const latest = element('p', '直近の予定　');
+  if (!latestOccurrence) {
+    latest.append('記録なし');
+  } else {
+    latest.append(utc(latestOccurrence.dueMs), ' ・ ');
+    const { status, dispatchState } = latestOccurrence;
+    if (status === 'start-authorized') {
+      latest.append(milestone('started', '開始許可済み'));
+    } else if (status === 'assigned' && dispatchState === 'pending-dispatch') {
+      latest.append(milestone('pending', 'Runner の取得待ち'));
+    } else if (status === 'assigned' && dispatchState === 'dispatched') {
+      latest.append(milestone('claimed', 'Runner 取得済み'));
+    } else {
+      latest.append(labels[status] ?? '不明');
+    }
+  }
+  item.append(element('h3', scheduleId), element('p', `${runner} ・ ${intervalMs / 1000} 秒間隔 ・ ${enabled ? '有効' : '停止済み'}`), next, latest);
   item.append(element('p', `最後に受領した結果　${resultCaption(plan, lastResult)}`));
   if (enabled) {
     const pause = element('button', '停止する');

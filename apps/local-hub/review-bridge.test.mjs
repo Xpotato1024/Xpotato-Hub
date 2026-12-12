@@ -6,9 +6,55 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { localReviewHref, localReviewPullNumber } from '../../public/model.mjs';
 import { createServer } from './server.mjs';
+import { localProjectId } from './storage/store.mjs';
 
 const repository = 'Xpotato1024/Hub';
 const sourceUrl = `https://github.com/${repository}/pull/44`;
+
+test('review API reads are limited to visible task-linked pull requests', async () => {
+  const visible = { id: 'fixture-visible', project: 'Visible fixture', sourceUrl };
+  const hidden = { id: 'fixture-hidden', project: 'Hidden fixture', sourceUrl: sourceUrl.replace('/44', '/45') };
+  const data = { tasks: [visible, hidden] };
+  const calls = [];
+  const server = createServer('unused', {
+    readOnlyData: data,
+    visibleProjectIds: [localProjectId(visible.project)],
+    reviewRepo: repository,
+    reviewHandler(req, res, target) { calls.push(target); res.writeHead(200); res.end(); },
+  });
+  const [handle] = server.listeners('request');
+  const request = async path => {
+    let status;
+    const headers = {};
+    await handle({ method: 'GET', url: path, headers: { host: 'localhost:1234', 'x-hub-review': '1' },
+      socket: { localPort: 1234, remoteAddress: '127.0.0.1' } }, {
+      setHeader(name, value) { headers[name.toLowerCase()] = value; }, writeHead(code) { status = code; }, end() {},
+    });
+    return { status, headers };
+  };
+  const tasksResponse = await request('/api/tasks');
+  assert.equal(tasksResponse.status, 200);
+  assert.equal(tasksResponse.headers['x-hub-local-review-repo'], repository);
+  assert.deepEqual(calls, []);
+  const files = number => `/local-review/api/github-review-files?pr=${number}&baseSha=${'b'.repeat(40)}&headSha=${'a'.repeat(40)}&installationId=10&repositoryId=20&ownerId=30&pullId=40`;
+  for (const path of ['/local-review/api/github-review?pr=44', files(44)]) {
+    calls.length = 0;
+    assert.equal((await request(path)).status, 200, path);
+    assert.deepEqual(calls, [path.slice('/local-review'.length)]);
+  }
+  for (const path of ['/local-review/api/github-review?pr=45', '/local-review/api/github-review?pr=46',
+    files(45), files(46)]) {
+    calls.length = 0;
+    assert.equal((await request(path)).status, 404, path);
+    assert.deepEqual(calls, [], path);
+  }
+  for (const path of ['/local-review/api/github-review?pr=044', '/local-review/api/github-review?pr=44&pr=44',
+    files(44) + '&pr=44', files(44).replace('pullId=40', 'pullId=040'), '/local-review/api/github-review-files?pr=44']) {
+    calls.length = 0;
+    assert.ok([400, 404].includes((await request(path)).status), path);
+    assert.deepEqual(calls, [], path);
+  }
+});
 
 test('only canonical pull URLs for the configured repository qualify', () => {
   assert.equal(localReviewPullNumber(sourceUrl, repository), 44);

@@ -7,8 +7,10 @@ import {prepareFrame} from "./progress.mjs";
 import {mapLink, readMapRoute} from "./map-route.mjs";
 import {readWorkRoute, readWorkRows} from "./work.mjs";
 import {filterId, matchesScope, NONE, projectFilterId, taskCatalog, taskIdentity, UNKNOWN} from "./task-scope.mjs";
-import {taskLabelHTML} from "../ui/task-label.mjs";
+import {taskLabelText, taskLabelHTML} from "../ui/task-label.mjs";
 import {taskProgressHTML} from "../ui/task-progress.mjs";
+import {mount as mountWork} from "../work.mjs";
+import {FakeDocument, descendants} from "../simulation/ui/fake-dom.mjs";
 import {branchLayout} from "../ui/branch-layout.mjs";
 
 const ownerA = {id:"org", name:"組織"};
@@ -44,8 +46,9 @@ test("タスク名と ID を先に表示し、所属とプロジェクト出典�
   for (const task of [d, e, g]) assert.doesNotMatch(taskLabelHTML(task, catalog), /<svg/);
   assert.equal(taskIdentity(f, catalog).repoName, "リポジトリなし");
   assert.equal(taskIdentity({...base, repositoryId:"missing"}, catalog).scope, "組織 / 同名");
-  assert.equal(taskIdentity({...base, projectId:projectEmpty.id}, catalog).scope, "所有者不明 / 空のプロジェクト");
+  assert.equal(taskIdentity({...base, projectId:projectEmpty.id}, catalog).scope, "空のプロジェクト");
   assert.doesNotMatch(taskLabelHTML({...base, hubTaskId:null}, catalog), /#122|class="hub-task-id"/);
+  assert.doesNotMatch(taskLabelHTML({...base, title:base.hubTaskId}, catalog), /class="hub-task-id"/);
   const renamed = taskCatalog({owners:[ownerA], repositories:[{...repoA, name:"改名"}], projects:[{...projectA, name:"改名"}]});
   assert.equal(taskIdentity(base, renamed).id, "task-a");
   assert.equal(taskIdentity(base, renamed).scope, "組織 / 改名");
@@ -78,6 +81,32 @@ test("Project 一覧には空の登録済みプロジェクト、未所属・不
   const filtered = readWorkRows({...route, filters:{owner:[ownerB.id]}}, catalog, sourceTasks, frame,
     [projectA, projectB, projectEmpty]);
   assert.deepEqual(filtered.map(row => [row.project.id, row.count]), [["project-a", 1]]);
+});
+
+test("一覧と共通フィルターで同名でも GitHub 由来のプロジェクトだけに印を付ける", () => {
+  const doc = new FakeDocument();
+  const elements = new Map();
+  doc.getElementById = id => {
+    if (!elements.has(id)) elements.set(id, doc.createElement("div"));
+    return elements.get(id);
+  };
+  const get = doc.getElementById;
+  get("project-filter").showModal = () => {};
+  const win = Object.assign(new EventTarget(), {history:{}, location:new URL("file:///work.html?f=1&view=projects")});
+  mountWork(doc, win, {snapshot:{status:"ready", catalog, frame, tasks:sourceTasks, projects:[projectA, projectB, projectEmpty]}});
+  get("filter-toggle").dispatchEvent(new Event("click"));
+
+  const marks = node => (node.innerHTML ?? "").match(/class="github-project-mark"/g)?.length ?? 0;
+  const cards = get("work-results").children.map(row => row.children[0]);
+  const options = descendants(get("filter-fields")).filter(node => node.dataset.filterField === "project");
+  assert.deepEqual(cards.map(link => [link.dataset.focusKey, marks(link.children[0])]), [
+    ["project:project-a", 1], ["project:project-b", 0], ["project:empty", 0],
+    ["project:プロジェクト未所属", 0], ["project:プロジェクト不明", 0],
+  ]);
+  assert.deepEqual(options.map(input => [input.value, marks(input.parentNode.children[1])]), [
+    ["", 0], [projectFilterId(projectA), 1], [projectFilterId(projectB), 0],
+    [projectFilterId(projectEmpty), 0], [NONE, 0], [UNKNOWN, 0],
+  ]);
 });
 
 test("未知選択と他画面の条件が URL で広がらず、範囲外の詳細は開かない", () => {

@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { createCorrectionInspection } from '../local-runner/git-preflight.mjs';
+import { CORRECTION_PROFILE, SOURCE_CORRECTION_DIFF_KIND, sourceCorrectionDiffEvidence } from '../local-runner/source-correction.mjs';
 
-export const CORRECTION_PROFILE = 'operator-text-correction-v1';
+export { CORRECTION_PROFILE };
 const maxBytes = 16 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const version = stat => [stat.dev, stat.ino, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
@@ -51,15 +52,18 @@ export function createSupervisedCorrection({ checkout, executable, repositoryId,
     async prepare(binding) {
       const measured = await measure(binding);
       if (measured?.git.status !== 'matched' || measured.before.digest === expectedSha256) return null;
-      return { policy: measured.policy, file, preEditHeadSha: measured.git.headSha, preEditSha256: measured.before.digest };
+      return { policy: measured.policy, file, preEditHeadSha: measured.git.headSha, preEditSha256: measured.before.digest,
+        diffArtifactKind: SOURCE_CORRECTION_DIFF_KIND };
     },
     async verify(binding, start) {
       const measured = await measure(binding);
       if (!measured || measured.policy !== start.policy || measured.git.status !== 'dirty' ||
-          !measured.git.patch || measured.before.digest !== expectedSha256) return null;
+          measured.before.digest !== expectedSha256) return null;
+      const diffEvidence = sourceCorrectionDiffEvidence(measured.git.patch, start.diffArtifactKind);
+      if (!diffEvidence) return null;
       return {
         profile: CORRECTION_PROFILE, binding, preEditHeadSha: start.preEditHeadSha, changedPaths: [file],
-        diffSha256: sha256(measured.git.patch), fileSha256: measured.before.digest,
+        ...diffEvidence, fileSha256: measured.before.digest,
         tests: [
           { name: 'clean-pre-edit-head', status: 'passed' },
           { name: 'expected-file-bytes', status: 'passed' },

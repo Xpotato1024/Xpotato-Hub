@@ -10,25 +10,36 @@ const { Readable } = require('node:stream');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 
-test('SEA intake loads the fixed CLI and forwards its exit status', async () => {
-  const work = path.join(os.tmpdir(), 'synthetic-intake-sea');
-  const assets = [
-    'apps/local-hub/intake-cli.mjs',
-    'apps/local-hub/intake-core.mjs',
-    'apps/local-hub/intake-store.mjs',
-  ];
+for (const { command, handler, args, assets } of [
+  {
+    command: 'intake', handler: 'runTaskIntake',
+    args: ['prepare', 'synthetic-private-directory', 'a'.repeat(64), '0'],
+    assets: ['apps/local-hub/intake-cli.mjs', 'apps/local-hub/intake-core.mjs', 'apps/local-hub/intake-store.mjs'],
+  },
+  {
+    command: 'inspect-backup', handler: 'runInspectBackup', args: ['synthetic-workspace'],
+    assets: ['packages/hub-backup/inspect-cli.mjs', 'packages/hub-backup/index.mjs'],
+  },
+  {
+    command: 'list-ci-repair-candidates', handler: 'runCiRepairCandidates', args: ['synthetic.sqlite', '3'],
+    assets: ['apps/local-hub/ci-repair-candidates-cli.mjs', 'apps/local-hub/ci-repair-candidates-db.mjs'],
+  },
+]) test(`SEA ${command} loads only its fixed CLI and forwards its exit status`, async () => {
+  const work = path.join(os.tmpdir(), 'synthetic-sea');
   const entry = path.join(work, assets[0]);
-  const args = ['prepare', path.join(work, 'private'), 'a'.repeat(64), '0'];
-  const fakeProcess = { argv: ['xpotato-hub.exe', 'launcher.cjs', 'intake', ...args] };
+  const fakeProcess = { platform: 'win32', argv: ['xpotato-hub.exe', 'launcher.cjs', command, ...args] };
   const extracted = [];
   const removed = [];
   const errors = [];
+  const assetRequests = [];
+  const unexpectedCalls = [];
   const modules = {
     'node:fs': {
       mkdtempSync: () => work,
       mkdirSync() {},
       writeFileSync: filename => extracted.push(filename),
       rmSync: filename => removed.push(filename),
+      openSync: filename => { unexpectedCalls.push(['openSync', filename]); throw new Error('unexpected open'); },
     },
     'node:module': {
       createRequire(filename) {
@@ -36,10 +47,10 @@ test('SEA intake loads the fixed CLI and forwards its exit status', async () => 
         return specifier => {
           assert.equal(specifier, entry);
           return {
-            async runTaskIntake(forwardedArgs, options) {
+            [handler](forwardedArgs, options) {
               assert.deepEqual(Array.from(forwardedArgs), args);
-              assert.equal(options.command, 'xpotato-hub.exe intake');
-              return 7;
+              assert.equal(options.command, `xpotato-hub.exe ${command}`);
+              return command === 'list-ci-repair-candidates' ? 7 : Promise.resolve(7);
             },
           };
         };
@@ -47,7 +58,14 @@ test('SEA intake loads the fixed CLI and forwards its exit status', async () => 
     },
     'node:os': os,
     'node:path': path,
-    'node:sea': { isSea: () => true, getAsset: name => Buffer.from(name) },
+    'node:sea': {
+      isSea: () => true,
+      getAsset: name => { assetRequests.push(name); return Buffer.from(name); },
+      getAssetKeys: () => { unexpectedCalls.push(['getAssetKeys']); throw new Error('unexpected asset enumeration'); },
+    },
+    'node:vm': {
+      compileFunction: () => { unexpectedCalls.push(['compileFunction']); throw new Error('unexpected verifier'); },
+    },
   };
 
   await runInNewContext(readFileSync(path.join(__dirname, 'launcher.cjs'), 'utf8'), {
@@ -63,11 +81,13 @@ test('SEA intake loads the fixed CLI and forwards its exit status', async () => 
 
   assert.deepEqual(errors, []);
   assert.equal(fakeProcess.exitCode, 7);
+  assert.deepEqual(assetRequests, assets);
+  assert.deepEqual(unexpectedCalls, []);
   assert.deepEqual(extracted, assets.map(name => path.join(work, name)));
   assert.deepEqual(removed, [work]);
 });
 
-test('SEA help lists the exact intake syntax', async () => {
+test('SEA help lists the command syntax', async () => {
   const output = [];
   await runInNewContext(readFileSync(path.join(__dirname, 'launcher.cjs'), 'utf8'), {
     console: { log: line => output.push(line) },
@@ -80,7 +100,9 @@ test('SEA help lists the exact intake syntax', async () => {
     'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
     '       xpotato-hub.exe init --data <absolute new JSON file>',
     '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
-    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+    '       xpotato-hub.exe inspect-backup WORKSPACE_ID',
+    '       xpotato-hub.exe list-ci-repair-candidates <database-path> [limit (1-100)]',
+    '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
   ].join('\n')]);
 });
 
@@ -104,7 +126,7 @@ test('source intake saves only owned self-note drafts and checks their versions'
 
   assert.deepEqual(await invoke([]), {
     code: 2, stdout: '',
-    stderr: 'node scripts/task-intake.mjs capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\n',
+    stderr: 'node scripts/task-intake.mjs capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION\n',
   });
   const nonexistent = 'a'.repeat(64);
   assert.deepEqual(await invoke(['prepare', directory, nonexistent, '0'], '{}'), {

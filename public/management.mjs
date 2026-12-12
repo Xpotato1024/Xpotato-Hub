@@ -57,6 +57,7 @@ function titled(tag, label, symbol) {
 }
 
 const timestamp = value => value == null ? '記録なし' : `${timeFormat.format(value)} JST`;
+const unknownGitActivity = '現在の稼働は未確認';
 const measured = value => Number.isFinite(value) && value >= 0 && value <= 100;
 const percent = value => {
   if (value === 0) return '0%';
@@ -189,7 +190,11 @@ function updateCard(card, endpoint, names) {
   const state = registrationState(endpoint);
   const expiredCertificate = state === 'certificate-expired';
   const badge = node('span', registrationLabels[state], 'management-registration');
-  if (expiredCertificate) badge.title = certificateExpiryInfo;
+  badge.dataset.state = state;
+  if (expiredCertificate) {
+    badge.title = certificateExpiryInfo;
+    badge.prepend(icon('expired'));
+  }
   heading.replaceChildren(identity, badge);
   const sample = profile?.measurement;
   const stale = sample && Date.now() - sample.measuredAt >= staleAfterMs;
@@ -204,7 +209,17 @@ function updateCard(card, endpoint, names) {
   heading.after(resources(profile), source, taskState(work, hasLedger, endpoint.workTruncated));
 
   const agent = node('section', undefined, 'management-agent');
-  agent.append(node('h3', '割当作業'), node('p', '現在の稼働は未確認'));
+  const observed = endpoint.activeObservedGitJobs;
+  const observation = node('div', undefined, 'management-observation-summary');
+  observation.append(node('p', Number.isSafeInteger(observed) && observed >= 0
+    ? `稼働を観測した Git 事前確認: ${observed} 件` : unknownGitActivity, 'management-observation-count'));
+  if (endpoint.lastGitObservationAtMs != null) {
+    observation.append(node('p', `Git 事前確認の最終観測 · ${timestamp(endpoint.lastGitObservationAtMs)}`));
+  }
+  if (endpoint.aiWorkerObservation === 'unconnected' && state === 'active') {
+    observation.append(node('p', 'AIワーカー: 観測未接続'));
+  }
+  agent.append(node('h3', '割当作業'), observation);
   if (hasLedger) agent.append(node('p', `最終作業記録 · ${timestamp(endpoint.lastActivityAt)}`));
   if (work.length) {
     const list = node('ul', undefined, 'management-work');
@@ -356,6 +371,9 @@ async function load() {
       status.textContent = displayed
         ? '再読込に失敗しました。前回の表示を保持しています。'
         : '端末情報を読み取れません。再読込してください。';
+      for (const count of endpoints.querySelectorAll('.management-observation-count')) {
+        count.textContent = unknownGitActivity;
+      }
       header.setFilters(groups(), filters);
     }
   } finally {

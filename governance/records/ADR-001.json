@@ -1,0 +1,14 @@
+{
+  "id": "ADR-001",
+  "kind": "decision",
+  "status": "superseded",
+  "scope": [
+    "*"
+  ],
+  "depends_on": [],
+  "data": {
+    "approach": "prose-only"
+  },
+  "rationale": "Illustrative predecessor; not an actual adopted policy.",
+  "bootstrap": true
+}

@@ -11,7 +11,7 @@ export function taskScopeHTML(task, catalog) {
 export function taskTitleHTML(task, catalog, badgeId) {
   const {title, hubId} = taskIdentity(task, catalog);
   const id = badgeId ? ' id="' + esc(badgeId) + '"' : "";
-  return esc(title) + (hubId ? ' <span class="hub-task-id"' + id + '>' + esc(hubId) + '</span>' : "");
+  return esc(title) + (hubId && hubId !== title ? ' <span class="hub-task-id"' + id + '>' + esc(hubId) + '</span>' : "");
 }
 
 export function taskLabelHTML(task, catalog) {
@@ -21,6 +21,6 @@ export function taskLabelHTML(task, catalog) {
 
 export function taskLabelText(task, catalog) {
   const {scope, title, hubId, id, project} = taskIdentity(task, catalog);
-  return [title, hubId && "Hub タスク ID " + hubId, id !== hubId && "タスク ID " + id,
+  return [title, hubId && hubId !== title && "Hub タスク ID " + hubId, id !== hubId && id !== title && "タスク ID " + id,
     scope, isGitHubProject(project) && "GitHub Projects"].filter(Boolean).join("。");
 }

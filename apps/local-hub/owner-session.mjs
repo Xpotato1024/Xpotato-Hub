@@ -5,6 +5,8 @@ import { verifyAuthenticationResponse as verifyPasskey } from './passkey-verifie
 
 const challengeTTL = 120_000;
 const sessionTTL = 600_000;
+const setupStates = new Set(['adapter-unavailable','independent-pin-absent','configured']);
+
 const isBase64url = value => typeof value === 'string' && /^[A-Za-z0-9_-]+$/u.test(value);
 const isCounter = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 const isWallTime = value => Number.isSafeInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER - sessionTTL;
@@ -35,24 +37,33 @@ function authenticationResponse(input, id) {
   return { ...response, response: data, clientExtensionResults: {} };
 }
 
-// verifyIngress returns the verified HTTPS origin and a stable private browser object.
-// updateOwnerCounter synchronously checks the exact active scope, version and old
-// counter, and returns true only after committing. Re-enrollment must change version.
-export function createOwnerSession(input) {
-  const config = fields(input, ['issuer', 'origin', 'rpID', 'credentialId', 'verifyIngress',
-    'readOwnerCredential', 'updateOwnerCounter'], ['monotonicClock', 'wallClock']);
+// Internal configuration parser shared by static sessions and pinned holders.
+export function parseOwnerSessionConfiguration(input, pinned = false) {
+  const required = ['issuer', 'origin', 'rpID', 'verifyIngress', 'readOwnerCredential', 'updateOwnerCounter'];
+  if (!pinned) required.push('credentialId');
+  const config = fields(input, required, ['monotonicClock', 'wallClock', 'readVerifiedSetupConfiguration']);
   const { issuer, origin, rpID, credentialId, verifyIngress, readOwnerCredential, updateOwnerCounter } = config ?? {};
-  const { monotonicClock = () => performance.now(), wallClock = Date.now } = config ?? {};
+  const { monotonicClock = () => performance.now(), wallClock = Date.now, readVerifiedSetupConfiguration } = config ?? {};
   const url = typeof origin === 'string' ? URL.parse(origin) : null;
   if (url?.protocol !== 'https:' || url.origin !== origin ||
       typeof rpID !== 'string' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/u.test(rpID) ||
       (url.hostname !== rpID && !url.hostname.endsWith('.' + rpID)) ||
-      typeof issuer !== 'string' || !issuer.trim() || issuer.includes('\0') || !isBase64url(credentialId) ||
+      typeof issuer !== 'string' || !issuer.trim() || issuer.includes('\0') || (!pinned && !isBase64url(credentialId)) ||
       ![verifyIngress, readOwnerCredential, updateOwnerCounter, monotonicClock, wallClock]
-        .every(callback => typeof callback === 'function') || types.isAsyncFunction(updateOwnerCounter)) {
+        .every(callback => typeof callback === 'function') || types.isAsyncFunction(updateOwnerCounter) ||
+      (readVerifiedSetupConfiguration !== undefined &&
+        (typeof readVerifiedSetupConfiguration !== 'function' || types.isAsyncFunction(readVerifiedSetupConfiguration)))) {
     throw new TypeError('Invalid owner session configuration');
   }
+  return { ...config, monotonicClock, wallClock };
+}
 
+// verifyIngress returns the verified HTTPS origin and a stable private browser object.
+// updateOwnerCounter synchronously checks the exact active scope, version and old
+// counter, and returns true only after committing. Re-enrollment must change version.
+export function createOwnerSession(input) {
+  const { issuer, origin, rpID, credentialId, verifyIngress, readOwnerCredential, updateOwnerCounter,
+    monotonicClock, wallClock, readVerifiedSetupConfiguration } = parseOwnerSessionConfiguration(input);
   const scope = Object.freeze({ issuer, origin, rpID, credentialId });
   let pending;
   let active;
@@ -150,7 +161,21 @@ export function createOwnerSession(input) {
         active = undefined;
         return;
       }
-      return Object.freeze({ scope: 'owner.self.read', expiresAt: session.expiresAt });
+      const summary = { scope: 'owner.self.read', expiresAt: session.expiresAt };
+      // Only a trusted embedding host may provide this fresh, coarse value.
+      // Never infer enrollment or write authority from owner.self.read.
+      if (readVerifiedSetupConfiguration !== undefined) {
+        let state = 'adapter-unavailable';
+        try {
+          const raw = readVerifiedSetupConfiguration();
+          if (types.isPromise(raw)) Promise.prototype.then.call(raw, undefined, () => {});
+          if (setupStates.has(raw)) state = raw;
+        } catch { /* fixed unavailable, no process or credential details */ }
+        const afterRead = monotonicClock();
+        if (stopped || active !== session || !isElapsedTime(afterRead) || afterRead >= session.deadline) return;
+        summary.ownerBootstrapSetup = Object.freeze({ state, canAuthorizeWrite: false });
+      }
+      return Object.freeze(summary);
     } catch {
       return undefined;
     }

@@ -88,7 +88,7 @@ test('authorized HTML and JSON show the same single synthetic repository and rev
   for (const { url, options } of calls) {
     assert.equal(url, `${env.ACCESS_ISSUER}/cdn-cgi/access/certs`);
     assert.equal(options.method, 'GET');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.equal(options.cache, 'no-store');
     assert.deepEqual(options.headers, { Accept: 'application/json' });
     assert.ok(options.signal instanceof AbortSignal);
@@ -212,7 +212,12 @@ test('missing or noncanonical configuration denies access before JWKS retrieval'
 test('JWKS transport, size, format, and key selection failures deny access', async () => {
   const cases = [
     ['request failure', () => { throw new Error('unreachable'); }],
-    ['redirect', () => Response.redirect('https://remote.fixture.test/keys', 302)],
+    ['HTTP redirect', () => Response.redirect('https://remote.fixture.test/keys', 302)],
+    ['opaque redirect', () => Object.defineProperty(Response.error(), 'type', { value: 'opaqueredirect' })],
+    ['followed redirect', () => Object.defineProperty(
+      Response.json({ keys: [jwk] }), 'redirected', { value: true },
+    )],
+    ['unexpected success status', () => Response.json({ keys: [jwk] }, { status: 201 })],
     ['invalid JSON', () => new Response('not JSON')],
     ['large content length', () => new Response('{}', { headers: { 'Content-Length': '65537' } })],
     ['large body without content length', () => new Response('x'.repeat(65537))],
@@ -227,7 +232,7 @@ test('JWKS transport, size, format, and key selection failures deny access', asy
     assert.equal(response.status, 403, label);
     expectSecurityHeaders(response);
     assert.equal(await response.text(), 'Forbidden');
-    assert.equal(calls.length, 1);
+    assert.deepEqual(calls.map(({ url }) => url), [`${env.ACCESS_ISSUER}/cdn-cgi/access/certs`], label);
   }
 });
 

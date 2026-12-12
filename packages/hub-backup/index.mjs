@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 
 const FORMAT = 'hub-workspace-logical';
 const VERSION = 1;
-const MAX_BYTES = 256 * 1024;
+export const MAX_BYTES = 256 * 1024;
 const MAX_RECORDS = 512;
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -18,9 +18,12 @@ function requireFields(value, fields) {
   }
 }
 
+export function isBackupId(value) {
+  return typeof value === 'string' && value.length <= 64 && ID.test(value) && !/\s/.test(value);
+}
+
 function requireId(value) {
-  if (typeof value !== 'string' || value.length > 64 || !ID.test(value) ||
-      /\s/.test(value)) {
+  if (!isBackupId(value)) {
     throw new Error('Invalid normalized backup ID');
   }
 }
@@ -64,7 +67,7 @@ function validatePayload(payload) {
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value !== null && typeof value === 'object') {
-    const fields = Object.keys(value).sort().map((key) =>
+    const fields = Object.getOwnPropertyNames(value).sort().map((key) =>
       `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
     return `{${fields.join(',')}}`;
   }
@@ -103,6 +106,18 @@ function decodeBackup(text) {
   }
   if (text !== canonicalJson(envelope)) throw new Error('Backup JSON must be canonical');
   return payload;
+}
+
+/** Verify the logical export for one exact workspace without opening a restore target. */
+export function inspectBackup(text, expectedWorkspaceId) {
+  requireId(expectedWorkspaceId);
+  const { workspaceId, claimIds, approvals, journal } = decodeBackup(text);
+  if (workspaceId !== expectedWorkspaceId) return null;
+  return {
+    version: VERSION,
+    counts: { claims: claimIds.length, approvals: approvals.length, journal: journal.length },
+    validation: { contract: 'verified', workspaceScope: 'matched' },
+  };
 }
 
 /** Validate before reading target metadata and bind a single-use plan to that target. */

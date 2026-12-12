@@ -130,6 +130,10 @@ export function projectRunnerSnapshot(db, projectIds = runnerProjects.map(projec
       const deadline = recordedAt(certUntil);
       return { name, registration, lastActivityAt: recordedAt(lastActivityAt), workTruncated: rows.length > workLimit, work,
         ...(registration === 'active' && deadline !== null && deadline <= now && { certificateExpired: true }),
+        // A current Runner certificate establishes transport eligibility only.
+        // The Codex arithmetic path supplies a result, not provider observation.
+        ...(registration === 'active' && deadline !== null && deadline > now &&
+          { aiWorkerObservation: 'unconnected' }),
         ...(profile && { profile }) };
     }),
   };
@@ -158,4 +162,25 @@ export async function readRunnerSnapshot(path, projectIds, profilePath) {
   } catch {
     return offline('unavailable');
   }
+}
+
+
+export async function projectEndpointObservationCounts(snapshot, readCounts) {
+  if (!Array.isArray(snapshot.endpoints)) return snapshot;
+  const eligible = snapshot.endpoints.filter(row => validId(row.name) && row.registration !== 'revoked'
+    && row.registration !== 'pending' && row.certificateExpired !== true).map(row => row.name);
+  const eligibleNames = new Set(eligible);
+  let counts;
+  if (eligible.length && typeof readCounts === 'function') {
+    try { counts = await readCounts(eligible); } catch { /* unavailable is not zero */ }
+  }
+  return { ...snapshot, endpoints:snapshot.endpoints.map(row => {
+    const observed = eligibleNames.has(row.name) && counts instanceof Map ? counts.get(row.name) : undefined;
+    const { activeObservedGitJobs, lastGitObservationAtMs } = observed ?? {};
+    if (!Number.isSafeInteger(activeObservedGitJobs) || activeObservedGitJobs < 0 || activeObservedGitJobs > 128 ||
+        !Number.isSafeInteger(lastGitObservationAtMs) || lastGitObservationAtMs < 0 || lastGitObservationAtMs > 8.64e15) {
+      return { ...row, activeObservedGitJobs: null, lastGitObservationAtMs: null };
+    }
+    return { ...row, activeObservedGitJobs, lastGitObservationAtMs };
+  }) };
 }

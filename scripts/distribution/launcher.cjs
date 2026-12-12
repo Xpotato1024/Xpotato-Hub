@@ -4,24 +4,37 @@ const { getAsset, getAssetKeys, isSea } = require('node:sea');
 const { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { dirname, join, normalize, parse: parsePath } = require('node:path');
+const { compileFunction } = require('node:vm');
+
+const serviceProofAsset = 'windows/hub-service-proof.cjs';
+const serviceDigestAsset = 'windows/VerifyHubService.sha256';
 
 const usage = [
   'Usage: xpotato-hub.exe --data <existing JSON file> [--port <0 or 1024-65535>] [--device-profiles <absolute local JSON file>]',
   '       xpotato-hub.exe init --data <absolute new JSON file>',
   '       xpotato-hub.exe recover-snapshot --from <absolute local backup path>',
-  '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
+  '       xpotato-hub.exe inspect-backup WORKSPACE_ID',
+  '       xpotato-hub.exe list-ci-repair-candidates <database-path> [limit (1-100)]',
+  '       xpotato-hub.exe intake capture PRIVATE_DIR COMMAND_ID | get PRIVATE_DIR CANDIDATE_ID | list PRIVATE_DIR [AFTER_ID] | prepare PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION | formalize PRIVATE_DIR CANDIDATE_ID EXPECTED_VERSION',
 ].join('\n');
 
 function parse(args) {
   const options = new Map();
-  for (let index = 0; index < args.length; index += 2) {
-    const [flag, value] = [args[index], args[index + 1]];
+  for (let index = 0; index < args.length;) {
+    const flag = args[index++];
+    if (flag === '--stop-on-stdin-close') {
+      if (options.has(flag)) return;
+      options.set(flag, true);
+      continue;
+    }
+    const value = args[index++];
     if (!['--data', '--port', '--device-profiles'].includes(flag) || options.has(flag) || !value || value.startsWith('--')) return;
     options.set(flag, value);
   }
   const port = options.get('--port') ?? '4317';
   if (options.has('--data') && /^\d{1,5}$/.test(port) && (+port === 0 || (+port >= 1024 && +port <= 65535))) {
-    return { data: options.get('--data'), port: Number(port), deviceProfilesPath: options.get('--device-profiles') };
+    return { data: options.get('--data'), port: Number(port), deviceProfilesPath: options.get('--device-profiles'),
+      stopOnStdinClose: options.has('--stop-on-stdin-close') };
   }
 }
 
@@ -117,22 +130,53 @@ function recoverSnapshot(args) {
   process.stdout.write(output);
 }
 
+function loadServiceProof() {
+  if (process.platform !== 'win32') return undefined;
+  try {
+    // 証明コードは展開先を経由せず、SEA の組み込み require で評価する。
+    const embedded = { exports: {} };
+    const evaluate = compileFunction(getAsset(serviceProofAsset, 'utf8'), ['require', 'module'],
+      { filename: serviceProofAsset });
+    evaluate(require, embedded);
+    return embedded.exports.createHubServiceProof();
+  } catch {
+    return undefined;
+  }
+}
+
+function serviceProofIsCurrent(proof) {
+  try {
+    return proof?.current() === true;
+  } catch {
+    return false;
+  }
+}
+
 async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return console.log(usage);
   const mcp = args[0] === 'mcp';
   const init = args[0] === 'init';
   const intake = args[0] === 'intake';
   const recover = args[0] === 'recover-snapshot';
-  const options = mcp || init || intake || recover ? undefined : parse(args);
-  if (!mcp && !init && !intake && !recover && !options) return fail(usage);
+  const inspectBackup = args[0] === 'inspect-backup';
+  const listCiRepairs = args[0] === 'list-ci-repair-candidates';
+  const subcommand = mcp || init || intake || recover || inspectBackup || listCiRepairs;
+  const options = subcommand ? undefined : parse(args);
+  if (!subcommand && !options) return fail(usage);
   if (!isSea()) return fail('Run the built Windows executable.');
   if (init) return initialize(args.slice(1));
   if (recover) return recoverSnapshot(args.slice(1));
 
   const shutdown = new AbortController();
   const stop = () => shutdown.abort();
-  const signals = mcp || intake ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+  const signals = subcommand ? [] : ['SIGINT', 'SIGTERM', 'SIGBREAK'];
   for (const signal of signals) process.on(signal, stop);
+  if (options?.stopOnStdinClose) {
+    process.stdin.once('end', stop);
+    process.stdin.once('close', stop);
+    process.stdin.once('error', stop);
+    process.stdin.resume();
+  }
   let work;
   let error = 'Could not unpack or load the embedded application.';
   try {
@@ -142,8 +186,23 @@ async function main(args) {
       'apps/local-hub/intake-cli.mjs',
       'apps/local-hub/intake-core.mjs',
       'apps/local-hub/intake-store.mjs',
+      ...(args[1] === 'formalize' ? [
+        'apps/local-hub/intake-owner.mjs',
+        'apps/local-hub/domain/intake-formalize-plan.mjs',
+        'apps/local-hub/domain/workflow.mjs',
+        'apps/local-hub/storage/store.mjs',
+        'project-overview/domain/history.mjs',
+        'public/model.mjs',
+      ] : []),
+    ] : inspectBackup ? [
+      'packages/hub-backup/inspect-cli.mjs',
+      'packages/hub-backup/index.mjs',
+    ] : listCiRepairs ? [
+      'apps/local-hub/ci-repair-candidates-cli.mjs',
+      'apps/local-hub/ci-repair-candidates-db.mjs',
     ] : getAssetKeys();
     for (const name of names) {
+      if (name === serviceProofAsset || name === serviceDigestAsset) continue;
       const path = join(work, name);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, Buffer.from(getAsset(name)), { flag: 'wx' });
@@ -154,16 +213,29 @@ async function main(args) {
       process.exitCode = await runTaskIntake(args.slice(1), { command: 'xpotato-hub.exe intake' });
       return;
     }
-
-    const fromApp = createRequire(join(work, 'apps/local-hub/server.mjs'));
-    if (mcp) {
-      const { runReadOnlyStdio } = fromApp('./mcp/stdio-readonly.mjs');
-      error = 'Read-only MCP stdio transport failed.';
-      await runReadOnlyStdio(args.slice(1));
+    if (inspectBackup) {
+      const entry = join(work, 'packages/hub-backup/inspect-cli.mjs');
+      const { runInspectBackup } = createRequire(entry)(entry);
+      process.exitCode = await runInspectBackup(args.slice(1), { command: 'xpotato-hub.exe inspect-backup' });
+      return;
+    }
+    if (listCiRepairs) {
+      const entry = join(work, 'apps/local-hub/ci-repair-candidates-cli.mjs');
+      const { runCiRepairCandidates } = createRequire(entry)(entry);
+      process.exitCode = runCiRepairCandidates(args.slice(1), { command: 'xpotato-hub.exe list-ci-repair-candidates' });
       return;
     }
 
-    const { createServer, loadLocalReviewOptions } = fromApp('./server.mjs');
+    const fromApp = createRequire(join(work, 'apps/local-hub/server.mjs'));
+    if (mcp) {
+      const { launchHeadlessMcp } = fromApp('./mcp/stdio-readonly.mjs');
+      error = 'Read-only MCP stdio transport failed.';
+      await launchHeadlessMcp(args.slice(1));
+      return;
+    }
+
+    const { loadLocalReviewOptions, loadProjectVisibilityOptions } = fromApp('./server.mjs');
+    const { startLocalHubRuntime } = fromApp('./local-runtime.mjs');
     const { loadData } = fromApp('./storage/store.mjs');
 
     error = 'The --data file must exist and contain valid Hub data.';
@@ -177,18 +249,16 @@ async function main(args) {
     if (shutdown.signal.aborted) return;
 
     error = 'Could not serve the application on the requested loopback port.';
-    const server = createServer(dataPath, {
-      ...reviewOptions, runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
-      runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB,
-      deviceProfilesPath: options.deviceProfilesPath,
-    });
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.once('close', resolve);
-      server.listen({ host: '127.0.0.1', port: options.port, signal: shutdown.signal }, () => {
-        console.log(`Xpotato Hub: http://127.0.0.1:${server.address().port}/project/`);
-      });
-    });
+    const runtime = await startLocalHubRuntime({ dataPath, port: options.port, signal: shutdown.signal,
+      viewerOptions: { ...reviewOptions, ...loadProjectVisibilityOptions(), runnerSnapshotPath: process.env.HUB_RUNNER_PILOT_SNAPSHOT,
+        runnerScheduleDbPath: process.env.HUB_RUNNER_SCHEDULE_DB, deviceProfilesPath: options.deviceProfilesPath } });
+    if (runtime) {
+      if (options.stopOnStdinClose && serviceProofIsCurrent(loadServiceProof())) {
+        console.log('Xpotato Hub service: verified');
+      }
+      console.log(`Xpotato Hub: http://127.0.0.1:${runtime.viewer.address().port}/project/`);
+      await runtime.closed;
+    }
   } catch {
     fail(error);
   } finally {
@@ -198,6 +268,12 @@ async function main(args) {
       fail('Could not remove the temporary application files.');
     } finally {
       for (const signal of signals) process.off(signal, stop);
+      if (options?.stopOnStdinClose) {
+        process.stdin.off('end', stop);
+        process.stdin.off('close', stop);
+        process.stdin.off('error', stop);
+        process.stdin.pause();
+      }
     }
   }
 }

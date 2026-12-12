@@ -1,9 +1,8 @@
-import { once } from "node:events";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
 
 const require = createRequire(import.meta.url);
 const manifest = require.resolve("@tailwindcss/cli/package.json");
@@ -14,12 +13,19 @@ const checking = process.argv.includes("--check");
 const argv = ["--cwd", cwd, "-i", resolve(cwd, "tailwind.css")];
 if (!checking) argv.push("-o", output);
 
-// The CLI can run in a Node worker where Windows blocks child-process pipes.
-const worker = new Worker(cli, { argv, stdout: checking });
+const child = spawn(process.execPath, [cli, ...argv], {
+  stdio: ["ignore", checking ? "pipe" : "inherit", "inherit"],
+});
 const chunks = [];
-if (checking) worker.stdout.on("data", chunk => chunks.push(chunk));
-const [code] = await once(worker, "exit");
-process.exitCode = code;
+if (checking) child.stdout.on("data", chunk => chunks.push(chunk));
+const code = await new Promise((resolveExit, reject) => {
+  child.once("error", reject);
+  child.once("close", (exitCode, signal) => {
+    if (signal || exitCode === null) reject(new Error(`Tailwind CLI terminated: ${signal ?? "unknown"}`));
+    else resolveExit(exitCode);
+  });
+});
+process.exitCode = code === 0 ? 0 : 1;
 if (checking && code === 0) {
   // Tailwind 4.3.5 appends one LF when printing the compiled file to stdout.
   if (!Buffer.concat(chunks).equals(Buffer.concat([readFileSync(output), Buffer.from("\n")]))) {

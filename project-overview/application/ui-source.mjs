@@ -1,3 +1,4 @@
+import {checkedHistoryPage} from "./history.mjs";
 import {taskCatalog} from "./task-scope.mjs";
 import {prepareFrame} from "./progress.mjs";
 
@@ -76,7 +77,11 @@ async function readPayload(win, url) {
         return {status:"error"};
       }
       if (serverError) return {status:"transient"};
-      return {body, reviewLink:response.headers?.get("X-Hub-Local-Review-Link")};
+      return {body, reviewLink:response.headers?.get("X-Hub-Local-Review-Link"),
+        progressCITask:response.headers?.get("X-Hub-Progress-CI-Task"),
+        taskHistory:response.headers?.get("X-Hub-Local-Task-History") === "available",
+        taskEdit:response.headers?.get("X-Hub-Task-Edit") === "available",
+        taskDetail:response.headers?.get("X-Hub-Task-Detail") === "available"};
     } catch {
       return {status:"transient"};
     }
@@ -91,35 +96,45 @@ async function readPayload(win, url) {
 
 /** Read only the source selected by the ordinary page's same-origin server. */
 export function createUiSource(win) {
-  let fixture;
   let local;
   let localSignature;
+
+  async function readTaskHistory({projectId, taskId, before}) {
+    const query = new URLSearchParams({id:taskId, historyProject:projectId});
+    if (before) query.set("before", JSON.stringify(before));
+    const url = new URL("/api/tasks?" + query, win.location.origin);
+    const {status, body} = await readPayload(win, url);
+    if (status) throw new Error("タスクの履歴を読み込めませんでした。");
+    return checkedHistoryPage(body);
+  }
+
   return {
     async read() {
       if (!/^https?:$/.test(win.location.protocol)) return empty("unavailable", win);
       try {
         const url = new URL("./ui-source.json", win.location.href);
         if (url.origin !== win.location.origin) return empty("error", win);
-        const {status, body, reviewLink} = await readPayload(win, url);
+        const {status, body, reviewLink, taskHistory, taskDetail, taskEdit, progressCITask} = await readPayload(win, url);
         if (status) return empty(status, win);
         if (body?.version !== 1) return empty("error", win);
-        if (body.source === "fixture" && ownKeys(body, ["version", "source"])) {
-          fixture ??= import("../adapters/ui-fixture.mjs").then(module => module.createFixtureSource(win));
-          return (await fixture).read();
-        }
         if (body.source !== "local" || !ownKeys(body, ["version", "source", "catalog"])) {
           return empty("error", win);
         }
-        const signature = JSON.stringify([body.catalog, reviewLink]);
+        const signature = JSON.stringify([body.catalog, reviewLink, taskHistory, taskDetail, taskEdit, progressCITask]);
         if (local && signature === localSignature) return local;
         const {projects, tasks} = localCatalog(body.catalog);
-        const reviewTask = /^\/local-review\/review\.html\?source=github&pr=[1-9][0-9]*&task=([a-z0-9][a-z0-9-]{1,79})$/
-          .exec(reviewLink ?? "")?.[1];
+        const target = /^\/local-review\/review\.html\?source=github&pr=([1-9][0-9]*)&task=([a-z0-9][a-z0-9-]{1,79})$/
+          .exec(reviewLink ?? "");
+        const pr = Number(target?.[1]);
+        const reviewTask = Number.isSafeInteger(pr) ? target?.[2] : undefined;
         const catalog = taskCatalog({projects, tasks});
         const now = win.Date.now();
         const frame = prepareFrame({now, state:{now}}, tasks);
         local = {status:"ready", source:"local", catalog, projects, tasks, frame,
-          capabilities:unavailableCapabilities, ...(reviewTask ? {reviewLink:{taskId:reviewTask, href:reviewLink}} : {})};
+          capabilities:{...unavailableCapabilities, ...(taskHistory ? {taskHistory:true} : {}), ...(taskDetail ? {taskDetail:true} : {}), ...(taskEdit ? {taskEdit:true} : {})},
+          ...(taskHistory ? {readHistory:readTaskHistory} : {}),
+          ...(reviewTask && reviewTask === progressCITask ? {progressCITask, progressCIPr:pr} : {}),
+          ...(reviewTask ? {reviewLink:{taskId:reviewTask, href:reviewLink}} : {})};
         localSignature = signature;
         return local;
       } catch {
@@ -172,7 +187,7 @@ export function watchUiSource(doc, win, source, callback) {
   win.addEventListener("pageshow", pageShown);
   const timer = win.setInterval(refresh, 5000);
   refresh();
-  return () => {
+  const dispose = () => {
     disposed = true;
     epoch++;
     pending = false;
@@ -181,4 +196,5 @@ export function watchUiSource(doc, win, source, callback) {
     win.removeEventListener("pagehide", pageHidden);
     win.removeEventListener("pageshow", pageShown);
   };
+  return Object.assign(dispose, {refresh});
 }

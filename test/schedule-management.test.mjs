@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createServer } from '../apps/local-hub/server.mjs';
+import { manageSchedules } from '../apps/local-hub/schedule-management.mjs';
 import { createView } from '../apps/local-hub/tailnet-view.mjs';
 import { hostMemoryTask } from '../apps/local-runner/host-memory-task.mjs';
 import { PROFILE, sumBrief } from '../apps/local-runner/protocol.mjs';
@@ -18,7 +19,18 @@ const api = '/api/local/schedules';
 const page = '/management/schedules';
 
 async function listen(t, options) {
-  const server = createServer(undefined, options);
+  const viewer = createServer(undefined, options);
+  const [read] = viewer.listeners('request');
+  // Preserve schedule-domain write coverage in this synthetic HTTP harness,
+  // never via a product viewer toggle.
+  const server = http.createServer(async (req,res) => {
+    if (options?.readOnlyData !== undefined || !['POST','PATCH'].includes(req.method) ||
+        req.url.split('?',1)[0] !== api) return read(req,res);
+    const reply=(code,body)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(body));};
+    if (req.url!==api) return reply(404,{error:'not found'});
+    try { return reply(200,await manageSchedules(req,options?.runnerScheduleDbPath,options?.runnerSnapshotPath)); }
+    catch(error){ return reply(error.status || 400,{error:error.message}); }
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -115,12 +127,14 @@ test('localhost schedule management persists through the Runner assignment and r
     assert.deepEqual(hub.listSchedules(), [schedule]);
     assert.deepEqual((await overview()).schedules, [{
       scheduleId: args.scheduleId, runner: args.runner, intervalMs: 60_000, enabled: true, nextDueMs: due,
-      latestOccurrence: null, lastResult: null,
+      nextOccurrenceState: 'due', latestOccurrence: null, lastResult: null,
     }]);
     assert.deepEqual(await history(), { status: 'ready', occurrences: [] });
 
     const [first] = hub.tickSchedules();
     assert.equal((await overview()).schedules[0].latestOccurrence.status, 'assigned');
+    assert.equal((await overview()).schedules[0].latestOccurrence.dispatchState, 'pending-dispatch');
+    assert.equal((await overview()).schedules[0].nextOccurrenceState, 'scheduled');
     assert.deepEqual((await history()).occurrences, [{ dueMs: due, status: 'assigned' }]);
     const send = async (action, body) => {
       if (action === 'claim') return hub.claim(identity);
@@ -323,7 +337,8 @@ test('host-memory scheduling requires a current opt-in and preserves typed resul
   assert.equal(skipped.status, 'skipped-runner-unavailable');
   assert.deepEqual(hub.scheduleOverview().schedules[0].lastResult.result, sample);
   assert.deepEqual(hub.scheduleHistory(args[0]), [
-    { dueMs: skipped.dueMs, status: 'skipped-runner-unavailable' },
+    { dueMs: skipped.dueMs, status: 'skipped-runner-unavailable',
+      missed: { firstDueMs: firstDue + 60_000, earlierSkipped: 4, skippedLate: false, decidedAtMs: now } },
     { dueMs: firstDue, status: 'result-recorded' },
   ]);
   const previousHistory = hub.scheduleHistory(args[0]);

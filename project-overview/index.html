@@ -49,7 +49,6 @@
     </div>
     <p id="source-status" class="source-status" role="status" aria-atomic="true">Hub データを確認しています…</p>
     <p id="source-stale" class="source-stale" role="status" aria-atomic="true"></p>
-    <p id="task-scope" class="hub-task-scope" hidden></p>
     <div class="filter-results">
       <p id="filter-summary"></p>
       <p id="result-count" role="status" aria-atomic="true"></p>
@@ -94,6 +93,9 @@
         <a id="task-back" class="task-back" href="?view=overview">概要に戻る</a>
         <a id="task-local-review" class="task-back" hidden>PR をレビュー</a>
       </div>
+      <p id="task-latest-run" hidden><strong>実行状況</strong> <span id="task-latest-run-state"></span> <span id="task-latest-run-result"></span></p>
+      <p id="task-recorded-next" hidden><strong>台帳に記録された次の作業</strong> <span id="task-recorded-next-value"></span></p>
+      <p id="task-fixed-git-receipt" hidden><strong>Git 事前確認</strong> <span id="task-fixed-git-machine"></span> · <time id="task-fixed-git-received"></time></p>
       <div id="full-path" class="full-path" role="region" aria-label="選択中タスクの状態と関連タスク" tabindex="0"></div>
       <section id="task-events" class="event-panel" aria-label="タスクの履歴">
         <button id="task-events-toggle" type="button" aria-expanded="false" aria-controls="task-events-body">タスクの履歴</button>
@@ -106,6 +108,21 @@
           </div>
         </div>
       </section>
+      <details id="task-ledger-editor" class="event-panel" hidden>
+        <summary>保守用の手動編集</summary>
+        <form id="task-ledger-form">
+          <fieldset id="task-ledger-fields" class="event-body" disabled>
+            <legend>タスクの更新</legend>
+            <p><label>状態 <select id="task-ledger-status" class="hub-control" required></select></label></p>
+            <p><label>次のアクション <textarea id="task-ledger-next" class="hub-control" rows="2" maxlength="2000" required></textarea></label></p>
+            <p><label>担当者 <textarea id="task-ledger-owner" class="hub-control" rows="1" maxlength="2000" required></textarea></label></p>
+            <p><label>変更理由 <textarea id="task-ledger-reason" class="hub-control" rows="2" required></textarea></label></p>
+            <div class="event-actions"><button class="hub-control" type="submit">保存</button></div>
+          </fieldset>
+        </form>
+        <p id="task-ledger-message" role="status"></p>
+        <button id="task-ledger-retry" class="hub-control" type="button" hidden>再試行</button>
+      </details>
     </section>
     <section id="progress" aria-labelledby="page-name" hidden>
       <div id="agent-map" tabindex="-1"></div>

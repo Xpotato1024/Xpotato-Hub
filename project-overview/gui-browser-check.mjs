@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import {isAbsolute, join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {DatabaseSync} from "node:sqlite";
 import {createServer} from "../apps/local-hub/server.mjs";
+import {agentCheckpointsHTML} from "./ui/agent-checkpoints.mjs";
 import {createOverviewRequestHandler} from "./server.mjs";
+import {fixtureBrowserAssets} from "./adapters/fixture-browser-assets.mjs";
 
 // No listener is started. Playwright fulfills requests using the normal Hub handler.
 const {HUB_QA_PLAYWRIGHT, HUB_QA_EDGE, TEMP} = process.env;
@@ -48,7 +51,7 @@ async function preparePage() {
   page.setDefaultTimeout(8000);
   await context.addInitScript(() => {
     document.addEventListener("DOMContentLoaded", () => {
-      if (innerWidth <= 320) document.documentElement.style.fontSize = "200%";
+      if (innerWidth <= 360) document.documentElement.style.fontSize = "200%";
     }, {once:true});
   });
   page.on("pageerror", error => errors.push(error.message));
@@ -58,6 +61,14 @@ async function preparePage() {
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
+    if (url.href === origin + "/project/app.mjs" || url.href === origin + "/project/work.mjs") {
+      const app = await readFile(new URL("." + url.pathname.slice("/project".length), import.meta.url), "utf8");
+      const autoMount = /if \(typeof document !== "undefined"\) mount\(document, window\);\s*$/;
+      assert.match(app, autoMount);
+      const body = app.replace(autoMount, `import {createFixtureSource} from "./adapters/ui-fixture.mjs";
+mount(document, window, {uiSource:createFixtureSource(window)});`);
+      return route.fulfill({body, contentType:"text/javascript"});
+    }
     const headers = {...route.request().headers(), host:url.host};
     const req = {url:url.pathname + url.search, method:route.request().method(), headers,
       socket:{localPort:Number(url.port), remoteAddress:"127.0.0.1"}};
@@ -69,7 +80,8 @@ async function preparePage() {
         writeHead(code, fields) { status = code; Object.assign(headers, fields); },
         end(body) { resolve({status:status ?? this.statusCode, headers, body}); },
       };
-      const fixtureAsset = ["/project/ui-source.json", "/project/adapters/ui-fixture.mjs"].includes(req.url);
+      const fixtureAsset = req.url.startsWith("/project/") &&
+        fixtureBrowserAssets.has(req.url.slice("/project".length));
       Promise.resolve(fixtureAsset ? fixtureRequest(req, res, req.url.slice("/project".length)) : request(req, res)).catch(reject);
     });
     if (response.status >= 400) errors.push(response.status + " " + req.url);
@@ -79,6 +91,12 @@ async function preparePage() {
 
 const options = () => page.locator("#project-filter");
 const choice = (field, value) => options().locator(`input[data-filter-field="${field}"][value="${value}"]`);
+const pressChoice = async (field, value) => {
+  const input = choice(field, value);
+  const group = input.locator("xpath=ancestor::details[1]");
+  if (!await group.evaluate(node => node.open)) await group.locator(":scope > summary").click();
+  await input.press("Space");
+};
 const openFilter = async () => {
   const toggle = page.locator("#filter-toggle:enabled");
   await toggle.waitFor();
@@ -89,6 +107,33 @@ const open = path => page.goto(origin + path);
 const visible = async selector => page.locator(selector).first().waitFor({state:"visible"});
 const idText = async (selector, expected) => {
   assert.equal(await page.locator(selector).locator(".hub-task-id").first().textContent(), expected);
+};
+const assertCISpacing = async disclosure => {
+  const detail = disclosure.locator('.ci-detail');
+  const rows = detail.locator('li');
+  assert.ok(await rows.count() > 0);
+  for (const row of await rows.all()) {
+    const layout = await row.evaluate(node => {
+      const state = node.querySelector('.ci-job-state').getBoundingClientRect();
+      const time = node.querySelector('.ci-job-time').getBoundingClientRect();
+      return {horizontal:time.left - state.right, vertical:time.top - state.bottom,
+        rem:parseFloat(getComputedStyle(document.documentElement).fontSize)};
+    });
+    assert.ok(layout.horizontal >= layout.rem * .75 - .5 || layout.vertical >= layout.rem * .5 - .5,
+      JSON.stringify(layout));
+  }
+  const sha = detail.locator('code');
+  assert.match(await sha.textContent(), /^[a-f0-9]{40}$/);
+  assert.equal(await sha.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const selected = selection.toString();
+    selection.removeAllRanges();
+    return getComputedStyle(node).userSelect !== 'none' && selected === node.textContent;
+  }), true);
 };
 const fit = async () => {
   const layout = await page.evaluate(() => ({
@@ -132,14 +177,99 @@ const fit = async () => {
   assert.equal(await page.locator(".demo-label, .work-demo, #clock-time, #clock-toggle, #map-interval").count(), 0);
 };
 
+function readCheckpointRail(line) {
+  const direction = getComputedStyle(line).flexDirection;
+  const horizontal = direction === "row";
+  const axis = horizontal ? "width" : "height";
+  const border = horizontal ? "borderBlockStart" : "borderInlineStart";
+  const fill = getComputedStyle(line, "::before");
+  const remainder = getComputedStyle(line, "::after");
+  return {interval:line.dataset.interval, direction, length:line.getBoundingClientRect()[axis],
+    fill:parseFloat(fill[axis]), stroke:parseFloat(fill[border + "Width"]), style:fill[border + "Style"],
+    remainderStyle:remainder[border + "Style"]};
+}
+
+function assertCheckpointRail(rail, [interval, percent]) {
+  const evidence = JSON.stringify(rail);
+  assert.equal(rail.interval, interval, evidence);
+  assert.equal(rail.style, interval === "underway" ? "dashed" : "solid", evidence);
+  assert.equal(rail.remainderStyle, "solid", evidence);
+  assert.ok(rail.length > 0 && rail.stroke > 0, evidence);
+  assert.ok(Math.abs(rail.fill - rail.length * percent / 100) < 0.125, evidence);
+}
+
 try {
   await preparePage();
-  for (const width of [1280, 390, 320]) {
+  const done = {label:"開始", state:"done"};
+  const active = {status:"active", freshness:"fresh"};
+  const cases = [
+    {started:true, expected:["underway", 50]},
+    {started:true, progressPercent:0, expected:["measured", 0]},
+    {progressPercent:28.5, expected:["measured", 28.5]},
+    {progressPercent:100, expected:["upcoming", 0]},
+    {started:true, progressPercent:100, expected:["underway", 50]},
+    {expected:["upcoming", 0]},
+    {started:true, progressPercent:28.5, freshness:"expired", expected:["upcoming", 0]},
+  ];
+  const tracks = cases.map(({started, progressPercent, freshness = active.freshness}) => agentCheckpointsHTML([
+    done, {...done, label:"到達"}, {label:"作業", state:"current", started, progressPercent},
+    {label:"確認", state:"pending"},
+  ], {...active, freshness})).join("");
+  await page.setContent(`<!doctype html><link rel="stylesheet" href="${origin}/project/styles.css">
+    <link rel="stylesheet" href="${origin}/project/ui/progress.css">${tracks}`);
+  const rails = page.locator(".agent-checkpoint-line");
+  for (const [width, direction] of [[800, "row"], [140, "column"]]) {
+    await page.evaluate(width => { document.body.style.width = width + "px"; }, width);
+    const expected = cases.flatMap(({expected}) => [["reached", 100], expected, ["upcoming", 0]]);
+    assert.equal(await rails.count(), expected.length);
+    for (const [index, interval] of expected.entries()) {
+      const rail = await rails.nth(index).evaluate(readCheckpointRail);
+      assert.equal(rail.direction, direction);
+      assertCheckpointRail(rail, interval);
+    }
+  }
+  for (const width of [1280, 390, 360, 320]) {
     await page.setViewportSize({width, height:900});
     await open("/project/?project=hub&task=HUB-024");
     await visible('[data-branch-task="HUB-024"]');
     await fit();
+    if (width <= 390) {
+      const graphNodes = page.locator('#branch-plot button[data-branch-task]');
+      assert.ok(await graphNodes.count() >= 3);
+      await graphNodes.nth(1).evaluate(node => { node.disabled = true; });
+      await graphNodes.first().focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await graphNodes.nth(2).evaluate(node => node === document.activeElement), true);
+      const box = await graphNodes.nth(2).evaluate(node => {
+        const r = node.getBoundingClientRect(), p = node.closest('#branch-plot').getBoundingClientRect();
+        return {top:r.top, bottom:r.bottom, plotTop:p.top, plotBottom:p.bottom,
+          navBottom:document.querySelector('.hub-nav').getBoundingClientRect().bottom, viewport:innerHeight};
+      });
+      assert.ok(box.top >= box.plotTop-1 && box.top >= box.navBottom-1 && box.top < box.viewport, JSON.stringify(box));
+      if (box.bottom-box.top <= Math.min(box.plotBottom-box.plotTop,box.viewport-box.navBottom))
+        assert.ok(box.bottom <= Math.min(box.plotBottom,box.viewport)+1, JSON.stringify(box));
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await graphNodes.first().evaluate(node => node === document.activeElement), true);
+      await graphNodes.last().focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await graphNodes.last().evaluate(node => node === document.activeElement), false);
+      await graphNodes.nth(1).evaluate(node => { node.disabled = false; });
+      await graphNodes.first().focus();
+      const panBefore = await page.locator('#branch-plot').evaluate(plot => {
+        plot.scrollLeft = 35;
+        window.dispatchEvent(new Event('resize'));
+        return plot.scrollLeft;
+      });
+      assert.ok(panBefore > 0, 'fixture can pan');
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator('#branch-plot').evaluate(plot => plot.scrollLeft), panBefore, 'reflow preserves intentional pan');
+      await open('/project/?project=hub&task=HUB-024');
+      await visible('[data-branch-task="HUB-024"]');
+    }
     if (width === 320) {
+      const controlsBox = await page.locator(".branch-scale-controls").boundingBox();
+      const plotBox = await page.locator("#branch-plot").boundingBox();
+      assert.ok(controlsBox && plotBox && controlsBox.y + controlsBox.height <= plotBox.y + 1, "zoom controls must not overlap the branch plot");
       const pan = await page.locator("#branch-plot").evaluate(plot => {
         const y = window.scrollY;
         plot.scrollLeft = 40;
@@ -153,12 +283,27 @@ try {
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-close");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-apply");
-    await choice("activity", "active").press("Space");
+    await page.keyboard.press("Tab");
+    const toggles = options().locator("details > summary");
+    assert.equal(await toggles.count(), await options().locator("fieldset").count());
+    await page.keyboard.press("Tab");
+    for (const [index, key] of ["Enter", "Space"].entries()) {
+      const toggle = toggles.nth(index);
+      assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press(key);
+      assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+      assert.equal(await toggle.evaluate(node => node.parentElement.open), false);
+      assert.equal(await options().locator("fieldset").nth(index).locator("input:visible").count(), 0);
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await toggles.nth(0).evaluate(node => node.parentElement.open), false);
+    assert.equal(await toggles.nth(2).evaluate(node => node === document.activeElement), true);
+    await pressChoice("activity", "active");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator(":focus").getAttribute("id"), "filter-toggle");
     await openFilter();
     assert.equal(await choice("activity", "active").isChecked(), false);
-    await choice("activity", "active").press("Space");
+    await pressChoice("activity", "active");
     await page.keyboard.press("Enter");
     assert.equal(new URL(page.url()).searchParams.get("activity"), "active");
     const graph = await page.locator("#branch-plot").evaluate(plot => ({
@@ -180,7 +325,8 @@ try {
     assert.equal(await page.locator(":focus").getAttribute("id"), "open-task");
     assert.equal(await page.locator('[data-zoom="reset"]').textContent(), "125%");
     const nav = page.locator("#nav a");
-    assert.deepEqual(await nav.allTextContents(), ["概要（分岐図）", "進捗", "PR・CI"]);
+    assert.deepEqual(await nav.allInnerTexts(), [width === 1280 ? "概要（分岐図）" : "概要", "進捗", "PR・CI"]);
+    assert.equal(await page.locator("#nav").getByRole("link", {name:"概要（分岐図）", exact:true}).count(), 1);
     const widths = await nav.evaluateAll(links => links.map(link => link.getBoundingClientRect().width));
     assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
     await nav.nth(1).press("Enter");
@@ -206,22 +352,53 @@ try {
       const target = link.getBoundingClientRect(), heading = title.getBoundingClientRect();
       const badge = id.getBoundingClientRect(), disclosure = summary.getBoundingClientRect();
       const chevron = summary.firstElementChild.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(id);
       return {width:target.width, height:target.height, titleX:heading.x, titleOffset:heading.top - target.top,
         disclosureWidth:disclosure.width, disclosureHeight:disclosure.height,
-        separated:disclosure.right <= target.left && chevron.right <= heading.left && heading.right <= target.left,
+        separated:(disclosure.right <= target.left || disclosure.top >= target.bottom) && chevron.right <= heading.left,
+        headingSeparated:heading.right <= target.left || heading.top >= target.bottom,
+        stacked:disclosure.top >= target.bottom,
         atEdge:target.right === link.parentElement.getBoundingClientRect().right,
-        fits:badge.left >= heading.left && badge.right <= heading.right + 1 && id.scrollWidth <= id.clientWidth + 1};
+        fits:badge.left >= heading.left && badge.right <= heading.right + 1 && id.scrollWidth <= id.clientWidth + 1,
+        idLines:text.getClientRects().length};
     });
     const closedTitle = await titleLayout();
     assert.ok(closedTitle.width >= 44 && closedTitle.height >= 44 && closedTitle.disclosureWidth >= 44 &&
-      closedTitle.disclosureHeight >= 44 && closedTitle.separated && closedTitle.atEdge &&
-      closedTitle.titleOffset === 0 && closedTitle.fits, JSON.stringify(closedTitle));
+      closedTitle.disclosureHeight >= 44 && closedTitle.separated && closedTitle.headingSeparated && closedTitle.atEdge &&
+      (closedTitle.stacked ? closedTitle.titleOffset >= closedTitle.height : closedTitle.titleOffset === 0) &&
+      closedTitle.fits && closedTitle.idLines === 1, JSON.stringify(closedTitle));
+    if (closedTitle.stacked) {
+      await detailLink.focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(await detailLink.evaluate(node => node === document.activeElement), true);
+    }
+    const longId = "HUB-" + "0123456789".repeat(6);
+    const longLayout = await summary.locator(".hub-task-id").evaluate((id, value) => {
+      const previous = id.textContent;
+      id.textContent = value;
+      const box = id.getBoundingClientRect(), heading = id.parentElement.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(id);
+      const result = {text:id.textContent, fits:id.scrollWidth <= id.clientWidth + 1 &&
+        id.scrollHeight <= id.clientHeight + 1 && box.left >= heading.left && box.right <= heading.right + 1 &&
+        [...range.getClientRects()].every(rect => rect.left >= box.left - 1 && rect.right <= box.right + 1),
+        pageFits:document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1};
+      id.textContent = previous;
+      return result;
+    }, longId);
+    assert.deepEqual(longLayout, {text:longId, fits:true, pageFits:true});
     await summary.press("Enter");
-    assert.deepEqual(await titleLayout(), closedTitle);
+    const openTitle = await titleLayout();
+    assert.ok(openTitle.disclosureHeight >= 44 && openTitle.disclosureHeight <= closedTitle.disclosureHeight,
+      JSON.stringify({closedTitle, openTitle}));
+    assert.deepEqual({...openTitle, disclosureHeight:closedTitle.disclosureHeight}, closedTitle);
     assert.equal(await progress.locator(".agent-entry").count(), 2);
-    await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
-    const connector = progress.locator('.agent-checkpoint-line[data-interval="underway"]').first();
-    assert.equal(await connector.evaluate(node => getComputedStyle(node).getPropertyValue("--checkpoint-fill").trim()), "50%");
+    await visible('#agent-map [data-task-id="HUB-024"] .task-progress-body .agent-checkpoints');
+    const connector = progress.locator('.task-progress-body .agent-checkpoint-line[data-interval="underway"]').first();
+    assertCheckpointRail(await connector.evaluate(readCheckpointRail), ["underway", 50]);
     const technical = progress.locator(".agent-entry details summary").first();
     const card = progress.locator(".agent-entry").first();
     const expanded = card.locator(".agent-expanded");
@@ -261,12 +438,13 @@ try {
     assert.equal(await ci.locator("li").count(), 5);
     assert.match(await ci.locator("code").textContent(), /^[a-f0-9]{40}$/);
     assert.match(await ci.locator("time").first().textContent(), /JST$/);
+    await assertCISpacing(ci);
     await fit();
     await page.goBack();
     await visible("#branch-view");
     assert.equal(await page.locator('[data-zoom="reset"]').textContent(), "125%");
     await page.goForward();
-    await visible('#agent-map [data-task-id="HUB-024"] .agent-checkpoints');
+    await visible('#agent-map [data-task-id="HUB-024"] .task-progress-body .agent-checkpoints');
     assert.equal(await technical.evaluate(node => node.parentElement.open), true);
     assert.equal(await ci.locator(".ci-detail").isVisible(), true);
     await nav.nth(2).press("Enter");
@@ -277,8 +455,29 @@ try {
     assert.match(await historySummary.getAttribute("aria-label"), /CI検証中.*CI の詳細/);
     await historySummary.press("Space");
     assert.equal(await historyCI.locator(".ci-detail").isVisible(), true);
+    await assertCISpacing(historyCI);
+    let checkedHistory = 0;
+    for (const entry of await page.locator('#review-list .history-current .ci-disclosure').all()) {
+      if (await entry.locator('.ci-detail li').count() === 0 || await entry.locator('.ci-detail code').count() === 0) continue;
+      if (!await entry.evaluate(node => node.open)) await entry.locator('summary').press('Enter');
+      await assertCISpacing(entry);
+      checkedHistory++;
+    }
+    assert.ok(checkedHistory > 1);
     await fit();
   }
+  await page.setViewportSize({width:1280, height:1800});
+  await open('/project/?project=hub&task=HUB-024');
+  const stablePlot = page.locator('#branch-plot');
+  const stableNodes = stablePlot.locator('button[data-branch-task]');
+  await stableNodes.first().waitFor();
+  await stablePlot.evaluate(plot => plot.scrollIntoView({block:'center'}));
+  await stableNodes.first().focus();
+  const pageBefore = await page.evaluate(() => scrollY);
+  await page.keyboard.press('Tab');
+  assert.equal(await stableNodes.nth(1).evaluate(node => node === document.activeElement), true);
+  assert.equal(await page.evaluate(() => scrollY), pageBefore, 'visible plot does not move page');
+
   await page.setViewportSize({width:1280, height:900});
   await open("/project/index.html?f=1&view=overview&mode=task&task=HUB-024&owner=fixture-person");
   await visible("#task-route-notice");
@@ -309,7 +508,7 @@ try {
   await openFilter();
   for (const [field, value] of [["model", "GPT-6.2 sol"], ["role", "実装"], ["location", "LLM-01"],
     ["connection", "connected"], ["freshness", "fresh"], ["run", "active"], ["ci", "running"]]) {
-    await choice(field, value).press("Space");
+    await pressChoice(field, value);
   }
   await page.locator("#filter-apply").press("Enter");
   const filtered = page.locator('#agent-map [data-task-id="HUB-024"]');
@@ -373,7 +572,7 @@ try {
   assert.equal(await page.locator("#agent-map").count(), 0);
   await openFilter();
   await options().getByText("端末登録（保存記録）", {exact:true}).waitFor();
-  await choice("registration", "certificate-expired").press("Space");
+  await pressChoice("registration", "certificate-expired");
   await page.locator("#filter-apply").press("Enter");
   await page.locator("#management-status").filter({hasText:/^端末 1 台/}).waitFor();
   assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.dataset.device)), ["fixture-expired"]);
@@ -382,7 +581,7 @@ try {
   assert.equal(await page.locator(".management-work li").count(), 0);
   await openFilter();
   await page.locator("#filter-reset").press("Enter");
-  await choice("registration", "active").press("Space");
+  await pressChoice("registration", "active");
   await page.locator("#filter-apply").press("Enter");
   const activeCard = cards.and(page.locator('[data-device="fixture-a"]'));
   const workRecord = activeCard.locator(".management-work li");
@@ -406,6 +605,20 @@ try {
     assert.equal(await page.locator("html").evaluate(node => node.style.fontSize), "200%");
     await fit();
     if (path === "/management") {
+      const first = cards.and(page.locator('[data-device="fixture-a"]'));
+      const metric = first.locator('.management-metric').first();
+      assert.equal(await metric.locator('.management-meter').getAttribute('data-state'), 'unknown');
+      assert.equal(await metric.locator('dd span').last().innerText(), '未計測');
+      const sizes = await metric.evaluate(node => ({
+        row:node.getBoundingClientRect().width, track:node.querySelector('.management-meter').getBoundingClientRect().width,
+        wrapping:getComputedStyle(node.querySelector('dd span:last-child')).whiteSpace,
+      }));
+      assert.ok(sizes.track > sizes.row * .95 && sizes.wrapping === 'nowrap', JSON.stringify(sizes));
+      const badge = expiredCard.locator('.management-registration');
+      assert.equal(await badge.getAttribute('data-state'), 'certificate-expired');
+      assert.equal(await badge.locator('svg').count(), 1);
+      assert.notEqual(await badge.evaluate(node => getComputedStyle(node).color),
+        await first.locator('.management-registration').evaluate(node => getComputedStyle(node).color));
       const summary = expiredCard.locator(".management-details summary");
       await summary.getByText("証明書の説明", {exact:false}).click();
       await expiredCard.getByText("保存スナップショットに記録された証明書の期限が切れています。現在のオンライン状態やプロバイダーの認証状態は確認していません。",
@@ -418,7 +631,7 @@ try {
     await page.keyboard.press("Escape");
   }
   assert.deepEqual(errors, []);
-  console.log("Edge: 1280 and 390 CSS px / 100%, 320 CSS px / 200%; graph, progress, PR/CI, search, Attention, Projects, management and task details");
+  console.log("Edge: 1280 and 390 CSS px / 100%, 360 and 320 CSS px / 200%; graph, progress, PR/CI, search, Attention, Projects, management and task details");
 } catch (error) {
   console.error("Edge URL:", page.url(), "browser errors:", JSON.stringify(errors));
   throw error;

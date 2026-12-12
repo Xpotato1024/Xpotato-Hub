@@ -6,6 +6,8 @@ import { CORRECTION_PROFILE, correctionIsFresh, correctionRelease, encodeCorrect
 import { InsufficientWorkspaceCapacity } from './workspace-allocation.mjs';
 import { collectHostMemory, hostMemoryTask } from './host-memory-task.mjs';
 import { authenticatedHome } from './workspace-paths.mjs';
+import { registeredCorrectionIsEligible } from './registered-correction.mjs';
+import { createRegisteredCorrectionMxc } from './registered-correction-mxc.mjs';
 
 const MAX_STDOUT = 256 * 1024;
 const TIMEOUT_MS = 180000;
@@ -111,7 +113,7 @@ export async function launchCodex(config, task, signal, allocation) {
   });
 }
 
-async function postResult(request, outbox, envelope) {
+async function postResult(request, outbox, envelope, onResultReceipt) {
   let receipt;
   try {
     receipt = await request('result', envelope);
@@ -127,19 +129,36 @@ async function postResult(request, outbox, envelope) {
   if (receipt?.workId !== envelope.workId || receipt?.attemptId !== envelope.attemptId
     || !Number.isSafeInteger(receipt?.completedAt)) fail(502, 'Result acknowledgement unavailable');
   outbox.ack(envelope.attemptId);
+  onResultReceipt?.({ workId: receipt.workId, attemptId: receipt.attemptId, completedAt: receipt.completedAt });
 }
 
-export async function runOnce(request, outbox, launch, {
-  reviewEnabled = false, launchGit, signal, beforeCodexStart, correction, clock = Date.now,
-  hostMemoryEnabled = false,
-} = {}) {
+export async function runOnce(request, outbox, launch, options = {}) {
+  let { correction } = options;
+  const { reviewEnabled = false, launchGit, signal, beforeCodexStart, clock = Date.now,
+    hostMemoryEnabled = false, openGitObservation, onResultReceipt } = options;
+  if (Object.hasOwn(options, 'heldCorrection')) {
+    if (Object.hasOwn(options, 'correction')) throw new TypeError('Conflicting correction options');
+    correction = createRegisteredCorrectionMxc(options.heldCorrection, { clock });
+    if (!correction) throw new TypeError('Invalid held correction');
+  }
   const approved = correction && correctionRelease(correction.release);
+  const boundApproval = correction?.approval;
+  const registeredEligible = async () => {
+    if (correction?.route !== 'registered' || !boundApproval || !Object.isFrozen(boundApproval) ||
+        typeof correction.observe !== 'function') return false;
+    try {
+      const observation = await correction.observe(signal);
+      return registeredCorrectionIsEligible(boundApproval, approved, observation, clock());
+    } catch {
+      return false;
+    }
+  };
   const hostMemory = hostMemoryEnabled === true && !correction && !reviewEnabled && !launchGit;
   const stopped = { state: 'stopped' };
   let replayed = 0;
   for (const envelope of outbox.pending()) {
     if (signal?.aborted) return stopped;
-    await postResult(request, outbox, envelope);
+    await postResult(request, outbox, envelope, onResultReceipt);
     replayed++;
   }
   if (signal?.aborted) return stopped;
@@ -184,10 +203,14 @@ export async function runOnce(request, outbox, launch, {
   let prepared;
   if (release) {
     if (outbox.hasStart(attemptId)) return uncertain;
-    if (!correctionIsFresh(release, clock())) return { state: 'correction-preflight-rejected', workId };
+    if (!correctionIsFresh(release, clock()) || !await registeredEligible()) {
+      return { state: 'correction-preflight-rejected', workId };
+    }
     prepared = await correction.prepare(approved, signal);
     if (signal?.aborted) return stopped;
-    if (!prepared || !correctionIsFresh(release, clock())) return { state: 'correction-preflight-rejected', workId };
+    if (!prepared || !correctionIsFresh(release, clock()) || !await registeredEligible() || signal?.aborted) {
+      return { state: 'correction-preflight-rejected', workId };
+    }
   } else if (!git && !review && !hostMemory && beforeCodexStart) {
     if (outbox.hasStart(attemptId)) return uncertain;
     try {
@@ -198,11 +221,13 @@ export async function runOnce(request, outbox, launch, {
     }
   }
   if (!outbox.reserveStart(attemptId)) return uncertain;
+  let acknowledgedStart;
   // An acknowledgement is a one-shot launch permit. Never retry this transition blindly.
   try {
     const start = await request('start', { workId, attemptId });
     fields(start, ['startedAt']);
-    if (!Number.isSafeInteger(start.startedAt)) fail(409, 'Start acknowledgement missing');
+    if (!Number.isSafeInteger(start.startedAt) || (git && start.startedAt <= 0)) fail(409, 'Start acknowledgement missing');
+    acknowledgedStart = start.startedAt;
     if (release && !correctionIsFresh(release, start.startedAt)) fail(409, 'Correction start was outside the release window');
   } catch (error) {
     const terminal = error.receipt;
@@ -217,7 +242,7 @@ export async function runOnce(request, outbox, launch, {
   let result;
   if (release) {
     result = { status: 'verification-failed' };
-    if (!signal?.aborted && correctionIsFresh(release, clock())) {
+    if (!signal?.aborted && correctionIsFresh(release, clock()) && await registeredEligible() && !signal?.aborted) {
       try {
         result = JSON.parse(encodeCorrectionResult(await correction.complete(approved, prepared, signal), approved));
       } catch {
@@ -225,11 +250,21 @@ export async function runOnce(request, outbox, launch, {
       }
     }
   } else if (git) {
+    let observation;
     try {
-      result = signal?.aborted ? { status: 'error', code: 'aborted' } : await launchGit(task, signal);
+      if (!signal?.aborted && typeof openGitObservation === 'function') {
+        try { observation = await openGitObservation({
+          acknowledged: Object.freeze({ workId, attemptId, startedAt: acknowledgedStart }),
+          assignment: Object.freeze({ profile: GIT_PROFILE, repoId: task.scope.repoId, expectedSha: task.expectedSha }),
+        }, signal); }
+        catch { /* An unavailable observer cannot change existing Git authority. */ }
+      }
+      result = signal?.aborted ? { status: 'error', code: 'aborted' } : await launchGit(task, signal, observation?.child);
       result = JSON.parse(encodeGitResult(result, task.expectedSha));
     } catch {
       result = { status: 'error', code: 'invalid-output' };
+    } finally {
+      try { await observation?.close(); } catch { /* Observation does not change existing work. */ }
     }
   } else if (hostMemory) {
     result = { status: 'worker-failed' };
@@ -252,7 +287,7 @@ export async function runOnce(request, outbox, launch, {
   }
   const envelope = { workId, attemptId, result };
   outbox.save(envelope);
-  const disposition = await postResult(request, outbox, envelope);
+  const disposition = await postResult(request, outbox, envelope, onResultReceipt);
   if (disposition) return { state: 'reconciled', workId, disposition };
   return { state: 'returned', workId, result };
 }

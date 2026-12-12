@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -178,6 +179,60 @@ test('tick coalesces missed intervals, records offline and revoked cases, and ha
   assert.deepEqual(hub.tickSchedules(), []);
 });
 
+test('Hub restart applies the missed-run policy once per occurrence', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'runner-schedule-restart-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'hub.sqlite');
+  let now = due - 1;
+  const withHub = (operation) => {
+    const hub = openHub(dbPath, () => now);
+    try {
+      return operation(hub);
+    } finally {
+      hub.close();
+    }
+  };
+
+  withHub((hub) => {
+    enroll(hub, 'on-time', now);
+    enroll(hub, 'late', now);
+    hub.createSchedule('on-time', 'on-time', first, '60');
+    hub.createSchedule('late', 'late', new Date(due - 1).toISOString(), '60');
+  });
+
+  now = due + 3 * interval + 30_000;
+  const latestDue = due + 3 * interval;
+  assert.deepEqual(withHub(hub => hub.scheduleHistory('late')), []);
+  const decisions = withHub((hub) => hub.tickSchedules());
+  assert.deepEqual(
+    decisions.map(({ scheduleId, firstDueMs, dueMs, earlierSkipped, status }) =>
+      [scheduleId, firstDueMs, dueMs, earlierSkipped, status]),
+    [
+      ['late', due - 1, latestDue - 1, 3, 'skipped-late'],
+      ['on-time', due, latestDue, 3, 'assigned'],
+    ],
+  );
+  const [late, assigned] = decisions;
+  assert.equal(late.workId, null);
+  assert.ok(assigned.workId);
+
+  withHub((hub) => {
+    assert.deepEqual(hub.tickSchedules(), []);
+    for (const occurrence of [late, assigned]) {
+      const { schedule, occurrences } = hub.listSchedules(occurrence.scheduleId);
+      assert.equal(schedule.nextDueMs, occurrence.dueMs + interval);
+      assert.deepEqual(occurrences, [occurrence]);
+      const evidence = [{ dueMs: occurrence.dueMs, status: occurrence.status, missed: {
+        firstDueMs: occurrence.firstDueMs, earlierSkipped: 3,
+        skippedLate: occurrence.status === 'skipped-late', decidedAtMs: now,
+      } }];
+      assert.deepEqual(hub.scheduleHistory(occurrence.scheduleId), evidence);
+      assert.deepEqual(hub.scheduleHistory(occurrence.scheduleId), evidence);
+    }
+    assert.deepEqual(hub.inspect().tasks.map(({ workId }) => workId), [assigned.workId]);
+  });
+});
+
 test('reopen and concurrent ticks expire a #64 assignment once and schedule one replacement', async (t) => {
   const dbPath = 'file:/runner-schedule-upgrade?vfs=memdb';
   const keeper = new DatabaseSync(dbPath);
@@ -338,4 +393,25 @@ test('CLI and independent concurrent SQLite connections commit one durable occur
     assert.equal(dirname(owned), root);
     await rm(owned, { recursive: true });
   }
+});
+
+test('read model separates the due cursor, pending dispatch and persisted claim without ticking', (t) => {
+  const { hub, at } = setup(t, due - 1);
+  const identity = enroll(hub, 'target', due - 1);
+  hub.createSchedule('test', 'target', first, '60');
+  const view = () => hub.scheduleOverview().schedules[0];
+  assert.equal(view().nextOccurrenceState, 'scheduled');
+  at(due);
+  assert.equal(view().nextOccurrenceState, 'due');
+  assert.equal(view().latestOccurrence, null);
+  assert.deepEqual(hub.inspect().tasks, []);
+  const [{ workId }] = hub.tickSchedules();
+  assert.equal(view().nextOccurrenceState, 'scheduled');
+  assert.deepEqual(view().latestOccurrence, { dueMs: due, workId, status: 'assigned', dispatchState: 'pending-dispatch' });
+  assert.equal(hub.claim(identity).workId, workId);
+  assert.deepEqual(view().latestOccurrence, { dueMs: due, workId, status: 'assigned', dispatchState: 'dispatched' });
+  assert.equal(hub.inspect().tasks[0].startedAt, null);
+  hub.disableSchedule('test');
+  assert.equal(view().nextOccurrenceState, 'disabled');
+  assert.equal(view().latestOccurrence.dispatchState, 'dispatched');
 });

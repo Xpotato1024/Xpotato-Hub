@@ -4,6 +4,8 @@ export const environments = ['LLM-01', 'cloud-existing', 'local-future'];
 export const kinds = ['human', 'dot', 'agent'];
 export const states = ['ready', 'claimed', 'running', 'waiting', 'verification', 'failed', 'accepted'];
 export const waits = ['approval', 'connection', 'verification', 'other'];
+export const pilotWaitingReason = '\u5b9f\u884c\u8a3c\u8de1\u306e\u7167\u5408\u5f85\u3061';
+export const pilotVerifiedReason = '本人確認待ち';
 export const localHuman = Object.freeze({ id: 'local-owner', kind: 'human', taskIds: '*' });
 export function fail(message, status = 400) { throw Object.assign(new Error(message), { status }); }
 export const canonical = value => JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
@@ -94,7 +96,9 @@ function ownedRun(item, request, actor, now) {
   return run;
 }
 // Pure mutation: called only inside store.transaction by UI and MCP alike.
-export function applyCommand(data, request, actor, now = new Date()) {
+// In-process evidence path only. API input cannot construct the token.
+export const registeredRunnerResultAuthority = Symbol('registered-runner-result-authority');
+export function applyCommand(data, request, actor, now = new Date(), evidenceAuthority) {
   validateCommand(request); authorize(actor, request.taskId);
   const w = ensureWorkflow(data), hash = digest(request);
   const replay = w.commands.find(c => c.actorId === actor.id && c.commandId === request.commandId);
@@ -139,11 +143,15 @@ export function applyCommand(data, request, actor, now = new Date()) {
       item.waiting = request.waiting ?? null; item.state = item.waiting ? 'waiting' : 'running';
     } else if (request.operation === 'result') {
       const run = ownedRun(item, request, actor, now.getTime());
+      if (w.registeredGitHandoffs?.some(row => {
+        const b = row.packet?.binding;
+        return b?.taskId === task.id && b.runId === run.id && b.fence === run.fence;
+      }) && evidenceAuthority !== registeredRunnerResultAuthority) fail('登録Runnerの検証済み結果が必要です', 403);
       if (!['success', 'failed', 'cancelled'].includes(request.outcome) || !nonempty(request.summary) || !Array.isArray(request.evidenceUrls) || request.evidenceUrls.length > 20 || request.evidenceUrls.some(u => !safeUrl(u)) || !nonempty(request.nextAction)) fail('結果・根拠URL・次actionを指定してください');
       run.result = { outcome: request.outcome, summary: request.summary, evidenceUrls: request.evidenceUrls, at };
       item.nextAction = request.nextAction;
       item.state = request.outcome === 'success' ? 'verification' : 'failed';
-      item.waiting = { kind: 'verification', reason: request.outcome === 'success' ? '結果を本人が確認するまで業務完了にはしません' : '失敗・中止の原因確認。自動再実行はしません' };
+      item.waiting = { kind: 'verification', reason: request.outcome === 'success' ? (Object.hasOwn(run, 'canonicalEvidence') && !run.canonicalEvidence?.receipt ? pilotWaitingReason : '結果を本人が確認するまで業務完了にはしません') : '失敗・中止の原因確認。自動再実行はしません' };
     } else if (request.operation === 'reconcile') {
       if (!['recovery', 'failed', 'waiting', 'claimed', 'running', 'verification'].includes(executionState(item, now.getTime())) || !nonempty(request.proof) || typeof request.retry !== 'boolean' || !nonempty(request.nextAction)) fail('回復確認の証拠・再試行判断・次actionが必要です', 409);
       const run = item.runs.at(-1);
@@ -152,8 +160,18 @@ export function applyCommand(data, request, actor, now = new Date()) {
       item.state = request.retry && item.executionApproved ? 'ready' : 'waiting';
       item.waiting = item.state === 'ready' ? null : { kind: 'approval', reason: '回復確認済み。次の実行は本人の明示判断待ち' };
     } else if (request.operation === 'accept') {
-      if (item.state !== 'verification' || !item.runs.at(-1)?.result || !nonempty(request.proof)) fail('提出結果の確認と根拠が必要です', 409);
-      item.runs.at(-1).review = { at, proof: request.proof, actorId: actor.id };
+      const run = item.runs.at(-1);
+      if (item.state !== 'verification' || !run?.result || !nonempty(request.proof)) fail('提出結果の確認と根拠が必要です', 409);
+      if (Object.hasOwn(run, 'canonicalEvidence')) {
+        const marker = run.canonicalEvidence, receipt = marker?.receipt;
+        const resultReceipt = w.commands.find(c => c.operation === 'result' && c.taskId === task.id &&
+          c.runId === run.id && c.fence === run.fence && c.actorId === run.actor.id && c.at === run.result.at);
+        if (!Number.isSafeInteger(marker?.acceptUntil) || now.getTime() >= marker.acceptUntil ||
+            !Number.isFinite(Date.parse(run.leaseUntil)) || now.getTime() >= Date.parse(run.leaseUntil) ||
+            receipt?.status !== 'verified-for-review' || receipt.resultDigest !== digest(run.result) ||
+            !resultReceipt || receipt.resultReceiptDigest !== digest(resultReceipt)) fail('現行試行の証跡照合が必要です', 409);
+      }
+      run.review = { at, proof: request.proof, actorId: actor.id };
       item.state = 'accepted'; item.waiting = null;
     }
   }

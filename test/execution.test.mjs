@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, writeFile, unlink } from 'node:fs/promises';
+import fs, { mkdtemp, readFile, readdir, writeFile, unlink } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID, createHmac } from 'node:crypto';
@@ -8,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { seed } from './fixture.mjs';
 import { loadData, writeData, execute, mutate } from '../apps/local-hub/storage/store.mjs';
-import { executionState, localHuman } from '../apps/local-hub/domain/workflow.mjs';
+import { applyCommand, executionState, localHuman } from '../apps/local-hub/domain/workflow.mjs';
 import { createDispatcher, createMCPServer, protocolVersion } from '../apps/local-hub/mcp/server.mjs';
 import { MockEvents, signedRequest } from '../apps/local-hub/mcp/events.mjs';
 import { createServer } from '../apps/local-hub/server.mjs';
@@ -20,6 +21,55 @@ const registration=()=>command(1,'register',{environment:'cloud-existing',author
 const options={now:clock};
 async function claimed(){const f=await fixture();await execute(f.path,registration(),localHuman,options);const c=command(2,'claim');const r=await execute(f.path,c,dot,options);return{...f,c,r};}
 const owned=r=>({runId:r.receipt.runId,fence:r.receipt.fence});
+
+test('task detail shows the post-reconciliation state after reopening a completed execution', async t => {
+  const data = structuredClone(seed);
+  const advance = (snapshot, request, actor, time = now) => {
+    const { receipt } = applyCommand(snapshot, request, actor, new Date(time));
+    snapshot.revision = receipt.revision;
+    return receipt;
+  };
+  advance(data, registration(), localHuman);
+  const { runId, fence } = advance(data, command(2, 'claim'), dot);
+  advance(data, command(3, 'result', { runId, fence, outcome: 'success', summary: 'Fixture result',
+    evidenceUrls: [], nextAction: 'Review fixture result' }), dot);
+
+  // Reopen the serialized ledger through the ordinary reader, with no file or listener.
+  let serialized;
+  const dataPath = new URL('./reconciled-execution-fixture.json', import.meta.url);
+  const reader = t.mock.method(fs, 'readFile', async (path, encoding) => {
+    assert.equal(path, dataPath);
+    assert.equal(encoding, 'utf8');
+    return serialized;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    reader.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  for (const [retry, state] of [[true, 'ready'], [false, 'waiting']]) {
+    await t.test(state, async () => {
+      const snapshot = structuredClone(data);
+      advance(snapshot, command(4, 'reconcile', { proof: 'Fixture run ended', retry,
+        nextAction: 'Follow the recorded recovery decision' }), localHuman, now + 300_001);
+      serialized = JSON.stringify(snapshot);
+      const [read] = createServer(dataPath).listeners('request');
+      const headers = new Headers();
+      let status, body;
+      await read({ method: 'GET', url: '/api/tasks?id=demo-unknown', headers: { host: 'localhost:4317' },
+        socket: { localPort: 4317, remoteAddress: '127.0.0.1' } }, {
+        setHeader: (name, value) => headers.set(name, value),
+        writeHead: code => { status = code; },
+        end: content => { body = JSON.parse(content); },
+      });
+      assert.equal(status, 200);
+      assert.deepEqual(body, { revision: snapshot.revision, task: seed.tasks[0], latestRun: { state } });
+      assert.equal(headers.has('X-Hub-Task-Planning'), false);
+    });
+  }
+});
+
 test('既存原本を読むだけでは44件などの実行状態・履歴を新設しない',async()=>{const f=await fixture(),before=await readFile(f.path,'utf8'),data=await loadData(f.path);assert.equal(data.workflow,undefined);assert.equal(executionState(null),'unregistered');assert.equal(await readFile(f.path,'utf8'),before);});
 test('登録は実行許可なしなら承認待ち。未知項目・dotによる登録を拒否',async()=>{const f=await fixture();await assert.rejects(execute(f.path,registration(),dot,options),{status:403});await assert.rejects(execute(f.path,{...registration(),shell:'bad'},localHuman,options));const req={...registration(),executionApproved:false,approvalRef:null};const r=await execute(f.path,req,localHuman,options);assert.equal(r.data.workflow.items[0].state,'waiting');await assert.rejects(execute(f.path,command(2,'claim'),dot,options),{status:409});});
 test('並行claimは一つだけ。業務状態は変わらず履歴・event・backupは同じrevision',async()=>{const f=await fixture();await execute(f.path,registration(),localHuman,options);const results=await Promise.allSettled([execute(f.path,command(2,'claim'),dot,options),execute(f.path,command(2,'claim'),agent,options)]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);const d=await loadData(f.path);assert.equal(d.revision,3);assert.equal(d.workflow.items[0].runs.length,1);assert.equal(d.tasks[0].status,'未確認');assert.equal(d.history.length,2);assert.deepEqual(d.workflow.events.map(e=>e.data.revision),[2,3]);assert.equal((await readdir(join(f.dir,'backups'))).length,2);});
@@ -34,7 +84,7 @@ test('業務更新も同じ原本lock・event・commandId。agentの業務完了
 const meta={'io.modelcontextprotocol/protocolVersion':protocolVersion,'io.modelcontextprotocol/clientInfo':{name:'fixture-client',version:'1'},'io.modelcontextprotocol/clientCapabilities':{}};
 const rpc=(method,params={})=>({jsonrpc:'2.0',id:randomUUID(),method,params:{...params,_meta:meta}});
 test('MCP2 discovery/tools/events共通endpoint・per-request version、認証不足、スコープ越えを拒否',async()=>{const f=await fixture(),dispatch=createDispatcher({dataPath:f.path});const discovery=await dispatch(rpc('server/discover'),dot);assert.equal(discovery.result.resultType,'complete');assert.deepEqual(discovery.result.supportedVersions,[protocolVersion]);assert.ok(discovery.result.capabilities.events);assert.equal((await dispatch({...rpc('tools/list'),params:{}},dot)).error.code,-32602);assert.equal((await dispatch(rpc('tools/list'),null)).error.code,1003);const old=rpc('tools/list');old.params._meta={...meta,'io.modelcontextprotocol/protocolVersion':'2025-11-25'};assert.equal((await dispatch(old,dot)).error.code,-32022);const list=await dispatch(rpc('tools/call',{name:'hub_tasks_list',arguments:{}}),dot);assert.equal(list.result.structuredContent.tasks.length,1);assert.equal((await dispatch(rpc('tools/call',{name:'hub_task_get',arguments:{taskId:'demo-formal'}}),dot)).error.code,1003);assert.equal((await dispatch(rpc('events/subscribe'),dot)).error.data.gate,'external-connection-unapproved');assert.equal((await dispatch(rpc('tools/list'),dot)).result.tools.some(t=>t.name==='hub_execution_register'),false);});
-test('UIとMCPは共通mutatorを使用。イベント重複wake後のclaimも重複実行なし',async()=>{const f=await fixture(),ui=createServer(f.path),mcp=createDispatcher({dataPath:f.path});await new Promise(r=>ui.listen(0,'127.0.0.1',r));try{const base=`http://127.0.0.1:${ui.address().port}`,response=await fetch(`${base}/api/execution`,{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify(registration())});assert.equal(response.status,200);const c=command(2,'claim');delete c.operation;const request=rpc('tools/call',{name:'hub_execution_claim',arguments:c});const a=await mcp(request,dot),b=await mcp({...request,id:randomUUID()},dot);assert.equal(a.result.structuredContent.receipt.runId,b.result.structuredContent.receipt.runId);assert.equal(b.result.structuredContent.replay,true);assert.equal((await (await fetch(`${base}/api/tasks`)).json()).workflow.items[0].runs.length,1);}finally{await new Promise(r=>ui.close(r));}});
+test('HTTP writes stay disabled; local registration and MCP claim retain canonical idempotence',async()=>{const f=await fixture(),ui=createServer(f.path),mcp=createDispatcher({dataPath:f.path});await new Promise(r=>ui.listen(0,'127.0.0.1',r));try{const base=`http://127.0.0.1:${ui.address().port}`,response=await fetch(`${base}/api/execution`,{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify(registration())});assert.equal(response.status,405);await execute(f.path,registration(),localHuman,options);const c=command(2,'claim');delete c.operation;const request=rpc('tools/call',{name:'hub_execution_claim',arguments:c});const a=await mcp(request,dot),b=await mcp({...request,id:randomUUID()},dot);assert.equal(a.result.structuredContent.receipt.runId,b.result.structuredContent.receipt.runId);assert.equal(b.result.structuredContent.replay,true);assert.equal((await (await fetch(`${base}/api/tasks`)).json()).workflow.items[0].runs.length,1);}finally{await new Promise(r=>ui.close(r));}});
 test('MCP HTTP factoryはauth必須、localhost fixture限定・protocol header一致・JSON body上限',async()=>{const f=await fixture();assert.throws(()=>createMCPServer({dataPath:f.path}));const s=createMCPServer({dataPath:f.path,authenticate:req=>req.headers['x-fixture-auth']==='synthetic-only'?dot:null});await new Promise(r=>s.listen(0,'127.0.0.1',r));try{const u=`http://127.0.0.1:${s.address().port}/mcp`,body=JSON.stringify(rpc('events/list')),headers={'Content-Type':'application/json','MCP-Protocol-Version':protocolVersion,'Mcp-Method':'events/list','x-fixture-auth':'synthetic-only'};assert.equal((await fetch(u,{method:'POST',body,headers:{'Content-Type':'application/json'}})).status,401);assert.equal((await fetch(u,{method:'POST',body,headers:{...headers,Origin:'http://evil.invalid'}})).status,403);assert.equal((await fetch(u,{method:'POST',body,headers:{...headers,'MCP-Protocol-Version':'old'}})).status,400);const r=await fetch(u,{method:'POST',body,headers});assert.equal(r.status,200);assert.equal((await r.json()).result.events.length,2);}finally{await new Promise(r=>s.close(r));}});
 const secret='whsec_'+Buffer.alloc(32,7).toString('base64'); // Fixed dummy fixture, never a runtime credential.
 const subscription={name:'hub.execution.changed',arguments:{taskId:'demo-unknown'},delivery:{mode:'webhook',url:'https://callback.invalid/fixture',secret},cursor:null};
