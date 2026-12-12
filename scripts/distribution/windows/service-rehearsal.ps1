@@ -306,7 +306,7 @@ function Copy-OwnedExecutable([string]$Source, [string]$Destination, [string]$Sh
     if ($owner -eq $runnerSid -and $owner -ne $ba -and $owner -ne $system) {
         $ownerOnly = [Security.AccessControl.FileSecurity]::new()
         $ownerOnly.SetOwner($ba)
-        [Security.AccessControl.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Destination), $ownerOnly)
+        [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Destination), $ownerOnly)
     } elseif ($owner -ne $ba -and $owner -ne $system) {
         throw 'Unexpected staged executable owner.'
     }
