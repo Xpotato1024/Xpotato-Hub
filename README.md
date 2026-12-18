@@ -1,6 +1,14 @@
 # Xpotato-Hub
 
-個人のタスクと作業履歴を管理するローカルアプリです。
+![Xpotato Hub: タスクから実行、結果までの流れ](docs/hero.svg)
+
+[![GitHub Actions: PR CI](https://github.com/xpotato-dev/Xpotato-Hub/actions/workflows/test.yml/badge.svg?event=pull_request)](https://github.com/xpotato-dev/Xpotato-Hub/actions/workflows/test.yml?query=event%3Apull_request) [![Demo: local](https://img.shields.io/badge/demo-local-0f766e)](#デモを起動する) [![Node.js: 24](https://img.shields.io/badge/Node.js-24-0369a1)](#デモを起動する) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-475569)](LICENSE)
+
+タスクの進捗と作業履歴を、手元で見渡すためのローカルアプリです。公開デモでは、架空のプロジェクトを使って進捗やPR・CIの表示を試せます。
+
+**[ローカルデモを起動する](#デモを起動する)**（Node.js 24。個人データやTailscaleの設定は不要）
+
+[タスク管理](#タスクを管理する) · [デモの操作](project-overview/README.md) · [文書一覧](docs/README.md)
 
 - **ローカル Hub** と設定済みの **Tailscale IPv4 の閲覧入口**では、`/` から合成データの概要 `/project/` を開きます。端末・作業管理 `/management` と更新 API は localhost 限定です。[起動・停止と確認手順](docs/runbooks/local-operations.md)
 - **プロジェクト概要デモ**では、架空データで進捗、PR・CI 表示、模擬レビューを試せます。[デモの操作と検証](project-overview/README.md)

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="384" viewBox="0 0 1120 384" role="img" aria-labelledby="name desc">
+  <title id="name">Xpotato Hub</title>
+  <desc id="desc">Track tasks, runs and results. Task branches connect to parallel runs and rejoin at a result.</desc>
+  <defs><pattern id="dots" x="0" y="0" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.45" fill="#324b60"/></pattern></defs>
+  <rect width="1120" height="384" fill="#101b32"/>
+  <path d="M661 0H1120V384H603Z" fill="#14223a"/>
+  <path d="M678 22H1096V362H620Z" fill="url(#dots)"/>
+  <path d="M660 0L601 384" fill="none" stroke="#324b60" stroke-width="2"/>
+  <g fill="none" stroke="#94eed4" stroke-width="3" stroke-linejoin="round"><path d="M54 70h20l10-14h17"/><path d="M54 59h14l10-14h23" opacity=".55"/></g>
+  <g font-family="Arial, Helvetica, sans-serif"><text x="119" y="69" fill="#94eed4" font-size="21" font-weight="700" letter-spacing="3">WORK LEDGER</text>
+  <text x="50" y="210" fill="#f5f8fd" font-size="92" font-weight="700" letter-spacing="-4">Xpotato Hub</text>
+  <text x="56" y="273" fill="#d3dfed" font-size="35" font-weight="400">Track tasks, runs and results</text></g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M656 192H719M719 192C769 192 761 94 805 94H870C916 94 905 192 959 192H1028M719 192H1008M719 192C771 192 761 290 805 290H870C916 290 905 192 959 192" stroke="#37596c" stroke-width="7"/>
+  <path d="M668 192h51c50 0 42-98 86-98h65c46 0 35 98 89 98h53" stroke="#73e5c3" stroke-width="7"/>
+  <path d="M719 192h289" stroke="#6e9fbb" stroke-width="4"/>
+  <path d="M719 192c52 0 42 98 86 98h65" stroke="#5d8f9f" stroke-width="4"/>
+  <circle cx="719" cy="192" r="15" fill="#152239" stroke="#b8f3e1" stroke-width="5"/>
+  <rect x="816" y="72" width="44" height="44" rx="9" fill="#163743" stroke="#91eace" stroke-width="4"/><path d="M830 89h16m-16 10h10" fill="none" stroke="#b4f3e3" stroke-width="3.5" stroke-linecap="round"/>
+  <rect x="820" y="174" width="36" height="36" rx="8" fill="#1b3349" stroke="#89adc5" stroke-width="3.5"/>
+  <rect x="820" y="272" width="36" height="36" rx="8" fill="#1b3349" stroke="#6d97a7" stroke-width="3.5"/>
+  <circle cx="1019" cy="192" r="30" fill="#163743" stroke="#75e5c4" stroke-width="5"/>
+  <path d="m1006 192 9 10 18-21" stroke="#b9f5df" stroke-width="5"/>
+  </g>
+</svg>
