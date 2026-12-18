@@ -2,6 +2,8 @@
 
 ![Xpotato Hub: タスクから実行、結果までの流れ](docs/hero.svg)
 
+[![GitHub Actions: PR CI](https://github.com/xpotato-dev/Xpotato-Hub/actions/workflows/test.yml/badge.svg?event=pull_request)](https://github.com/xpotato-dev/Xpotato-Hub/actions/workflows/test.yml?query=event%3Apull_request) [![Demo: local](https://img.shields.io/badge/demo-local-0f766e)](#デモを起動する) [![Node.js: 24](https://img.shields.io/badge/Node.js-24-0369a1)](#デモを起動する) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-475569)](LICENSE)
+
 タスクの進捗と作業履歴を、手元で見渡すためのローカルアプリです。公開デモでは、架空のプロジェクトを使って進捗やPR・CIの表示を試せます。
 
 **[ローカルデモを起動する](#デモを起動する)**（Node.js 24。個人データやTailscaleの設定は不要）
