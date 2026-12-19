@@ -6,7 +6,7 @@ on:
 permissions: {}
 jobs:
   owner-approval:
-    if: github.repository == 'Xpotato1024/Xpotato-Hub' && github.ref == 'refs/heads/hub-v3-release'
+    if: github.repository_id == '1409300459' && github.ref == 'refs/heads/hub-v3-release'
     runs-on: ubuntu-24.04
     environment: hub-v3-public-approval
     steps:
