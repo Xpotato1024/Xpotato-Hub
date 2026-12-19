@@ -1,0 +1,14 @@
+name: Hub V3 public approval
+on:
+  push:
+    branches: [hub-v3-release]
+    paths: [release-approval/commitment.json]
+permissions: {}
+jobs:
+  owner-approval:
+    if: github.repository_id == '1409300459' && github.ref == 'refs/heads/hub-v3-release'
+    runs-on: ubuntu-24.04
+    environment: hub-v3-public-approval
+    steps:
+      - name: Complete approval gate
+        run: "true"
